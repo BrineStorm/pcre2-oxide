@@ -1,0 +1,70 @@
+//! Helpers that the tests of the parser share.
+
+use super::meta::{META_END, META_ESCAPE};
+use super::parse::parse_regex;
+use super::CompileBlock;
+use crate::consts::PCRE2_UNSET;
+use crate::internal::{CTYPES_OFFSET, DEFAULT_TABLES};
+use crate::newline::{Newline, NLTYPE_FIXED};
+
+/// The newline convention LF.
+pub(super) const LF: Newline = Newline {
+    nltype: NLTYPE_FIXED,
+    nllen: 1,
+    nl: [b'\n', 0],
+};
+
+pub(super) const A: u32 = b'a' as u32;
+pub(super) const B: u32 = b'b' as u32;
+pub(super) const C: u32 = b'c' as u32;
+
+/// A compile block for a pattern with the default settings.
+pub(super) fn block(pattern: &[u8], newline: Newline) -> CompileBlock<'_> {
+    CompileBlock {
+        pattern,
+        ctypes: &DEFAULT_TABLES[CTYPES_OFFSET..],
+        newline,
+        bracount: 0,
+        external_flags: 0,
+        erroroffset: 0,
+        small_ref_offset: [PCRE2_UNSET; 10],
+        parens_nest_limit: 250,
+        external_options: 0,
+        has_lookbehind: false,
+        parsed_pattern: Vec::new(),
+    }
+}
+
+/// Parses a pattern with options, which are also the options of the caller.
+/// Returns the parsed pattern without the final `META_END`, or the error
+/// with its offset.
+pub(super) fn parse_with(
+    pattern: &[u8],
+    options: u32,
+    xoptions: u32,
+) -> Result<Vec<u32>, (i32, usize)> {
+    let mut cb = block(pattern, LF);
+    cb.external_options = options;
+    match parse_regex(0, options, xoptions, &mut cb) {
+        Ok(()) => {
+            assert_eq!(cb.parsed_pattern.pop(), Some(META_END));
+            Ok(cb.parsed_pattern)
+        }
+        Err(code) => Err((code, cb.erroroffset)),
+    }
+}
+
+/// Parses a pattern without options.
+pub(super) fn parse(pattern: &[u8]) -> Result<Vec<u32>, (i32, usize)> {
+    parse_with(pattern, 0, 0)
+}
+
+/// The literal items for a text.
+pub(super) fn chars(text: &[u8]) -> Vec<u32> {
+    text.iter().map(|&c| u32::from(c)).collect()
+}
+
+/// The item for an escape.
+pub(super) fn esc(escape: i32) -> u32 {
+    META_ESCAPE + escape as u32
+}

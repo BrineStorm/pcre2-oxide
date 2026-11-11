@@ -19,6 +19,7 @@ use super::escape::{
     MAX_GROUP_NUMBER,
 };
 use super::meta::*;
+use super::parse_class::CLASS_MODE_PERL_EXT;
 use super::CompileBlock;
 use crate::consts::*;
 use crate::internal::{CTYPE_SPACE, ERROR_NOT_IMPLEMENTED, PCRE2_DUPCAPUSED, PCRE2_JCHANGED};
@@ -71,43 +72,43 @@ struct NestSave {
 }
 
 /// The state of the pass over a pattern.
-struct Parser<'a, 'b> {
-    cb: &'b mut CompileBlock<'a>,
-    pattern: &'a [u8],
+pub(super) struct Parser<'a, 'b> {
+    pub(super) cb: &'b mut CompileBlock<'a>,
+    pub(super) pattern: &'a [u8],
     /// The position in the pattern.
-    ptr: usize,
-    options: u32,
-    xoptions: u32,
-    utf: bool,
-    auto_callout: bool,
-    parsed: Vec<u32>,
+    pub(super) ptr: usize,
+    pub(super) options: u32,
+    pub(super) xoptions: u32,
+    pub(super) utf: bool,
+    pub(super) auto_callout: bool,
+    pub(super) parsed: Vec<u32>,
     /// The index of the last callout in the parsed pattern.
-    previous_callout: Option<usize>,
+    pub(super) previous_callout: Option<usize>,
     /// The item before can take a quantifier.
-    okquantifier: bool,
+    pub(super) okquantifier: bool,
     /// The code of the quantifier that was added last, or zero when the
     /// item before is no quantifier.
-    meta_quantifier: u32,
+    pub(super) meta_quantifier: u32,
     /// The count of items for which a callout is not managed, because a
     /// callout of the pattern stands before them.
-    after_manual_callout: i32,
+    pub(super) after_manual_callout: i32,
     /// Inside \Q...\E.
-    inescq: bool,
+    pub(super) inescq: bool,
     /// The count of open groups.
-    nest_depth: u16,
+    pub(super) nest_depth: u16,
     /// The nest stack.
     nests: Vec<NestSave>,
 }
 
 impl Parser<'_, '_> {
     /// Adds a literal character, which can be quantified.
-    fn literal(&mut self, c: u32) {
+    pub(super) fn literal(&mut self, c: u32) {
         self.parsed.push(c);
         self.okquantifier = true;
     }
 
     /// Stores an offset into the pattern in the parsed pattern.
-    fn put_offset(&mut self, offset: usize) {
+    pub(super) fn put_offset(&mut self, offset: usize) {
         self.parsed.push((offset as u64 >> 32) as u32);
         self.parsed.push(offset as u32);
     }
@@ -153,7 +154,7 @@ impl Parser<'_, '_> {
 
     /// Adds \d, \D, \s, \S, \w or \W. With PCRE2_UCP they stand for Unicode
     /// properties unless an option keeps the escape to ASCII.
-    fn handle_escdsw(&mut self, escape: i32) -> Result<(), i32> {
+    pub(super) fn handle_escdsw(&mut self, escape: i32) -> Result<(), i32> {
         let ascii_option = match escape {
             ESC_D | ESC_d => PCRE2_EXTRA_ASCII_BSD,
             ESC_S | ESC_s => PCRE2_EXTRA_ASCII_BSS,
@@ -338,9 +339,14 @@ impl Parser<'_, '_> {
             return Err(ERR14);
         }
         match pattern[self.ptr] {
+            // An extended class of Perl, (?[...]). It is read like an
+            // ordinary class, in a mode of its own.
+            b'[' => {
+                self.ptr += 1;
+                self.parse_class(CLASS_MODE_PERL_EXT)
+            }
             // Named groups, references, recursion, callouts, conditions,
-            // atomic groups, assertions and extended classes are absent so
-            // far.
+            // atomic groups and assertions are absent so far.
             b'P'
             | b'R'
             | b'+'
@@ -353,8 +359,7 @@ impl Parser<'_, '_> {
             | b'*'
             | b'!'
             | b'<'
-            | b'\''
-            | b'[' => self.absent(thisptr),
+            | b'\'' => self.absent(thisptr),
             // A relative recursion or subroutine call.
             b'-' if pattern.get(self.ptr + 1).is_some_and(u8::is_ascii_digit) => {
                 self.absent(thisptr)
@@ -738,8 +743,7 @@ impl Parser<'_, '_> {
                     }
                 },
 
-                // Character classes are absent so far.
-                b'[' => self.absent(thisptr)?,
+                b'[' => self.open_class()?,
 
                 b'(' => self.open_parenthesis(thisptr)?,
                 b'|' => self.alternation(),
@@ -848,60 +852,10 @@ pub(crate) fn parse_regex(
 #[cfg(test)]
 mod tests {
     use super::super::escape::{ESC_z, ESC_A, ESC_B, ESC_G, ESC_K, ESC_Z, REPEAT_UNLIMITED};
+    use super::super::test_support::*;
     use super::*;
-    use crate::internal::{
-        CTYPES_OFFSET, DEFAULT_TABLES, PCRE2_DUPCAPUSED, PCRE2_HASBKPORX, PCRE2_JCHANGED,
-    };
+    use crate::internal::{PCRE2_DUPCAPUSED, PCRE2_HASBKPORX, PCRE2_JCHANGED};
     use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_FIXED};
-
-    const LF: Newline = Newline {
-        nltype: NLTYPE_FIXED,
-        nllen: 1,
-        nl: [b'\n', 0],
-    };
-
-    fn block(pattern: &[u8], newline: Newline) -> CompileBlock<'_> {
-        CompileBlock {
-            pattern,
-            ctypes: &DEFAULT_TABLES[CTYPES_OFFSET..],
-            newline,
-            bracount: 0,
-            external_flags: 0,
-            erroroffset: 0,
-            small_ref_offset: [PCRE2_UNSET; 10],
-            parens_nest_limit: 250,
-            parsed_pattern: Vec::new(),
-        }
-    }
-
-    /// Parses a pattern. Returns the parsed pattern without the final
-    /// `META_END`, or the error with its offset.
-    fn parse_with(pattern: &[u8], options: u32, xoptions: u32) -> Result<Vec<u32>, (i32, usize)> {
-        let mut cb = block(pattern, LF);
-        match parse_regex(0, options, xoptions, &mut cb) {
-            Ok(()) => {
-                assert_eq!(cb.parsed_pattern.pop(), Some(META_END));
-                Ok(cb.parsed_pattern)
-            }
-            Err(code) => Err((code, cb.erroroffset)),
-        }
-    }
-
-    fn parse(pattern: &[u8]) -> Result<Vec<u32>, (i32, usize)> {
-        parse_with(pattern, 0, 0)
-    }
-
-    fn chars(text: &[u8]) -> Vec<u32> {
-        text.iter().map(|&c| u32::from(c)).collect()
-    }
-
-    fn esc(escape: i32) -> u32 {
-        META_ESCAPE + escape as u32
-    }
-
-    const A: u32 = b'a' as u32;
-    const B: u32 = b'b' as u32;
-    const C: u32 = b'c' as u32;
 
     #[test]
     fn literals_are_copied() {
@@ -1248,8 +1202,7 @@ mod tests {
     #[test]
     fn absent_constructs_are_reported_as_such() {
         for pattern in [
-            &b"a[b]"[..],
-            b"(*MARK:x)",
+            &b"(*MARK:x)"[..],
             b"(?=a)",
             b"(?<n>a)",
             b"(?>a)",
@@ -1267,7 +1220,6 @@ mod tests {
             b"(?!a)",
             b"(?<=a)",
             b"(?'n'a)",
-            b"(?[a])",
             b"(*F)",
             b"(*pla:a)",
             b"(*a",

@@ -4,6 +4,9 @@ mod errors;
 mod escape;
 mod meta;
 mod parse;
+mod parse_class;
+#[cfg(test)]
+mod test_support;
 
 use self::errors::*;
 use crate::consts::*;
@@ -171,6 +174,11 @@ pub(crate) struct CompileBlock<'a> {
     pub small_ref_offset: [usize; 10],
     /// The limit on the nesting of parentheses.
     pub parens_nest_limit: u32,
+    /// The options of the caller with the ones that the items at the start
+    /// of the pattern add.
+    pub external_options: u32,
+    /// The pattern has a lookbehind assertion.
+    pub has_lookbehind: bool,
     pub parsed_pattern: Vec<u32>,
 }
 
@@ -419,6 +427,8 @@ pub fn compile(
         erroroffset: 0,
         small_ref_offset: [PCRE2_UNSET; 10],
         parens_nest_limit: ccontext.parens_nest_limit(),
+        external_options: start.external_options,
+        has_lookbehind: false,
         parsed_pattern: Vec::new(),
     };
 
@@ -778,6 +788,16 @@ mod tests {
         // The extra options reach it too.
         assert_eq!(
             failure(b"\\j", 0, PCRE2_EXTRA_BAD_ESCAPE_IS_LITERAL).0,
+            ERROR_NOT_IMPLEMENTED
+        );
+    }
+
+    #[test]
+    fn options_of_the_caller_reach_the_parser() {
+        // An empty class is a class with its option only.
+        assert_eq!(failure(b"[]", 0, 0), (106, 2));
+        assert_eq!(
+            failure(b"[]", PCRE2_ALLOW_EMPTY_CLASS, 0).0,
             ERROR_NOT_IMPLEMENTED
         );
     }
