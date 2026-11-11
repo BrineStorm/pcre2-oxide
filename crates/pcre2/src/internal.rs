@@ -135,6 +135,7 @@ pub use crate::ucd::*;
 pub use crate::utf::{
     ord2utf, valid_utf, UtfError, UTF8_TABLE1, UTF8_TABLE2, UTF8_TABLE3, UTF8_TABLE4,
 };
+pub use crate::xclass::{eclass, xclass};
 
 /// A value that is no character. It ends the lists of characters.
 pub const NOTACHAR: u32 = 0xffff_ffff;
@@ -188,6 +189,83 @@ pub const PT_PXXDIGIT: u8 = 17;
 /// Tells the parser of `\p` that neither a script nor a script extension
 /// was named.
 pub const PT_NOTSCRIPT: u8 = 255;
+
+// The flags and the items of the data of an extended class, `OP_XCLASS`,
+// which has characters above 255 or properties.
+
+/// The class is negative.
+pub const XCL_NOT: u8 = 0x01;
+/// A bitmap of 32 bytes is present.
+pub const XCL_MAP: u8 = 0x02;
+/// Property checks are present.
+pub const XCL_HASPROP: u8 = 0x04;
+
+/// The end of the single items.
+pub const XCL_END: u8 = 0;
+/// One character follows.
+pub const XCL_SINGLE: u8 = 1;
+/// The two characters of a range follow.
+pub const XCL_RANGE: u8 = 2;
+/// The type and the value of a Unicode property follow.
+pub const XCL_PROP: u8 = 3;
+/// The type and the value of a negated Unicode property follow.
+pub const XCL_NOTPROP: u8 = 4;
+/// The start of the lists of characters. It is the high byte of a value of
+/// 16 bits, whose low 12 bits describe the lists.
+pub const XCL_LIST: u8 = 0x10;
+
+// A class with many characters or ranges has them in four lists by the
+// value of the characters. The lists of the two lower ranges have items of
+// 16 bits and the other two have items of 32 bits.
+
+pub const XCL_CHAR_LIST_LOW_16_START: u32 = 0x100;
+pub const XCL_CHAR_LIST_LOW_16_END: u32 = 0x7fff;
+pub const XCL_CHAR_LIST_LOW_16_ADD: u32 = 0x0;
+pub const XCL_CHAR_LIST_HIGH_16_START: u32 = 0x8000;
+pub const XCL_CHAR_LIST_HIGH_16_END: u32 = 0xffff;
+pub const XCL_CHAR_LIST_HIGH_16_ADD: u32 = 0x8000;
+pub const XCL_CHAR_LIST_LOW_32_START: u32 = 0x10000;
+pub const XCL_CHAR_LIST_LOW_32_END: u32 = 0x7fff_ffff;
+pub const XCL_CHAR_LIST_LOW_32_ADD: u32 = 0x0;
+pub const XCL_CHAR_LIST_HIGH_32_START: u32 = 0x8000_0000;
+pub const XCL_CHAR_LIST_HIGH_32_END: u32 = 0xffff_ffff;
+pub const XCL_CHAR_LIST_HIGH_32_ADD: u32 = 0x8000_0000;
+
+/// The bits of the descriptors of the four lists.
+pub const XCL_TYPE_MASK: u32 = 0xfff;
+/// The number of bits of the descriptor of one list.
+pub const XCL_TYPE_BIT_LEN: u32 = 3;
+/// The first item of the list ends a range that started below the list.
+/// With no items the whole range of the list is inside the class.
+pub const XCL_BEGIN_WITH_RANGE: u32 = 0x4;
+/// The number of items of a list, up to two. The value three tells that
+/// the number is the first item of the list.
+pub const XCL_ITEM_COUNT_MASK: u32 = 0x3;
+/// The bit of an item that starts no range.
+pub const XCL_CHAR_END: u32 = 0x1;
+/// The shift of the character in an item.
+pub const XCL_CHAR_SHIFT: u32 = 1;
+
+// The flag and the items of the data of `OP_ECLASS`, a class with Boolean
+// operations on sets. The items are a list in reverse Polish notation that
+// works on a stack of bits.
+
+/// A bitmap of 32 bytes is present.
+pub const ECL_MAP: u8 = 0x01;
+/// Pops two bits and pushes their conjunction.
+pub const ECL_AND: u8 = 1;
+/// Pops two bits and pushes their disjunction.
+pub const ECL_OR: u8 = 2;
+/// Pops two bits and pushes their exclusive disjunction.
+pub const ECL_XOR: u8 = 3;
+/// Negates the top bit.
+pub const ECL_NOT: u8 = 4;
+/// A nested extended class follows. Its match is pushed.
+pub const ECL_XCLASS: u8 = 5;
+/// Used during compilation alone.
+pub const ECL_ANY: u8 = 6;
+/// Used during compilation alone.
+pub const ECL_NONE: u8 = 7;
 
 // The layout of the records of the Unicode character database.
 

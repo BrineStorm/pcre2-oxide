@@ -202,7 +202,7 @@ const EXPRESSIONS: &[(&str, u64)] = &[
 
 /// The constants that the original defines once for every code unit width,
 /// with the value for 8 bits.
-const PER_WIDTH: &[(&str, u64)] = &[("IMM2_SIZE", 2)];
+const PER_WIDTH: &[(&str, u64)] = &[("IMM2_SIZE", 2), ("XCL_LIST", 0x10)];
 
 /// The constants that the port has and the original lacks.
 const PORT_ONLY: &[&str] = &["ERROR_NOT_IMPLEMENTED"];

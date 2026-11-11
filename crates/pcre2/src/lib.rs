@@ -19,6 +19,7 @@ mod script_run;
 mod tables;
 mod ucd;
 mod utf;
+mod xclass;
 
 pub use compile::{compile, Code, CompileError};
 pub use consts::*;
