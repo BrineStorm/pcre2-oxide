@@ -58,8 +58,28 @@ pub struct Run {
     pub exit_code: i32,
 }
 
+/// The size of the stack for a run. The test files of the original have
+/// patterns with some two thousand nested groups, and the compiler goes
+/// down one level for each of them. The original gets by with the stack of
+/// its process. The stack of a thread of the port is too small for that,
+/// above all in a build without optimization.
+const STACK_SIZE: usize = 256 * 1024 * 1024;
+
 /// Processes a whole test file the way `pcre2test -q` does.
 pub fn run(input: &[u8]) -> Run {
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new()
+            .stack_size(STACK_SIZE)
+            .spawn_scoped(scope, || run_session(input))
+            .expect("a thread for the run");
+        match thread.join() {
+            Ok(run) => run,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    })
+}
+
+fn run_session(input: &[u8]) -> Run {
     let mut session = Session::new(input);
     let exit_code = session.main_loop();
     Run {
