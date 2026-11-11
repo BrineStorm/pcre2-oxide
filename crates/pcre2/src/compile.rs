@@ -20,8 +20,10 @@ mod test_support;
 
 use self::errors::*;
 use self::generate::{Generator, COMPILE_WORK_SIZE, MAX_PATTERN_SIZE};
+use crate::config::LINK_SIZE;
 use crate::consts::*;
 use crate::context::CompileContext;
+use crate::find_bracket::{find_bracket, find_recurse};
 use crate::internal::{
     CTYPES_OFFSET, DEFAULT_TABLES, OP_BRA, OP_END, PCRE2_BSR_SET, PCRE2_HASACCEPT,
     PCRE2_MATCH_EMPTY, PCRE2_MODE8, PCRE2_NE_ATST_SET, PCRE2_NL_SET, PCRE2_NOJIT,
@@ -258,6 +260,10 @@ pub(crate) struct CompileBlock<'a> {
     pub assert_depth: u16,
     /// The pattern has (*ACCEPT).
     pub had_accept: bool,
+    /// The pattern has (*PRUNE) or (*SKIP).
+    pub had_pruneorskip: bool,
+    /// The pattern has a call of a group or of the whole pattern.
+    pub had_recurse: bool,
     /// The groups with names, in the order of the pattern.
     pub named_groups: Vec<cgroup::NamedGroup>,
     /// The size of an entry of the name table.
@@ -469,6 +475,57 @@ fn pattern_start(
     })
 }
 
+/// Replaces the number of the group in every call by the offset of the
+/// group in the code. A call of the whole pattern has the offset zero.
+///
+/// The last groups that were found are kept, like in the original, so that
+/// a group with many calls is found once. The search for a group starts at
+/// a kept group with a lower number, because a group with a higher number
+/// starts to the right of it.
+fn set_recursion_offsets(code: &mut [u8], utf: bool) -> Result<(), i32> {
+    const RSCAN_CACHE_SIZE: usize = 8;
+    let mut cache = [(0u32, 0usize); RSCAN_CACHE_SIZE];
+    let mut ccount = 0;
+    let mut start = RSCAN_CACHE_SIZE;
+
+    let mut next = find_recurse(code, 0, utf);
+    while let Some(rcode) = next {
+        let groupnumber = (u32::from(code[rcode + 1]) << 8) | u32::from(code[rcode + 2]);
+        let mut rgroup = 0;
+        if groupnumber != 0 {
+            let mut search_from = 0;
+            let mut found = None;
+            let mut p = start;
+            for _ in 0..ccount {
+                let (number, group) = cache[p];
+                if groupnumber == number {
+                    found = Some(group);
+                    break;
+                }
+                if groupnumber > number {
+                    search_from = group;
+                }
+                p = (p + 1) % RSCAN_CACHE_SIZE;
+            }
+            rgroup = match found {
+                Some(group) => group,
+                None => {
+                    let group =
+                        find_bracket(code, search_from, utf, groupnumber as i32).ok_or(ERR53)?;
+                    start = start.checked_sub(1).unwrap_or(RSCAN_CACHE_SIZE - 1);
+                    cache[start] = (groupnumber, group);
+                    ccount = (ccount + 1).min(RSCAN_CACHE_SIZE);
+                    group
+                }
+            };
+        }
+        code[rcode + 1] = (rgroup >> 8) as u8;
+        code[rcode + 2] = rgroup as u8;
+        next = find_recurse(code, rcode + 1 + LINK_SIZE, utf);
+    }
+    Ok(())
+}
+
 /// `pcre2_compile()`. Compiles a pattern with the given `PCRE2_` options.
 /// Without a context the default settings apply.
 pub fn compile(
@@ -524,6 +581,8 @@ pub fn compile(
         req_varyopt: 0,
         assert_depth: 0,
         had_accept: false,
+        had_pruneorskip: false,
+        had_recurse: false,
         named_groups: Vec::new(),
         name_entry_size: 0,
         dupnames: false,
@@ -556,6 +615,7 @@ pub fn compile(
         cb: &mut cb,
         code: vec![0; COMPILE_WORK_SIZE],
         lengthrun: true,
+        open_caps: Vec::new(),
     };
     let mut length = 1; // The opcode that ends the code.
     let mut ignored = 0;
@@ -603,6 +663,8 @@ pub fn compile(
     generator.cb.assert_depth = 0;
     generator.cb.req_varyopt = 0;
     generator.cb.had_accept = false;
+    generator.cb.had_pruneorskip = false;
+    generator.open_caps.clear();
     generator.code = vec![0; length];
     generator.lengthrun = false;
     generator.put(0, OP_BRA);
@@ -624,7 +686,15 @@ pub fn compile(
         return Err(CompileError::new(ERR23, 0));
     }
     generator.code.truncate(usedlength);
-    let code = std::mem::take(&mut generator.code);
+    let mut code = std::mem::take(&mut generator.code);
+
+    // The calls of groups have the numbers of their groups. Now that the
+    // code is in place they get the offsets of the groups instead.
+    if cb.had_recurse {
+        if let Err(code) = set_recursion_offsets(&mut code, start.utf) {
+            return Err(CompileError::new(code, cb.erroroffset));
+        }
+    }
 
     let mut flags = PCRE2_MODE8 | cb.external_flags | start.setflags;
     if !nonempty {

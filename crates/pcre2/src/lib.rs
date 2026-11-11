@@ -11,6 +11,7 @@ mod consts;
 mod context;
 mod error;
 mod extuni;
+mod find_bracket;
 #[doc(hidden)]
 pub mod internal;
 mod newline;

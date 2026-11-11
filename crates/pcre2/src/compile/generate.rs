@@ -22,16 +22,7 @@ use super::meta::*;
 use super::CompileBlock;
 use crate::config::LINK_SIZE;
 use crate::consts::*;
-use crate::internal::{
-    ucd_any_i, ucd_caseset, ucd_dotted_i, ERROR_NOT_IMPLEMENTED, IMM2_SIZE, OP_ALLANY, OP_ALT,
-    OP_ANY, OP_ASSERT, OP_ASSERTBACK, OP_ASSERTBACK_NA, OP_ASSERTBACK_NOT, OP_ASSERT_NA,
-    OP_ASSERT_NOT, OP_ASSERT_SCS, OP_BRA, OP_CBRA, OP_CHAR, OP_CHARI, OP_CIRC, OP_CIRCM, OP_CLASS,
-    OP_COND, OP_CREF, OP_DEFINE, OP_DNCREF, OP_DNRREF, OP_DOLL, OP_DOLLM, OP_FAIL, OP_FALSE,
-    OP_KET, OP_NOTPROP, OP_NOT_UCP_WORD_BOUNDARY, OP_ONCE, OP_PROP, OP_REVERSE, OP_RREF,
-    OP_SCRIPT_RUN, OP_TRUE, OP_UCP_WORD_BOUNDARY, OP_VREVERSE, PCRE2_HASBKC, PCRE2_HASBSK,
-    PCRE2_HASCRORLF, PT_ANY, PT_CLIST, PT_LAMP, PT_PC, UCD_CASELESS_SETS,
-    UCD_TURKISH_DOTTED_I_CASESET, UCP_LL, UCP_LT, UCP_LU,
-};
+use crate::internal::*;
 use crate::utf::ord2utf;
 
 /// No code unit was found yet.
@@ -110,6 +101,8 @@ pub(super) struct Branch {
     /// What the last group gave back. It is 1 for a group that must match
     /// a character and -1 for one that may match an empty string.
     pub group_return: i32,
+    /// The branch has (*ACCEPT), after which nothing has to match.
+    pub had_accept: bool,
 }
 
 pub(super) struct Generator<'a, 'b> {
@@ -118,7 +111,32 @@ pub(super) struct Generator<'a, 'b> {
     pub code: Vec<u8>,
     /// The first run, which finds the length of the code.
     pub lengthrun: bool,
+    /// The capture groups that are open, each with its number and the
+    /// count of assertions that were open at its start. (*ACCEPT) closes
+    /// the ones of its own level of assertions.
+    pub open_caps: Vec<(u32, u16)>,
 }
+
+/// The opcodes of the verbs, in the order of their codes in a parsed
+/// pattern from `META_MARK` on. `verbops` of the original.
+const VERBOPS: [u8; 11] = [
+    OP_MARK,
+    OP_ACCEPT,
+    OP_FAIL,
+    OP_COMMIT,
+    OP_COMMIT_ARG,
+    OP_PRUNE,
+    OP_PRUNE_ARG,
+    OP_SKIP,
+    OP_SKIP_ARG,
+    OP_THEN,
+    OP_THEN_ARG,
+];
+
+/// A caseless back reference follows the restriction of caseless matching.
+const REFI_FLAG_CASELESS_RESTRICT: u8 = 0x1;
+/// A caseless back reference follows the Turkish rules.
+const REFI_FLAG_TURKISH_CASING: u8 = 0x2;
 
 /// Whether a code of a parsed pattern is a quantifier.
 fn is_quantifier(meta: u32) -> bool {
@@ -205,6 +223,13 @@ impl Generator<'_, '_> {
             lookbehindlength = meta_data(self.at(pptr.wrapping_sub(1)));
             lookbehindminlength = self.at(pptr);
             pptr += SIZEOFFSET;
+        }
+
+        // A capture group is noted as open while its contents are compiled.
+        let is_capture = opcode == OP_CBRA;
+        if is_capture {
+            let number = self.get2(code + 1 + LINK_SIZE);
+            self.open_caps.push((number, self.cb.assert_depth));
         }
 
         // A link of zero marks the group as still open.
@@ -316,6 +341,9 @@ impl Generator<'_, '_> {
                     }
                     *lengthptr += length;
                 }
+                if is_capture {
+                    self.open_caps.pop();
+                }
                 return Ok((nonempty, cu));
             }
 
@@ -381,6 +409,7 @@ impl Generator<'_, '_> {
             previous: None,
             previous_matched_char: false,
             group_return: 0,
+            had_accept: false,
         };
 
         // UTF and UCP cannot change inside a pattern.
@@ -436,7 +465,7 @@ impl Generator<'_, '_> {
             // one, so its start is remembered.
             if !is_quantifier(meta) {
                 b.previous = Some(b.code);
-                if b.matched_char {
+                if b.matched_char && !b.had_accept {
                     nonempty = true;
                 }
             }
@@ -615,6 +644,145 @@ impl Generator<'_, '_> {
                     self.normal_char(&mut b, c, utf, ucp);
                 }
 
+                // (*ACCEPT) closes the capture groups that are open at its
+                // level of assertions. In an assertion it ends the
+                // assertion only. After it there is no first code unit.
+                META_ACCEPT => {
+                    self.cb.had_accept = true;
+                    b.had_accept = true;
+                    let depth = self.cb.assert_depth;
+                    let open: Vec<u32> = self
+                        .open_caps
+                        .iter()
+                        .rev()
+                        .take_while(|(_, at_depth)| *at_depth >= depth)
+                        .map(|&(number, _)| number)
+                        .collect();
+                    for number in open {
+                        // Many nested groups could fill the workspace, so
+                        // the first run only counts.
+                        if self.lengthrun {
+                            *lengthptr += 1 + IMM2_SIZE;
+                        } else {
+                            self.emit(&mut b, OP_CLOSE);
+                            self.emit2(&mut b, number);
+                        }
+                    }
+                    let op = if depth > 0 {
+                        OP_ASSERT_ACCEPT
+                    } else {
+                        OP_ACCEPT
+                    };
+                    self.emit(&mut b, op);
+                    if b.cu.firstcuflags == REQ_UNSET {
+                        b.cu.firstcuflags = REQ_NONE;
+                    }
+                }
+
+                // The verbs without a name.
+                META_PRUNE | META_SKIP | META_COMMIT | META_FAIL | META_THEN => {
+                    match meta {
+                        META_PRUNE | META_SKIP => self.cb.had_pruneorskip = true,
+                        META_THEN => self.cb.external_flags |= PCRE2_HASTHEN,
+                        _ => {}
+                    }
+                    self.emit(&mut b, VERBOPS[((meta - META_MARK) >> 16) as usize]);
+                }
+
+                // The verbs with a name. The name follows the opcode with
+                // its length in code units before it and a zero after it.
+                // The first run only counts the name, which could fill the
+                // workspace.
+                META_THEN_ARG | META_PRUNE_ARG | META_SKIP_ARG | META_MARK | META_COMMIT_ARG => {
+                    match meta {
+                        META_PRUNE_ARG | META_SKIP_ARG => self.cb.had_pruneorskip = true,
+                        META_THEN_ARG => self.cb.external_flags |= PCRE2_HASTHEN,
+                        _ => {}
+                    }
+                    self.emit(&mut b, VERBOPS[((meta - META_MARK) >> 16) as usize]);
+                    b.pptr += 1;
+                    let verbarglen = self.at(b.pptr);
+                    let lengthindex = b.code;
+                    b.code += 1;
+                    let mut verbculen = 0;
+                    for _ in 0..verbarglen {
+                        b.pptr += 1;
+                        let c = self.at(b.pptr);
+                        let mut mcbuffer = [0u8; 6];
+                        let mclength = if utf {
+                            ord2utf(c, &mut mcbuffer)
+                        } else {
+                            mcbuffer[0] = c as u8;
+                            1
+                        };
+                        if self.lengthrun {
+                            *lengthptr += mclength;
+                        } else {
+                            for &unit in &mcbuffer[..mclength] {
+                                self.emit(&mut b, unit);
+                            }
+                            verbculen += mclength;
+                        }
+                    }
+                    self.put(lengthindex, verbculen as u8);
+                    self.emit(&mut b, 0);
+                }
+
+                // A callout with a number has the offset of the next item
+                // in the pattern and the length of that item.
+                META_CALLOUT_NUMBER => {
+                    self.put(b.code, OP_CALLOUT);
+                    self.put2(b.code + 1, self.at(b.pptr + 1));
+                    self.put2(b.code + 1 + LINK_SIZE, self.at(b.pptr + 2));
+                    self.put(b.code + 1 + 2 * LINK_SIZE, self.at(b.pptr + 3) as u8);
+                    b.pptr += 3;
+                    b.code += OP_LENGTHS[usize::from(OP_CALLOUT)];
+                }
+
+                // A callout with a string. The first run only counts. The
+                // count has both delimiters and takes doubled delimiters
+                // twice, which is more than the code needs.
+                META_CALLOUT_STRING => {
+                    if self.lengthrun {
+                        *lengthptr += self.at(b.pptr + 3) as usize + 1 + 4 * LINK_SIZE;
+                        b.pptr += 3 + SIZEOFFSET;
+                    } else {
+                        self.callout_string(&mut b);
+                    }
+                }
+
+                // A back reference by number. The offset of a reference to
+                // a group below 10 is kept apart.
+                META_BACKREF => {
+                    if meta_arg < 10 {
+                        b.offset = self.cb.small_ref_offset[meta_arg as usize];
+                    } else {
+                        b.offset = self.offset_after(b.pptr);
+                        b.pptr += SIZEOFFSET;
+                    }
+                    if meta_arg > self.cb.bracount {
+                        self.cb.erroroffset = b.offset;
+                        return Err(ERR15);
+                    }
+                    self.single_reference(&mut b, meta_arg);
+                }
+
+                // A back reference or a call by name.
+                META_BACKREF_BYNAME | META_RECURSE_BYNAME => {
+                    self.named_reference(&mut b, meta, lengthptr)?;
+                }
+
+                // A call of a group by number.
+                META_RECURSE => {
+                    b.offset = self.offset_after(b.pptr);
+                    b.pptr += SIZEOFFSET;
+                    if meta_arg > self.cb.bracount {
+                        self.cb.erroroffset = b.offset;
+                        return Err(ERR15);
+                    }
+                    self.numerical_recursion(&mut b, meta_arg, lengthptr)?;
+                }
+
                 // The quantifiers. The parser sorted out their kinds.
                 META_MINMAX | META_MINMAX_PLUS | META_MINMAX_QUERY => {
                     let (min, max) = (self.at(b.pptr + 1), self.at(b.pptr + 2));
@@ -640,6 +808,191 @@ impl Generator<'_, '_> {
 
             b.pptr += 1;
         }
+    }
+
+    /// Writes a callout with a string in the second run. The string goes
+    /// into the code with its opening delimiter, so that the caller of the
+    /// callout can see it, and with a zero at its end. A doubled delimiter
+    /// inside becomes one.
+    fn callout_string(&mut self, b: &mut Branch) {
+        let start = b.code;
+        let mut out = start + 1 + 4 * LINK_SIZE;
+        let mut length = self.at(b.pptr + 3);
+        self.put(start, OP_CALLOUT_STR);
+        self.put2(start + 1, self.at(b.pptr + 1));
+        self.put2(start + 1 + LINK_SIZE, self.at(b.pptr + 2));
+        b.pptr += 3;
+        b.offset = self.offset_after(b.pptr);
+        b.pptr += SIZEOFFSET;
+
+        let pattern = self.cb.pattern;
+        let unit = |index: usize| pattern.get(index).copied().unwrap_or(0);
+        let mut pp = b.offset;
+        let opening = unit(pp);
+        pp += 1;
+        self.put(out, opening);
+        out += 1;
+        let delimiter = if opening == b'{' { b'}' } else { opening };
+
+        // The offset of the string after its delimiter.
+        self.put2(start + 1 + 3 * LINK_SIZE, (b.offset + 1) as u32);
+
+        // The length has both delimiters. The opening one is done, and the
+        // closing one is not copied.
+        length = length.saturating_sub(1);
+        while length > 1 {
+            if unit(pp) == delimiter && unit(pp + 1) == delimiter {
+                self.put(out, delimiter);
+                pp += 2;
+                length -= 1;
+            } else {
+                self.put(out, unit(pp));
+                pp += 1;
+            }
+            out += 1;
+            length = length.saturating_sub(1);
+        }
+        self.put(out, 0);
+        out += 1;
+
+        // The length of the whole item.
+        self.put2(start + 1 + 2 * LINK_SIZE, (out - start) as u32);
+        b.code = out;
+    }
+
+    /// The flags of a caseless back reference.
+    fn refi_flags(b: &Branch) -> u8 {
+        let mut flags = 0;
+        if b.xoptions & PCRE2_EXTRA_CASELESS_RESTRICT != 0 {
+            flags |= REFI_FLAG_CASELESS_RESTRICT;
+        }
+        if b.xoptions & PCRE2_EXTRA_TURKISH_CASING != 0 {
+            flags |= REFI_FLAG_TURKISH_CASING;
+        }
+        flags
+    }
+
+    /// Notes a group that a back reference refers to.
+    fn note_backref(&mut self, number: u32) {
+        self.cb.backref_map |= if number < 32 { 1 << number } else { 1 };
+        self.cb.top_backref = self.cb.top_backref.max(number);
+    }
+
+    /// Writes a back reference to one group, `HANDLE_SINGLE_REFERENCE` of
+    /// the original. After a back reference at the start there is no first
+    /// code unit. Otherwise (?=(\w+))\1: would take the colon as one.
+    fn single_reference(&mut self, b: &mut Branch, number: u32) {
+        if b.cu.firstcuflags == REQ_UNSET {
+            b.cu.firstcuflags = REQ_NONE;
+            b.zero.firstcuflags = REQ_NONE;
+        }
+        let caseless = b.options & PCRE2_CASELESS != 0;
+        self.emit(b, if caseless { OP_REFI } else { OP_REF });
+        self.emit2(b, number);
+        if caseless {
+            self.emit(b, Self::refi_flags(b));
+        }
+        self.note_backref(number);
+    }
+
+    /// Handles a back reference or a call by name. The index in the parsed
+    /// pattern is left at the last element of the item.
+    ///
+    /// A call goes to the first group with the name. A reference to a name
+    /// with duplicates has an opcode of its own, with the index of the
+    /// first entry of the name in the table of names and the count of its
+    /// entries. The table is there in the second run only.
+    fn named_reference(
+        &mut self,
+        b: &mut Branch,
+        meta: u32,
+        lengthptr: &mut usize,
+    ) -> Result<(), i32> {
+        let length = self.at(b.pptr + 1) as usize;
+        b.offset = self.offset_after(b.pptr + 1);
+        b.pptr += 1 + SIZEOFFSET;
+        let offset = b.offset;
+        let pattern = self.cb.pattern;
+        let name = pattern.get(offset..offset.saturating_add(length));
+        let found = name
+            .and_then(|name| find_named_group(pattern, &self.cb.named_groups, name))
+            .copied();
+        let (Some(name), Some(ng)) = (name, found) else {
+            self.cb.erroroffset = offset;
+            return Err(ERR15);
+        };
+
+        if meta == META_RECURSE_BYNAME {
+            return self.numerical_recursion(b, ng.number, lengthptr);
+        }
+
+        self.note_backref(ng.number);
+        if ng.hash_dup & NAMED_GROUP_IS_DUPNAME == 0 {
+            self.single_reference(b, ng.number);
+            return Ok(());
+        }
+
+        let (mut index, mut count) = (0, 0);
+        if !self.lengthrun {
+            let entry_size = usize::from(self.cb.name_entry_size);
+            let Some((first, numbers)) =
+                find_dupname_details(name, &self.cb.name_table, entry_size)
+            else {
+                self.cb.erroroffset = offset;
+                return Err(ERR53);
+            };
+            for &number in &numbers {
+                self.note_backref(number);
+            }
+            index = first;
+            count = numbers.len();
+        }
+
+        if b.cu.firstcuflags == REQ_UNSET {
+            b.cu.firstcuflags = REQ_NONE;
+        }
+        let caseless = b.options & PCRE2_CASELESS != 0;
+        self.emit(b, if caseless { OP_DNREFI } else { OP_DNREF });
+        self.emit2(b, index as u32);
+        self.emit2(b, count as u32);
+        if caseless {
+            self.emit(b, Self::refi_flags(b));
+        }
+        Ok(())
+    }
+
+    /// Writes a call of a group, `HANDLE_NUMERICAL_RECURSION` of the
+    /// original. The call has the number of the group. After the second
+    /// run the numbers are replaced by the offsets of the groups, which
+    /// are not known before, because groups are copied and moved. After a
+    /// call at the start there is no first code unit.
+    fn numerical_recursion(
+        &mut self,
+        b: &mut Branch,
+        number: u32,
+        _lengthptr: &mut usize,
+    ) -> Result<(), i32> {
+        self.put(b.code, OP_RECURSE);
+        self.put2(b.code + 1, number);
+        b.code += 1 + LINK_SIZE;
+
+        // A quantifier needs the length of the call in the first run.
+        b.length_prevgroup = 1 + LINK_SIZE;
+
+        // The list of groups that a call gives back is absent so far.
+        let next = meta_code(self.at(b.pptr + 1));
+        if next == META_OFFSET || next == META_CAPTURE_NAME || next == META_CAPTURE_NUMBER {
+            return Err(ERROR_NOT_IMPLEMENTED);
+        }
+
+        b.groupsetfirstcu = false;
+        self.cb.had_recurse = true;
+        if b.cu.firstcuflags == REQ_UNSET {
+            b.cu.firstcuflags = REQ_NONE;
+        }
+        b.zero.firstcu = b.cu.firstcu;
+        b.zero.firstcuflags = b.cu.firstcuflags;
+        Ok(())
     }
 
     /// The offset into the pattern that is stored after an element of

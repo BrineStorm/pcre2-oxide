@@ -39,6 +39,8 @@ pub(super) fn block(pattern: &[u8], newline: Newline) -> CompileBlock<'_> {
         req_varyopt: 0,
         assert_depth: 0,
         had_accept: false,
+        had_pruneorskip: false,
+        had_recurse: false,
         named_groups: Vec::new(),
         name_entry_size: 0,
         dupnames: false,
