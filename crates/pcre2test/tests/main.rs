@@ -3,5 +3,6 @@
 
 mod driver;
 mod header;
+mod internals;
 mod oracle;
 mod tables;

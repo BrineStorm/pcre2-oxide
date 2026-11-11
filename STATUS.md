@@ -17,6 +17,9 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   appends that output to `testinput2` like the RunTest script does.
 - Stage 0, pattern text. The driver decodes hex patterns, expands repeats, checks the table
   and locale modifiers and reports what `push` ignores.
+- Stage 1, library groundwork. The character tables of the C locale, the opcodes with their
+  names and lengths and the internal flags, all checked against the sources of the original
+  by tests.
 
 The driver echoes input, handles comments, `#if`, `#endif`, `#forbid_utf`, `#perltest`,
 `#newline_default`, `#pattern` and `#subject`, and prepares a pattern up to the call of the
@@ -25,8 +28,7 @@ in the comparison.
 
 ## Next
 
-- Stage 1, library. Character tables, opcodes and the compiled pattern structure, then the
-  pattern parser.
+- Stage 1, library. The compiled pattern structure and the pattern parser.
 - Stage 1, driver side. The call of the compiler and the report of compile errors.
 - Stage 1. Pattern compiler and `pcre2_match` without UTF, aimed at `testinput1`.
 

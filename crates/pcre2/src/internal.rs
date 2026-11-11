@@ -1,6 +1,15 @@
 //! Internals that the test driver reads, like pcre2test of the original
 //! reads pcre2_internal.h. They are no part of the public interface.
 
+pub use crate::opcodes::*;
+pub use crate::tables::DEFAULT_TABLES;
+
+/// The number of code units in a 16-bit number inside a compiled pattern.
+pub const IMM2_SIZE: usize = 2;
+
+/// Marks a block of memory as a compiled pattern, the characters `PCRE`.
+pub const MAGIC_NUMBER: u32 = 0x5043_5245;
+
 // The optimization flags of a compile context.
 
 pub const PCRE2_OPTIM_AUTO_POSSESS: u32 = 0x0000_0001;
@@ -9,3 +18,106 @@ pub const PCRE2_OPTIM_START_OPTIMIZE: u32 = 0x0000_0004;
 
 pub const PCRE2_OPTIMIZATION_ALL: u32 =
     PCRE2_OPTIM_AUTO_POSSESS | PCRE2_OPTIM_DOTSTAR_ANCHOR | PCRE2_OPTIM_START_OPTIMIZE;
+
+// The private flags of a compiled pattern. The first three must not be
+// changed, because the one that is set is the number of bytes in a code unit
+// in that mode.
+
+/// Compiled in 8-bit mode.
+pub const PCRE2_MODE8: u32 = 0x0000_0001;
+/// Compiled in 16-bit mode.
+pub const PCRE2_MODE16: u32 = 0x0000_0002;
+/// Compiled in 32-bit mode.
+pub const PCRE2_MODE32: u32 = 0x0000_0004;
+/// The first code unit is set.
+pub const PCRE2_FIRSTSET: u32 = 0x0000_0010;
+/// The first code unit is caseless.
+pub const PCRE2_FIRSTCASELESS: u32 = 0x0000_0020;
+/// The bitmap of first code units is set.
+pub const PCRE2_FIRSTMAPSET: u32 = 0x0000_0040;
+/// The last code unit is set.
+pub const PCRE2_LASTSET: u32 = 0x0000_0080;
+/// The last code unit is caseless.
+pub const PCRE2_LASTCASELESS: u32 = 0x0000_0100;
+/// A match starts after a newline, for multiline patterns.
+pub const PCRE2_STARTLINE: u32 = 0x0000_0200;
+/// The J option is used in the pattern.
+pub const PCRE2_JCHANGED: u32 = 0x0000_0400;
+/// The pattern has an explicit CR or LF.
+pub const PCRE2_HASCRORLF: u32 = 0x0000_0800;
+/// The pattern contains (*THEN).
+pub const PCRE2_HASTHEN: u32 = 0x0000_1000;
+/// The pattern can match an empty string.
+pub const PCRE2_MATCH_EMPTY: u32 = 0x0000_2000;
+/// The \R convention was set in the pattern.
+pub const PCRE2_BSR_SET: u32 = 0x0000_4000;
+/// The newline convention was set in the pattern.
+pub const PCRE2_NL_SET: u32 = 0x0000_8000;
+/// (*NOTEMPTY) is used. This flag and the next one must stay together.
+pub const PCRE2_NOTEMPTY_SET: u32 = 0x0001_0000;
+/// (*NOTEMPTY_ATSTART) is used.
+pub const PCRE2_NE_ATST_SET: u32 = 0x0002_0000;
+/// The character tables are released with the pattern.
+pub const PCRE2_DEREF_TABLES: u32 = 0x0004_0000;
+/// (*NOJIT) is used.
+pub const PCRE2_NOJIT: u32 = 0x0008_0000;
+/// The pattern contains \P, \p or \X.
+pub const PCRE2_HASBKPORX: u32 = 0x0010_0000;
+/// The pattern contains (?|.
+pub const PCRE2_DUPCAPUSED: u32 = 0x0020_0000;
+/// The pattern contains \C.
+pub const PCRE2_HASBKC: u32 = 0x0040_0000;
+/// The pattern contains (*ACCEPT).
+pub const PCRE2_HASACCEPT: u32 = 0x0080_0000;
+/// The pattern contains \K.
+pub const PCRE2_HASBSK: u32 = 0x0100_0000;
+
+pub const PCRE2_MODE_MASK: u32 = PCRE2_MODE8 | PCRE2_MODE16 | PCRE2_MODE32;
+
+// The offsets of the bitmaps for the character classes in the class part of
+// a set of character tables. Each bitmap has 32 bytes.
+
+/// `[:space:]` or `\s`.
+pub const CBIT_SPACE: usize = 0;
+/// `[:xdigit:]`.
+pub const CBIT_XDIGIT: usize = 32;
+/// `[:digit:]` or `\d`.
+pub const CBIT_DIGIT: usize = 64;
+/// `[:upper:]`.
+pub const CBIT_UPPER: usize = 96;
+/// `[:lower:]`.
+pub const CBIT_LOWER: usize = 128;
+/// `[:word:]` or `\w`.
+pub const CBIT_WORD: usize = 160;
+/// `[:graph:]`.
+pub const CBIT_GRAPH: usize = 192;
+/// `[:print:]`.
+pub const CBIT_PRINT: usize = 224;
+/// `[:punct:]`.
+pub const CBIT_PUNCT: usize = 256;
+/// `[:cntrl:]`.
+pub const CBIT_CNTRL: usize = 288;
+/// The length of the class part.
+pub const CBIT_LENGTH: usize = 320;
+
+// The bits of the character types.
+
+pub const CTYPE_SPACE: u8 = 0x01;
+pub const CTYPE_LETTER: u8 = 0x02;
+pub const CTYPE_LCLETTER: u8 = 0x04;
+pub const CTYPE_DIGIT: u8 = 0x08;
+/// Alphanumeric or `_`.
+pub const CTYPE_WORD: u8 = 0x10;
+
+// The offsets of the parts of a set of character tables.
+
+/// The lower casing table.
+pub const LCC_OFFSET: usize = 0;
+/// The case flipping table.
+pub const FCC_OFFSET: usize = 256;
+/// The character class bitmaps.
+pub const CBITS_OFFSET: usize = 512;
+/// The character types.
+pub const CTYPES_OFFSET: usize = CBITS_OFFSET + CBIT_LENGTH;
+/// The length of a set of character tables.
+pub const TABLES_LENGTH: usize = CTYPES_OFFSET + 256;
