@@ -1,0 +1,5 @@
+target/
+upstream/
+internal/
+CLAUDE.md
+.claude/
