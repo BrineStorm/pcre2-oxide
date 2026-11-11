@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 mod command;
+mod display;
 mod errors;
 mod input;
 mod modifiers;

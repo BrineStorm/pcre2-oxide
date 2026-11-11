@@ -204,6 +204,9 @@ const EXPRESSIONS: &[(&str, u64)] = &[
 /// with the value for 8 bits.
 const PER_WIDTH: &[(&str, u64)] = &[("IMM2_SIZE", 2)];
 
+/// The constants that the port has and the original lacks.
+const PORT_ONLY: &[&str] = &["ERROR_NOT_IMPLEMENTED"];
+
 #[test]
 fn internal_constants_match_the_original() {
     let header = read("upstream/src/pcre2_internal.h");
@@ -235,6 +238,9 @@ fn internal_constants_match_the_original() {
 
     // Every constant of the port has the value of the original.
     for (name, value) in &ours {
+        if PORT_ONLY.contains(&name.as_str()) {
+            continue;
+        }
         let expected = match PER_WIDTH.iter().find(|(per_width, _)| per_width == name) {
             Some(&(_, expected)) => vec![expected],
             None => theirs

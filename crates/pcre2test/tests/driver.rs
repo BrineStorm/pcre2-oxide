@@ -471,6 +471,111 @@ fn pushed_patterns_report_what_they_ignore() {
 }
 
 #[test]
+fn compile_errors_are_shown_with_their_surroundings() {
+    assert_eq!(
+        pattern_messages("/(*LIMIT_MATCH=)abc/"),
+        "Failed: error 160 at offset 14: (*VERB) not recognized or malformed\n\
+         \x20       here: ...MIT_MATCH= |<--| )abc\n"
+    );
+    assert_eq!(
+        pattern_messages("/(*CRLF)(*LIMIT_MATCH=)abc/"),
+        "Failed: error 160 at offset 21: (*VERB) not recognized or malformed\n\
+         \x20       here: ...MIT_MATCH= |<--| )abc\n"
+    );
+    // Nothing follows the mark when the error is at the end of the pattern.
+    assert_eq!(
+        pattern_messages("/(*LIMIT_HEAP=12/"),
+        "Failed: error 160 at offset 15: (*VERB) not recognized or malformed\n\
+         \x20       here: ...IT_HEAP=12 |<--|\n"
+    );
+}
+
+#[test]
+fn context_of_a_compile_error_counts_characters_in_utf_mode() {
+    let failure = "Failed: error 160 at offset 15: (*VERB) not recognized or malformed\n";
+    let pattern = "/(*LIMIT_MATCH=1éééééééééééé/";
+    assert_eq!(
+        pattern_messages(&format!("{pattern}utf")),
+        format!("{failure}        here: ...IT_MATCH=1 |<--| éééééééééé...\n")
+    );
+    assert_eq!(
+        pattern_messages(&format!("{pattern}match_invalid_utf")),
+        format!("{failure}        here: ...IT_MATCH=1 |<--| éééééééééé...\n")
+    );
+    // Without UTF the ten characters are bytes.
+    assert_eq!(
+        pattern_messages(pattern),
+        format!("{failure}        here: ...IT_MATCH=1 |<--| ééééé...\n")
+    );
+}
+
+#[test]
+fn error_without_a_place_and_with_an_offset_abandons_the_run() {
+    // The original does the same for this error of a pattern-start item.
+    let result = run(b"/(*TURKISH_CASING)a/\n# not reached\n");
+    assert_eq!(
+        String::from_utf8(result.output).unwrap(),
+        "/(*TURKISH_CASING)a/\n\
+         Failed: error 204 at offset 17: PCRE2_EXTRA_TURKISH_CASING require Unicode (UTF or \
+         UCP) mode\n\
+         ** Unexpected non-zero erroroffset 17 for error code 204\n\
+         ** pcre2test run abandoned\n"
+    );
+    assert_eq!(result.exit_code, 1);
+}
+
+#[test]
+fn compile_errors_without_a_place_have_no_context_line() {
+    assert_eq!(
+        pattern_messages("/abc/literal,dotall"),
+        "Failed: error 192 at offset 0: invalid option bits with PCRE2_LITERAL\n"
+    );
+    assert_eq!(
+        pattern_messages("/abcd/max_pattern_length=3"),
+        "Failed: error 188 at offset 0: pattern string is longer than the limit set by the \
+         application\n"
+    );
+    assert_eq!(pattern_messages("/abc/max_pattern_length=3"), NO_COMPILER);
+    assert_eq!(
+        pattern_messages("/abc/utf,never_utf"),
+        "Failed: error 174 at offset 0: using UTF is disabled by the application\n"
+    );
+}
+
+#[test]
+fn forbid_utf_locks_utf_and_ucp_out() {
+    assert_eq!(
+        output("#forbid_utf\n/abc/utf\n\n/(*UCP)abc/\n\n/abc/literal\n"),
+        format!(
+            "#forbid_utf\n/abc/utf\n\
+             Failed: error 174 at offset 0: using UTF is disabled by the application\n\n\
+             /(*UCP)abc/\n\
+             Failed: error 175 at offset 6: using UCP is disabled by the application\n\
+             \x20       here: (*UCP) |<--| abc\n\n\
+             /abc/literal\n{NO_COMPILER}"
+        )
+    );
+}
+
+#[test]
+fn null_pattern_is_valid_with_a_zero_length_only() {
+    let failure = "Failed: error 116 at offset 0: pattern passed as NULL with non-zero length\n";
+    assert_eq!(pattern_messages("//null_pattern"), failure);
+    assert_eq!(pattern_messages("/abc/null_pattern,use_length"), failure);
+    assert_eq!(pattern_messages("//null_pattern,use_length"), NO_COMPILER);
+    assert_eq!(pattern_messages("//null_pattern,hex"), NO_COMPILER);
+}
+
+#[test]
+fn newline_default_and_null_context_reach_the_compiler() {
+    // Without a context the limit of the context does not apply.
+    assert_eq!(
+        pattern_messages("/abcd/max_pattern_length=3,null_context"),
+        NO_COMPILER
+    );
+}
+
+#[test]
 fn a_failed_pattern_line_skips_its_subject_lines() {
     assert_eq!(
         output("/abc/bogus\n    abc\n\n# next\n"),

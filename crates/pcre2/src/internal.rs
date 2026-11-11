@@ -4,6 +4,11 @@
 pub use crate::opcodes::*;
 pub use crate::tables::DEFAULT_TABLES;
 
+/// The error code of `compile` for a pattern that needs a part of the port
+/// that is absent so far. The original has no such code. It goes away when
+/// the port is complete.
+pub const ERROR_NOT_IMPLEMENTED: i32 = 999;
+
 /// The number of code units in a 16-bit number inside a compiled pattern.
 pub const IMM2_SIZE: usize = 2;
 

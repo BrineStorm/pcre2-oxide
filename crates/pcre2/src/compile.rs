@@ -1,0 +1,702 @@
+//! Compilation of a pattern. After pcre2_compile.c.
+
+use crate::consts::*;
+use crate::context::CompileContext;
+use crate::internal::{
+    ERROR_NOT_IMPLEMENTED, PCRE2_BSR_SET, PCRE2_NE_ATST_SET, PCRE2_NL_SET, PCRE2_NOJIT,
+    PCRE2_NOTEMPTY_SET, PCRE2_OPTIM_AUTO_POSSESS, PCRE2_OPTIM_DOTSTAR_ANCHOR,
+    PCRE2_OPTIM_START_OPTIMIZE,
+};
+
+// The compile-time errors that this file gives so far, with the names of
+// pcre2_compile.h. The number of an error is 100 more than the number in
+// its name.
+
+const ERR17: i32 = 117;
+const ERR60: i32 = 160;
+const ERR74: i32 = 174;
+const ERR75: i32 = 175;
+const ERR88: i32 = 188;
+const ERR92: i32 = 192;
+const ERR104: i32 = 204;
+const ERR105: i32 = 205;
+const ERR106: i32 = 206;
+
+/// The option bits that are allowed together with `PCRE2_LITERAL`.
+const PUBLIC_LITERAL_COMPILE_OPTIONS: u32 = PCRE2_ANCHORED
+    | PCRE2_AUTO_CALLOUT
+    | PCRE2_CASELESS
+    | PCRE2_ENDANCHORED
+    | PCRE2_FIRSTLINE
+    | PCRE2_LITERAL
+    | PCRE2_MATCH_INVALID_UTF
+    | PCRE2_NO_START_OPTIMIZE
+    | PCRE2_NO_UTF_CHECK
+    | PCRE2_USE_OFFSET_LIMIT
+    | PCRE2_UTF;
+
+/// The option bits that `compile` accepts.
+const PUBLIC_COMPILE_OPTIONS: u32 = PUBLIC_LITERAL_COMPILE_OPTIONS
+    | PCRE2_ALLOW_EMPTY_CLASS
+    | PCRE2_ALT_BSUX
+    | PCRE2_ALT_CIRCUMFLEX
+    | PCRE2_ALT_VERBNAMES
+    | PCRE2_DOLLAR_ENDONLY
+    | PCRE2_DOTALL
+    | PCRE2_DUPNAMES
+    | PCRE2_EXTENDED
+    | PCRE2_EXTENDED_MORE
+    | PCRE2_MATCH_UNSET_BACKREF
+    | PCRE2_MULTILINE
+    | PCRE2_NEVER_BACKSLASH_C
+    | PCRE2_NEVER_UCP
+    | PCRE2_NEVER_UTF
+    | PCRE2_NO_AUTO_CAPTURE
+    | PCRE2_NO_AUTO_POSSESS
+    | PCRE2_NO_DOTSTAR_ANCHOR
+    | PCRE2_UCP
+    | PCRE2_UNGREEDY
+    | PCRE2_ALT_EXTENDED_CLASS;
+
+/// The extra option bits that are allowed together with `PCRE2_LITERAL`.
+const PUBLIC_LITERAL_COMPILE_EXTRA_OPTIONS: u32 = PCRE2_EXTRA_MATCH_LINE
+    | PCRE2_EXTRA_MATCH_WORD
+    | PCRE2_EXTRA_CASELESS_RESTRICT
+    | PCRE2_EXTRA_TURKISH_CASING;
+
+/// The extra option bits that a compile context may have.
+const PUBLIC_COMPILE_EXTRA_OPTIONS: u32 = PUBLIC_LITERAL_COMPILE_EXTRA_OPTIONS
+    | PCRE2_EXTRA_ALLOW_SURROGATE_ESCAPES
+    | PCRE2_EXTRA_BAD_ESCAPE_IS_LITERAL
+    | PCRE2_EXTRA_ESCAPED_CR_IS_LF
+    | PCRE2_EXTRA_ALT_BSUX
+    | PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK
+    | PCRE2_EXTRA_ASCII_BSD
+    | PCRE2_EXTRA_ASCII_BSS
+    | PCRE2_EXTRA_ASCII_BSW
+    | PCRE2_EXTRA_ASCII_POSIX
+    | PCRE2_EXTRA_ASCII_DIGIT
+    | PCRE2_EXTRA_PYTHON_OCTAL
+    | PCRE2_EXTRA_NO_BS0
+    | PCRE2_EXTRA_NEVER_CALLOUT;
+
+/// What a pattern-start item such as `(*UTF)` or `(*LIMIT_MATCH=nnnn)`
+/// sets. The values of the `PSO_` enumeration of the original.
+#[derive(Debug, Clone, Copy)]
+enum Pso {
+    /// An option bit.
+    Opt(u32),
+    /// An extra option bit.
+    Xopt(u32),
+    /// A flag bit.
+    Flg(u32),
+    /// A newline convention.
+    Nl(u32),
+    /// A `\R` convention.
+    Bsr(u32),
+    /// A number for the heap limit follows.
+    LimitHeap,
+    /// A number for the match limit follows.
+    LimitMatch,
+    /// A number for the depth limit follows.
+    LimitDepth,
+    /// An optimization to switch off.
+    Optmz(u32),
+}
+
+/// `pso_list` of the original. Each name is what follows `(*`.
+const PSO_LIST: &[(&[u8], Pso)] = &[
+    (b"UTF8)", Pso::Opt(PCRE2_UTF)),
+    (b"UTF)", Pso::Opt(PCRE2_UTF)),
+    (b"UCP)", Pso::Opt(PCRE2_UCP)),
+    (b"NOTEMPTY)", Pso::Flg(PCRE2_NOTEMPTY_SET)),
+    (b"NOTEMPTY_ATSTART)", Pso::Flg(PCRE2_NE_ATST_SET)),
+    (b"NO_AUTO_POSSESS)", Pso::Optmz(PCRE2_OPTIM_AUTO_POSSESS)),
+    (
+        b"NO_DOTSTAR_ANCHOR)",
+        Pso::Optmz(PCRE2_OPTIM_DOTSTAR_ANCHOR),
+    ),
+    (b"NO_JIT)", Pso::Flg(PCRE2_NOJIT)),
+    (b"NO_START_OPT)", Pso::Optmz(PCRE2_OPTIM_START_OPTIMIZE)),
+    (
+        b"CASELESS_RESTRICT)",
+        Pso::Xopt(PCRE2_EXTRA_CASELESS_RESTRICT),
+    ),
+    (b"TURKISH_CASING)", Pso::Xopt(PCRE2_EXTRA_TURKISH_CASING)),
+    (b"LIMIT_HEAP=", Pso::LimitHeap),
+    (b"LIMIT_MATCH=", Pso::LimitMatch),
+    (b"LIMIT_DEPTH=", Pso::LimitDepth),
+    (b"LIMIT_RECURSION=", Pso::LimitDepth),
+    (b"CR)", Pso::Nl(PCRE2_NEWLINE_CR)),
+    (b"LF)", Pso::Nl(PCRE2_NEWLINE_LF)),
+    (b"CRLF)", Pso::Nl(PCRE2_NEWLINE_CRLF)),
+    (b"ANY)", Pso::Nl(PCRE2_NEWLINE_ANY)),
+    (b"NUL)", Pso::Nl(PCRE2_NEWLINE_NUL)),
+    (b"ANYCRLF)", Pso::Nl(PCRE2_NEWLINE_ANYCRLF)),
+    (b"BSR_ANYCRLF)", Pso::Bsr(PCRE2_BSR_ANYCRLF)),
+    (b"BSR_UNICODE)", Pso::Bsr(PCRE2_BSR_UNICODE)),
+];
+
+/// Why a pattern was not compiled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompileError {
+    /// The error number, one of the `PCRE2_ERROR_` values. It is positive
+    /// except for the errors of a pattern that is no valid UTF string.
+    pub code: i32,
+    /// The offset in the pattern at which the error was found.
+    pub offset: usize,
+}
+
+impl CompileError {
+    fn new(code: i32, offset: usize) -> Self {
+        CompileError { code, offset }
+    }
+}
+
+/// A compiled pattern.
+#[derive(Debug)]
+pub struct Code {
+    // The compiled form comes with the pattern compiler.
+    _private: (),
+}
+
+/// What the start of `pcre2_compile()` finds out before the pattern itself
+/// is parsed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Start {
+    /// The options of the caller, with PCRE2_UTF when it is implied.
+    options: u32,
+    /// The options with the ones that pattern-start items add.
+    external_options: u32,
+    /// The extra options with the ones that pattern-start items add.
+    xoptions: u32,
+    /// The flags for limits and conventions that the pattern sets.
+    setflags: u32,
+    /// The limits set by the pattern, or `u32::MAX`.
+    limit_heap: u32,
+    limit_match: u32,
+    limit_depth: u32,
+    /// The `\R` convention of the pattern or of the context.
+    bsr: u32,
+    /// The newline convention of the pattern or of the context.
+    newline: u32,
+    /// The enabled optimizations.
+    optim_flags: u32,
+    /// The offset of the real pattern after the pattern-start items.
+    skipatstart: usize,
+    utf: bool,
+    ucp: bool,
+}
+
+/// The first part of `pcre2_compile()`. Checks the options and reads the
+/// items at the start of the pattern.
+fn pattern_start(
+    pattern: &[u8],
+    mut options: u32,
+    ccontext: &CompileContext,
+) -> Result<Start, CompileError> {
+    // PCRE2_MATCH_INVALID_UTF implies UTF.
+    if options & PCRE2_MATCH_INVALID_UTF != 0 {
+        options |= PCRE2_UTF;
+    }
+
+    // All undefined public option bits must be zero.
+    if options & !PUBLIC_COMPILE_OPTIONS != 0
+        || ccontext.compile_extra_options() & !PUBLIC_COMPILE_EXTRA_OPTIONS != 0
+    {
+        return Err(CompileError::new(ERR17, 0));
+    }
+
+    if options & PCRE2_LITERAL != 0
+        && (options & !PUBLIC_LITERAL_COMPILE_OPTIONS != 0
+            || ccontext.compile_extra_options() & !PUBLIC_LITERAL_COMPILE_EXTRA_OPTIONS != 0)
+    {
+        return Err(CompileError::new(ERR92, 0));
+    }
+
+    let patlen = pattern.len();
+    if patlen > ccontext.max_pattern_length() {
+        return Err(CompileError::new(ERR88, 0));
+    }
+
+    // Optimization options can override the flags of the compile context.
+    // Some options that disable optimizations are older than the flags.
+    let mut optim_flags = ccontext.optimization_flags();
+    if options & PCRE2_NO_AUTO_POSSESS != 0 {
+        optim_flags &= !PCRE2_OPTIM_AUTO_POSSESS;
+    }
+    if options & PCRE2_NO_DOTSTAR_ANCHOR != 0 {
+        optim_flags &= !PCRE2_OPTIM_DOTSTAR_ANCHOR;
+    }
+    if options & PCRE2_NO_START_OPTIMIZE != 0 {
+        optim_flags &= !PCRE2_OPTIM_START_OPTIMIZE;
+    }
+
+    let mut external_options = options;
+    let mut xoptions = ccontext.compile_extra_options();
+    let mut setflags = 0;
+    let mut limit_heap = u32::MAX;
+    let mut limit_match = u32::MAX;
+    let mut limit_depth = u32::MAX;
+    let mut newline = 0;
+    let mut bsr = 0;
+    let mut skipatstart = 0;
+
+    // Unless PCRE2_LITERAL is set, check for global one-time option settings
+    // at the start of the pattern.
+    if options & PCRE2_LITERAL == 0 {
+        while patlen - skipatstart >= 2 && pattern[skipatstart..].starts_with(b"(*") {
+            let rest = &pattern[skipatstart + 2..];
+            let Some(&(name, pso)) = PSO_LIST.iter().find(|(name, _)| rest.starts_with(name))
+            else {
+                break;
+            };
+            skipatstart += name.len() + 2;
+
+            match pso {
+                Pso::Opt(bit) => external_options |= bit,
+                Pso::Xopt(bit) => xoptions |= bit,
+                Pso::Flg(bit) => setflags |= bit,
+                Pso::Nl(convention) => {
+                    newline = convention;
+                    setflags |= PCRE2_NL_SET;
+                }
+                Pso::Bsr(convention) => {
+                    bsr = convention;
+                    setflags |= PCRE2_BSR_SET;
+                }
+                Pso::LimitHeap | Pso::LimitMatch | Pso::LimitDepth => {
+                    let mut c: u32 = 0;
+                    let mut pp = skipatstart;
+                    while pp < patlen && pattern[pp].is_ascii_digit() {
+                        // Stop before the number can overflow.
+                        if c > u32::MAX / 10 - 1 {
+                            break;
+                        }
+                        c = c * 10 + u32::from(pattern[pp] - b'0');
+                        pp += 1;
+                    }
+                    if pp >= patlen || pp == skipatstart || pattern[pp] != b')' {
+                        return Err(CompileError::new(ERR60, pp));
+                    }
+                    match pso {
+                        Pso::LimitHeap => limit_heap = c,
+                        Pso::LimitMatch => limit_match = c,
+                        _ => limit_depth = c,
+                    }
+                    skipatstart = pp + 1;
+                }
+                Pso::Optmz(bit) => {
+                    optim_flags &= !bit;
+                    // The three original items that disable optimizations
+                    // also set the corresponding option, for backward
+                    // compatibility.
+                    external_options |= match bit {
+                        PCRE2_OPTIM_AUTO_POSSESS => PCRE2_NO_AUTO_POSSESS,
+                        PCRE2_OPTIM_DOTSTAR_ANCHOR => PCRE2_NO_DOTSTAR_ANCHOR,
+                        PCRE2_OPTIM_START_OPTIMIZE => PCRE2_NO_START_OPTIMIZE,
+                        _ => 0,
+                    };
+                }
+            }
+        }
+    }
+
+    // Check UTF. The option given by the caller locks it out, the one that
+    // the pattern may have added does not.
+    let utf = external_options & PCRE2_UTF != 0;
+    if utf && options & PCRE2_NEVER_UTF != 0 {
+        return Err(CompileError::new(ERR74, skipatstart));
+    }
+
+    // The check of a UTF pattern for validity belongs here. It is absent so
+    // far, so a pattern that needs it is not decided on. An ASCII pattern is
+    // always valid.
+    if utf && options & PCRE2_NO_UTF_CHECK == 0 && !pattern.is_ascii() {
+        return Err(CompileError::new(ERROR_NOT_IMPLEMENTED, 0));
+    }
+
+    // Check the UCP lockout.
+    let ucp = external_options & PCRE2_UCP != 0;
+    if ucp && external_options & PCRE2_NEVER_UCP != 0 {
+        return Err(CompileError::new(ERR75, skipatstart));
+    }
+
+    if xoptions & PCRE2_EXTRA_TURKISH_CASING != 0 {
+        if !utf && !ucp {
+            return Err(CompileError::new(ERR104, skipatstart));
+        }
+        // In the 8-bit library the Turkish letters need UTF.
+        if !utf {
+            return Err(CompileError::new(ERR105, skipatstart));
+        }
+        if xoptions & PCRE2_EXTRA_CASELESS_RESTRICT != 0 {
+            return Err(CompileError::new(ERR106, skipatstart));
+        }
+    }
+
+    // A convention that the pattern does not set comes from the context.
+    if bsr == 0 {
+        bsr = ccontext.bsr();
+    }
+    if newline == 0 {
+        newline = ccontext.newline();
+    }
+
+    Ok(Start {
+        options,
+        external_options,
+        xoptions,
+        setflags,
+        limit_heap,
+        limit_match,
+        limit_depth,
+        bsr,
+        newline,
+        optim_flags,
+        skipatstart,
+        utf,
+        ucp,
+    })
+}
+
+/// `pcre2_compile()`. Compiles a pattern with the given `PCRE2_` options.
+/// Without a context the default settings apply.
+pub fn compile(
+    pattern: &[u8],
+    options: u32,
+    ccontext: Option<&CompileContext>,
+) -> Result<Code, CompileError> {
+    let default_context = CompileContext::new();
+    let ccontext = ccontext.unwrap_or(&default_context);
+
+    let start = pattern_start(pattern, options, ccontext)?;
+
+    // The parser and the code generator are absent so far.
+    Err(CompileError::new(ERROR_NOT_IMPLEMENTED, start.skipatstart))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::internal::PCRE2_OPTIMIZATION_ALL;
+
+    fn start(pattern: &[u8], options: u32) -> Result<Start, CompileError> {
+        pattern_start(pattern, options, &CompileContext::new())
+    }
+
+    fn start_with_extra(pattern: &[u8], options: u32, extra: u32) -> Result<Start, CompileError> {
+        let mut context = CompileContext::new();
+        context.set_compile_extra_options(extra);
+        pattern_start(pattern, options, &context)
+    }
+
+    fn error(code: i32, offset: usize) -> Result<Start, CompileError> {
+        Err(CompileError::new(code, offset))
+    }
+
+    #[test]
+    fn plain_pattern_takes_everything_from_the_context() {
+        let found = start(b"abc", PCRE2_CASELESS).unwrap();
+        assert_eq!(
+            found,
+            Start {
+                options: PCRE2_CASELESS,
+                external_options: PCRE2_CASELESS,
+                xoptions: 0,
+                setflags: 0,
+                limit_heap: u32::MAX,
+                limit_match: u32::MAX,
+                limit_depth: u32::MAX,
+                bsr: PCRE2_BSR_UNICODE,
+                newline: PCRE2_NEWLINE_LF,
+                optim_flags: PCRE2_OPTIMIZATION_ALL,
+                skipatstart: 0,
+                utf: false,
+                ucp: false,
+            }
+        );
+
+        let mut context = CompileContext::new();
+        context.set_bsr(PCRE2_BSR_ANYCRLF);
+        context.set_newline(PCRE2_NEWLINE_CRLF);
+        context.set_optimize(PCRE2_DOTSTAR_ANCHOR_OFF);
+        let found = pattern_start(b"", 0, &context).unwrap();
+        assert_eq!(found.bsr, PCRE2_BSR_ANYCRLF);
+        assert_eq!(found.newline, PCRE2_NEWLINE_CRLF);
+        assert_eq!(
+            found.optim_flags,
+            PCRE2_OPTIM_AUTO_POSSESS | PCRE2_OPTIM_START_OPTIMIZE
+        );
+    }
+
+    #[test]
+    fn unknown_option_bits_are_refused() {
+        assert_eq!(start(b"a", 0x1000_0000), error(ERR17, 0));
+        assert_eq!(start_with_extra(b"a", 0, 0x0002_0000), error(ERR17, 0));
+        // Every defined bit is accepted. The bits that exclude others are
+        // left out.
+        let exclusive = PCRE2_LITERAL | PCRE2_NEVER_UTF | PCRE2_NEVER_UCP;
+        assert!(start(b"a", PUBLIC_COMPILE_OPTIONS & !exclusive).is_ok());
+        assert!(start_with_extra(
+            b"a",
+            PCRE2_UTF,
+            PUBLIC_COMPILE_EXTRA_OPTIONS & !PCRE2_EXTRA_CASELESS_RESTRICT
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn literal_allows_few_other_options() {
+        assert!(start(b"a", PCRE2_LITERAL | PCRE2_CASELESS | PCRE2_ANCHORED).is_ok());
+        assert_eq!(start(b"a", PCRE2_LITERAL | PCRE2_DOTALL), error(ERR92, 0));
+        assert_eq!(
+            start_with_extra(b"a", PCRE2_LITERAL, PCRE2_EXTRA_ALT_BSUX),
+            error(ERR92, 0)
+        );
+        assert!(start_with_extra(b"a", PCRE2_LITERAL, PCRE2_EXTRA_MATCH_WORD).is_ok());
+        // Pattern-start items are text in a literal pattern.
+        let found = start(b"(*CRLF)a", PCRE2_LITERAL).unwrap();
+        assert_eq!((found.skipatstart, found.newline), (0, PCRE2_NEWLINE_LF));
+    }
+
+    #[test]
+    fn pattern_length_is_limited_by_the_context() {
+        let mut context = CompileContext::new();
+        context.set_max_pattern_length(3);
+        assert!(pattern_start(b"abc", 0, &context).is_ok());
+        assert_eq!(pattern_start(b"abcd", 0, &context), error(ERR88, 0));
+    }
+
+    #[test]
+    fn options_that_disable_optimizations_clear_their_flags() {
+        let found = start(b"a", PCRE2_NO_AUTO_POSSESS | PCRE2_NO_START_OPTIMIZE).unwrap();
+        assert_eq!(found.optim_flags, PCRE2_OPTIM_DOTSTAR_ANCHOR);
+        let found = start(b"(*NO_DOTSTAR_ANCHOR)(*NO_START_OPT)a", 0).unwrap();
+        assert_eq!(found.optim_flags, PCRE2_OPTIM_AUTO_POSSESS);
+        assert_eq!(
+            found.external_options,
+            PCRE2_NO_DOTSTAR_ANCHOR | PCRE2_NO_START_OPTIMIZE
+        );
+        let found = start(b"(*NO_AUTO_POSSESS)", 0).unwrap();
+        assert_eq!(found.external_options, PCRE2_NO_AUTO_POSSESS);
+        assert_eq!(found.skipatstart, 18);
+    }
+
+    #[test]
+    fn pattern_start_items_set_options_flags_and_conventions() {
+        let found = start(
+            b"(*UTF8)(*UCP)(*NOTEMPTY)(*NO_JIT)(*ANYCRLF)(*BSR_ANYCRLF)x",
+            0,
+        )
+        .unwrap();
+        assert_eq!(found.external_options, PCRE2_UTF | PCRE2_UCP);
+        assert!(found.utf && found.ucp);
+        assert_eq!(
+            found.setflags,
+            PCRE2_NOTEMPTY_SET | PCRE2_NOJIT | PCRE2_NL_SET | PCRE2_BSR_SET
+        );
+        assert_eq!(found.newline, PCRE2_NEWLINE_ANYCRLF);
+        assert_eq!(found.bsr, PCRE2_BSR_ANYCRLF);
+        assert_eq!(found.skipatstart, 57);
+
+        let found = start(b"(*NOTEMPTY_ATSTART)(*CR)(*LF)(*NUL)(*ANY)(*CRLF)", 0).unwrap();
+        assert_eq!(found.setflags, PCRE2_NE_ATST_SET | PCRE2_NL_SET);
+        assert_eq!(found.newline, PCRE2_NEWLINE_CRLF);
+
+        let found = start(b"(*UTF)(*BSR_UNICODE)(*CASELESS_RESTRICT)", 0).unwrap();
+        assert_eq!(found.xoptions, PCRE2_EXTRA_CASELESS_RESTRICT);
+        assert_eq!(found.bsr, PCRE2_BSR_UNICODE);
+    }
+
+    #[test]
+    fn items_end_at_the_first_unknown_one() {
+        let found = start(b"(*CR)(*BOGUS)(*LF)", 0).unwrap();
+        assert_eq!((found.skipatstart, found.newline), (5, PCRE2_NEWLINE_CR));
+        for pattern in [&b"(*"[..], b"(", b"(*CR", b"(*cr)", b"x(*CR)", b"(*UTF16)"] {
+            assert_eq!(start(pattern, 0).unwrap().skipatstart, 0);
+        }
+    }
+
+    #[test]
+    fn limits_are_read_as_numbers() {
+        let found = start(b"(*LIMIT_MATCH=12)(*LIMIT_HEAP=0)(*LIMIT_DEPTH=5)a", 0).unwrap();
+        assert_eq!(
+            (found.limit_match, found.limit_heap, found.limit_depth),
+            (12, 0, 5)
+        );
+        assert_eq!(found.skipatstart, 48);
+        let found = start(b"(*LIMIT_RECURSION=4294967289)", 0).unwrap();
+        assert_eq!(found.limit_depth, 4_294_967_289);
+        assert_eq!(found.setflags, 0);
+    }
+
+    #[test]
+    fn malformed_limits_are_reported_at_the_offending_character() {
+        assert_eq!(start(b"(*LIMIT_MATCH=12bc)abc", 0), error(ERR60, 16));
+        assert_eq!(start(b"(*LIMIT_MATCH=)abc", 0), error(ERR60, 14));
+        assert_eq!(start(b"(*LIMIT_MATCH=12", 0), error(ERR60, 16));
+        assert_eq!(start(b"(*LIMIT_HEAP=", 0), error(ERR60, 13));
+        // The number stops growing before it overflows, and the digit that
+        // is left is no closing parenthesis.
+        assert_eq!(start(b"(*LIMIT_MATCH=4294967290)", 0), error(ERR60, 23));
+        assert_eq!(start(b"(*LIMIT_MATCH=99999999999)", 0), error(ERR60, 23));
+        assert_eq!(start(b"(*CR)(*LIMIT_DEPTH=x)", 0), error(ERR60, 19));
+    }
+
+    #[test]
+    fn utf_and_ucp_can_be_locked_out() {
+        assert_eq!(start(b"abc", PCRE2_UTF | PCRE2_NEVER_UTF), error(ERR74, 0));
+        assert_eq!(start(b"(*UTF)abc", PCRE2_NEVER_UTF), error(ERR74, 6));
+        assert_eq!(
+            start(b"abc", PCRE2_MATCH_INVALID_UTF | PCRE2_NEVER_UTF),
+            error(ERR74, 0)
+        );
+        assert_eq!(start(b"(*UCP)abc", PCRE2_NEVER_UCP), error(ERR75, 6));
+        assert_eq!(start(b"abc", PCRE2_UCP | PCRE2_NEVER_UCP), error(ERR75, 0));
+        assert!(start(b"abc", PCRE2_NEVER_UTF | PCRE2_NEVER_UCP).is_ok());
+    }
+
+    #[test]
+    fn turkish_casing_needs_utf_and_excludes_caseless_restrict() {
+        let turkish = PCRE2_EXTRA_TURKISH_CASING;
+        assert_eq!(start_with_extra(b"a", 0, turkish), error(ERR104, 0));
+        assert_eq!(start_with_extra(b"a", PCRE2_UCP, turkish), error(ERR105, 0));
+        assert!(start_with_extra(b"a", PCRE2_UTF, turkish).is_ok());
+        assert_eq!(
+            start_with_extra(b"a", PCRE2_UTF, turkish | PCRE2_EXTRA_CASELESS_RESTRICT),
+            error(ERR106, 0)
+        );
+        assert_eq!(start(b"(*TURKISH_CASING)a", 0), error(ERR104, 17));
+        assert_eq!(
+            start(b"(*UTF)(*TURKISH_CASING)(*CASELESS_RESTRICT)a", 0),
+            error(ERR106, 43)
+        );
+    }
+
+    #[test]
+    fn checks_run_in_the_order_of_the_original() {
+        let turkish = PCRE2_EXTRA_TURKISH_CASING;
+        let restrict = PCRE2_EXTRA_CASELESS_RESTRICT;
+        let mut short = CompileContext::new();
+        short.set_max_pattern_length(0);
+        let mut three = CompileContext::new();
+        three.set_max_pattern_length(3);
+
+        // Unknown bits, then the literal rule, then the length.
+        assert_eq!(start(b"a", PCRE2_LITERAL | 0x1000_0000), error(ERR17, 0));
+        assert_eq!(pattern_start(b"a", 0x1000_0000, &short), error(ERR17, 0));
+        assert_eq!(
+            pattern_start(b"a", PCRE2_LITERAL | PCRE2_DOTALL, &short),
+            error(ERR92, 0)
+        );
+        assert_eq!(
+            pattern_start(b"(*LIMIT_MATCH=x)", 0, &three),
+            error(ERR88, 0)
+        );
+        // The items of the pattern, then UTF, UCP and the casing rules.
+        assert_eq!(
+            start(b"(*UTF)(*LIMIT_MATCH=x)", PCRE2_NEVER_UTF),
+            error(ERR60, 20)
+        );
+        assert_eq!(
+            start(
+                b"a",
+                PCRE2_UTF | PCRE2_NEVER_UTF | PCRE2_UCP | PCRE2_NEVER_UCP
+            ),
+            error(ERR74, 0)
+        );
+        assert_eq!(
+            start_with_extra(b"(*UCP)a", PCRE2_NEVER_UCP, turkish),
+            error(ERR75, 6)
+        );
+        assert_eq!(
+            start_with_extra(b"a", 0, turkish | restrict),
+            error(ERR104, 0)
+        );
+        assert_eq!(
+            start_with_extra(b"a", PCRE2_UCP, turkish | restrict),
+            error(ERR105, 0)
+        );
+    }
+
+    #[test]
+    fn option_masks_have_the_bits_of_the_original() {
+        assert_eq!(PUBLIC_COMPILE_OPTIONS, 0xefff_ffff);
+        assert_eq!(PUBLIC_LITERAL_COMPILE_OPTIONS, 0xe689_010c);
+        assert_eq!(PUBLIC_COMPILE_EXTRA_OPTIONS, 0x0001_ffff);
+        assert_eq!(PUBLIC_LITERAL_COMPILE_EXTRA_OPTIONS, 0x0001_008c);
+    }
+
+    #[test]
+    fn every_newline_item_sets_its_convention() {
+        let mut context = CompileContext::new();
+        context.set_newline(PCRE2_NEWLINE_ANYCRLF);
+        for (pattern, newline) in [
+            (&b"(*CR)"[..], PCRE2_NEWLINE_CR),
+            (b"(*LF)", PCRE2_NEWLINE_LF),
+            (b"(*CRLF)", PCRE2_NEWLINE_CRLF),
+            (b"(*ANY)", PCRE2_NEWLINE_ANY),
+            (b"(*NUL)", PCRE2_NEWLINE_NUL),
+            (b"(*ANYCRLF)", PCRE2_NEWLINE_ANYCRLF),
+            (b"", PCRE2_NEWLINE_ANYCRLF),
+        ] {
+            let found = pattern_start(pattern, 0, &context).unwrap();
+            assert_eq!(found.newline, newline);
+            assert_eq!(found.skipatstart, pattern.len());
+        }
+    }
+
+    #[test]
+    fn single_optimization_options_clear_single_flags() {
+        let found = start(b"a", PCRE2_NO_DOTSTAR_ANCHOR).unwrap();
+        assert_eq!(
+            found.optim_flags,
+            PCRE2_OPTIM_AUTO_POSSESS | PCRE2_OPTIM_START_OPTIMIZE
+        );
+        let found = start(b"(*NO_START_OPT)", 0).unwrap();
+        assert_eq!(
+            found.optim_flags,
+            PCRE2_OPTIM_AUTO_POSSESS | PCRE2_OPTIM_DOTSTAR_ANCHOR
+        );
+        assert_eq!(found.external_options, PCRE2_NO_START_OPTIMIZE);
+    }
+
+    #[test]
+    fn implied_utf_is_kept_in_the_options_of_the_caller() {
+        let found = start(b"a", PCRE2_MATCH_INVALID_UTF).unwrap();
+        assert_eq!(found.options, PCRE2_MATCH_INVALID_UTF | PCRE2_UTF);
+        let found = start(b"(*UTF)a", 0).unwrap();
+        assert_eq!(found.options, 0);
+        assert_eq!(found.external_options, PCRE2_UTF);
+    }
+
+    #[test]
+    fn utf_pattern_that_needs_the_validity_check_is_not_decided_on() {
+        let undecided = error(ERROR_NOT_IMPLEMENTED, 0);
+        assert_eq!(start(b"\xc3\xa9", PCRE2_UTF), undecided);
+        assert_eq!(start(b"(*UTF)\xff", PCRE2_UCP | PCRE2_NEVER_UCP), undecided);
+        // The lockout of UTF comes first, and no check means no question.
+        assert_eq!(start(b"\xff", PCRE2_UTF | PCRE2_NEVER_UTF), error(ERR74, 0));
+        assert!(start(b"\xff", PCRE2_UTF | PCRE2_NO_UTF_CHECK).is_ok());
+        assert!(start(b"\xff", 0).is_ok());
+    }
+
+    #[test]
+    fn compile_reports_start_errors_and_the_absent_parser() {
+        assert_eq!(
+            compile(b"(*LIMIT_MATCH=x)", 0, None).unwrap_err(),
+            CompileError::new(PCRE2_ERROR_VERB_UNKNOWN, 14)
+        );
+        assert_eq!(
+            compile(b"abc", 0, None).unwrap_err().code,
+            ERROR_NOT_IMPLEMENTED
+        );
+        let mut context = CompileContext::new();
+        context.set_max_pattern_length(1);
+        assert_eq!(
+            compile(b"abc", 0, Some(&context)).unwrap_err(),
+            CompileError::new(PCRE2_ERROR_PATTERN_STRING_TOO_LONG, 0)
+        );
+    }
+}

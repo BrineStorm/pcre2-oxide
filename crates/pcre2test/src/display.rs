@@ -1,0 +1,242 @@
+//! Helpers for showing strings and error offsets. After `utf8_to_ord()` and
+//! `error_direction()` in pcre2test.c and `ptrunc_8()` in pcre2test_inc.h.
+
+/// The first byte of a UTF-8 character with `n` more bytes keeps the bits
+/// of this mask as data.
+const UTF8_TABLE3: [u32; 6] = [0xff, 0x1f, 0x0f, 0x07, 0x03, 0x01];
+
+/// The greatest code point that fits into `n + 1` bytes.
+const UTF8_TABLE1: [u32; 6] = [0x7f, 0x7ff, 0xffff, 0x1f_ffff, 0x3ff_ffff, 0x7fff_ffff];
+
+/// Reads one UTF-8 character from the start of `bytes`, which is not empty.
+/// The original definition of UTF-8 is used, with values up to 0x7fffffff
+/// in up to six bytes, which the tests use to make invalid code points.
+///
+/// Returns the number of bytes and the code point. For a malformed
+/// character the number is zero or negative, the negated offset of the
+/// byte that is wrong, and the code point is no value to use.
+pub(crate) fn utf8_to_ord(bytes: &[u8]) -> (i32, u32) {
+    let Some(&first) = bytes.first() else {
+        return (0, 0);
+    };
+    let c = u32::from(first);
+
+    // The count of leading one bits tells the number of additional bytes.
+    let additional = first.leading_ones() as usize;
+    if additional == 0 {
+        return (1, c);
+    }
+    let additional = additional - 1;
+    if additional == 0 || additional > 5 {
+        return (0, 0);
+    }
+
+    let mut shift = 6 * additional;
+    let mut d = (c & UTF8_TABLE3[additional]) << shift;
+    for j in 0..additional {
+        let Some(&next) = bytes.get(j + 1) else {
+            return (0, 0);
+        };
+        if next & 0xc0 != 0x80 {
+            return (-(j as i32 + 1), 0);
+        }
+        shift -= 6;
+        d |= u32::from(next & 0x3f) << shift;
+    }
+
+    // The encoding must be the shortest one for the value.
+    let needed = UTF8_TABLE1
+        .iter()
+        .position(|&greatest| d <= greatest)
+        .unwrap_or(UTF8_TABLE1.len());
+    if needed != additional {
+        return (-(additional as i32 + 1), 0);
+    }
+    (additional as i32 + 1, d)
+}
+
+/// Tells to which side of its offset a compile error refers. The standard
+/// offset is just after the affected part of the pattern, so most errors
+/// refer to the left.
+///
+/// Returns 1 for the left, 2 for the right, 3 for both sides, 0 for an
+/// error without a place in the pattern, whose offset is zero, and -1 for
+/// an error number that the original does not expect.
+pub(crate) fn error_direction(code: i32, offset: usize) -> i32 {
+    match code {
+        // Errors that do not affect a specific part of the pattern, such as
+        // bad options or a pattern that is too large.
+        116 | 117 | 120 | 121 | 132 | 133 | 186 | 188 | 191 | 192 | 201 | 204 | 205 | 206 => 0,
+        // Errors about a group or a lookaround, which is identified by its
+        // start, and the errors of invalid UTF strings.
+        -28..=-3 | 119 | 125 | 127 | 135 | 136 | 154 | 181 | 184 | 187 | 200 | 207 => 2,
+        // A bad reference to a group, and \K in a lookaround.
+        115 | 199 => 3,
+        // UTF or UCP is disabled. The offset is zero when an option asks for
+        // it and points after the item when the pattern asks for it.
+        174 | 175 => i32::from(offset > 0),
+        // Internal and obsolete errors.
+        110 | 123 | 131 | 152 | 153 | 156 | 159 | 163 | 170 | 180 | 189 | 190 => -1,
+        101..=219 => 1,
+        _ => -1,
+    }
+}
+
+/// Appends up to ten characters of a pattern, the ones before the offset
+/// when `left` is set and the ones after it otherwise. Three dots mark the
+/// side on which the pattern goes on.
+pub(crate) fn ptrunc(out: &mut Vec<u8>, pattern: &[u8], offset: usize, left: bool, utf: bool) {
+    let is_continuation = |index: usize| pattern[index] & 0xc0 == 0x80;
+    let mut start = offset.min(pattern.len());
+    let mut end = start;
+    let mut printed = 0;
+
+    if left {
+        while start > 0 && printed < 10 {
+            printed += 1;
+            start -= 1;
+            if utf {
+                while start > 0 && is_continuation(start) {
+                    start -= 1;
+                }
+            }
+        }
+    } else {
+        while end < pattern.len() && printed < 10 {
+            printed += 1;
+            end += 1;
+            if utf {
+                while end < pattern.len() && is_continuation(end) {
+                    end += 1;
+                }
+            }
+        }
+    }
+
+    if left && start > 0 {
+        out.extend_from_slice(b"...");
+    }
+    out.extend_from_slice(&pattern[start..end]);
+    if !left && end < pattern.len() {
+        out.extend_from_slice(b"...");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    use super::*;
+
+    #[test]
+    fn utf8_characters_are_decoded() {
+        assert_eq!(utf8_to_ord(b"a"), (1, 0x61));
+        assert_eq!(utf8_to_ord(b"\xc3\xa9x"), (2, 0xe9));
+        assert_eq!(utf8_to_ord(b"\xe2\x82\xac"), (3, 0x20ac));
+        assert_eq!(utf8_to_ord(b"\xf0\x9f\x98\x80"), (4, 0x1f600));
+        assert_eq!(utf8_to_ord(b"\xf8\x88\x80\x80\x80"), (5, 0x20_0000));
+        assert_eq!(utf8_to_ord(b"\xfd\xbf\xbf\xbf\xbf\xbf"), (6, 0x7fff_ffff));
+    }
+
+    #[test]
+    fn malformed_utf8_is_reported_by_offset() {
+        // A continuation byte or an impossible byte at the start.
+        assert_eq!(utf8_to_ord(b"\x80").0, 0);
+        assert_eq!(utf8_to_ord(b"\xfe").0, 0);
+        assert_eq!(utf8_to_ord(b"\xff").0, 0);
+        assert_eq!(utf8_to_ord(b"").0, 0);
+        // The character runs over the end.
+        assert_eq!(utf8_to_ord(b"\xc3").0, 0);
+        assert_eq!(utf8_to_ord(b"\xe2\x82").0, 0);
+        // A byte that is no continuation byte.
+        assert_eq!(utf8_to_ord(b"\xc3a").0, -1);
+        assert_eq!(utf8_to_ord(b"\xe2\x82a").0, -2);
+        // An overlong encoding.
+        assert_eq!(utf8_to_ord(b"\xc0\x80").0, -2);
+        assert_eq!(utf8_to_ord(b"\xe0\x80\x80").0, -3);
+        assert_eq!(utf8_to_ord(b"\xf0\x80\x80\x80").0, -4);
+        assert_eq!(utf8_to_ord(b"\xf8\x80\x80\x80\x80").0, -5);
+        assert_eq!(utf8_to_ord(b"\xfc\x80\x80\x80\x80\x80").0, -6);
+    }
+
+    #[test]
+    fn truncated_context_shows_ten_characters_and_dots() {
+        let show = |pattern: &[u8], offset, left, utf| {
+            let mut out = Vec::new();
+            ptrunc(&mut out, pattern, offset, left, utf);
+            String::from_utf8_lossy(&out).into_owned()
+        };
+        let pattern = b"0123456789abcdefghij";
+        assert_eq!(show(pattern, 5, true, false), "01234");
+        assert_eq!(show(pattern, 10, true, false), "0123456789");
+        assert_eq!(show(pattern, 11, true, false), "...123456789a");
+        assert_eq!(show(pattern, 5, false, false), "56789abcde...");
+        assert_eq!(show(pattern, 10, false, false), "abcdefghij");
+        assert_eq!(show(pattern, 20, false, false), "");
+        assert_eq!(show(pattern, 0, true, false), "");
+        // An offset past the end is taken as the end.
+        assert_eq!(show(b"abc", 9, true, false), "abc");
+
+        // In UTF mode a character counts once whatever its length.
+        let accents = "ééééééééééééx".as_bytes();
+        assert_eq!(show(accents, 24, true, true), "...éééééééééé");
+        assert_eq!(show(accents, 24, true, false).len(), 13);
+        assert_eq!(show(accents, 0, false, true), "éééééééééé...");
+    }
+
+    /// The numbers of the error codes of pcre2.h by name.
+    fn error_numbers(root: &Path) -> BTreeMap<String, i32> {
+        let header = std::fs::read_to_string(root.join("upstream/src/pcre2.h.generic"))
+            .expect("upstream/src/pcre2.h.generic is missing, clone the original");
+        header
+            .lines()
+            .filter_map(|line| {
+                let mut words = line.split_whitespace();
+                if words.next() != Some("#define") {
+                    return None;
+                }
+                let name = words.next()?.strip_prefix("PCRE2_ERROR_")?;
+                let number = words.next()?.trim_matches(['(', ')']).parse().ok()?;
+                Some((name.to_string(), number))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn error_directions_match_the_original() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let numbers = error_numbers(&root);
+        let source = std::fs::read(root.join("upstream/src/pcre2test.c")).unwrap();
+        let source = String::from_utf8_lossy(&source);
+        let start = source.find("error_direction(int rc").expect("the function");
+        let end = start + source[start..].find("return -1;").unwrap();
+
+        // Every case of the switch with the result of its group.
+        let mut expected: BTreeMap<i32, String> = BTreeMap::new();
+        let mut group = Vec::new();
+        for line in source[start..end].lines() {
+            let line = line.trim();
+            if let Some(name) = line.strip_prefix("case PCRE2_ERROR_") {
+                group.push(numbers[name.trim_end_matches(':')]);
+            } else if let Some(result) = line.strip_prefix("return ") {
+                let result = result.split(';').next().unwrap().to_string();
+                expected.extend(group.drain(..).map(|number| (number, result.clone())));
+            }
+        }
+        assert!(expected.len() > 130, "the switch was not parsed");
+
+        for code in -100..=320 {
+            let (at_start, later) = match expected.get(&code).map(String::as_str) {
+                None => (-1, -1),
+                Some("(erroroffset > 0)? 1 : 0") => (0, 1),
+                Some(result) => {
+                    let direction = result.parse().expect("a plain number");
+                    (direction, direction)
+                }
+            };
+            assert_eq!(error_direction(code, 0), at_start, "error {code}");
+            assert_eq!(error_direction(code, 7), later, "error {code}");
+        }
+    }
+}

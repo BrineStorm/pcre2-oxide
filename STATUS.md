@@ -20,16 +20,18 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
 - Stage 1, library groundwork. The character tables of the C locale, the opcodes with their
   names and lengths and the internal flags, all checked against the sources of the original
   by tests.
+- Stage 1, compiler start. The library checks the compile options and reads the items at
+  the start of a pattern, such as `(*UTF)`, `(*CRLF)` and `(*LIMIT_MATCH=n)`. The driver
+  calls the compiler and reports a compile error with the surroundings of its offset.
 
 The driver echoes input, handles comments, `#if`, `#endif`, `#forbid_utf`, `#perltest`,
-`#newline_default`, `#pattern` and `#subject`, and prepares a pattern up to the call of the
-compiler. Everything else prints a `** Not implemented` line, so the affected tests fail
-in the comparison.
+`#newline_default`, `#pattern` and `#subject`, and passes a prepared pattern to the compiler.
+The compiler stops after the start of the pattern. Everything else prints a
+`** Not implemented` line, so the affected tests fail in the comparison.
 
 ## Next
 
 - Stage 1, library. The compiled pattern structure and the pattern parser.
-- Stage 1, driver side. The call of the compiler and the report of compile errors.
 - Stage 1. Pattern compiler and `pcre2_match` without UTF, aimed at `testinput1`.
 
 ## Known gaps
@@ -42,5 +44,7 @@ in the comparison.
   on into the modifiers for a closing brace. The driver stops at the end of the pattern.
 - `tables=1`, `tables=2`, `locale=C` and `stackguard` are accepted without effect until the
   compiler is there. `tables=3` is refused because `#loadtables` is absent.
+- The compiler has no check of a UTF pattern for validity yet. A UTF pattern with bytes
+  outside ASCII is reported as not implemented, unless the check is switched off.
 - The `-E` mode and the version banner of the driver are absent. The test suite runs
   without them.

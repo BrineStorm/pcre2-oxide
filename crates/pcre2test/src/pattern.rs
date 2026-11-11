@@ -1,11 +1,19 @@
 //! Pattern lines. After `process_pattern()` in pcre2test_inc.h.
 
+use pcre2_rs::internal::ERROR_NOT_IMPLEMENTED;
+use pcre2_rs::{
+    compile, CompileError, PCRE2_ERROR_NULL_PATTERN, PCRE2_LITERAL, PCRE2_MATCH_INVALID_UTF,
+    PCRE2_NEVER_UCP, PCRE2_NEVER_UTF, PCRE2_UTF,
+};
+
+use crate::display::{error_direction, ptrunc, utf8_to_ord};
+use crate::errors::print_error_message;
 use crate::input::is_space;
 use crate::modifiers::{
     show_controls, strtoul, Ctx, CONVERT_UNSET, CTL2_BSR_SET, CTL2_FRAMESIZE, CTL2_HEAPFRAMES_SIZE,
-    CTL2_NL_SET, CTL_BINCODE, CTL_CALLOUT_INFO, CTL_EXPAND, CTL_FULLBINCODE, CTL_HEXPAT, CTL_INFO,
-    CTL_JITFAST, CTL_JITVERIFY, CTL_MEMORY, CTL_POSIX, CTL_PUSH, CTL_PUSHCOPY, CTL_PUSHTABLESCOPY,
-    CTL_USE_LENGTH, CTL_UTF8_INPUT, JIT_DEFAULT,
+    CTL2_NL_SET, CTL2_NULL_PATTERN, CTL_BINCODE, CTL_CALLOUT_INFO, CTL_EXPAND, CTL_FULLBINCODE,
+    CTL_HEXPAT, CTL_INFO, CTL_JITFAST, CTL_JITVERIFY, CTL_MEMORY, CTL_NULLCONTEXT, CTL_POSIX,
+    CTL_PUSH, CTL_PUSHCOPY, CTL_PUSHTABLESCOPY, CTL_USE_LENGTH, CTL_UTF8_INPUT, JIT_DEFAULT,
 };
 use crate::{Outcome, Session};
 
@@ -226,10 +234,108 @@ impl Session<'_> {
             return Ok(Outcome::Skip);
         }
 
-        // The rest of process_pattern() is absent so far. It goes on with
-        // the compilation of the pattern.
-        self.not_implemented("pattern compilation");
-        Ok(Outcome::Skip)
+        // A newline convention that #newline_default forces applies when the
+        // pattern has no newline modifier.
+        if control2 & CTL2_NL_SET == 0 && self.local_newline_default != 0 {
+            self.pat_context.set_newline(self.local_newline_default);
+        }
+
+        // #forbid_utf locks UTF and UCP out. The lock options are invalid
+        // with PCRE2_LITERAL.
+        let options = self.pat_patctl.shared.options;
+        let utf = options & (PCRE2_UTF | PCRE2_MATCH_INVALID_UTF) != 0;
+        let forbid_utf = if self.forbid_utf && options & PCRE2_LITERAL == 0 {
+            PCRE2_NEVER_UTF | PCRE2_NEVER_UCP
+        } else {
+            0
+        };
+
+        // The null_context modifier tests a call without a context. The
+        // null_pattern modifier tests a call without a pattern, which is
+        // valid with a length of zero only. A length is passed for a hex
+        // pattern and with use_length.
+        let context = (control & CTL_NULLCONTEXT == 0).then_some(&self.pat_context);
+        let compiled = if control2 & CTL2_NULL_PATTERN != 0
+            && (control & (CTL_HEXPAT | CTL_USE_LENGTH) == 0 || !self.pattern.is_empty())
+        {
+            Err(CompileError {
+                code: PCRE2_ERROR_NULL_PATTERN,
+                offset: 0,
+            })
+        } else {
+            compile(&self.pattern, options | forbid_utf, context)
+        };
+
+        match compiled {
+            Err(error) if error.code == ERROR_NOT_IMPLEMENTED => {
+                self.not_implemented("pattern compilation");
+                Ok(Outcome::Skip)
+            }
+            Err(error) => Ok(self.compile_failed(error, utf)),
+            Ok(_) => {
+                self.not_implemented("compiled patterns");
+                Ok(Outcome::Skip)
+            }
+        }
+    }
+
+    /// Reports a compile error with the part of the pattern around the
+    /// error offset.
+    fn compile_failed(&mut self, error: CompileError, utf: bool) -> Outcome {
+        let CompileError { code, offset } = error;
+        let direction = error_direction(code, offset);
+
+        self.print(&format!("Failed: error {code} at offset {offset}: "));
+        if !print_error_message(&mut self.out, code, "", "\n", false) {
+            return Outcome::Abend;
+        }
+
+        // The error offset must not cut a UTF-8 character in two. The text
+        // to the left of it is valid even when the pattern is not.
+        if utf {
+            let mut rest = &self.pattern[..offset.min(self.pattern.len())];
+            while !rest.is_empty() {
+                let (length, _) = utf8_to_ord(rest);
+                if length <= 0 {
+                    self.print(&format!("** Erroroffset {offset} splits a UTF character\n"));
+                    return Outcome::Abend;
+                }
+                rest = &rest[length as usize..];
+            }
+        }
+
+        // Show the surroundings of the error offset.
+        if direction < 0 {
+            self.print(&format!(
+                "** Error code {code} not implemented in error_direction().\n"
+            ));
+            self.print("   error_direction() should usually return '1' for newly-added errors,\n");
+            self.print("   and the offset should be just to the right of the bad character.\n");
+            return Outcome::Abend;
+        } else if direction != 0 {
+            self.print("        here: ");
+            if offset > 0 {
+                ptrunc(&mut self.out, &self.pattern, offset, true, utf);
+                self.print(" ");
+            }
+            self.print(match direction {
+                1 => "|<--|",
+                2 => "|-->|",
+                _ => "|<-->|",
+            });
+            if offset < self.pattern.len() {
+                self.print(" ");
+                ptrunc(&mut self.out, &self.pattern, offset, false, utf);
+            }
+            self.print("\n");
+        } else if offset != 0 {
+            self.print(&format!(
+                "** Unexpected non-zero erroroffset {offset} for error code {code}\n"
+            ));
+            return Outcome::Abend;
+        }
+
+        Outcome::Skip
     }
 }
 
@@ -362,11 +468,11 @@ fn expand_pattern(text: &[u8]) -> Result<Vec<u8>, ExpandError> {
 
 #[cfg(test)]
 mod tests {
-    use pcre2_rs::{PCRE2_NEWLINE_CR, PCRE2_NEWLINE_LF};
+    use pcre2_rs::{CompileError, PCRE2_NEWLINE_CR, PCRE2_NEWLINE_CRLF, PCRE2_NEWLINE_LF};
 
     use super::{expand_pattern, hex_pattern, ExpandError};
     use crate::modifiers::{CTL_MARK, JIT_DEFAULT};
-    use crate::Session;
+    use crate::{Outcome, Session};
 
     fn session_after(input: &'static [u8]) -> Session<'static> {
         let mut session = Session::new(input);
@@ -406,6 +512,97 @@ mod tests {
         assert_eq!(session.default_dat_context.match_limit(), 5);
         assert_eq!(session.dat_datctl.shared.control, 0);
         assert_eq!(session.dat_context.match_limit(), 10_000_000);
+    }
+
+    #[test]
+    fn forced_newline_applies_without_a_newline_modifier() {
+        let session = session_after(b"#newline_default cr\n/a/\n");
+        assert_eq!(session.pat_context.newline(), PCRE2_NEWLINE_CR);
+        let session = session_after(b"#newline_default cr\n/a/newline=crlf\n");
+        assert_eq!(session.pat_context.newline(), PCRE2_NEWLINE_CRLF);
+        // The default of the build is in the list, so nothing is forced.
+        let session = session_after(b"#newline_default cr lf\n/a/\n");
+        assert_eq!(session.pat_context.newline(), PCRE2_NEWLINE_LF);
+    }
+
+    /// Reports a made-up compile error for a pattern.
+    fn failure(pattern: &[u8], code: i32, offset: usize, utf: bool) -> (Outcome, String) {
+        let mut session = Session::new(b"");
+        session.pattern = pattern.to_vec();
+        let outcome = session.compile_failed(CompileError { code, offset }, utf);
+        (outcome, String::from_utf8_lossy(&session.out).into_owned())
+    }
+
+    #[test]
+    fn mark_of_the_context_line_shows_the_direction() {
+        assert_eq!(
+            failure(b"abc(?<=d*)e", 125, 3, false),
+            (
+                Outcome::Skip,
+                "Failed: error 125 at offset 3: length of lookbehind assertion is not limited\n\
+                 \x20       here: abc |-->| (?<=d*)e\n"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            failure(b"a\\2b", 115, 3, false),
+            (
+                Outcome::Skip,
+                "Failed: error 115 at offset 3: reference to non-existent subpattern\n\
+                 \x20       here: a\\2 |<-->| b\n"
+                    .to_string()
+            )
+        );
+        // At the start of the pattern nothing is shown on the left.
+        assert_eq!(
+            failure(b"abc", 125, 0, false).1,
+            "Failed: error 125 at offset 0: length of lookbehind assertion is not limited\n\
+             \x20       here: |-->| abc\n"
+        );
+    }
+
+    #[test]
+    fn unexpected_errors_abandon_the_run() {
+        // A number that is no error number.
+        assert_eq!(
+            failure(b"abc", 50, 1, false),
+            (
+                Outcome::Abend,
+                "Failed: error 50 at offset 1: \n\
+                 ** pcre2test internal error: cannot interpret error number\n\
+                 ** Unexpected return (-29) from pcre2_get_error_message()\n"
+                    .to_string()
+            )
+        );
+        // An error whose direction the original does not know.
+        assert_eq!(
+            failure(b"abc", 110, 1, false),
+            (
+                Outcome::Abend,
+                "Failed: error 110 at offset 1: internal error: unexpected repeat\n\
+                 ** Error code 110 not implemented in error_direction().\n\
+                 \x20  error_direction() should usually return '1' for newly-added errors,\n\
+                 \x20  and the offset should be just to the right of the bad character.\n"
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn error_offset_must_not_split_a_utf_character() {
+        let pattern = "aé(b".as_bytes();
+        assert_eq!(
+            failure(pattern, 114, 2, true),
+            (
+                Outcome::Abend,
+                "Failed: error 114 at offset 2: missing closing parenthesis\n\
+                 ** Erroroffset 2 splits a UTF character\n"
+                    .to_string()
+            )
+        );
+        assert_eq!(failure(pattern, 114, 3, true).0, Outcome::Skip);
+        // Without UTF the bytes are characters.
+        assert_eq!(failure(pattern, 114, 2, false).0, Outcome::Skip);
     }
 
     #[test]

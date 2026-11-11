@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+mod compile;
 pub mod config;
 mod consts;
 mod context;
@@ -14,6 +15,7 @@ pub mod internal;
 mod opcodes;
 mod tables;
 
+pub use compile::{compile, Code, CompileError};
 pub use consts::*;
 pub use context::{CompileContext, MatchContext};
 pub use error::{error_message, get_error_message};
