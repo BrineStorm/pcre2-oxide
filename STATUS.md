@@ -51,6 +51,8 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   which `maint/original_code.py` records in `tests/original_code.txt`.
 - Stage 1, code generator, groups. Capture groups, groups without capture, atomic groups,
   script runs, lookaheads, lookbehinds and conditional groups with their conditions.
+- Stage 1, code generator, quantifiers. Repeats of characters, character types, classes
+  and groups, in the greedy, the lazy and the possessive form.
 - Stage 1, lookbehinds. Every branch of a lookbehind assertion gets its length, measured
   through groups, back references and calls. A branch without a limited length is refused.
 - A UTF pattern is checked for validity before it is parsed.
@@ -67,8 +69,8 @@ comparison.
 
 ## Next
 
-- Stage 1, code generator. Quantifiers, classes, back references, calls, verbs, callouts
-  and the scan of a substring, then the passes after the generator.
+- Stage 1, code generator. Classes, back references, calls, verbs, callouts and the scan
+  of a substring, then the passes after the generator.
 - Stage 1. Pattern compiler and `pcre2_match` without UTF, aimed at `testinput1`.
 
 ## Known gaps

@@ -14,6 +14,7 @@ mod parse_name;
 mod parse_ref;
 mod parse_ucp;
 mod parse_verb;
+mod repeat;
 #[cfg(test)]
 mod test_support;
 

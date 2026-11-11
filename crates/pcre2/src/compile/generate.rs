@@ -15,7 +15,9 @@
 
 use super::cgroup::{find_dupname_details, find_named_group, NAMED_GROUP_IS_DUPNAME};
 use super::errors::*;
-use super::escape::{ESC_b, ESC_p, ESC_A, ESC_B, ESC_C, ESC_K, ESC_P, ESC_Z, MAX_GROUP_NUMBER};
+use super::escape::{
+    ESC_b, ESC_p, ESC_A, ESC_B, ESC_C, ESC_K, ESC_P, ESC_Z, MAX_GROUP_NUMBER, REPEAT_UNLIMITED,
+};
 use super::meta::*;
 use super::CompileBlock;
 use crate::config::LINK_SIZE;
@@ -50,7 +52,7 @@ pub(super) const COMPILE_WORK_SIZE: usize = 3000 * LINK_SIZE;
 const WORK_SIZE_SAFETY_MARGIN: usize = 100;
 /// The limit of the length counter. It leaves room for the code of the end
 /// of a group, so that not every addition needs a check.
-const OFLOW_MAX: usize = i32::MAX as usize - 20;
+pub(super) const OFLOW_MAX: usize = i32::MAX as usize - 20;
 /// The greatest length of the code, which a link of `LINK_SIZE` bytes can
 /// span.
 pub(super) const MAX_PATTERN_SIZE: usize = 1 << 16;
@@ -76,31 +78,38 @@ impl CodeUnits {
 }
 
 /// The state of `compile_branch()` that its parts share.
-struct Branch {
-    options: u32,
-    xoptions: u32,
+pub(super) struct Branch {
+    pub options: u32,
+    pub xoptions: u32,
     /// The index in the code at which the next item goes.
-    code: usize,
+    pub code: usize,
     /// The index in the parsed pattern.
-    pptr: usize,
+    pub pptr: usize,
     /// The code units of the branch so far.
-    cu: CodeUnits,
+    pub cu: CodeUnits,
     /// The code units to go back to when the item before is repeated zero
     /// times.
-    zero: CodeUnits,
+    pub zero: CodeUnits,
     /// `REQ_CASELESS` when matching is caseless.
-    req_caseopt: u32,
+    pub req_caseopt: u32,
     /// The item matches at least one character.
-    matched_char: bool,
+    pub matched_char: bool,
     /// Caseless matching is on for one character only.
-    reset_caseful: bool,
+    pub reset_caseful: bool,
     /// The first code unit of the branch came from the last group.
-    groupsetfirstcu: bool,
+    pub groupsetfirstcu: bool,
     /// The offset in the pattern of the last item that has one, for the
     /// messages. Some items leave the one of an item before them.
-    offset: usize,
+    pub offset: usize,
     /// The length of the last group, for the first run.
-    length_prevgroup: usize,
+    pub length_prevgroup: usize,
+    /// The index in the code of the last item that is no quantifier.
+    pub previous: Option<usize>,
+    /// The item before the current one matches at least one character.
+    pub previous_matched_char: bool,
+    /// What the last group gave back. It is 1 for a group that must match
+    /// a character and -1 for one that may match an empty string.
+    pub group_return: i32,
 }
 
 pub(super) struct Generator<'a, 'b> {
@@ -369,6 +378,9 @@ impl Generator<'_, '_> {
             groupsetfirstcu: false,
             offset: 0,
             length_prevgroup: 0,
+            previous: None,
+            previous_matched_char: false,
+            group_return: 0,
         };
 
         // UTF and UCP cannot change inside a pattern.
@@ -421,10 +433,14 @@ impl Generator<'_, '_> {
             }
 
             // An item that is no quantifier may be repeated by the next
-            // one.
-            if !is_quantifier(meta) && b.matched_char {
-                nonempty = true;
+            // one, so its start is remembered.
+            if !is_quantifier(meta) {
+                b.previous = Some(b.code);
+                if b.matched_char {
+                    nonempty = true;
+                }
             }
+            b.previous_matched_char = b.matched_char;
             b.matched_char = false;
 
             match meta {
@@ -597,6 +613,22 @@ impl Generator<'_, '_> {
                     b.pptr += 1;
                     let c = self.at(b.pptr);
                     self.normal_char(&mut b, c, utf, ucp);
+                }
+
+                // The quantifiers. The parser sorted out their kinds.
+                META_MINMAX | META_MINMAX_PLUS | META_MINMAX_QUERY => {
+                    let (min, max) = (self.at(b.pptr + 1), self.at(b.pptr + 2));
+                    b.pptr += 2;
+                    self.repeat(&mut b, meta, min, max, utf, lengthptr)?;
+                }
+                META_ASTERISK | META_ASTERISK_PLUS | META_ASTERISK_QUERY => {
+                    self.repeat(&mut b, meta, 0, REPEAT_UNLIMITED, utf, lengthptr)?;
+                }
+                META_PLUS | META_PLUS_PLUS | META_PLUS_QUERY => {
+                    self.repeat(&mut b, meta, 1, REPEAT_UNLIMITED, utf, lengthptr)?;
+                }
+                META_QUERY | META_QUERY_PLUS | META_QUERY_QUERY => {
+                    self.repeat(&mut b, meta, 0, 1, utf, lengthptr)?;
                 }
 
                 // The other items are absent so far.
@@ -781,6 +813,8 @@ impl Generator<'_, '_> {
             &mut b.length_prevgroup,
         )?;
 
+        b.group_return = if group_nonempty { 1 } else { -1 };
+
         // A group that is no condition and must match a character makes
         // the item match one. Conditions are handled below.
         if note_group_empty && bravalue != OP_COND && group_nonempty {
@@ -894,9 +928,24 @@ impl Generator<'_, '_> {
     }
 
     /// Adds a code unit to the code of a branch.
-    fn emit(&mut self, b: &mut Branch, value: u8) {
+    pub(super) fn emit(&mut self, b: &mut Branch, value: u8) {
         self.put(b.code, value);
         b.code += 1;
+    }
+
+    /// Adds a value of two code units to the code of a branch.
+    pub(super) fn emit2(&mut self, b: &mut Branch, value: u32) {
+        self.put2(b.code, value);
+        b.code += IMM2_SIZE;
+    }
+
+    /// Copies a part of the code to another place, which may overlap it.
+    pub(super) fn copy_code(&mut self, from: usize, to: usize, length: usize) {
+        let end = from.max(to) + length;
+        if end > self.code.len() {
+            self.code.resize(end, 0);
+        }
+        self.code.copy_within(from..from + length, to);
     }
 
     /// Adds a class that matches nothing.
