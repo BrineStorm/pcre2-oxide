@@ -1,6 +1,7 @@
 //! Compilation of a pattern. After pcre2_compile.c.
 
 mod cgroup;
+mod class;
 mod errors;
 mod escape;
 mod generate;
@@ -25,8 +26,8 @@ use crate::consts::*;
 use crate::context::CompileContext;
 use crate::find_bracket::{find_bracket, find_recurse};
 use crate::internal::{
-    CTYPES_OFFSET, DEFAULT_TABLES, OP_BRA, OP_END, PCRE2_BSR_SET, PCRE2_HASACCEPT,
-    PCRE2_MATCH_EMPTY, PCRE2_MODE8, PCRE2_NE_ATST_SET, PCRE2_NL_SET, PCRE2_NOJIT,
+    CBITS_OFFSET, CTYPES_OFFSET, DEFAULT_TABLES, FCC_OFFSET, OP_BRA, OP_END, PCRE2_BSR_SET,
+    PCRE2_HASACCEPT, PCRE2_MATCH_EMPTY, PCRE2_MODE8, PCRE2_NE_ATST_SET, PCRE2_NL_SET, PCRE2_NOJIT,
     PCRE2_NOTEMPTY_SET, PCRE2_OPTIM_AUTO_POSSESS, PCRE2_OPTIM_DOTSTAR_ANCHOR,
     PCRE2_OPTIM_START_OPTIMIZE,
 };
@@ -223,6 +224,10 @@ pub(crate) struct CompileBlock<'a> {
     pub pattern: &'a [u8],
     /// The table of character types.
     pub ctypes: &'a [u8],
+    /// The table that flips the case of a character.
+    pub fcc: &'a [u8],
+    /// The maps of the characters of each type.
+    pub cbits: &'a [u8],
     pub newline: Newline,
     /// The count of capture groups so far.
     pub bracount: u32,
@@ -565,6 +570,8 @@ pub fn compile(
     let mut cb = CompileBlock {
         pattern,
         ctypes: &DEFAULT_TABLES[CTYPES_OFFSET..],
+        fcc: &DEFAULT_TABLES[FCC_OFFSET..],
+        cbits: &DEFAULT_TABLES[CBITS_OFFSET..],
         newline,
         bracount: 0,
         external_flags: 0,
@@ -616,6 +623,7 @@ pub fn compile(
         code: vec![0; COMPILE_WORK_SIZE],
         lengthrun: true,
         open_caps: Vec::new(),
+        classbits: [0; 32],
     };
     let mut length = 1; // The opcode that ends the code.
     let mut ignored = 0;

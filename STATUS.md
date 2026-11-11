@@ -55,6 +55,9 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   and groups, in the greedy, the lazy and the possessive form.
 - Stage 1, code generator, references. Back references by number and by name, calls of
   groups with the offsets of the groups, verbs with and without names, and callouts.
+- Stage 1, code generator, classes without UTF. The map of a class with ranges, POSIX
+  classes and class escapes, extended classes with properties, and the short forms for a
+  class of one character or of the two cases of a letter.
 - Stage 1, lookbehinds. Every branch of a lookbehind assertion gets its length, measured
   through groups, back references and calls. A branch without a limited length is refused.
 - A UTF pattern is checked for validity before it is parsed.
@@ -71,8 +74,9 @@ comparison.
 
 ## Next
 
-- Stage 1, code generator. Classes, the list of groups that a call gives back and the
-  scan of a substring, then the passes after the generator.
+- Stage 1, code generator. Classes in UTF mode, classes with set operators, the list of
+  groups that a call gives back and the scan of a substring, then the passes after the
+  generator.
 - Stage 1. Pattern compiler and `pcre2_match` without UTF, aimed at `testinput1`.
 
 ## Known gaps

@@ -4,7 +4,7 @@ use super::meta::{META_END, META_ESCAPE};
 use super::parse::parse_regex;
 use super::CompileBlock;
 use crate::consts::PCRE2_UNSET;
-use crate::internal::{CTYPES_OFFSET, DEFAULT_TABLES};
+use crate::internal::{CBITS_OFFSET, CTYPES_OFFSET, DEFAULT_TABLES, FCC_OFFSET};
 use crate::newline::{Newline, NLTYPE_FIXED};
 
 /// The newline convention LF.
@@ -23,6 +23,8 @@ pub(super) fn block(pattern: &[u8], newline: Newline) -> CompileBlock<'_> {
     CompileBlock {
         pattern,
         ctypes: &DEFAULT_TABLES[CTYPES_OFFSET..],
+        fcc: &DEFAULT_TABLES[FCC_OFFSET..],
+        cbits: &DEFAULT_TABLES[CBITS_OFFSET..],
         newline,
         bracount: 0,
         external_flags: 0,

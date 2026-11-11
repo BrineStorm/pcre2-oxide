@@ -57,7 +57,7 @@ const CLASS_MODE_PERL_EXT_LEAF: u8 = 3;
 const ECLASS_NEST_LIMIT: usize = 15;
 
 /// The flag in a class start item that tells an extended class.
-const CLASS_IS_ECLASS: u32 = 0x1;
+pub(super) const CLASS_IS_ECLASS: u32 = 0x1;
 
 /// The names of the POSIX classes. The index of a name is the number of the
 /// class in the parsed pattern.

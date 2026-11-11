@@ -19,6 +19,7 @@ use super::escape::{
     ESC_b, ESC_p, ESC_A, ESC_B, ESC_C, ESC_K, ESC_P, ESC_Z, MAX_GROUP_NUMBER, REPEAT_UNLIMITED,
 };
 use super::meta::*;
+use super::parse_class::CLASS_IS_ECLASS;
 use super::CompileBlock;
 use crate::config::LINK_SIZE;
 use crate::consts::*;
@@ -115,6 +116,9 @@ pub(super) struct Generator<'a, 'b> {
     /// count of assertions that were open at its start. (*ACCEPT) closes
     /// the ones of its own level of assertions.
     pub open_caps: Vec<(u32, u16)>,
+    /// The map of the characters below 256 of the class that is being
+    /// compiled.
+    pub classbits: [u8; 32],
 }
 
 /// The opcodes of the verbs, in the order of their codes in a parsed
@@ -146,7 +150,7 @@ fn is_quantifier(meta: u32) -> bool {
 impl Generator<'_, '_> {
     /// The element of the parsed pattern at an index. Past the end it is
     /// the code that ends a parsed pattern.
-    fn at(&self, index: usize) -> u32 {
+    pub(super) fn at(&self, index: usize) -> u32 {
         self.cb
             .parsed_pattern
             .get(index)
@@ -551,6 +555,8 @@ impl Generator<'_, '_> {
                 }
 
                 META_ESCAPE => self.escape(&mut b, meta_arg as i32, utf)?,
+
+                META_CLASS | META_CLASS_NOT => self.class(&mut b, item, utf, ucp, lengthptr)?,
 
                 // A capture group has its number after the link.
                 META_CAPTURE => {
@@ -1307,6 +1313,147 @@ impl Generator<'_, '_> {
         for _ in 0..32 {
             self.emit(b, 0);
         }
+    }
+
+    /// The set of the cases of a character that has more than one other
+    /// case, as an offset into the table of such sets, or zero. A
+    /// restriction of caseless matching ignores a set that starts with an
+    /// ASCII character. The Turkish rules have fixed sets for the letter i.
+    fn caseset_of(b: &Branch, c: u32) -> u32 {
+        let turkish = PCRE2_EXTRA_TURKISH_CASING;
+        let restrict = PCRE2_EXTRA_CASELESS_RESTRICT;
+        if b.xoptions & (turkish | restrict) == turkish && ucd_any_i(c) {
+            return UCD_TURKISH_DOTTED_I_CASESET + if ucd_dotted_i(c) { 0 } else { 3 };
+        }
+        let caseset = u32::from(ucd_caseset(c));
+        if caseset != 0
+            && b.xoptions & restrict != 0
+            && UCD_CASELESS_SETS
+                .get(caseset as usize)
+                .is_some_and(|&first| first < 128)
+        {
+            return 0;
+        }
+        caseset
+    }
+
+    /// Handles a class. A class of one character is compiled like the
+    /// character, or like a negated character. A class of the two cases of
+    /// a letter is compiled like the letter in caseless matching. Any
+    /// other class becomes a class item.
+    fn class(
+        &mut self,
+        b: &mut Branch,
+        item: u32,
+        utf: bool,
+        ucp: bool,
+        lengthptr: &mut usize,
+    ) -> Result<(), i32> {
+        let meta = meta_code(item);
+        b.matched_char = true;
+
+        // The classes with set operators are absent so far.
+        if item & CLASS_IS_ECLASS != 0 {
+            return Err(ERROR_NOT_IMPLEMENTED);
+        }
+
+        let c = self.at(b.pptr + 1);
+        let second = self.at(b.pptr + 2);
+        let caseless = b.options & PCRE2_CASELESS != 0;
+
+        if c < META_END && second == META_CLASS_END {
+            b.pptr += 2;
+            if meta == META_CLASS {
+                self.normal_char(b, c, utf, ucp);
+                return Ok(());
+            }
+
+            // A negated class of one character. After it at the start
+            // there is no first code unit, whatever repeat follows.
+            b.zero.reqcu = b.cu.reqcu;
+            b.zero.reqcuflags = b.cu.reqcuflags;
+            if b.cu.firstcuflags == REQ_UNSET {
+                b.cu.firstcuflags = REQ_NONE;
+            }
+            b.zero.firstcu = b.cu.firstcu;
+            b.zero.firstcuflags = b.cu.firstcuflags;
+
+            // A character with more than one other case is refused by the
+            // set of its cases.
+            if (utf || ucp) && caseless {
+                let caseset = Self::caseset_of(b, c);
+                if caseset != 0 {
+                    self.emit(b, OP_NOTPROP);
+                    self.emit(b, PT_CLIST);
+                    self.emit(b, caseset as u8);
+                    return Ok(());
+                }
+            }
+
+            self.emit(b, if caseless { OP_NOTI } else { OP_NOT });
+            if utf && c > 127 {
+                let mut buffer = [0u8; 6];
+                let length = ord2utf(c, &mut buffer);
+                for &unit in &buffer[..length] {
+                    self.emit(b, unit);
+                }
+            } else {
+                self.emit(b, c as u8);
+            }
+            return Ok(());
+        }
+
+        // A positive class of two characters that are the two cases of one
+        // letter. With a restriction of caseless matching a set of cases
+        // is ignored when both characters are ASCII. With the Turkish
+        // rules the letter i has no such partner.
+        if meta == META_CLASS
+            && c < META_END
+            && second < META_END
+            && self.at(b.pptr + 3) == META_CLASS_END
+        {
+            let turkish = PCRE2_EXTRA_TURKISH_CASING;
+            let restrict = PCRE2_EXTRA_CASELESS_RESTRICT;
+            if (ucd_caseset(c) == 0 || (b.xoptions & restrict != 0 && c < 128 && second < 128))
+                && !(b.xoptions & (turkish | restrict) == turkish && ucd_any_i(c))
+            {
+                let d = if (utf || ucp) && c > 127 {
+                    ucd_othercase(c)
+                } else {
+                    self.cb
+                        .fcc
+                        .get(c as usize)
+                        .map_or(c, |&other| u32::from(other))
+                };
+                if c != d && second == d {
+                    b.pptr += 3;
+                    if !caseless {
+                        b.reset_caseful = true;
+                        b.options |= PCRE2_CASELESS;
+                        b.req_caseopt = REQ_CASELESS;
+                    }
+                    self.single_char(b, c, utf);
+                    return Ok(());
+                }
+            }
+        }
+
+        b.pptr = self.compile_class_not_nested(
+            b.options,
+            b.xoptions,
+            b.pptr + 1,
+            &mut b.code,
+            meta == META_CLASS_NOT,
+            lengthptr,
+        )?;
+
+        // After a class at the start there is no first code unit, whatever
+        // repeat follows. The required code unit stays after any repeat.
+        if b.cu.firstcuflags == REQ_UNSET {
+            b.cu.firstcuflags = REQ_NONE;
+        }
+        b.zero = b.cu;
+        Ok(())
     }
 
     /// Handles an escape that is left in the parsed pattern, such as `\d`,
