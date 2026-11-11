@@ -12,9 +12,16 @@
 
 mod command;
 mod input;
+mod modifiers;
 mod pattern;
 
 use input::{is_space, skip_space, BinaryZero, LineReader};
+use modifiers::{DatCtl, PatCtl};
+use pcre2_rs::{CompileContext, MatchContext};
+
+/// The limit on nested parentheses that the driver sets instead of the
+/// default of the library.
+const PARENS_NEST_DEFAULT: u32 = 220;
 
 /// The characters that can delimit a pattern.
 const PATTERN_DELIMITERS: &[u8] = b"/!\"'`%&-=_:;,@~";
@@ -83,10 +90,23 @@ struct Session<'a> {
     restrict_for_perl_test: bool,
     /// The newline convention forced by `#newline_default`, or 0.
     local_newline_default: u32,
+    /// The contexts and modifiers that `#pattern` and `#subject` set, and the
+    /// ones of the current pattern and subject line, which start as copies
+    /// of the defaults.
+    default_pat_context: CompileContext,
+    pat_context: CompileContext,
+    default_dat_context: MatchContext,
+    dat_context: MatchContext,
+    def_patctl: PatCtl,
+    pat_patctl: PatCtl,
+    def_datctl: DatCtl,
+    dat_datctl: DatCtl,
 }
 
 impl<'a> Session<'a> {
     fn new(input: &'a [u8]) -> Self {
+        let mut default_pat_context = CompileContext::new();
+        default_pat_context.set_parens_nest_limit(PARENS_NEST_DEFAULT);
         Session {
             reader: LineReader::new(input),
             out: Vec::new(),
@@ -98,6 +118,14 @@ impl<'a> Session<'a> {
             forbid_utf: false,
             restrict_for_perl_test: false,
             local_newline_default: 0,
+            pat_context: default_pat_context.clone(),
+            default_pat_context,
+            default_dat_context: MatchContext::new(),
+            dat_context: MatchContext::new(),
+            def_patctl: PatCtl::default(),
+            pat_patctl: PatCtl::default(),
+            def_datctl: DatCtl::default(),
+            dat_datctl: DatCtl::default(),
         }
     }
 

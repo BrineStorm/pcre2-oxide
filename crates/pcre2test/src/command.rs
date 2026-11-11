@@ -4,6 +4,7 @@
 use pcre2_rs::config::NEWLINE_DEFAULT;
 
 use crate::input::{is_space, skip_space};
+use crate::modifiers::{Ctx, CTL_JITVERIFY, JIT_DEFAULT};
 use crate::{Outcome, Session};
 
 /// `newlines` in pcre2test.c. The index is the value of `PCRE2_NEWLINE_xx`.
@@ -100,9 +101,20 @@ impl Session<'_> {
                 }
                 self.inside_if = false;
             }
-            Command::Pattern
-            | Command::Subject
-            | Command::Pop
+            // Set the default pattern modifiers. An error is reported, and
+            // the modifiers before it stay set.
+            Command::Pattern => {
+                self.decode_modifiers(argument, Ctx::DefPat);
+                let defaults = &mut self.def_patctl;
+                if defaults.jit == 0 && defaults.shared.control & CTL_JITVERIFY != 0 {
+                    defaults.jit = JIT_DEFAULT;
+                }
+            }
+            // Set the default subject modifiers.
+            Command::Subject => {
+                self.decode_modifiers(argument, Ctx::DefDat);
+            }
+            Command::Pop
             | Command::PopCopy
             | Command::Save
             | Command::Load

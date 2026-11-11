@@ -8,17 +8,20 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
 - Stage 0, first step. Cargo workspace, the main loop of the test driver and the comparison
   with the expected output of the original, counted by tests and recorded in
   `tests/PASSING.txt`.
-
 - Stage 0, library groundwork. The constants of `pcre2.h`, checked against the header by a
   test, the build-time defaults and the compile and match contexts.
+- Stage 0, modifiers. The driver decodes the modifier lists of patterns, `#pattern` and
+  `#subject`, with the messages of the original for invalid ones.
 
-The driver echoes input, handles comments, `#if`, `#endif`, `#forbid_utf`, `#perltest` and
-`#newline_default`, and reads a pattern up to its closing delimiter. Everything else prints
-a `** Not implemented` line, so the affected tests fail in the comparison.
+The driver echoes input, handles comments, `#if`, `#endif`, `#forbid_utf`, `#perltest`,
+`#newline_default`, `#pattern` and `#subject`, and reads a pattern line up to the checks of
+its modifiers. Everything else prints a `** Not implemented` line, so the affected tests fail
+in the comparison.
 
 ## Next
 
-- Stage 0. Pattern and subject modifiers in the driver, `#pattern` and `#subject`.
+- Stage 1, driver side. Hex and expanded patterns, the call of the compiler and the report
+  of compile errors.
 - Stage 1. Pattern compiler and `pcre2_match` without UTF, aimed at `testinput1`.
 
 ## Known gaps

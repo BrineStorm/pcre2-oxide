@@ -230,3 +230,115 @@ fn binary_zero_in_a_last_line_without_newline_cuts_the_line() {
     assert_eq!(result.output, b"# ok\n");
     assert_eq!(result.exit_code, 0);
 }
+
+/// The output for a pattern line without the echo of the line.
+fn pattern_messages(line: &str) -> String {
+    let text = output(&format!("{line}\n"));
+    text[line.len() + 1..].to_string()
+}
+
+const NO_COMPILER: &str = "** Not implemented: pattern compilation\n";
+
+#[test]
+fn pattern_modifiers_are_decoded_before_compilation() {
+    assert_eq!(pattern_messages("/abc/"), NO_COMPILER);
+    assert_eq!(pattern_messages("/abc/gi,aftertext"), NO_COMPILER);
+    assert_eq!(
+        pattern_messages("/abc/bogus"),
+        "** Unrecognized modifier 'b' in modifier string \"bogus\"\n"
+    );
+    assert_eq!(
+        pattern_messages("/abc/i,offset=2"),
+        "** \"offset\" is not valid here\n"
+    );
+}
+
+#[test]
+fn backslash_after_the_delimiter_belongs_to_the_pattern() {
+    assert_eq!(pattern_messages("/abc/\\"), NO_COMPILER);
+    assert_eq!(pattern_messages("/abc/\\i"), NO_COMPILER);
+    assert_eq!(
+        pattern_messages("/abc/\\\\"),
+        "** Unrecognized modifier '\\' in modifier string \"\\\"\n"
+    );
+}
+
+#[test]
+fn exclusive_pattern_modifiers_are_refused() {
+    assert_eq!(
+        pattern_messages("/abc/push,pushcopy"),
+        "** Not allowed together: push pushcopy\n"
+    );
+    assert_eq!(
+        pattern_messages("/abc/posix_nosub,pushtablescopy"),
+        "** Not allowed together: posix pushtablescopy\n"
+    );
+    assert_eq!(
+        pattern_messages("/abc/hex,expand"),
+        "** Not allowed together: expand hex\n"
+    );
+    assert_eq!(pattern_messages("/abc/posix,hex"), NO_COMPILER);
+    assert_eq!(
+        pattern_messages("/abc/utf8_input"),
+        "** The utf8_input modifier is not allowed in 8-bit mode\n"
+    );
+    assert_eq!(
+        pattern_messages("/abc/convert=glob,posix"),
+        "** The convert and posix modifiers are mutually exclusive\n"
+    );
+}
+
+#[test]
+fn a_failed_pattern_line_skips_its_subject_lines() {
+    assert_eq!(
+        output("/abc/bogus\n    abc\n\n# next\n"),
+        "/abc/bogus\n** Unrecognized modifier 'b' in modifier string \"bogus\"\n    abc\n\n# next\n"
+    );
+}
+
+#[test]
+fn default_modifiers_apply_to_later_patterns() {
+    // The default pushcopy meets the push of the pattern.
+    assert_eq!(
+        output("#pattern pushcopy\n/abc/push\n"),
+        "#pattern pushcopy\n/abc/push\n** Not allowed together: push pushcopy\n"
+    );
+    // A pattern starts from the defaults again, its own modifiers are gone.
+    assert_eq!(
+        output("/abc/push\n\n/abc/pushcopy\n"),
+        format!("/abc/push\n{NO_COMPILER}\n/abc/pushcopy\n{NO_COMPILER}")
+    );
+    // Modifiers before an error in #pattern stay set.
+    assert_eq!(
+        output("#pattern pushcopy,bogus\n/abc/push\n"),
+        "#pattern pushcopy,bogus\n\
+         ** Unrecognized modifier 'b' in modifier string \"bogus\"\n\
+         /abc/push\n** Not allowed together: push pushcopy\n"
+    );
+}
+
+#[test]
+fn default_modifier_commands_report_misplaced_modifiers() {
+    assert_eq!(
+        output("#pattern offset=1\n#subject caseless\n#subject offset=1,mark\n"),
+        "#pattern offset=1\n** \"offset\" is not valid here\n\
+         #subject caseless\n** \"caseless\" is not valid here\n\
+         #subject offset=1,mark\n"
+    );
+}
+
+#[test]
+fn perltest_restricts_modifiers() {
+    assert_eq!(
+        output("#perltest\n/abc/gi\n\n/abc/I\n"),
+        format!(
+            "#perltest\n/abc/gi\n{NO_COMPILER}\n/abc/I\n\
+             ** \"info\" is not allowed in a Perl-compatible test\n"
+        )
+    );
+    assert_eq!(
+        output("#perltest\n#subject mark\n#pattern info\n"),
+        "#perltest\n#subject mark\n#pattern info\n\
+         ** \"info\" is not allowed in a Perl-compatible test\n"
+    );
+}
