@@ -102,7 +102,10 @@ fn pattern_runs_over_lines_until_the_delimiter() {
     assert_eq!(lines, [1, 2, 3, 4, 5, 6]);
     assert_eq!(result.test_starts, [1, 6]);
     let text = String::from_utf8(result.output).unwrap();
-    assert!(text.starts_with("/a\\/b\nc\n d/i\n** Not implemented"));
+    assert_eq!(
+        text,
+        "/a\\/b\nc\n d/i\n    data\n** Not implemented: matching\n\n/x/\n"
+    );
 }
 
 #[test]
@@ -350,9 +353,9 @@ fn pattern_messages(line: &str) -> String {
     text[line.len() + 1..].to_string()
 }
 
-/// What a pattern gives that the compiler accepts. The use of a compiled
-/// pattern is absent so far.
-const COMPILED: &str = "** Not implemented: compiled patterns\n";
+/// What a pattern gives that the compiler accepts and that asks for no
+/// display. It is nothing, like in the original.
+const COMPILED: &str = "";
 
 #[test]
 fn pattern_modifiers_are_decoded_before_compilation() {
@@ -418,7 +421,7 @@ fn hex_and_expanded_patterns_are_prepared() {
     );
     assert_eq!(
         pattern_messages("/a\\[bc]{2}d/expand,info"),
-        format!("Expanded: abcbcd\n{COMPILED}")
+        "Expanded: abcbcd\n** Not implemented: pattern information\n"
     );
     assert_eq!(pattern_messages("/a\\[bc]{2}d/expand"), COMPILED);
     assert_eq!(
@@ -472,7 +475,10 @@ fn pushed_patterns_report_what_they_ignore() {
              {COMPILED}"
         )
     );
-    assert_eq!(pattern_messages("/a/pushtablescopy,info"), COMPILED);
+    assert_eq!(
+        pattern_messages("/a/pushtablescopy,info"),
+        "** Not implemented: pattern information\n"
+    );
 }
 
 #[test]
