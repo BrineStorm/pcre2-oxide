@@ -596,10 +596,10 @@ mod tests {
     }
 
     #[test]
-    fn name_in_a_list_in_utf_mode_is_absent_so_far() {
+    fn name_in_a_list_is_read_in_utf_mode() {
         assert_eq!(
             parse_with(b"(*scs:(<a>)b)", PCRE2_UTF, 0),
-            Err((crate::internal::ERROR_NOT_IMPLEMENTED, 8))
+            parse(b"(*scs:(<a>)b)")
         );
     }
 }

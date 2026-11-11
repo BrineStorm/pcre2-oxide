@@ -113,7 +113,6 @@ mod tests {
     use super::super::test_support::*;
     use super::*;
     use crate::consts::*;
-    use crate::internal::ERROR_NOT_IMPLEMENTED;
 
     const KET: u32 = META_KET;
     const DUP: u16 = NAMED_GROUP_IS_DUPNAME;
@@ -339,11 +338,12 @@ mod tests {
     }
 
     #[test]
-    fn name_of_a_group_in_utf_mode_is_absent_so_far() {
+    fn group_in_utf_mode_takes_its_name_in_every_form() {
         for pattern in [&b"(?<a>)"[..], b"(?'a')", b"(?P<a>)"] {
             assert_eq!(
-                parse_with(pattern, PCRE2_UTF, 0).unwrap_err().0,
-                ERROR_NOT_IMPLEMENTED
+                parse_with(pattern, PCRE2_UTF, 0),
+                Ok(vec![capture(1), KET]),
+                "{pattern:?}"
             );
         }
     }

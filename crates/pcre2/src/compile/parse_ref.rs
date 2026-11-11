@@ -5,7 +5,6 @@ use super::errors::*;
 use super::escape::{read_number, ESC_g, ESC_k, Number, MAX_GROUP_NUMBER};
 use super::meta::*;
 use super::parse::Parser;
-use crate::internal::ERROR_NOT_IMPLEMENTED;
 use crate::utf::forward_char;
 
 impl Parser<'_, '_> {
@@ -56,8 +55,6 @@ impl Parser<'_, '_> {
         // Spaces and tabs are allowed inside braces, as in Perl.
         let (name, length) = match self.read_name(terminator) {
             Ok(found) => found,
-            // An absent part of the port is no bad escape.
-            Err(ERROR_NOT_IMPLEMENTED) => return Err(ERROR_NOT_IMPLEMENTED),
             Err(code) => return self.escape_failed(after_backslash, code),
         };
         let meta = if escape == ESC_k || terminator == b'}' {
@@ -415,12 +412,12 @@ mod tests {
     }
 
     #[test]
-    fn names_in_utf_mode_are_absent_so_far() {
+    fn names_are_read_in_utf_mode() {
         for pattern in [&b"\\k<a>"[..], b"\\g{a}", b"(?&a)", b"(?P=a)", b"(?P>a)"] {
             for xoptions in [0, PCRE2_EXTRA_BAD_ESCAPE_IS_LITERAL] {
                 assert_eq!(
-                    parse_with(pattern, PCRE2_UTF, xoptions).unwrap_err().0,
-                    ERROR_NOT_IMPLEMENTED,
+                    parse_with(pattern, PCRE2_UTF, xoptions),
+                    parse_with(pattern, 0, xoptions),
                     "{pattern:?}"
                 );
             }

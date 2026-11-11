@@ -43,6 +43,8 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
 - Stage 1, parser, conditions and callouts. Conditional groups with a condition by number,
   by name, by version, for a recursion, for DEFINE and by an assertion. Callouts with a
   number and with a string.
+- Stage 1, parser, Unicode. Properties by `\p` and `\P`, the properties that `\d`, `\s`,
+  `\w` and the POSIX classes stand for in UCP mode, and names of groups in UTF mode.
 - Stage 1, lookbehinds. Every branch of a lookbehind assertion gets its length, measured
   through groups, back references and calls. A branch without a limited length is refused.
 - A UTF pattern is checked for validity before it is parsed.
@@ -52,15 +54,12 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
 
 The driver echoes input, handles comments, `#if`, `#endif`, `#forbid_utf`, `#perltest`,
 `#newline_default`, `#pattern` and `#subject`, and passes a prepared pattern to the compiler.
-The compiler parses a pattern without Unicode properties, and stops before the code
-generator. In UTF mode the names of groups are absent as well.
+The compiler parses a whole pattern and stops before the code generator.
 Everything else prints a `** Not implemented` line, so the affected tests fail in the
 comparison.
 
 ## Next
 
-- Stage 1, parser. Unicode properties and names of groups in UTF mode, on the Unicode
-  tables.
 - Stage 1, library. The compiled pattern structure and the code generator.
 - Stage 1. Pattern compiler and `pcre2_match` without UTF, aimed at `testinput1`.
 

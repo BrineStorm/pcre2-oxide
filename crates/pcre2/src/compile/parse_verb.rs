@@ -12,7 +12,8 @@ use super::meta::*;
 use super::parse::{Parser, CHAR_NEL};
 use crate::config::MAX_NAME_SIZE;
 use crate::consts::*;
-use crate::internal::{CTYPE_SPACE, CTYPE_WORD, ERROR_NOT_IMPLEMENTED};
+use crate::internal::{ucd_chartype, CTYPE_SPACE, CTYPE_WORD, UCP_GENTYPE, UCP_L, UCP_ND};
+use crate::utf::get_char_inc;
 
 /// The longest name of a verb in code units, `MAX_MARK` of the original.
 const MAX_MARK: usize = 255;
@@ -78,21 +79,38 @@ impl Parser<'_, '_> {
         }
         let name = ptr;
 
-        // In UTF mode the name of a group is made of the letters and digits
-        // of Unicode. The properties are absent so far.
         if self.utf && is_group {
-            self.ptr = ptr;
-            return Err(ERROR_NOT_IMPLEMENTED);
-        }
-
-        // The name of a group must not start with a digit. Another name that
-        // starts with a digit is not recognized later.
-        if is_group && pattern[ptr].is_ascii_digit() {
-            self.ptr = ptr + 1;
-            return Err(ERR44);
-        }
-        while ptr < end && self.cb.ctypes[usize::from(pattern[ptr])] & CTYPE_WORD != 0 {
-            ptr += 1;
+            // In UTF mode the name of a group is made of the letters and
+            // the decimal digits of Unicode and of underscores. It must not
+            // start with a digit.
+            let mut next = ptr;
+            let mut c = get_char_inc(pattern, &mut next, true);
+            let mut chartype = ucd_chartype(c);
+            if chartype == UCP_ND {
+                self.ptr = next;
+                return Err(ERR44);
+            }
+            while chartype == UCP_ND
+                || UCP_GENTYPE[usize::from(chartype)] == UCP_L
+                || c == u32::from(b'_')
+            {
+                ptr = next;
+                if next >= end {
+                    break;
+                }
+                c = get_char_inc(pattern, &mut next, true);
+                chartype = ucd_chartype(c);
+            }
+        } else {
+            // The name of a group must not start with a digit. Another name
+            // that starts with a digit is not recognized later.
+            if is_group && pattern[ptr].is_ascii_digit() {
+                self.ptr = ptr + 1;
+                return Err(ERR44);
+            }
+            while ptr < end && self.cb.ctypes[usize::from(pattern[ptr])] & CTYPE_WORD != 0 {
+                ptr += 1;
+            }
         }
 
         let length = ptr - name;
@@ -538,10 +556,11 @@ mod tests {
     }
 
     #[test]
-    fn name_of_a_group_in_utf_mode_is_absent_so_far() {
+    fn name_in_utf_mode_is_read_by_its_kind() {
+        assert_eq!(name_with(b"<a>", b'>', PCRE2_UTF), (Ok((1, 1)), 3));
         assert_eq!(
-            name_with(b"<a>", b'>', PCRE2_UTF).0,
-            Err(ERROR_NOT_IMPLEMENTED)
+            name_with("<\u{e9}t\u{e9}_1>".as_bytes(), b'>', PCRE2_UTF),
+            (Ok((1, 7)), 9)
         );
         assert_eq!(name_with(b"*MARK)", 0, PCRE2_UTF), (Ok((1, 4)), 5));
     }

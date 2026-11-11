@@ -4,9 +4,6 @@
 //! The pass turns the pattern into a vector of 32-bit values, the parsed
 //! pattern. Escapes are interpreted and comments are removed. The code
 //! generator works from the parsed pattern.
-//!
-//! The pass is ported in parts. A construct that is absent so far ends it
-//! with `ERROR_NOT_IMPLEMENTED`.
 
 // The escapes have the names of the original, in which the case of the last
 // letter is the case of the escape.
@@ -22,9 +19,7 @@ use super::meta::*;
 use super::parse_class::CLASS_MODE_PERL_EXT;
 use super::CompileBlock;
 use crate::consts::*;
-use crate::internal::{
-    CTYPE_LCLETTER, CTYPE_SPACE, ERROR_NOT_IMPLEMENTED, PCRE2_DUPCAPUSED, PCRE2_JCHANGED,
-};
+use crate::internal::{CTYPE_LCLETTER, CTYPE_SPACE, PCRE2_DUPCAPUSED, PCRE2_JCHANGED};
 use crate::utf::{forward_char, get_char_inc};
 
 /// The character NEL, which is white space in a pattern in extended mode.
@@ -175,7 +170,7 @@ impl Parser<'_, '_> {
 
     /// Adds \d, \D, \s, \S, \w or \W. With PCRE2_UCP they stand for Unicode
     /// properties unless an option keeps the escape to ASCII.
-    pub(super) fn handle_escdsw(&mut self, escape: i32) -> Result<(), i32> {
+    pub(super) fn handle_escdsw(&mut self, escape: i32) {
         let ascii_option = match escape {
             ESC_D | ESC_d => PCRE2_EXTRA_ASCII_BSD,
             ESC_S | ESC_s => PCRE2_EXTRA_ASCII_BSS,
@@ -183,10 +178,8 @@ impl Parser<'_, '_> {
         };
         if self.options & PCRE2_UCP == 0 || self.xoptions & ascii_option != 0 {
             self.parsed.push(META_ESCAPE + escape as u32);
-            Ok(())
         } else {
-            // Unicode properties are absent so far.
-            Err(ERROR_NOT_IMPLEMENTED)
+            self.push_ucp_escdsw(escape);
         }
     }
 
@@ -276,11 +269,18 @@ impl Parser<'_, '_> {
             // Escapes that may change in UCP mode.
             ESC_d | ESC_D | ESC_s | ESC_S | ESC_w | ESC_W => {
                 self.okquantifier = true;
-                self.handle_escdsw(escape)?;
+                self.handle_escdsw(escape);
             }
 
-            // Unicode properties are absent so far.
-            ESC_P | ESC_p => return Err(ERROR_NOT_IMPLEMENTED),
+            // A Unicode property.
+            ESC_P | ESC_p => {
+                let property = match self.get_ucp() {
+                    Ok(property) => property,
+                    Err(code) => return self.escape_failed(after_backslash, code),
+                };
+                self.push_found_property(escape, property);
+                self.okquantifier = true;
+            }
 
             // \k is a back reference by name. \g with quotes or angle
             // brackets is a subroutine call, and with braces it is a
@@ -1277,15 +1277,7 @@ mod tests {
     }
 
     #[test]
-    fn absent_constructs_are_reported_as_such() {
-        for pattern in [&b"\\p{L}"[..], b"\\PL"] {
-            assert_eq!(parse(pattern).unwrap_err().0, ERROR_NOT_IMPLEMENTED);
-        }
-        // With UCP the class escapes stand for properties.
-        assert_eq!(
-            parse_with(b"\\d", PCRE2_UCP, 0).unwrap_err().0,
-            ERROR_NOT_IMPLEMENTED
-        );
+    fn ascii_options_keep_class_escapes_with_ucp() {
         assert_eq!(
             parse_with(b"\\d", PCRE2_UCP, PCRE2_EXTRA_ASCII_BSD),
             Ok(vec![esc(ESC_d)])
@@ -1298,8 +1290,6 @@ mod tests {
             ),
             Ok(vec![esc(ESC_s), esc(ESC_W)])
         );
-        // An error before the absent construct is reported.
-        assert_eq!(parse(b"*(a)"), Err((ERR9, 1)));
     }
 
     #[test]
@@ -1357,17 +1347,19 @@ mod tests {
 
     #[test]
     fn each_ascii_option_keeps_its_own_escape() {
-        let refused = |pattern: &[u8], xoptions| {
-            parse_with(pattern, PCRE2_UCP, xoptions).is_err_and(|e| e.0 == ERROR_NOT_IMPLEMENTED)
+        // Without its option an escape becomes a property, which takes
+        // two elements.
+        let property = |pattern: &[u8], xoptions| {
+            parse_with(pattern, PCRE2_UCP, xoptions).is_ok_and(|parsed| parsed.len() == 2)
         };
-        assert!(refused(b"\\s", PCRE2_EXTRA_ASCII_BSW));
-        assert!(refused(b"\\w", PCRE2_EXTRA_ASCII_BSS));
-        assert!(refused(
+        assert!(property(b"\\s", PCRE2_EXTRA_ASCII_BSW));
+        assert!(property(b"\\w", PCRE2_EXTRA_ASCII_BSS));
+        assert!(property(
             b"\\d",
             PCRE2_EXTRA_ASCII_BSS | PCRE2_EXTRA_ASCII_BSW
         ));
-        assert!(!refused(b"\\w", PCRE2_EXTRA_ASCII_BSW));
-        assert!(!refused(b"\\S", PCRE2_EXTRA_ASCII_BSS));
+        assert!(!property(b"\\w", PCRE2_EXTRA_ASCII_BSW));
+        assert!(!property(b"\\S", PCRE2_EXTRA_ASCII_BSS));
     }
 
     #[test]

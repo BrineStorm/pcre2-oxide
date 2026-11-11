@@ -12,8 +12,9 @@ use super::escape::{
 };
 use super::meta::*;
 use super::parse::Parser;
+use super::parse_ucp::{PosixSubstitute, POSIX_SUBSTITUTES};
 use crate::consts::*;
-use crate::internal::ERROR_NOT_IMPLEMENTED;
+use crate::internal::PT_WORD;
 use crate::utf::get_char_inc;
 
 // The states of a class for the analysis of ranges. The two OK values are
@@ -66,8 +67,6 @@ const POSIX_NAMES: [&[u8]; 14] = [
 ];
 
 // The numbers of some POSIX classes.
-const PC_ASCII: usize = 4;
-const PC_BLANK: usize = 5;
 const PC_DIGIT: usize = 7;
 const PC_XDIGIT: usize = 13;
 
@@ -196,11 +195,11 @@ impl Parser<'_, '_> {
                 // The offset is for an error that cannot occur here.
                 self.put_offset(0);
             }
-            if self.options & PCRE2_UCP != 0 {
-                // Unicode properties are absent so far.
-                return Err(ERROR_NOT_IMPLEMENTED);
+            if self.options & PCRE2_UCP == 0 {
+                self.parsed.push(META_ESCAPE + ESC_w as u32);
+            } else {
+                self.push_property(ESC_p, u16::from(PT_WORD), 0);
             }
-            self.parsed.push(META_ESCAPE + ESC_w as u32);
             self.parsed.push(META_KET);
             self.ptr += 6;
             self.okquantifier = true;
@@ -362,14 +361,18 @@ impl Parser<'_, '_> {
                 && !(self.xoptions & PCRE2_EXTRA_ASCII_DIGIT != 0
                     && (posix_class == PC_DIGIT || posix_class == PC_XDIGIT))
             {
-                if posix_class == PC_BLANK {
-                    let escape = if posix_negate { ESC_H } else { ESC_h };
-                    self.parsed.push(META_ESCAPE + escape as u32);
-                    return Ok(ClassStep::Next);
-                }
-                if posix_class != PC_ASCII {
-                    // Unicode properties are absent so far.
-                    return Err(ERROR_NOT_IMPLEMENTED);
+                match POSIX_SUBSTITUTES[posix_class] {
+                    PosixSubstitute::Property(ptype, pdata) => {
+                        let escape = if posix_negate { ESC_P } else { ESC_p };
+                        self.push_property(escape, u16::from(ptype), u16::from(pdata));
+                        return Ok(ClassStep::Next);
+                    }
+                    PosixSubstitute::HorizontalSpace => {
+                        let escape = if posix_negate { ESC_H } else { ESC_h };
+                        self.parsed.push(META_ESCAPE + escape as u32);
+                        return Ok(ClassStep::Next);
+                    }
+                    PosixSubstitute::Posix => {}
                 }
             }
 
@@ -668,10 +671,9 @@ impl Parser<'_, '_> {
                 ESC_H | ESC_h | ESC_V | ESC_v => self.parsed.push(META_ESCAPE + escape as u32),
 
                 // These may stand for Unicode properties with PCRE2_UCP.
-                ESC_d | ESC_D | ESC_s | ESC_S | ESC_w | ESC_W => self.handle_escdsw(escape)?,
+                ESC_d | ESC_D | ESC_s | ESC_S | ESC_w | ESC_W => self.handle_escdsw(escape),
 
-                // Unicode properties are absent so far.
-                ESC_P | ESC_p => return Err(ERROR_NOT_IMPLEMENTED),
+                ESC_P | ESC_p => self.class_property(escape)?,
 
                 // \B, \R, \X and all the others are errors in a class.
                 _ => return Err(ERR7),
@@ -1014,17 +1016,7 @@ mod tests {
     }
 
     #[test]
-    fn ucp_turns_some_posix_classes_into_properties() {
-        let refused = |pattern: &[u8], xoptions| {
-            parse_with(pattern, PCRE2_UCP, xoptions)
-                .is_err_and(|error| error.0 == ERROR_NOT_IMPLEMENTED)
-        };
-        assert!(refused(b"[[:alpha:]]", 0));
-        assert!(refused(b"[[:digit:]]", 0));
-        assert!(refused(b"[\\d]", 0));
-        assert!(refused(b"[\\p{L}]", 0));
-        assert!(refused(b"[[:<:]]", 0));
-        assert!(refused(b"[[:alpha:]]", PCRE2_EXTRA_ASCII_DIGIT));
+    fn ucp_keeps_some_posix_classes() {
         // blank becomes \h, and ascii stays a POSIX class.
         assert_eq!(
             parse_with(b"[[:blank:][:^blank:]]", PCRE2_UCP, 0),
