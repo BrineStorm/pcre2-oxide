@@ -36,7 +36,7 @@ const LOOP_LIMIT: u32 = 2000;
 /// nested groups, calls and lookarounds. The measuring calls itself for
 /// each of them, and the limit keeps its use of the stack small. The
 /// original has the limit of `LOOP_LIMIT` only.
-const DEPTH_LIMIT: u32 = 300;
+pub(super) const DEPTH_LIMIT: u32 = 300;
 
 /// The count of extra elements after each code, `meta_extra_lengths` of
 /// the original. For some codes a variable amount comes on top.

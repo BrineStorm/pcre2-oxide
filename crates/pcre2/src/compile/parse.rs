@@ -299,6 +299,7 @@ impl Parser<'_, '_> {
     /// is too deep.
     pub(super) fn enter_group(&mut self) -> Result<(), i32> {
         self.nest_depth = self.nest_depth.checked_add(1).ok_or(ERR19)?;
+        self.cb.max_nest_depth = self.cb.max_nest_depth.max(self.nest_depth);
         Ok(())
     }
 

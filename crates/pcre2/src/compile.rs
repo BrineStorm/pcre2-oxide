@@ -263,6 +263,8 @@ pub(crate) struct CompileBlock<'a> {
     pub req_varyopt: u32,
     /// The count of open assertions.
     pub assert_depth: u16,
+    /// The greatest count of open groups that the pattern reaches.
+    pub max_nest_depth: u16,
     /// The pattern has (*ACCEPT).
     pub had_accept: bool,
     /// The pattern has (*PRUNE) or (*SKIP).
@@ -587,6 +589,7 @@ pub fn compile(
         name_table: Vec::new(),
         req_varyopt: 0,
         assert_depth: 0,
+        max_nest_depth: 0,
         had_accept: false,
         had_pruneorskip: false,
         had_recurse: false,
@@ -607,10 +610,66 @@ pub fn compile(
         return Err(CompileError::new(code, cb.erroroffset));
     }
 
+    // The rest calls itself for every nested group, and the check of the
+    // lookbehinds for every group that it measures inside another. It gets
+    // a stack for the depth that this pattern can reach.
+    let nesting = usize::from(cb.max_nest_depth);
+    let measuring = if cb.has_lookbehind {
+        (nesting + cb.bracount as usize + 1).min(lookbehind::DEPTH_LIMIT as usize)
+    } else {
+        0
+    };
+    // The code generator cannot go deeper than its workspace has room for
+    // the starts of nested groups.
+    let nesting = nesting.min(COMPILE_WORK_SIZE / (1 + LINK_SIZE));
+    with_stack(nesting.max(measuring), || {
+        finish_compile(&mut cb, &start, ccontext)
+    })
+    .unwrap_or(Err(CompileError::new(ERR21, 0)))
+}
+
+/// The stack that one level of nesting may take in the code generator. A
+/// build without optimization takes about 3 KiB.
+const STACK_PER_LEVEL: usize = 8 * 1024;
+
+/// The depth of nesting up to which the code generator runs on the stack
+/// of the caller.
+const INLINE_NESTING: usize = 32;
+
+/// Runs a piece of work that calls itself up to `depth` times inside
+/// itself. A shallow one runs in place. A deep one runs in a thread of its
+/// own with a stack for its depth, so that the stack of the caller is no
+/// limit. The original leaves that to the caller and to its stack guard.
+/// Returns nothing when the thread cannot be started.
+fn with_stack<T: Send>(depth: usize, work: impl FnOnce() -> T + Send) -> Option<T> {
+    if depth <= INLINE_NESTING {
+        return Some(work());
+    }
+    let size = (depth + INLINE_NESTING) * STACK_PER_LEVEL;
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(size)
+            .spawn_scoped(scope, work)
+            .ok()?
+            .join()
+            .ok()
+    })
+}
+
+/// The part of `pcre2_compile()` after the first pass. It sets the lengths
+/// of the lookbehinds, runs the code generator twice and makes the
+/// compiled pattern.
+fn finish_compile(
+    cb: &mut CompileBlock,
+    start: &Start,
+    ccontext: &CompileContext,
+) -> Result<Code, CompileError> {
+    let pattern = cb.pattern;
+
     // The branches of the lookbehinds get their lengths. A reference or a
     // call inside one is measured by the group it refers to.
     if cb.has_lookbehind {
-        if let Err(code) = lookbehind::check_lookbehinds(&mut cb) {
+        if let Err(code) = lookbehind::check_lookbehinds(cb) {
             return Err(CompileError::new(code, cb.erroroffset));
         }
     }
@@ -619,7 +678,7 @@ pub fn compile(
     // An error that sets no offset of its own is at the end of the pattern.
     cb.erroroffset = pattern.len();
     let mut generator = Generator {
-        cb: &mut cb,
+        cb: &mut *cb,
         code: vec![0; COMPILE_WORK_SIZE],
         lengthrun: true,
         open_caps: Vec::new(),
@@ -1080,6 +1139,29 @@ mod tests {
         assert_eq!(
             compile(b"abc", 0, Some(&context)).unwrap_err(),
             CompileError::new(PCRE2_ERROR_PATTERN_STRING_TOO_LONG, 0)
+        );
+    }
+
+    #[test]
+    fn deep_nesting_is_compiled_on_a_stack_of_its_own() {
+        let mut context = CompileContext::new();
+        context.set_parens_nest_limit(100_000);
+        let nested = |open: &[u8], close: &[u8], count: usize| {
+            let pattern = [open.repeat(count), b"a".to_vec(), close.repeat(count)].concat();
+            compile(&pattern, 0, Some(&context)).map(|code| code.real_code().code.len())
+        };
+        // The workspace of the code generator has room for the starts of
+        // 1179 nested capture groups, like in the original.
+        assert_eq!(nested(b"(", b")", 1179), Ok(8 * 1179 + 9));
+        assert_eq!(nested(b"(", b")", 1180), Err(CompileError::new(ERR86, 0)));
+        assert_eq!(nested(b"(", b")", 60_000), Err(CompileError::new(ERR86, 0)));
+        assert!(nested(b"(?(?=a)", b")", 900).is_ok());
+        assert!(nested(b"(?>", b")+", 1500).is_ok());
+        // The depth of the parser itself has the limit of the caller only.
+        let open = b"(".repeat(65_535);
+        assert_eq!(
+            compile(&open, 0, Some(&context)).unwrap_err(),
+            CompileError::new(ERR14, 65_535)
         );
     }
 

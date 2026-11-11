@@ -81,6 +81,10 @@ comparison.
 
 ## Known gaps
 
+- A pattern that nests more than 32 groups is compiled in a thread of its own, with a
+  stack for its depth. The original uses the stack of the caller and leaves the check to
+  an optional stack guard.
+
 - The passes after the code generator are absent. They are the automatic
   possessification, the check for an anchored pattern, the first and the required code
   unit and the study of the pattern. A pattern matches the same without them.

@@ -40,6 +40,7 @@ pub(super) fn block(pattern: &[u8], newline: Newline) -> CompileBlock<'_> {
         name_table: Vec::new(),
         req_varyopt: 0,
         assert_depth: 0,
+        max_nest_depth: 0,
         had_accept: false,
         had_pruneorskip: false,
         had_recurse: false,
