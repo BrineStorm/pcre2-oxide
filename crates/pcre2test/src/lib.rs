@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 mod command;
+mod data;
 mod display;
 mod errors;
 mod input;
@@ -91,6 +92,9 @@ struct Session<'a> {
     pattern: Vec<u8>,
     /// A compiled pattern is waiting for subject lines.
     active_pattern: bool,
+    /// The current pattern is in UTF mode. The original reads this from the
+    /// options of the compiled pattern.
+    pattern_utf: bool,
     inside_if: bool,
     forbid_utf: bool,
     restrict_for_perl_test: bool,
@@ -121,6 +125,7 @@ impl<'a> Session<'a> {
             buffer: Vec::new(),
             pattern: Vec::new(),
             active_pattern: false,
+            pattern_utf: false,
             inside_if: false,
             forbid_utf: false,
             restrict_for_perl_test: false,
@@ -209,7 +214,10 @@ impl<'a> Session<'a> {
                     self.active_pattern = false;
                     skipping = false;
                 } else if !skipping && !is_data_comment {
-                    self.not_implemented("subject lines");
+                    outcome = match self.process_data() {
+                        Ok(outcome) => outcome,
+                        Err(exit_code) => return exit_code,
+                    };
                 }
             } else if line[0] == b'#' {
                 if is_pattern_comment {

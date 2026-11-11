@@ -212,7 +212,6 @@ pub(crate) enum Ctx {
     /// The defaults set by `#pattern`.
     DefPat,
     /// The modifiers of a subject line.
-    #[allow(dead_code)] // Constructed once subject lines are processed.
     Dat,
     /// The defaults set by `#subject`.
     DefDat,

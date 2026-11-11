@@ -273,8 +273,14 @@ impl Session<'_> {
             }
             Err(error) => Ok(self.compile_failed(error, utf)),
             Ok(_) => {
-                self.not_implemented("compiled patterns");
-                Ok(Outcome::Skip)
+                // The pattern is ready for its subject lines. What the
+                // original shows about a compiled pattern is absent so far.
+                if control & (CTL_BINCODE | CTL_FULLBINCODE | CTL_INFO) != 0 {
+                    self.not_implemented("pattern information");
+                }
+                self.pattern_utf = utf;
+                self.active_pattern = true;
+                Ok(Outcome::Ok)
             }
         }
     }
