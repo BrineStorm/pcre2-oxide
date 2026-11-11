@@ -8,6 +8,7 @@ use pcre2_rs::{
 
 use crate::display::{error_direction, ptrunc, utf8_to_ord};
 use crate::errors::print_error_message;
+use crate::info::{show_info, PatternModifiers};
 use crate::input::is_space;
 use crate::modifiers::{
     show_controls, strtoul, Ctx, CONVERT_UNSET, CTL2_BSR_SET, CTL2_FRAMESIZE, CTL2_HEAPFRAMES_SIZE,
@@ -289,7 +290,17 @@ impl Session<'_> {
                     print_code(&mut self.out, &listing, control & CTL_FULLBINCODE != 0);
                 }
                 if control & CTL_INFO != 0 {
-                    self.not_implemented("pattern information");
+                    let modifiers = PatternModifiers {
+                        options: self.pat_patctl.shared.options,
+                        bsr_set: control2 & CTL2_BSR_SET != 0,
+                    };
+                    show_info(&mut self.out, re, modifiers);
+                    if self.pat_patctl.jit != 0 && control & CTL_JITVERIFY != 0 {
+                        self.print(
+                            "JIT support is not available in this version of PCRE2
+",
+                        );
+                    }
                 }
                 // The pattern itself can turn UTF mode on.
                 self.pattern_utf = re.overall_options & PCRE2_UTF != 0;

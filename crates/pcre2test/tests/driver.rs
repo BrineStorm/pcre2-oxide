@@ -443,10 +443,9 @@ fn hex_and_expanded_patterns_are_prepared() {
         pattern_messages("/61 6/hex"),
         "** Odd number of digits in hex pattern\n"
     );
-    assert_eq!(
-        pattern_messages("/a\\[bc]{2}d/expand,info"),
-        "Expanded: abcbcd\n** Not implemented: pattern information\n"
-    );
+    // The information about the pattern follows the expanded text.
+    assert!(pattern_messages("/a\\[bc]{2}d/expand,info")
+        .starts_with("Expanded: abcbcd\nCapture group count = 0\n"));
     assert_eq!(pattern_messages("/a\\[bc]{2}d/expand"), COMPILED);
     assert_eq!(
         pattern_messages("/\\[a]{0}/expand,info"),
@@ -499,10 +498,7 @@ fn pushed_patterns_report_what_they_ignore() {
              {COMPILED}"
         )
     );
-    assert_eq!(
-        pattern_messages("/a/pushtablescopy,info"),
-        "** Not implemented: pattern information\n"
-    );
+    assert!(pattern_messages("/a/pushtablescopy,info").starts_with("Capture group count = 0\n"));
 }
 
 #[test]

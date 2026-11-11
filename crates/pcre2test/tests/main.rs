@@ -4,6 +4,7 @@
 mod bytecode;
 mod driver;
 mod header;
+mod info;
 mod internals;
 mod oracle;
 mod printint;

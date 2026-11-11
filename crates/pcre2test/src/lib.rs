@@ -14,12 +14,14 @@ mod command;
 mod data;
 mod display;
 mod errors;
+mod info;
 mod input;
 mod modifiers;
 mod pattern;
 mod printint;
 
 pub use errors::error_list;
+pub use info::{show_info, PatternModifiers};
 use input::{is_space, skip_space, BinaryZero, LineReader};
 use modifiers::{DatCtl, PatCtl};
 use pcre2_rs::{CompileContext, MatchContext};

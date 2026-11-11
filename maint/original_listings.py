@@ -1,29 +1,40 @@
 #!/usr/bin/env python3
-"""Records the compiled patterns whose listings the test files of the
-original show.
+"""Records the compiled patterns that the test files of the original show
+something about.
 
 The expected output of the original has the listing of the code of every
-pattern with the modifier B, bincode or fullbincode. This script compiles
-those patterns with a shared library of the original and reads the compiled
-pattern from the memory of the library. A test of the driver prints the
-listing of each compiled pattern and compares it with the lines of the
-expected output.
+pattern with the modifier B, bincode or fullbincode, and the information
+about every pattern with the modifier I or info. This script compiles those
+patterns with a shared library of the original and reads the compiled
+pattern from the memory of the library. Two tests of the driver print the
+listing and the information for each compiled pattern and compare them with
+the lines of the expected output.
 
-Usage: original_listings.py <libpcre2-8 shared library> [output file]
+Usage: original_listings.py <libpcre2-8 shared library>
 
 The library must be the version of the original that the port follows,
-built for 64 bits with a link size of 2.
+built for 64 bits with a link size of 2. The script writes two files.
 
-A line of the output has, in this order: the name of the file with the
-expected output, the number of the first line of the listing after its
-opening frame, the count of lines up to the closing frame, 1 for a listing
-with lengths, 1 for a pattern in UTF mode, the size of an entry of the name
-table, the data between the header and the code in hex or a hyphen, and the
-code in hex. The data before the code is the name table and after it the
-lists of characters of the classes.
+tests/original_listings.txt has a line for a listing with, in this order:
+the name of the file with the expected output, the number of the first line
+of the listing after its opening frame, the count of lines up to the closing
+frame, 1 for a listing with lengths, 1 for a pattern in UTF mode, the size
+of an entry of the name table, the data between the header and the code in
+hex or a hyphen, and the code in hex. The data before the code is the name
+table and after it the lists of characters of the classes.
+
+tests/original_info.txt has a line for the information with, in this order:
+the name of the file, the number of its first line, the count of lines, the
+options that the modifiers ask for, the compile options, the overall
+options, the extra options and the flags of the compiled pattern, all in
+hex, its three limits, its first and last code unit, what \\R and a newline
+are, the longest lookbehind, the least length of a subject, the highest
+capture group, the highest back reference, the size of an entry of the name
+table, the count of names, the optimization flags in hex, the bitmap of
+starting code units in hex, and the name table in hex or a hyphen.
 
 A pattern is left out when it has a modifier that this script does not
-know, or when defaults for patterns are in force at its place.
+know.
 """
 
 import ctypes
@@ -74,65 +85,79 @@ EXTRA_OPTIONS = {
 }
 LETTERS = dict(original_code.LETTERS)
 IGNORED_LETTERS = set("BIg")
-IGNORED = set(original_code.IGNORED) | {"memory"}
+IGNORED = (set(original_code.IGNORED) | {"memory"}) - {"B", "I", "bincode", "fullbincode", "info"}
+
+# How the lines of the information about a pattern start.
+INFO_STARTS = (
+    b"Capture group count = ", b"Max back reference = ", b"Max lookbehind = ", b"Heap limit = ",
+    b"Match limit = ", b"Depth limit = ", b"Named capture groups:",
+    b"Contains explicit CR or LF match", b"Contains \\C", b"May match empty string", b"Options:",
+    b"Compile options:", b"Overall options:", b"Extra options:", b"Optimizations: ",
+    b"Duplicate name status changes", b"\\R matches ", b"Forced newline is ", b"First code unit ",
+    b"Starting code units:", b"Last code unit = ", b"Subject length lower bound = ",
+)
+# The lines after which lines that start with two spaces go on.
+INFO_LISTS = (b"Named capture groups:", b"Starting code units:")
 
 
-def modifiers_of(text, listing):
-    """The options, the extra options and the kind of listing for a modifier
-    string. `listing` is the kind that the defaults for patterns ask for.
-    None for a string that this script does not handle, or that asks for no
-    listing."""
-    options = 0
-    extra = 0
-    for field in text.split(","):
-        field = field.strip()
-        if not field:
-            continue
+class Modifiers:
+    def __init__(self):
+        self.options = 0
+        self.extra = 0
+        # None for no listing, 0 for a listing, 1 for one with lengths.
+        self.listing = None
+        self.info = False
+
+
+def decode(fields):
+    """The meaning of a list of modifiers, or None for a list that this
+    script does not handle."""
+    result = Modifiers()
+    for field in fields:
         if field in ("bincode", "fullbincode"):
-            listing = max(listing or 0, int(field == "fullbincode"))
+            result.listing = max(result.listing or 0, int(field == "fullbincode"))
+        elif field == "info":
+            result.info = True
         elif field in OPTIONS:
-            options |= OPTIONS[field]
+            result.options |= OPTIONS[field]
         elif field in EXTRA_OPTIONS:
-            extra |= EXTRA_OPTIONS[field]
+            result.extra |= EXTRA_OPTIONS[field]
         elif all(letter in LETTERS or letter in IGNORED_LETTERS for letter in field):
-            if "xx" in field:
-                options |= OPTIONS["extended_more"]
             for letter in field:
-                if letter in LETTERS:
-                    options |= OPTIONS[LETTERS[letter]]
+                if letter == "x" and result.options & OPTIONS["extended"]:
+                    # A second x changes extended to extended_more.
+                    result.options &= ~OPTIONS["extended"]
+                    result.options |= OPTIONS["extended_more"]
+                elif letter in LETTERS:
+                    result.options |= OPTIONS[LETTERS[letter]]
                 elif letter == "B":
-                    listing = max(listing or 0, 0)
+                    result.listing = max(result.listing or 0, 0)
+                elif letter == "I":
+                    result.info = True
         elif field in IGNORED:
             continue
         else:
             return None
-    if listing is None:
-        return None
-    return options, extra, listing
+    return result
 
 
-def listings_of(lines):
-    """The patterns of an expected output that a listing follows. Gives the
-    pattern, its modifiers, the index of the first line of the listing and
-    the count of its lines."""
+def patterns_of(lines):
+    """The patterns of an expected output. Gives the pattern, the list of its
+    modifiers with the defaults for patterns at its place before them, and
+    the index of the line after the pattern."""
     index = 0
-    # The kind of listing that the defaults for patterns ask for. Defaults
-    # that this script does not know hide the patterns after them.
-    listing = None
-    unknown = False
+    defaults = []
     while index < len(lines):
         line = lines[index]
         index += 1
         if line.startswith(b"#pattern"):
-            unknown = False
+            # The defaults add up. A hyphen takes one away.
             for field in line[len(b"#pattern"):].decode("ascii").split(","):
                 field = field.strip()
-                if field in ("bincode", "fullbincode"):
-                    listing = int(field == "fullbincode")
-                elif field in ("-bincode", "-fullbincode"):
-                    listing = None
-                elif field and field.lstrip("-") not in IGNORED:
-                    unknown = True
+                if field.startswith("-"):
+                    defaults = [default for default in defaults if default != field[1:]]
+                elif field:
+                    defaults.append(field)
             continue
         first = line[:1]
         if not first or first not in DELIMITERS or line == FRAME:
@@ -156,26 +181,62 @@ def listings_of(lines):
                 break
             text += b"\n" + lines[index]
             index += 1
+        if end < 0:
+            continue
+        pattern, modifiers = text[:end], text[end + 1:]
+        if modifiers.startswith(b"\\"):
+            continue
+        try:
+            fields = [field.strip() for field in modifiers.decode("ascii").split(",")]
+        except UnicodeDecodeError:
+            continue
+        yield pattern, defaults + [field for field in fields if field], index
+
+
+def shown_of(lines):
+    """The patterns of an expected output that a listing or the information
+    follows. Gives the pattern, its modifiers, and the first line and the
+    count of lines of the listing and of the information, each of which is
+    None when the pattern has none."""
+    for pattern, fields, index in patterns_of(lines):
+        modifiers = decode(fields)
+        if modifiers is None:
+            continue
         # The size of the code can stand before the listing.
         while index < len(lines) and lines[index].startswith(b"Memory allocation"):
             index += 1
-        if end < 0 or index >= len(lines) or lines[index] != FRAME:
-            continue
-        start = index + 1
-        try:
-            count = lines.index(FRAME, start) - start + 1
-        except ValueError:
-            continue
-        pattern, modifiers = text[:end], text[end + 1:]
-        if not unknown and not modifiers.startswith(b"\\"):
-            yield pattern, modifiers, listing, start, count
+        listing = None
+        if modifiers.listing is not None:
+            if index >= len(lines) or lines[index] != FRAME:
+                continue
+            start = index + 1
+            try:
+                index = lines.index(FRAME, start) + 1
+            except ValueError:
+                continue
+            listing = (start, index - start)
+        info = None
+        if modifiers.info:
+            if index >= len(lines) or not lines[index].startswith(INFO_STARTS[0]):
+                continue
+            start = index
+            in_list = False
+            while index < len(lines):
+                line = lines[index]
+                if line.startswith(INFO_STARTS):
+                    in_list = line.startswith(INFO_LISTS)
+                elif not (in_list and line.startswith(b"  ") and line[2:3] not in (b"", b" ")):
+                    break
+                index += 1
+            info = (start, index - start)
+        if listing or info:
+            yield pattern, modifiers, listing, info
 
 
 def main():
-    if len(sys.argv) < 2:
+    if len(sys.argv) != 2:
         sys.exit(__doc__)
     library = ctypes.CDLL(sys.argv[1])
-    output = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else ROOT / "tests" / "original_listings.txt"
 
     library.pcre2_config_8.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
     library.pcre2_compile_8.restype = ctypes.c_void_p
@@ -198,31 +259,21 @@ def main():
     if struct.calcsize("P") != 8:
         sys.exit("the script needs a 64-bit library")
 
-    results = []
-    skipped = 0
+    listings = []
+    infos = []
     for name in OUTPUTS:
         lines = (TESTDATA / name).read_bytes().split(b"\n")
-        for pattern, modifiers, listing, start, count in listings_of(lines):
-            try:
-                decoded = modifiers_of(modifiers.decode("ascii"), listing)
-            except UnicodeDecodeError:
-                decoded = None
-            if decoded is None:
-                skipped += 1
-                continue
-            options, extra, full = decoded
-
+        for pattern, modifiers, listing, info in shown_of(lines):
             context = library.pcre2_compile_context_create_8(None)
-            library.pcre2_set_compile_extra_options_8(context, extra)
+            library.pcre2_set_compile_extra_options_8(context, modifiers.extra)
             errorcode = ctypes.c_int(0)
             erroroffset = ctypes.c_size_t(0)
             code = library.pcre2_compile_8(
-                pattern, len(pattern), options,
+                pattern, len(pattern), modifiers.options,
                 ctypes.byref(errorcode), ctypes.byref(erroroffset), context,
             )
             library.pcre2_compile_context_free_8(context)
             if not code:
-                skipped += 1
                 continue
             fields = original_code.HEADER.unpack(ctypes.string_at(code, original_code.HEADER.size))
             blocksize, code_start, magic = fields[4], fields[5], fields[6]
@@ -230,15 +281,29 @@ def main():
                 sys.exit("the layout of a compiled pattern is not the expected one")
             block = ctypes.string_at(code, blocksize)
             library.pcre2_code_free_8(code)
-            before = block[original_code.HEADER_SIZE:code_start].hex() or "-"
-            utf = int(fields[8] & PCRE2_UTF != 0)
-            results.append(
-                f"{name} {start + 1} {count} {full} {utf} {fields[22]} {before} "
-                f"{block[code_start:].hex()}\n"
-            )
 
-    output.write_text("".join(results), encoding="ascii", newline="\n")
-    print(f"{len(results)} listings written to {output}, {skipped} patterns left out")
+            if listing:
+                start, count = listing
+                before = block[original_code.HEADER_SIZE:code_start].hex() or "-"
+                utf = int(fields[8] & PCRE2_UTF != 0)
+                listings.append(
+                    f"{name} {start + 1} {count} {modifiers.listing} {utf} {fields[22]} {before} "
+                    f"{block[code_start:].hex()}\n"
+                )
+            if info:
+                start, count = info
+                names_end = original_code.HEADER_SIZE + fields[22] * fields[23]
+                names = block[original_code.HEADER_SIZE:names_end].hex() or "-"
+                numbers = " ".join(str(fields[i]) for i in range(11, 24))
+                infos.append(
+                    f"{name} {start + 1} {count} {modifiers.options:08x} {fields[7]:08x} "
+                    f"{fields[8]:08x} {fields[9]:08x} {fields[10]:08x} {numbers} {fields[24]:08x} "
+                    f"{fields[3].hex()} {names}\n"
+                )
+
+    for file, results in (("original_listings.txt", listings), ("original_info.txt", infos)):
+        (ROOT / "tests" / file).write_text("".join(results), encoding="ascii", newline="\n")
+        print(f"{len(results)} lines written to tests/{file}")
 
 
 if __name__ == "__main__":
