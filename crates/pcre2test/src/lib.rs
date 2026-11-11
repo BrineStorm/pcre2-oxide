@@ -17,11 +17,13 @@ mod errors;
 mod input;
 mod modifiers;
 mod pattern;
+mod printint;
 
 pub use errors::error_list;
 use input::{is_space, skip_space, BinaryZero, LineReader};
 use modifiers::{DatCtl, PatCtl};
 use pcre2_rs::{CompileContext, MatchContext};
+pub use printint::{print_code, Listing};
 
 /// The limit on nested parentheses that the driver sets instead of the
 /// default of the library.

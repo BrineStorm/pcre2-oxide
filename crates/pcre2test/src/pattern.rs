@@ -15,6 +15,7 @@ use crate::modifiers::{
     CTL_HEXPAT, CTL_INFO, CTL_JITFAST, CTL_JITVERIFY, CTL_MEMORY, CTL_NULLCONTEXT, CTL_POSIX,
     CTL_PUSH, CTL_PUSHCOPY, CTL_PUSHTABLESCOPY, CTL_USE_LENGTH, CTL_UTF8_INPUT, JIT_DEFAULT,
 };
+use crate::printint::{print_code, Listing, FRAME};
 use crate::{Outcome, Session};
 
 /// The pattern controls that exclude each other. `CTL_POSIX_NOSUB` always
@@ -275,11 +276,23 @@ impl Session<'_> {
             Ok(code) => {
                 // The pattern is ready for its subject lines. What the
                 // original shows about a compiled pattern is absent so far.
-                if control & (CTL_BINCODE | CTL_FULLBINCODE | CTL_INFO) != 0 {
+                let re = code.real_code();
+                if control & (CTL_BINCODE | CTL_FULLBINCODE) != 0 {
+                    let listing = Listing {
+                        code: &re.code,
+                        name_table: &re.name_table,
+                        name_entry_size: usize::from(re.name_entry_size),
+                        char_lists: &[],
+                        utf: re.overall_options & PCRE2_UTF != 0,
+                    };
+                    self.print(FRAME);
+                    print_code(&mut self.out, &listing, control & CTL_FULLBINCODE != 0);
+                }
+                if control & CTL_INFO != 0 {
                     self.not_implemented("pattern information");
                 }
                 // The pattern itself can turn UTF mode on.
-                self.pattern_utf = code.real_code().overall_options & PCRE2_UTF != 0;
+                self.pattern_utf = re.overall_options & PCRE2_UTF != 0;
                 self.active_pattern = true;
                 Ok(Outcome::Ok)
             }
