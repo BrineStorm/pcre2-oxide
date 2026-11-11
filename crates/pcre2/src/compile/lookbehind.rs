@@ -1,0 +1,1402 @@
+//! The lengths of lookbehind assertions. After `parsed_skip()`,
+//! `get_grouplength()`, `get_branchlength()`, `set_lookbehind_lengths()`
+//! and `check_lookbehinds()` in pcre2_compile.c.
+//!
+//! After the first pass every branch of a lookbehind gets its greatest
+//! length, which goes into the low half of the item that starts the
+//! branch. A branch without a limited length is an error.
+
+// The escapes have the names of the original, in which the case of the last
+// letter is the case of the escape.
+#![allow(non_upper_case_globals)]
+
+use super::cgroup::{find_named_group, NAMED_GROUP_IS_DUPNAME};
+use super::errors::*;
+use super::escape::{ESC_b, ESC_p, ESC_C, ESC_P, ESC_R, ESC_X, ESC_Z, REPEAT_UNLIMITED};
+use super::meta::*;
+use super::CompileBlock;
+use crate::consts::{PCRE2_MATCH_UNSET_BACKREF, PCRE2_UNSET, PCRE2_UTF};
+use crate::internal::PCRE2_DUPCAPUSED;
+
+/// The greatest length of a lookbehind branch, and the mark of a
+/// lookbehind whose branches all have a fixed length.
+pub(crate) const LOOKBEHIND_MAX: i32 = u16::MAX as i32;
+
+/// The length of the group is known, and it is limited.
+const GI_SET_FIXED_LENGTH: u32 = 0x8000_0000;
+/// The group has no limited length.
+const GI_NOT_FIXED_LENGTH: u32 = 0x4000_0000;
+const GI_FIXED_LENGTH_MASK: u32 = 0x0000_ffff;
+
+/// The number of branches that may be measured before a lookbehind counts
+/// as too complicated.
+const LOOP_LIMIT: u32 = 2000;
+
+/// The number of branches that may be measured inside one another, through
+/// nested groups, calls and lookarounds. The measuring calls itself for
+/// each of them, and the limit keeps its use of the stack small. The
+/// original has the limit of `LOOP_LIMIT` only.
+const DEPTH_LIMIT: u32 = 300;
+
+/// The count of extra elements after each code, `meta_extra_lengths` of
+/// the original. For some codes a variable amount comes on top.
+#[rustfmt::skip]
+const META_EXTRA_LENGTHS: [u8; 73] = [
+    0,              // META_END
+    0,              // META_ALT
+    0,              // META_ATOMIC
+    0,              // META_BACKREF - more if group is >= 10
+    1 + SIZEOFFSET as u8, // META_BACKREF_BYNAME
+    1,              // META_BIGVALUE
+    3,              // META_CALLOUT_NUMBER
+    3 + SIZEOFFSET as u8, // META_CALLOUT_STRING
+    0,              // META_CAPTURE
+    0,              // META_CIRCUMFLEX
+    0,              // META_CLASS
+    0,              // META_CLASS_EMPTY
+    0,              // META_CLASS_EMPTY_NOT
+    0,              // META_CLASS_END
+    0,              // META_CLASS_NOT
+    0,              // META_COND_ASSERT
+    SIZEOFFSET as u8, // META_COND_DEFINE
+    1 + SIZEOFFSET as u8, // META_COND_NAME
+    1 + SIZEOFFSET as u8, // META_COND_NUMBER
+    1 + SIZEOFFSET as u8, // META_COND_RNAME
+    1 + SIZEOFFSET as u8, // META_COND_RNUMBER
+    3,              // META_COND_VERSION
+    SIZEOFFSET as u8, // META_OFFSET
+    0,              // META_SCS
+    1,              // META_CAPTURE_NAME
+    1,              // META_CAPTURE_NUMBER
+    0,              // META_DOLLAR
+    0,              // META_DOT
+    0,              // META_ESCAPE - one more for ESC_P and ESC_p
+    0,              // META_KET
+    0,              // META_NOCAPTURE
+    2,              // META_OPTIONS
+    1,              // META_POSIX
+    1,              // META_POSIX_NEG
+    0,              // META_RANGE_ESCAPED
+    0,              // META_RANGE_LITERAL
+    SIZEOFFSET as u8, // META_RECURSE
+    1 + SIZEOFFSET as u8, // META_RECURSE_BYNAME
+    0,              // META_SCRIPT_RUN
+    0,              // META_LOOKAHEAD
+    0,              // META_LOOKAHEADNOT
+    SIZEOFFSET as u8, // META_LOOKBEHIND
+    SIZEOFFSET as u8, // META_LOOKBEHINDNOT
+    0,              // META_LOOKAHEAD_NA
+    SIZEOFFSET as u8, // META_LOOKBEHIND_NA
+    1,              // META_MARK - plus the string length
+    0,              // META_ACCEPT
+    0,              // META_FAIL
+    0,              // META_COMMIT
+    1,              // META_COMMIT_ARG - plus the string length
+    0,              // META_PRUNE
+    1,              // META_PRUNE_ARG - plus the string length
+    0,              // META_SKIP
+    1,              // META_SKIP_ARG - plus the string length
+    0,              // META_THEN
+    1,              // META_THEN_ARG - plus the string length
+    0,              // META_ASTERISK
+    0,              // META_ASTERISK_PLUS
+    0,              // META_ASTERISK_QUERY
+    0,              // META_PLUS
+    0,              // META_PLUS_PLUS
+    0,              // META_PLUS_QUERY
+    0,              // META_QUERY
+    0,              // META_QUERY_PLUS
+    0,              // META_QUERY_QUERY
+    2,              // META_MINMAX
+    2,              // META_MINMAX_PLUS
+    2,              // META_MINMAX_QUERY
+    0,              // META_ECLASS_AND
+    0,              // META_ECLASS_OR
+    0,              // META_ECLASS_SUB
+    0,              // META_ECLASS_XOR
+    0,              // META_ECLASS_NOT
+];
+
+/// Where a skip over a part of a parsed pattern ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Skip {
+    /// At the alternation or the closing of the current group.
+    Alt,
+    /// At the end of a class.
+    Class,
+    /// At the closing of the current group.
+    Ket,
+}
+
+/// A link of the chain of groups that are being measured through a
+/// reference or a call. It catches recursion among them.
+/// `parsed_recurse_check` of the original.
+struct RecurseCheck<'r> {
+    prev: Option<&'r RecurseCheck<'r>>,
+    /// The index of the group in the parsed pattern.
+    group: usize,
+}
+
+/// The lengths of a branch or a group, in characters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Lengths {
+    max: i32,
+    min: i32,
+}
+
+struct Checker<'a, 'b> {
+    cb: &'b mut CompileBlock<'a>,
+    /// Two elements for each capture group. The first has the flags and
+    /// the greatest length of the group, the second its least length.
+    groupinfo: Vec<u32>,
+    /// The count of branches measured so far.
+    loopcount: u32,
+    /// The count of branches that are being measured.
+    depth: u32,
+}
+
+/// Sets the lengths of all lookbehinds of the parsed pattern. On an error
+/// its number is returned and `cb.erroroffset` is set.
+pub(crate) fn check_lookbehinds(cb: &mut CompileBlock) -> Result<(), i32> {
+    let groupinfo = vec![0; 2 * (cb.bracount as usize + 1)];
+    let mut checker = Checker {
+        cb,
+        groupinfo,
+        loopcount: 0,
+        depth: 0,
+    };
+    checker.check(0, None).map(|_| ())
+}
+
+impl Checker<'_, '_> {
+    /// The element of the parsed pattern at an index. Past the end it is
+    /// the code that ends a parsed pattern.
+    fn at(&self, index: usize) -> u32 {
+        self.cb
+            .parsed_pattern
+            .get(index)
+            .copied()
+            .unwrap_or(META_END)
+    }
+
+    /// The offset into the pattern that is stored after an element.
+    fn offset_after(&self, index: usize) -> usize {
+        ((u64::from(self.at(index + 1)) << 32) | u64::from(self.at(index + 2))) as usize
+    }
+
+    /// Skips a part of the parsed pattern, `parsed_skip()` of the original.
+    /// For the end of a branch or group, `pptr` is the first element
+    /// inside it. Returns the index at which the part ends, or nothing
+    /// when the parsed pattern ends first or has an unknown code.
+    fn parsed_skip(&self, mut pptr: usize, skiptype: Skip) -> Option<usize> {
+        let mut nestlevel: u32 = 0;
+        let mut class_nestlevel: u32 = 0;
+
+        loop {
+            let item = self.at(pptr);
+            let meta = meta_code(item);
+            match meta {
+                META_END => return None,
+
+                // The data of these items has a variable length.
+                META_BACKREF => {
+                    if meta_data(item) >= 10 {
+                        pptr += SIZEOFFSET;
+                    }
+                }
+                META_ESCAPE => {
+                    let escape = meta_data(item) as i32;
+                    if escape == ESC_P || escape == ESC_p {
+                        pptr += 1;
+                    }
+                }
+                META_MARK | META_COMMIT_ARG | META_PRUNE_ARG | META_SKIP_ARG | META_THEN_ARG => {
+                    pptr += self.at(pptr + 1) as usize;
+                }
+
+                META_CLASS | META_CLASS_NOT => {
+                    if skiptype == Skip::Class {
+                        class_nestlevel += 1;
+                    }
+                }
+                META_CLASS_END => {
+                    if skiptype == Skip::Class {
+                        class_nestlevel = class_nestlevel.wrapping_sub(1);
+                        if class_nestlevel == 0 {
+                            return Some(pptr);
+                        }
+                    }
+                }
+
+                META_ATOMIC | META_CAPTURE | META_COND_ASSERT | META_COND_DEFINE
+                | META_COND_NAME | META_COND_NUMBER | META_COND_RNAME | META_COND_RNUMBER
+                | META_COND_VERSION | META_SCS | META_LOOKAHEAD | META_LOOKAHEADNOT
+                | META_LOOKAHEAD_NA | META_LOOKBEHIND | META_LOOKBEHINDNOT | META_LOOKBEHIND_NA
+                | META_NOCAPTURE | META_SCRIPT_RUN => nestlevel += 1,
+
+                META_ALT => {
+                    if nestlevel == 0 && skiptype == Skip::Alt {
+                        return Some(pptr);
+                    }
+                }
+                META_KET => {
+                    if nestlevel == 0 {
+                        return Some(pptr);
+                    }
+                    nestlevel -= 1;
+                }
+
+                _ => {
+                    // A literal.
+                    if meta < META_END {
+                        pptr += 1;
+                        continue;
+                    }
+                }
+            }
+
+            let extra = META_EXTRA_LENGTHS.get(((meta >> 16) & 0x7fff) as usize)?;
+            pptr += usize::from(*extra) + 1;
+        }
+    }
+
+    /// Finds the lengths of a group inside a lookbehind,
+    /// `get_grouplength()` of the original. `pptr` is the first element
+    /// after the start of the group and is left at its closing.
+    ///
+    /// The lengths of a capture group are kept, because a group may be
+    /// referred to many times. That is no good when two groups can have
+    /// one number. `isinline` is false for a reference or a call, for which
+    /// the end of the group need not be found.
+    fn get_grouplength(
+        &mut self,
+        pptr: &mut usize,
+        isinline: bool,
+        group: u32,
+        recurses: Option<&RecurseCheck>,
+    ) -> Result<Lengths, i32> {
+        let gi = 2 * group as usize;
+        if group > 0 && self.cb.external_flags & PCRE2_DUPCAPUSED == 0 {
+            let groupinfo = self.groupinfo[gi];
+            if groupinfo & GI_NOT_FIXED_LENGTH != 0 {
+                return Err(ERR25);
+            }
+            if groupinfo & GI_SET_FIXED_LENGTH != 0 {
+                if isinline {
+                    *pptr = self.parsed_skip(*pptr, Skip::Ket).ok_or(ERR90)?;
+                }
+                return Ok(Lengths {
+                    max: (groupinfo & GI_FIXED_LENGTH_MASK) as i32,
+                    min: self.groupinfo[gi + 1] as i32,
+                });
+            }
+        }
+
+        // Scan the group, which finds its end as well.
+        let mut lengths = Lengths {
+            max: -1,
+            min: i32::MAX,
+        };
+        loop {
+            let branch = match self.get_branchlength(pptr, recurses) {
+                Ok(branch) => branch,
+                Err(code) => {
+                    if group > 0 {
+                        self.groupinfo[gi] |= GI_NOT_FIXED_LENGTH;
+                    }
+                    return Err(code);
+                }
+            };
+            lengths.max = lengths.max.max(branch.max);
+            lengths.min = lengths.min.min(branch.min);
+            if self.at(*pptr) == META_KET {
+                break;
+            }
+            *pptr += 1;
+        }
+
+        if group > 0 {
+            self.groupinfo[gi] |= GI_SET_FIXED_LENGTH | lengths.max as u32;
+            self.groupinfo[gi + 1] = lengths.min as u32;
+        }
+        Ok(lengths)
+    }
+
+    /// Finds the lengths of the group that a back reference or a call
+    /// refers to. `RECURSE_OR_BACKREF_LENGTH` in `get_branchlength()` of
+    /// the original. `pptr` is the index of the reference, `offset` its
+    /// place in the pattern.
+    fn referenced_length(
+        &mut self,
+        pptr: usize,
+        group: u32,
+        offset: usize,
+        recurses: Option<&RecurseCheck>,
+    ) -> Result<Lengths, i32> {
+        if group > self.cb.bracount {
+            self.cb.erroroffset = offset;
+            return Err(ERR15);
+        }
+        // A call of the whole pattern.
+        if group == 0 {
+            return Err(ERR25);
+        }
+
+        // The search looks at every element, as the original does.
+        let mut gptr = 0;
+        loop {
+            let item = self.at(gptr);
+            if item == META_END || item == META_CAPTURE | group {
+                break;
+            }
+            if meta_code(item) == META_BIGVALUE {
+                gptr += 1;
+            }
+            gptr += 1;
+        }
+
+        // The search for the end starts inside the group. A reference from
+        // inside the group is a recursion, and so is a group that is being
+        // measured already.
+        let gptrend = self.parsed_skip(gptr + 1, Skip::Ket).ok_or(ERR90)?;
+        if pptr > gptr && pptr < gptrend {
+            return Err(ERR25);
+        }
+        let mut link = recurses;
+        while let Some(check) = link {
+            if check.group == gptr {
+                return Err(ERR25);
+            }
+            link = check.prev;
+        }
+        let this_recurse = RecurseCheck {
+            prev: recurses,
+            group: gptr,
+        };
+
+        let mut inside = gptr + 1;
+        self.get_grouplength(&mut inside, false, group, Some(&this_recurse))
+    }
+
+    /// Finds the lengths of a branch of a lookbehind, `get_branchlength()`
+    /// of the original. `pptrptr` is the first element of the branch and
+    /// is left at the alternation or the closing that ends it.
+    fn get_branchlength(
+        &mut self,
+        pptrptr: &mut usize,
+        recurses: Option<&RecurseCheck>,
+    ) -> Result<Lengths, i32> {
+        // A large pattern can take too long. That happens more with groups
+        // that reset the numbers, whose lengths cannot be kept.
+        let count = self.loopcount;
+        self.loopcount += 1;
+        if count > LOOP_LIMIT || self.depth >= DEPTH_LIMIT {
+            return Err(ERR35);
+        }
+        self.depth += 1;
+        let result = self.measure_branch(pptrptr, recurses);
+        self.depth -= 1;
+        result
+    }
+
+    /// The scan of a branch for `get_branchlength`.
+    fn measure_branch(
+        &mut self,
+        pptrptr: &mut usize,
+        recurses: Option<&RecurseCheck>,
+    ) -> Result<Lengths, i32> {
+        let mut branchlength: i32 = 0;
+        let mut branchminlength: i32 = 0;
+        let mut lastitemlength: u32 = 0;
+        let mut lastitemminlength: u32 = 0;
+        let mut pptr = *pptrptr;
+
+        loop {
+            let mut group = 0;
+            let mut itemlength: u32 = 0;
+            let mut itemminlength: u32 = 0;
+            let item = self.at(pptr);
+            let meta = meta_code(item);
+
+            // What a quantifier repeats, when the item is one.
+            let mut repeat = None;
+            // The item is a group to measure, which starts at `pptr`.
+            let mut is_group = false;
+
+            if item < META_END {
+                itemlength = 1;
+                itemminlength = 1;
+            } else {
+                match meta {
+                    META_KET | META_ALT => break,
+
+                    // (*ACCEPT) and (*FAIL) end the branch. Its real end is
+                    // still to find.
+                    META_ACCEPT | META_FAIL => {
+                        pptr = self.parsed_skip(pptr, Skip::Alt).ok_or(ERR90)?;
+                        break;
+                    }
+
+                    META_MARK | META_COMMIT_ARG | META_PRUNE_ARG | META_SKIP_ARG
+                    | META_THEN_ARG => pptr += self.at(pptr + 1) as usize + 1,
+
+                    META_CIRCUMFLEX | META_COMMIT | META_DOLLAR | META_PRUNE | META_SKIP
+                    | META_THEN => {}
+
+                    META_OPTIONS => pptr += 2,
+
+                    META_BIGVALUE => {
+                        itemlength = 1;
+                        itemminlength = 1;
+                        pptr += 1;
+                    }
+
+                    META_CLASS | META_CLASS_NOT => {
+                        itemlength = 1;
+                        itemminlength = 1;
+                        pptr = self.parsed_skip(pptr, Skip::Class).ok_or(ERR90)?;
+                    }
+
+                    META_CLASS_EMPTY_NOT | META_DOT => {
+                        itemlength = 1;
+                        itemminlength = 1;
+                    }
+
+                    META_CALLOUT_NUMBER => pptr += 3,
+                    META_CALLOUT_STRING => pptr += 3 + SIZEOFFSET,
+
+                    // Only some escapes take a character. \R takes one or
+                    // two. \X takes an unknown number, and \C takes a part
+                    // of a character in UTF mode.
+                    META_ESCAPE => {
+                        let escape = meta_data(item) as i32;
+                        if escape == ESC_X {
+                            return Err(ERR25);
+                        }
+                        if escape == ESC_R {
+                            itemminlength = 1;
+                            itemlength = 2;
+                        } else if escape > ESC_b && escape < ESC_Z {
+                            if self.cb.external_options & PCRE2_UTF != 0 && escape == ESC_C {
+                                return Err(ERR36);
+                            }
+                            itemlength = 1;
+                            itemminlength = 1;
+                            if escape == ESC_p || escape == ESC_P {
+                                pptr += 1;
+                            }
+                        }
+                    }
+
+                    // A lookahead adds no length, but it may contain
+                    // lookbehinds. Quantifiers after it are ignored.
+                    META_LOOKAHEAD | META_LOOKAHEADNOT | META_LOOKAHEAD_NA | META_SCS => {
+                        if let Some(ket) = self.check(pptr + 1, recurses)? {
+                            pptr = ket;
+                        }
+                        match self.at(pptr + 1) {
+                            META_ASTERISK | META_ASTERISK_PLUS | META_ASTERISK_QUERY
+                            | META_PLUS | META_PLUS_PLUS | META_PLUS_QUERY | META_QUERY
+                            | META_QUERY_PLUS | META_QUERY_QUERY => pptr += 1,
+                            META_MINMAX | META_MINMAX_PLUS | META_MINMAX_QUERY => pptr += 3,
+                            _ => {}
+                        }
+                    }
+
+                    // A lookbehind inside adds no length either. Its own
+                    // lengths are set, which leaves the index at its
+                    // closing.
+                    META_LOOKBEHIND | META_LOOKBEHINDNOT | META_LOOKBEHIND_NA => {
+                        self.set_lookbehind_lengths(&mut pptr, recurses)?;
+                    }
+
+                    // References and calls by name. The list of names tells
+                    // the number of the first group with the name, and
+                    // whether the name has duplicates.
+                    META_BACKREF_BYNAME | META_RECURSE_BYNAME => {
+                        if meta == META_BACKREF_BYNAME
+                            && self.cb.external_options & PCRE2_MATCH_UNSET_BACKREF != 0
+                        {
+                            return Err(ERR25);
+                        }
+                        pptr += 1;
+                        let length = self.at(pptr) as usize;
+                        let offset = self.offset_after(pptr);
+                        pptr += SIZEOFFSET;
+
+                        let name = self.cb.pattern.get(offset..offset.saturating_add(length));
+                        let found = name
+                            .and_then(|name| {
+                                find_named_group(self.cb.pattern, &self.cb.named_groups, name)
+                            })
+                            .map(|ng| (ng.number, ng.hash_dup & NAMED_GROUP_IS_DUPNAME != 0));
+                        let Some((number, is_dupname)) = found else {
+                            self.cb.erroroffset = offset;
+                            return Err(ERR15);
+                        };
+
+                        // A call is measured like one by number. So is a
+                        // reference when one group only can have the name.
+                        if meta != META_RECURSE_BYNAME
+                            && (is_dupname || self.cb.external_flags & PCRE2_DUPCAPUSED != 0)
+                        {
+                            return Err(ERR25);
+                        }
+                        let lengths = self.referenced_length(pptr, number, offset, recurses)?;
+                        itemlength = lengths.max as u32;
+                        itemminlength = lengths.min as u32;
+                    }
+
+                    // A reference by number has a length when one group
+                    // only can have the number. The offsets of references
+                    // to the groups below 10 are kept apart.
+                    META_BACKREF | META_RECURSE => {
+                        if meta == META_BACKREF
+                            && (self.cb.external_options & PCRE2_MATCH_UNSET_BACKREF != 0
+                                || self.cb.external_flags & PCRE2_DUPCAPUSED != 0)
+                        {
+                            return Err(ERR25);
+                        }
+                        let number = meta_data(item);
+                        let offset = if meta == META_BACKREF && number < 10 {
+                            self.cb.small_ref_offset[number as usize]
+                        } else {
+                            let offset = self.offset_after(pptr);
+                            pptr += SIZEOFFSET;
+                            offset
+                        };
+                        let lengths = self.referenced_length(pptr, number, offset, recurses)?;
+                        itemlength = lengths.max as u32;
+                        itemminlength = lengths.min as u32;
+                    }
+
+                    // A DEFINE group is never run in place, so it adds no
+                    // length.
+                    META_COND_DEFINE => {
+                        pptr = self.parsed_skip(pptr + 1, Skip::Ket).ok_or(ERR90)?;
+                    }
+
+                    // The other groups. The index goes past the data of
+                    // the start of the group.
+                    META_COND_NAME | META_COND_NUMBER | META_COND_RNAME | META_COND_RNUMBER => {
+                        pptr += 2 + SIZEOFFSET;
+                        is_group = true;
+                    }
+                    META_COND_ASSERT => {
+                        pptr += 1;
+                        is_group = true;
+                    }
+                    META_COND_VERSION => {
+                        pptr += 4;
+                        is_group = true;
+                    }
+                    META_CAPTURE => {
+                        group = meta_data(item);
+                        pptr += 1;
+                        is_group = true;
+                    }
+                    META_ATOMIC | META_NOCAPTURE | META_SCRIPT_RUN => {
+                        pptr += 1;
+                        is_group = true;
+                    }
+
+                    META_QUERY | META_QUERY_PLUS | META_QUERY_QUERY => repeat = Some((0, 1)),
+                    META_MINMAX | META_MINMAX_PLUS | META_MINMAX_QUERY => {
+                        repeat = Some((self.at(pptr + 1), self.at(pptr + 2)));
+                        pptr += 2;
+                    }
+
+                    // Any other item means that the branch has no limited
+                    // length.
+                    _ => return Err(ERR25),
+                }
+            }
+
+            if is_group {
+                let lengths = self.get_grouplength(&mut pptr, true, group, recurses)?;
+                itemlength = lengths.max as u32;
+                itemminlength = lengths.min as u32;
+            }
+
+            // A repeat with a limit is fine. The item before is counted
+            // once already. A repeat of zero takes its length away again.
+            if let Some((min, max)) = repeat {
+                if max == REPEAT_UNLIMITED {
+                    return Err(ERR25);
+                }
+                if lastitemlength != 0
+                    && max != 0
+                    && (i32::MAX - branchlength) as u32 / lastitemlength < max - 1
+                {
+                    return Err(ERR87);
+                }
+                if min == 0 {
+                    branchminlength = branchminlength.wrapping_sub(lastitemminlength as i32);
+                } else {
+                    itemminlength = (min - 1).wrapping_mul(lastitemminlength);
+                }
+                if max == 0 {
+                    branchlength = branchlength.wrapping_sub(lastitemlength as i32);
+                } else {
+                    itemlength = (max - 1).wrapping_mul(lastitemlength);
+                }
+            }
+
+            // Add the length of the item, with a check of the limit for
+            // any lookbehind. The smaller limit for a lookbehind of
+            // variable length is checked later.
+            if i32::MAX.wrapping_sub(branchlength) < itemlength as i32 {
+                return Err(ERR87);
+            }
+            branchlength = branchlength.wrapping_add(itemlength as i32);
+            if branchlength > LOOKBEHIND_MAX {
+                return Err(ERR87);
+            }
+            branchminlength = branchminlength.wrapping_add(itemminlength as i32);
+
+            // A quantifier that follows repeats this item.
+            lastitemlength = itemlength;
+            lastitemminlength = itemminlength;
+            pptr += 1;
+        }
+
+        *pptrptr = pptr;
+        Ok(Lengths {
+            max: branchlength,
+            min: branchminlength,
+        })
+    }
+
+    /// Sets the lengths in the branches of a lookbehind,
+    /// `set_lookbehind_lengths()` of the original. `pptrptr` is the index
+    /// of the lookbehind and is left at its closing.
+    ///
+    /// Each branch gets its greatest length. The least length of all
+    /// branches takes the place of the first half of the offset after the
+    /// lookbehind, when the branches vary in length. Otherwise the mark of
+    /// a fixed length goes there.
+    fn set_lookbehind_lengths(
+        &mut self,
+        pptrptr: &mut usize,
+        recurses: Option<&RecurseCheck>,
+    ) -> Result<(), i32> {
+        let gbptr = *pptrptr;
+        let mut bptr = gbptr;
+        let mut maxlength = 0;
+        let mut minlength = i32::MAX;
+        let mut variable = false;
+
+        // The offset is for the messages.
+        let offset = self.offset_after(bptr);
+        *pptrptr += SIZEOFFSET;
+
+        loop {
+            *pptrptr += 1;
+            let branch = match self.get_branchlength(pptrptr, recurses) {
+                Ok(branch) => branch,
+                Err(code) => {
+                    // A lookbehind further inside may have set the offset.
+                    if self.cb.erroroffset == PCRE2_UNSET {
+                        self.cb.erroroffset = offset;
+                    }
+                    return Err(code);
+                }
+            };
+
+            if branch.max != branch.min {
+                variable = true;
+            }
+            minlength = minlength.min(branch.min);
+            maxlength = maxlength.max(branch.max);
+            self.cb.max_lookbehind = self.cb.max_lookbehind.max(branch.max);
+            if let Some(start) = self.cb.parsed_pattern.get_mut(bptr) {
+                *start |= branch.max as u32;
+            }
+            bptr = *pptrptr;
+            if meta_code(self.at(bptr)) != META_ALT {
+                break;
+            }
+        }
+
+        let marker = if variable {
+            minlength as u32
+        } else {
+            LOOKBEHIND_MAX as u32
+        };
+        if let Some(element) = self.cb.parsed_pattern.get_mut(gbptr + 1) {
+            *element = marker;
+        }
+        if variable && maxlength as u32 > self.cb.max_varlookbehind {
+            self.cb.erroroffset = offset;
+            return Err(ERR100);
+        }
+        Ok(())
+    }
+
+    /// Scans a parsed pattern for lookbehinds and sets their lengths,
+    /// `check_lookbehinds()` of the original. From the start of a
+    /// lookahead the scan ends at the closing of the lookahead, whose
+    /// index is returned.
+    fn check(
+        &mut self,
+        mut pptr: usize,
+        recurses: Option<&RecurseCheck>,
+    ) -> Result<Option<usize>, i32> {
+        let mut nestlevel: i32 = 0;
+        self.cb.erroroffset = PCRE2_UNSET;
+
+        loop {
+            let item = self.at(pptr);
+            if item == META_END {
+                return Ok(None);
+            }
+            if item > META_END {
+                match meta_code(item) {
+                    META_ESCAPE => {
+                        let escape = meta_data(item) as i32;
+                        if escape == ESC_P || escape == ESC_p {
+                            pptr += 1;
+                        }
+                    }
+
+                    META_KET => {
+                        nestlevel -= 1;
+                        if nestlevel < 0 {
+                            return Ok(Some(pptr));
+                        }
+                    }
+
+                    META_ATOMIC | META_CAPTURE | META_COND_ASSERT | META_SCS | META_LOOKAHEAD
+                    | META_LOOKAHEADNOT | META_LOOKAHEAD_NA | META_NOCAPTURE | META_SCRIPT_RUN => {
+                        nestlevel += 1
+                    }
+
+                    META_ACCEPT | META_ALT | META_ASTERISK | META_ASTERISK_PLUS
+                    | META_ASTERISK_QUERY | META_BACKREF | META_CIRCUMFLEX | META_CLASS
+                    | META_CLASS_EMPTY | META_CLASS_EMPTY_NOT | META_CLASS_END | META_CLASS_NOT
+                    | META_COMMIT | META_DOLLAR | META_DOT | META_ECLASS_AND | META_ECLASS_NOT
+                    | META_ECLASS_OR | META_ECLASS_SUB | META_ECLASS_XOR | META_FAIL
+                    | META_PLUS | META_PLUS_PLUS | META_PLUS_QUERY | META_PRUNE | META_QUERY
+                    | META_QUERY_PLUS | META_QUERY_QUERY | META_RANGE_ESCAPED
+                    | META_RANGE_LITERAL | META_SKIP | META_THEN => {}
+
+                    META_OFFSET | META_RECURSE => pptr += SIZEOFFSET,
+
+                    META_BACKREF_BYNAME | META_RECURSE_BYNAME => pptr += 1 + SIZEOFFSET,
+
+                    META_COND_DEFINE => {
+                        pptr += SIZEOFFSET;
+                        nestlevel += 1;
+                    }
+
+                    META_COND_NAME | META_COND_NUMBER | META_COND_RNAME | META_COND_RNUMBER => {
+                        pptr += 1 + SIZEOFFSET;
+                        nestlevel += 1;
+                    }
+
+                    META_COND_VERSION => {
+                        pptr += 3;
+                        nestlevel += 1;
+                    }
+
+                    META_CALLOUT_STRING => pptr += 3 + SIZEOFFSET,
+
+                    META_BIGVALUE | META_POSIX | META_POSIX_NEG | META_CAPTURE_NAME
+                    | META_CAPTURE_NUMBER => pptr += 1,
+
+                    META_MINMAX | META_MINMAX_QUERY | META_MINMAX_PLUS | META_OPTIONS => pptr += 2,
+
+                    META_CALLOUT_NUMBER => pptr += 3,
+
+                    META_MARK | META_COMMIT_ARG | META_PRUNE_ARG | META_SKIP_ARG
+                    | META_THEN_ARG => pptr += 1 + self.at(pptr + 1) as usize,
+
+                    // The index is left at the closing of the lookbehind.
+                    META_LOOKBEHIND | META_LOOKBEHINDNOT | META_LOOKBEHIND_NA => {
+                        self.set_lookbehind_lengths(&mut pptr, recurses)?;
+                    }
+
+                    // An unknown code. The offset is a safe one.
+                    _ => {
+                        self.cb.erroroffset = 0;
+                        return Err(ERR70);
+                    }
+                }
+            }
+            pptr += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::parse::parse_regex;
+    use super::super::test_support::*;
+    use super::*;
+    use crate::consts::*;
+
+    const KET: u32 = META_KET;
+    const FIXED: u32 = LOOKBEHIND_MAX as u32;
+    const D: u32 = b'd' as u32;
+
+    /// Parses a pattern and sets the lengths of its lookbehinds. Returns
+    /// the compile block, or the error with its offset.
+    fn checked_block(pattern: &[u8], options: u32) -> Result<CompileBlock<'_>, (i32, usize)> {
+        let mut cb = block(pattern, LF);
+        cb.external_options = options;
+        parse_regex(0, options, 0, &mut cb).map_err(|code| (code, cb.erroroffset))?;
+        assert!(cb.has_lookbehind, "the pattern has no lookbehind");
+        check_lookbehinds(&mut cb).map_err(|code| (code, cb.erroroffset))?;
+        Ok(cb)
+    }
+
+    /// The parsed pattern with the lengths of its lookbehinds, without the
+    /// final `META_END`.
+    fn checked_with(pattern: &[u8], options: u32) -> Result<Vec<u32>, (i32, usize)> {
+        let mut cb = checked_block(pattern, options)?;
+        assert_eq!(cb.parsed_pattern.pop(), Some(META_END));
+        Ok(cb.parsed_pattern)
+    }
+
+    fn checked(pattern: &[u8]) -> Result<Vec<u32>, (i32, usize)> {
+        checked_with(pattern, 0)
+    }
+
+    /// The lengths of the first lookbehind of a pattern, which must stand
+    /// at its start. They are the greatest length of the first branch and
+    /// the least length of all branches, or `FIXED`.
+    fn lengths(pattern: &[u8]) -> Result<(u32, u32), (i32, usize)> {
+        let parsed = checked(pattern)?;
+        assert_eq!(meta_code(parsed[0]), META_LOOKBEHIND);
+        Ok((meta_data(parsed[0]), parsed[1]))
+    }
+
+    /// The length of the longest lookbehind of a pattern.
+    fn max_lookbehind(pattern: &[u8]) -> i32 {
+        checked_block(pattern, 0).unwrap().max_lookbehind
+    }
+
+    #[test]
+    fn branch_of_a_lookbehind_gets_its_length() {
+        assert_eq!(
+            checked(b"(?<=abc)d"),
+            Ok(vec![META_LOOKBEHIND | 3, FIXED, 0, A, B, C, KET, D])
+        );
+        assert_eq!(
+            checked(b"d(?<!ab)"),
+            Ok(vec![D, META_LOOKBEHINDNOT | 2, FIXED, 1, A, B, KET])
+        );
+        assert_eq!(
+            checked(b"(?<*a)"),
+            Ok(vec![META_LOOKBEHIND_NA | 1, FIXED, 0, A, KET])
+        );
+        assert_eq!(checked(b"(?<=)"), Ok(vec![META_LOOKBEHIND, FIXED, 0, KET]));
+    }
+
+    #[test]
+    fn every_branch_has_a_length_of_its_own() {
+        // Branches of different fixed lengths make no variable lookbehind.
+        assert_eq!(
+            checked(b"(?<=ab|c|)"),
+            Ok(vec![
+                META_LOOKBEHIND | 2,
+                FIXED,
+                0,
+                A,
+                B,
+                META_ALT | 1,
+                C,
+                META_ALT,
+                KET
+            ])
+        );
+    }
+
+    #[test]
+    fn variable_lookbehind_keeps_the_least_length_of_all_branches() {
+        assert_eq!(
+            checked(b"(?<=ab?|abc)"),
+            Ok(vec![
+                META_LOOKBEHIND | 2,
+                1,
+                0,
+                A,
+                B,
+                META_QUERY,
+                META_ALT | 3,
+                A,
+                B,
+                C,
+                KET
+            ])
+        );
+        assert_eq!(lengths(b"(?<=a{2,4})"), Ok((4, 2)));
+        assert_eq!(lengths(b"(?<=a{0,3}b)"), Ok((4, 1)));
+        assert_eq!(lengths(b"(?<=ab??)"), Ok((2, 1)));
+        assert_eq!(lengths(b"(?<=ab?+)"), Ok((2, 1)));
+        assert_eq!(lengths(b"(?<=a{1,2}+b{2,3}?)"), Ok((5, 3)));
+    }
+
+    #[test]
+    fn exact_repeat_keeps_the_length_fixed() {
+        assert_eq!(lengths(b"(?<=a{3})"), Ok((3, FIXED)));
+        assert_eq!(lengths(b"(?<=ab{0}c)"), Ok((2, FIXED)));
+        assert_eq!(lengths(b"(?<=(?:ab){2}c)"), Ok((5, FIXED)));
+        assert_eq!(lengths(b"(?<=(?:ab|c){3})"), Ok((6, 3)));
+        assert_eq!(lengths(b"(?<=(?:ab|c){0})"), Ok((0, FIXED)));
+    }
+
+    #[test]
+    fn single_items_count_one_character() {
+        assert_eq!(lengths(b"(?<=.\\d\\W\\N\\h\\V)"), Ok((6, FIXED)));
+        assert_eq!(lengths(b"(?<=[ab][^c][[:alpha:]\\d])"), Ok((3, FIXED)));
+        assert_eq!(lengths(b"(?<=\\C)"), Ok((1, FIXED)));
+        // \R is one or two characters.
+        assert_eq!(lengths(b"(?<=a\\R)"), Ok((3, 2)));
+        assert_eq!(
+            checked_with(b"(?<=[^])", PCRE2_ALLOW_EMPTY_CLASS),
+            Ok(vec![
+                META_LOOKBEHIND | 1,
+                FIXED,
+                0,
+                META_CLASS_EMPTY_NOT,
+                KET
+            ])
+        );
+    }
+
+    #[test]
+    fn items_without_width_add_nothing() {
+        assert_eq!(lengths(b"(?<=^a$\\b\\B\\A\\G\\Z\\z)"), Ok((1, FIXED)));
+        assert_eq!(lengths(b"(?<=a(?i)b)"), Ok((2, FIXED)));
+        assert_eq!(lengths(b"(?<=a(?C1)b(?C'x')c)"), Ok((3, FIXED)));
+        assert_eq!(
+            lengths(b"(?<=a(*MARK:xyz)b(*PRUNE:x)(*SKIP:y)(*THEN:z)(*COMMIT:w))"),
+            Ok((2, FIXED))
+        );
+        assert_eq!(
+            lengths(b"(?<=a(*COMMIT)(*PRUNE)(*SKIP)(*THEN)b)"),
+            Ok((2, FIXED))
+        );
+    }
+
+    #[test]
+    fn accept_and_fail_end_the_branch() {
+        assert_eq!(
+            checked(b"(?<=ab(*ACCEPT)cd|c)"),
+            Ok(vec![
+                META_LOOKBEHIND | 2,
+                FIXED,
+                0,
+                A,
+                B,
+                META_ACCEPT,
+                C,
+                D,
+                META_ALT | 1,
+                C,
+                KET
+            ])
+        );
+        // What follows is not measured, not even an unlimited repeat or a
+        // group with branches.
+        assert_eq!(lengths(b"(?<=a(*FAIL)b+(c|dd))"), Ok((1, FIXED)));
+        assert_eq!(lengths(b"(?<=a(?!)b+)"), Err((ERR25, 0)));
+    }
+
+    #[test]
+    fn unlimited_items_are_refused_at_the_lookbehind() {
+        // Cases of testinput2.
+        assert_eq!(checked(b"(?<=a+)b"), Err((ERR25, 0)));
+        assert_eq!(checked(b"(?<!((?:[^()]+|(?1))+))a"), Err((ERR25, 0)));
+        assert_eq!(checked(b"a(?<=b*)"), Err((ERR25, 1)));
+        assert_eq!(checked(b"ab(?<=c{2,})"), Err((ERR25, 2)));
+        assert_eq!(checked(b"(?<=a*?)"), Err((ERR25, 0)));
+        assert_eq!(checked(b"(?<=a++)"), Err((ERR25, 0)));
+        assert_eq!(checked(b"(?<=a\\X)"), Err((ERR25, 0)));
+        assert_eq!(
+            checked_with(b"(?<=[])", PCRE2_ALLOW_EMPTY_CLASS),
+            Err((ERR25, 0))
+        );
+    }
+
+    #[test]
+    fn error_is_at_the_innermost_lookbehind() {
+        assert_eq!(checked(b"(?<=ab(?<=c+)d)"), Err((ERR25, 6)));
+        assert_eq!(checked(b"(?<=ab(?=x(?<=c+))d)"), Err((ERR25, 10)));
+        assert_eq!(checked(b"(?<=ab(?:(?<!c+))d)"), Err((ERR25, 9)));
+    }
+
+    #[test]
+    fn code_unit_escape_is_refused_in_utf_mode() {
+        assert_eq!(checked_with(b"(?<=a\\C)", PCRE2_UTF), Err((ERR36, 0)));
+        assert_eq!(checked_with(b"ab(?<!\\C)", PCRE2_UTF), Err((ERR36, 2)));
+    }
+
+    #[test]
+    fn groups_inside_are_measured_by_their_branches() {
+        assert_eq!(lengths(b"(?<=(ab)c)"), Ok((3, FIXED)));
+        assert_eq!(lengths(b"(?<=(?>ab)(?:c)(*sr:d))"), Ok((4, FIXED)));
+        assert_eq!(lengths(b"(?<=(ab|c)d)"), Ok((3, 2)));
+        assert_eq!(lengths(b"(?<=(a(b(c|dd))))"), Ok((4, 3)));
+        assert_eq!(checked(b"(?<=(ab+)c)"), Err((ERR25, 0)));
+    }
+
+    #[test]
+    fn lookarounds_inside_add_nothing_and_are_checked() {
+        assert_eq!(
+            checked(b"(?<=a(?=bc)d)"),
+            Ok(vec![
+                META_LOOKBEHIND | 2,
+                FIXED,
+                0,
+                A,
+                META_LOOKAHEAD,
+                B,
+                C,
+                KET,
+                D,
+                KET
+            ])
+        );
+        assert_eq!(lengths(b"(?<=a(?!b+)(?*c*)d)"), Ok((2, FIXED)));
+        // A quantifier after a lookahead is passed over.
+        assert_eq!(lengths(b"(?<=a(?=b)*c)"), Ok((2, FIXED)));
+        assert_eq!(lengths(b"(?<=a(?=b)+?c)"), Ok((2, FIXED)));
+        assert_eq!(lengths(b"(?<=a(?=b){2,}c)"), Ok((2, FIXED)));
+        assert_eq!(lengths(b"(?<=a(?!b){1,3}+c)"), Ok((2, FIXED)));
+        // A lookbehind inside gets lengths of its own.
+        assert_eq!(
+            checked(b"(?<=a(?<!bcd|c)d)"),
+            Ok(vec![
+                META_LOOKBEHIND | 2,
+                FIXED,
+                0,
+                A,
+                META_LOOKBEHINDNOT | 3,
+                FIXED,
+                5,
+                B,
+                C,
+                D,
+                META_ALT | 1,
+                C,
+                KET,
+                D,
+                KET
+            ])
+        );
+        assert_eq!(
+            checked(b"(?<=a(?=b(?<=cd?))d)"),
+            Ok(vec![
+                META_LOOKBEHIND | 2,
+                FIXED,
+                0,
+                A,
+                META_LOOKAHEAD,
+                B,
+                META_LOOKBEHIND | 2,
+                1,
+                9,
+                C,
+                D,
+                META_QUERY,
+                KET,
+                KET,
+                D,
+                KET
+            ])
+        );
+    }
+
+    #[test]
+    fn lookbehinds_outside_of_lookbehinds_are_found_everywhere() {
+        assert_eq!(
+            checked(b"a|(b(?=(?<=cd)))"),
+            Ok(vec![
+                A,
+                META_ALT,
+                META_CAPTURE | 1,
+                B,
+                META_LOOKAHEAD,
+                META_LOOKBEHIND | 2,
+                FIXED,
+                7,
+                C,
+                D,
+                KET,
+                KET,
+                KET
+            ])
+        );
+        for pattern in [
+            &b"(?(1)a|(?<=bc))"[..],
+            b"(?(<n>)(?<=bc))(?<n>)",
+            b"(?(R)(?<=bc))",
+            b"(?(R&n)(?<=bc))(?<n>)",
+            b"(?(DEFINE)(?<=bc))",
+            b"(?(VERSION>=10)(?<=bc))",
+            b"(?(?=a)(?<=bc))",
+            b"(?>(?<=bc))",
+            b"(*sr:(?<=bc))",
+            b"(*scs:(1)(?<=bc))()",
+            b"\\1(?1)\\k<n>(?&n)(?<n>(?<=bc))",
+            b"[a-z\\d[:alpha:]]{2,3}(?C1)(?C'x')(*MARK:m)(*F)(?<=bc)",
+            b"(?i)\\x{ff}(?<=bc)",
+        ] {
+            assert_eq!(max_lookbehind(pattern), 2, "{pattern:?}");
+        }
+    }
+
+    #[test]
+    fn longest_lookbehind_is_remembered() {
+        assert_eq!(max_lookbehind(b"(?<=abc)|(?<=de)"), 3);
+        assert_eq!(max_lookbehind(b"(?<=a(?<=bcde))"), 4);
+        assert_eq!(max_lookbehind(b"(?<=a|bc?d)"), 3);
+    }
+
+    #[test]
+    fn condition_is_measured_by_its_branches() {
+        assert_eq!(lengths(b"(?<=(?(1)ab|c))()"), Ok((2, 1)));
+        assert_eq!(lengths(b"(?<=(?(<n>)ab|cd))(?<n>)"), Ok((2, FIXED)));
+        assert_eq!(lengths(b"(?<=(?(R)ab|cd)e)"), Ok((3, FIXED)));
+        assert_eq!(lengths(b"(?<=(?(R&n)ab)e)(?<n>)"), Ok((3, FIXED)));
+        assert_eq!(lengths(b"(?<=(?(VERSION>=10)ab|c)e)"), Ok((3, 2)));
+        // The assertion of a condition adds nothing.
+        assert_eq!(lengths(b"(?<=(?(?=xyz)ab|cd)e)"), Ok((3, FIXED)));
+        assert_eq!(lengths(b"(?<=(?(?<=xyz)ab|cd)e)"), Ok((3, FIXED)));
+        // A DEFINE group is passed over, whatever it contains.
+        assert_eq!(lengths(b"(?<=a(?(DEFINE)b+(c|d)*)e)"), Ok((2, FIXED)));
+    }
+
+    #[test]
+    fn back_reference_has_the_length_of_its_group() {
+        assert_eq!(
+            checked(b"(ab)(?<=\\1c)"),
+            Ok(vec![
+                META_CAPTURE | 1,
+                A,
+                B,
+                KET,
+                META_LOOKBEHIND | 3,
+                FIXED,
+                4,
+                META_BACKREF | 1,
+                C,
+                KET
+            ])
+        );
+        assert_eq!(lengths(b"(?<=\\1\\1)(ab|c)"), Ok((4, 2)));
+        assert_eq!(
+            lengths(b"(?<=\\g{10})(a)(b)(c)(d)(e)(f)(g)(h)(i)(jkl)"),
+            Ok((3, FIXED))
+        );
+        assert_eq!(lengths(b"(?<=\\k<n>d)(?<n>abc)"), Ok((4, FIXED)));
+        assert_eq!(lengths(b"(?<=(?P=n))(?<n>ab?)"), Ok((2, 1)));
+    }
+
+    #[test]
+    fn call_of_a_group_has_the_length_of_the_group() {
+        assert_eq!(lengths(b"(?<=(?1)c)(ab)"), Ok((3, FIXED)));
+        assert_eq!(lengths(b"(?<=(?&n)(?&n))(?<n>ab|c)"), Ok((4, 2)));
+        assert_eq!(
+            lengths(b"(?<=(?10))(a)(b)(c)(d)(e)(f)(g)(h)(i)(jkl)"),
+            Ok((3, FIXED))
+        );
+        // A call may go through other calls.
+        assert_eq!(lengths(b"(?<=(?1))(a(?2))(b(?3))(cd)"), Ok((4, FIXED)));
+        // The length of a group is kept, also when it has none.
+        assert_eq!(lengths(b"(?<=(?1)(?1)(?1))(ab)"), Ok((6, FIXED)));
+        assert_eq!(checked(b"(?<=a|(?1))(b+)(?<=(?1))"), Err((ERR25, 0)));
+    }
+
+    #[test]
+    fn recursion_has_no_length() {
+        assert_eq!(checked(b"(?<=(?R))"), Err((ERR25, 0)));
+        assert_eq!(checked(b"(?<=a(?0))"), Err((ERR25, 0)));
+        // A call from inside the group, also through another group.
+        assert_eq!(checked(b"(a(?<=(?1)))"), Err((ERR25, 2)));
+        assert_eq!(checked(b"(?<=(?1))(a(?1))"), Err((ERR25, 0)));
+        assert_eq!(checked(b"(?<=(?1))(a(?2))(b(?1))"), Err((ERR25, 0)));
+        assert_eq!(checked(b"(a\\1(?<=\\1))"), Err((ERR25, 4)));
+    }
+
+    #[test]
+    fn reference_to_a_missing_group_is_reported_at_the_reference() {
+        assert_eq!(checked(b"(?<=(?5))"), Err((ERR15, 7)));
+        assert_eq!(checked(b"ab(?<=\\3)"), Err((ERR15, 8)));
+        assert_eq!(checked(b"(?<=\\g{12})"), Err((ERR15, 10)));
+        assert_eq!(checked(b"(?<=\\k<nn>)"), Err((ERR15, 7)));
+        assert_eq!(checked(b"(?<=(?&nn))"), Err((ERR15, 7)));
+        assert_eq!(checked(b"(?<=(?P>nn))(?<n>)"), Err((ERR15, 8)));
+    }
+
+    #[test]
+    fn reference_has_no_length_when_groups_share_a_number_or_a_name() {
+        assert_eq!(checked(b"(?|(a)|(b))(?<=\\1)"), Err((ERR25, 11)));
+        assert_eq!(
+            checked_with(b"(?<n>a)(?<n>b)(?<=\\k<n>)", PCRE2_DUPNAMES),
+            Err((ERR25, 14))
+        );
+        assert_eq!(checked(b"(?|(?<n>a)|(?<n>b))(?<=\\k<n>)"), Err((ERR25, 19)));
+        // A call takes the first group with the number or the name.
+        assert_eq!(lengths(b"(?<=(?1))(?|(a)|(bc))"), Ok((1, FIXED)));
+        assert_eq!(
+            checked_with(b"(?<=(?&n))(?<n>a)(?<n>bc)", PCRE2_DUPNAMES).map(|parsed| parsed[0]),
+            Ok(META_LOOKBEHIND | 1)
+        );
+        // A group that may be unset matches the empty string.
+        assert_eq!(
+            checked_with(b"(a)(?<=\\1)", PCRE2_MATCH_UNSET_BACKREF),
+            Err((ERR25, 3))
+        );
+        assert_eq!(
+            checked_with(b"(?<n>a)(?<=\\k<n>)", PCRE2_MATCH_UNSET_BACKREF),
+            Err((ERR25, 7))
+        );
+        assert_eq!(
+            checked_with(b"(?<n>a)(?<=(?&n))", PCRE2_MATCH_UNSET_BACKREF).map(|parsed| parsed[3]),
+            Ok(META_LOOKBEHIND | 1)
+        );
+    }
+
+    #[test]
+    fn length_of_a_branch_is_limited() {
+        assert_eq!(lengths(b"(?<=a{65535})"), Ok((65535, FIXED)));
+        assert_eq!(checked(b"(?<=a{65535}b)"), Err((ERR87, 0)));
+        assert_eq!(checked(b"(?<=(?:a{65535}){2})"), Err((ERR87, 0)));
+        assert_eq!(checked(b"(?<=(?:(?:a{65535}){1}){65535})"), Err((ERR87, 0)));
+        assert_eq!(checked(b"x(?<=(a{300}){300})"), Err((ERR87, 1)));
+    }
+
+    #[test]
+    fn length_of_a_variable_lookbehind_has_a_smaller_limit() {
+        assert_eq!(lengths(b"(?<=a{1,255})"), Ok((255, 1)));
+        assert_eq!(checked(b"(?<=a{1,256})"), Err((ERR100, 0)));
+        assert_eq!(checked(b"ab(?<=c|d{1,256})"), Err((ERR100, 2)));
+        // A fixed length has the greater limit only.
+        assert_eq!(lengths(b"(?<=a{256})"), Ok((256, FIXED)));
+        // The limit comes from the context.
+        let mut cb = block(b"(?<=ab?)", LF);
+        cb.max_varlookbehind = 1;
+        parse_regex(0, 0, 0, &mut cb).unwrap();
+        assert_eq!(check_lookbehinds(&mut cb), Err(ERR100));
+        assert_eq!(cb.erroroffset, 0);
+    }
+
+    #[test]
+    fn too_many_branches_are_too_complicated() {
+        let branches = |count: usize| {
+            let mut pattern = b"(?<=".to_vec();
+            pattern.extend(std::iter::repeat_n(&b"a|"[..], count - 1).flatten());
+            pattern.extend(b"a)");
+            pattern
+        };
+        assert_eq!(lengths(&branches(2001)), Ok((1, FIXED)));
+        assert_eq!(checked(&branches(2002)), Err((ERR35, 0)));
+        // The count is one for the whole pattern.
+        let mut pattern = branches(1001);
+        pattern.extend(branches(1001));
+        assert_eq!(checked(&pattern), Err((ERR35, 2006)));
+    }
+
+    #[test]
+    fn long_chain_of_calls_is_measured() {
+        // Each group calls the next one.
+        let chain = |count: usize| {
+            let mut pattern = b"(?<=(?1))".to_vec();
+            for group in 1..count {
+                pattern.extend(format!("(a(?{}))", group + 1).bytes());
+            }
+            pattern.extend(b"(a)");
+            pattern
+        };
+        assert_eq!(lengths(&chain(299)), Ok((299, FIXED)));
+        assert_eq!(checked(&chain(2100)), Err((ERR35, 0)));
+        // The original measures this one. Here the chain is too deep.
+        assert_eq!(checked(&chain(300)), Err((ERR35, 0)));
+    }
+
+    #[test]
+    fn skip_finds_the_end_of_a_part() {
+        let mut cb = block(b"a(b|[c\\d]|(?:d|(?<n>e))|f)", LF);
+        parse_regex(0, 0, 0, &mut cb).unwrap();
+        let checker = Checker {
+            groupinfo: Vec::new(),
+            loopcount: 0,
+            depth: 0,
+            cb: &mut cb,
+        };
+        let parsed = &checker.cb.parsed_pattern;
+        let position = |item: u32, nth: usize| {
+            parsed
+                .iter()
+                .enumerate()
+                .filter(|(_, &element)| element == item)
+                .nth(nth)
+                .unwrap()
+                .0
+        };
+        // From inside the first group.
+        let start = position(META_CAPTURE | 1, 0) + 1;
+        assert_eq!(
+            checker.parsed_skip(start, Skip::Alt),
+            Some(position(META_ALT, 0))
+        );
+        assert_eq!(
+            checker.parsed_skip(start, Skip::Ket),
+            Some(position(KET, 2))
+        );
+        // A class ends at its end, not at a closing parenthesis.
+        let class = position(META_CLASS, 0);
+        assert_eq!(
+            checker.parsed_skip(class, Skip::Class),
+            Some(position(META_CLASS_END, 0))
+        );
+        // Groups inside are passed over as a whole.
+        let third = position(META_ALT, 1) + 1;
+        assert_eq!(
+            checker.parsed_skip(third, Skip::Alt),
+            Some(position(META_ALT, 3))
+        );
+        // Without an end the skip fails.
+        assert_eq!(checker.parsed_skip(position(KET, 2) + 1, Skip::Ket), None);
+    }
+
+    #[test]
+    fn table_of_extra_lengths_matches_the_original() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let source = std::fs::read(root.join("upstream/src/pcre2_compile.c"))
+            .expect("upstream/src/pcre2_compile.c is missing, clone the original");
+        let source = String::from_utf8_lossy(&source);
+        let start = source
+            .find("static unsigned char meta_extra_lengths[] = {")
+            .expect("the table");
+        let table = &source[start..];
+        let table = &table[table.find('{').unwrap() + 1..table.find("};").unwrap()];
+        let theirs: Vec<u8> = table
+            .lines()
+            .filter_map(|line| {
+                let value = line.split("/*").next()?.trim().trim_end_matches(',');
+                if value.is_empty() {
+                    return None;
+                }
+                Some(
+                    value
+                        .split('+')
+                        .map(|term| match term.trim() {
+                            "SIZEOFFSET" => SIZEOFFSET as u8,
+                            number => number.parse().expect("a number"),
+                        })
+                        .sum(),
+                )
+            })
+            .collect();
+        assert_eq!(theirs, META_EXTRA_LENGTHS);
+        // The table has an entry for every code up to the last one.
+        assert_eq!(
+            META_EXTRA_LENGTHS.len(),
+            ((META_ECLASS_NOT >> 16) & 0x7fff) as usize + 1
+        );
+    }
+}

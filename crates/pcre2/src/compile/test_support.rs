@@ -31,6 +31,8 @@ pub(super) fn block(pattern: &[u8], newline: Newline) -> CompileBlock<'_> {
         parens_nest_limit: 250,
         external_options: 0,
         has_lookbehind: false,
+        max_lookbehind: 0,
+        max_varlookbehind: 255,
         named_groups: Vec::new(),
         name_entry_size: 0,
         dupnames: false,

@@ -31,6 +31,24 @@ pub(crate) fn get_hash_from_name(name: &[u8]) -> u16 {
     u16::from(first & 0x7f) | (u16::from(last) << 7)
 }
 
+/// Finds a name in the list of groups with names. The entry is the first
+/// one for the name. `_pcre2_compile_find_named_group()` of the original.
+pub(crate) fn find_named_group<'g>(
+    pattern: &[u8],
+    groups: &'g [NamedGroup],
+    name: &[u8],
+) -> Option<&'g NamedGroup> {
+    if name.is_empty() {
+        return None;
+    }
+    let hash = get_hash_from_name(name);
+    groups.iter().find(|group| {
+        usize::from(group.length) == name.len()
+            && group.hash_dup & NAMED_GROUP_HASH_MASK == hash
+            && pattern.get(group.name..group.name + name.len()) == Some(name)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

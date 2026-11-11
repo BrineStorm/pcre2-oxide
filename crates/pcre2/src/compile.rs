@@ -3,6 +3,7 @@
 mod cgroup;
 mod errors;
 mod escape;
+mod lookbehind;
 mod meta;
 mod parse;
 mod parse_assert;
@@ -23,6 +24,7 @@ use crate::internal::{
     PCRE2_OPTIM_DOTSTAR_ANCHOR, PCRE2_OPTIM_START_OPTIMIZE,
 };
 use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF, NLTYPE_FIXED};
+use crate::utf::valid_utf;
 
 /// The option bits that are allowed together with `PCRE2_LITERAL`.
 const PUBLIC_LITERAL_COMPILE_OPTIONS: u32 = PCRE2_ANCHORED
@@ -185,6 +187,11 @@ pub(crate) struct CompileBlock<'a> {
     pub external_options: u32,
     /// The pattern has a lookbehind assertion.
     pub has_lookbehind: bool,
+    /// The length of the longest lookbehind, in characters.
+    pub max_lookbehind: i32,
+    /// The limit on the length of a lookbehind whose branches vary in
+    /// length.
+    pub max_varlookbehind: u32,
     /// The groups with names, in the order of the pattern.
     pub named_groups: Vec<cgroup::NamedGroup>,
     /// The size of an entry of the name table.
@@ -344,11 +351,12 @@ fn pattern_start(
         return Err(CompileError::new(ERR74, skipatstart));
     }
 
-    // The check of a UTF pattern for validity belongs here. It is absent so
-    // far, so a pattern that needs it is not decided on. An ASCII pattern is
-    // always valid.
-    if utf && options & PCRE2_NO_UTF_CHECK == 0 && !pattern.is_ascii() {
-        return Err(CompileError::new(ERROR_NOT_IMPLEMENTED, 0));
+    // A UTF pattern must be a valid UTF string. The error has the offset
+    // of the bad character.
+    if utf && options & PCRE2_NO_UTF_CHECK == 0 {
+        if let Err(error) = valid_utf(pattern) {
+            return Err(CompileError::new(error.code, error.offset));
+        }
     }
 
     // Check the UCP lockout.
@@ -442,6 +450,8 @@ pub fn compile(
         parens_nest_limit: ccontext.parens_nest_limit(),
         external_options: start.external_options,
         has_lookbehind: false,
+        max_lookbehind: 0,
+        max_varlookbehind: ccontext.max_varlookbehind(),
         named_groups: Vec::new(),
         name_entry_size: 0,
         dupnames: false,
@@ -457,6 +467,14 @@ pub fn compile(
         &mut cb,
     ) {
         return Err(CompileError::new(code, cb.erroroffset));
+    }
+
+    // The branches of the lookbehinds get their lengths. A reference or a
+    // call inside one is measured by the group it refers to.
+    if cb.has_lookbehind {
+        if let Err(code) = lookbehind::check_lookbehinds(&mut cb) {
+            return Err(CompileError::new(code, cb.erroroffset));
+        }
     }
 
     // The code generator is absent so far.
@@ -759,11 +777,25 @@ mod tests {
     }
 
     #[test]
-    fn utf_pattern_that_needs_the_validity_check_is_not_decided_on() {
-        let undecided = error(ERROR_NOT_IMPLEMENTED, 0);
-        assert_eq!(start(b"\xc3\xa9", PCRE2_UTF), undecided);
-        assert_eq!(start(b"(*UTF)\xff", PCRE2_UCP | PCRE2_NEVER_UCP), undecided);
-        // The lockout of UTF comes first, and no check means no question.
+    fn utf_pattern_must_be_a_valid_utf_string() {
+        assert!(start(b"\xc3\xa9", PCRE2_UTF).is_ok());
+        assert_eq!(start(b"a\xff", PCRE2_UTF), error(PCRE2_ERROR_UTF8_ERR21, 1));
+        assert_eq!(start(b"ab\xc3", PCRE2_UTF), error(PCRE2_ERROR_UTF8_ERR1, 2));
+        // The whole pattern is checked, with the items at its start, and
+        // the check comes before the lockout of UCP.
+        assert_eq!(
+            start(b"(*UTF)\xff", PCRE2_UCP | PCRE2_NEVER_UCP),
+            error(PCRE2_ERROR_UTF8_ERR21, 6)
+        );
+        assert_eq!(
+            start(b"\xc3\xa9", PCRE2_MATCH_INVALID_UTF),
+            start(b"\xc3\xa9", PCRE2_UTF | PCRE2_MATCH_INVALID_UTF)
+        );
+        assert_eq!(
+            start(b"\xff", PCRE2_MATCH_INVALID_UTF),
+            error(PCRE2_ERROR_UTF8_ERR21, 0)
+        );
+        // The lockout of UTF comes first, and no check means no error.
         assert_eq!(start(b"\xff", PCRE2_UTF | PCRE2_NEVER_UTF), error(ERR74, 0));
         assert!(start(b"\xff", PCRE2_UTF | PCRE2_NO_UTF_CHECK).is_ok());
         assert!(start(b"\xff", 0).is_ok());
