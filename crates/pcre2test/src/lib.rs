@@ -82,7 +82,7 @@ struct Session<'a> {
     forbid_utf: bool,
     restrict_for_perl_test: bool,
     /// The newline convention forced by `#newline_default`, or 0.
-    local_newline_default: u16,
+    local_newline_default: u32,
 }
 
 impl<'a> Session<'a> {

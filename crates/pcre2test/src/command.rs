@@ -1,8 +1,13 @@
 //! Command lines, which start with `#`. After `process_command()` in
 //! pcre2test_inc.h.
 
+use pcre2_rs::config::NEWLINE_DEFAULT;
+
 use crate::input::{is_space, skip_space};
 use crate::{Outcome, Session};
+
+/// `newlines` in pcre2test.c. The index is the value of `PCRE2_NEWLINE_xx`.
+pub(crate) const NEWLINES: &[&str] = &["DEFAULT", "CR", "LF", "CRLF", "ANY", "ANYCRLF", "NUL"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Command {
@@ -35,12 +40,6 @@ const COMMANDS: &[(&str, Command)] = &[
     ("save", Command::Save),
     ("subject", Command::Subject),
 ];
-
-/// `newlines` in pcre2test.c. The index is the value of `PCRE2_NEWLINE_xx`.
-const NEWLINES: &[&str] = &["DEFAULT", "CR", "LF", "CRLF", "ANY", "ANYCRLF", "NUL"];
-
-/// The newline convention of the library build, `PCRE2_NEWLINE_LF`.
-const NEWLINE_DEFAULT: u16 = 2;
 
 /// The conditions that `#if` can test with their values in this build. They
 /// are the entries of `coptlist` in pcre2test.c that give a boolean or a
@@ -148,7 +147,7 @@ impl Session<'_> {
 /// `#newline_default`. Returns 0 when the default is listed or the list is
 /// empty. Otherwise returns the first listed convention, which later
 /// patterns then get.
-fn forced_newline(mut argument: &[u8]) -> u16 {
+fn forced_newline(mut argument: &[u8]) -> u32 {
     let mut first_listed = 0;
     loop {
         argument = skip_space(argument);
@@ -162,11 +161,11 @@ fn forced_newline(mut argument: &[u8]) -> u16 {
                 && argument[..name.len()].eq_ignore_ascii_case(name.as_bytes())
                 && is_space(argument[name.len()]);
             if matches {
-                if value as u16 == NEWLINE_DEFAULT {
+                if value as u32 == NEWLINE_DEFAULT {
                     return 0;
                 }
                 if first_listed == 0 {
-                    first_listed = value as u16;
+                    first_listed = value as u32;
                 }
             }
         }

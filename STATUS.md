@@ -9,13 +9,15 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   with the expected output of the original, counted by tests and recorded in
   `tests/PASSING.txt`.
 
+- Stage 0, library groundwork. The constants of `pcre2.h`, checked against the header by a
+  test, the build-time defaults and the compile and match contexts.
+
 The driver echoes input, handles comments, `#if`, `#endif`, `#forbid_utf`, `#perltest` and
 `#newline_default`, and reads a pattern up to its closing delimiter. Everything else prints
 a `** Not implemented` line, so the affected tests fail in the comparison.
 
 ## Next
 
-- Stage 0. Public constants of `pcre2.h` and the compile and match contexts in the library.
 - Stage 0. Pattern and subject modifiers in the driver, `#pattern` and `#subject`.
 - Stage 1. Pattern compiler and `pcre2_match` without UTF, aimed at `testinput1`.
 

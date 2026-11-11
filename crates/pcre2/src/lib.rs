@@ -5,6 +5,15 @@
 
 #![forbid(unsafe_code)]
 
+pub mod config;
+mod consts;
+mod context;
+#[doc(hidden)]
+pub mod internal;
+
+pub use consts::*;
+pub use context::{CompileContext, MatchContext};
+
 /// Major version of the PCRE2 release that the port follows.
 pub const PCRE2_MAJOR: u32 = 10;
 

@@ -1,0 +1,388 @@
+//! Compile and match contexts. After pcre2_context.c.
+//!
+//! A context collects the settings that are too rare to be arguments of the
+//! compile and match functions. The setters return 0, or a negative error
+//! code for a value that they can recognize as invalid, like the functions
+//! of the original.
+
+use crate::config::{
+    BSR_DEFAULT, HEAP_LIMIT, MATCH_LIMIT, MATCH_LIMIT_DEPTH, MAX_VARLOOKBEHIND, NEWLINE_DEFAULT,
+    PARENS_NEST_LIMIT,
+};
+use crate::consts::{
+    PCRE2_AUTO_POSSESS, PCRE2_BSR_ANYCRLF, PCRE2_BSR_UNICODE, PCRE2_ERROR_BADDATA,
+    PCRE2_ERROR_BADOPTION, PCRE2_NEWLINE_ANY, PCRE2_NEWLINE_ANYCRLF, PCRE2_NEWLINE_CR,
+    PCRE2_NEWLINE_CRLF, PCRE2_NEWLINE_LF, PCRE2_NEWLINE_NUL, PCRE2_OPTIMIZATION_FULL,
+    PCRE2_OPTIMIZATION_NONE, PCRE2_START_OPTIMIZE_OFF, PCRE2_UNSET,
+};
+use crate::internal::PCRE2_OPTIMIZATION_ALL;
+
+/// The settings for the compilation of a pattern.
+#[derive(Debug, Clone)]
+pub struct CompileContext {
+    max_pattern_length: usize,
+    max_pattern_compiled_length: usize,
+    bsr_convention: u32,
+    newline_convention: u32,
+    parens_nest_limit: u32,
+    extra_options: u32,
+    max_varlookbehind: u32,
+    optimization_flags: u32,
+}
+
+impl Default for CompileContext {
+    /// `PRIV(default_compile_context)` of the original.
+    fn default() -> Self {
+        CompileContext {
+            max_pattern_length: PCRE2_UNSET,
+            max_pattern_compiled_length: PCRE2_UNSET,
+            bsr_convention: BSR_DEFAULT,
+            newline_convention: NEWLINE_DEFAULT,
+            parens_nest_limit: PARENS_NEST_LIMIT,
+            extra_options: 0,
+            max_varlookbehind: MAX_VARLOOKBEHIND,
+            optimization_flags: PCRE2_OPTIMIZATION_ALL,
+        }
+    }
+}
+
+impl CompileContext {
+    /// A context with the default settings.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The greatest length of a pattern, or `PCRE2_UNSET` for no limit.
+    pub fn max_pattern_length(&self) -> usize {
+        self.max_pattern_length
+    }
+
+    /// `pcre2_set_max_pattern_length()`.
+    pub fn set_max_pattern_length(&mut self, length: usize) -> i32 {
+        self.max_pattern_length = length;
+        0
+    }
+
+    /// The greatest length of a compiled pattern, or `PCRE2_UNSET` for no
+    /// limit.
+    pub fn max_pattern_compiled_length(&self) -> usize {
+        self.max_pattern_compiled_length
+    }
+
+    /// `pcre2_set_max_pattern_compiled_length()`.
+    pub fn set_max_pattern_compiled_length(&mut self, length: usize) -> i32 {
+        self.max_pattern_compiled_length = length;
+        0
+    }
+
+    /// What `\R` matches, `PCRE2_BSR_UNICODE` or `PCRE2_BSR_ANYCRLF`.
+    pub fn bsr(&self) -> u32 {
+        self.bsr_convention
+    }
+
+    /// `pcre2_set_bsr()`.
+    pub fn set_bsr(&mut self, value: u32) -> i32 {
+        match value {
+            PCRE2_BSR_ANYCRLF | PCRE2_BSR_UNICODE => {
+                self.bsr_convention = value;
+                0
+            }
+            _ => PCRE2_ERROR_BADDATA,
+        }
+    }
+
+    /// The newline convention, one of the `PCRE2_NEWLINE_` values.
+    pub fn newline(&self) -> u32 {
+        self.newline_convention
+    }
+
+    /// `pcre2_set_newline()`.
+    pub fn set_newline(&mut self, newline: u32) -> i32 {
+        match newline {
+            PCRE2_NEWLINE_CR
+            | PCRE2_NEWLINE_LF
+            | PCRE2_NEWLINE_CRLF
+            | PCRE2_NEWLINE_ANY
+            | PCRE2_NEWLINE_ANYCRLF
+            | PCRE2_NEWLINE_NUL => {
+                self.newline_convention = newline;
+                0
+            }
+            _ => PCRE2_ERROR_BADDATA,
+        }
+    }
+
+    /// The limit on the length of a variable-length lookbehind.
+    pub fn max_varlookbehind(&self) -> u32 {
+        self.max_varlookbehind
+    }
+
+    /// `pcre2_set_max_varlookbehind()`.
+    pub fn set_max_varlookbehind(&mut self, limit: u32) -> i32 {
+        self.max_varlookbehind = limit;
+        0
+    }
+
+    /// The limit on the nesting of parentheses.
+    pub fn parens_nest_limit(&self) -> u32 {
+        self.parens_nest_limit
+    }
+
+    /// `pcre2_set_parens_nest_limit()`.
+    pub fn set_parens_nest_limit(&mut self, limit: u32) -> i32 {
+        self.parens_nest_limit = limit;
+        0
+    }
+
+    /// The `PCRE2_EXTRA_` option bits.
+    pub fn compile_extra_options(&self) -> u32 {
+        self.extra_options
+    }
+
+    /// `pcre2_set_compile_extra_options()`.
+    pub fn set_compile_extra_options(&mut self, options: u32) -> i32 {
+        self.extra_options = options;
+        0
+    }
+
+    /// `pcre2_set_optimize()`. The directive switches all optimizations, or
+    /// one of them, on or off.
+    pub fn set_optimize(&mut self, directive: u32) -> i32 {
+        match directive {
+            PCRE2_OPTIMIZATION_NONE => self.optimization_flags = 0,
+            PCRE2_OPTIMIZATION_FULL => self.optimization_flags = PCRE2_OPTIMIZATION_ALL,
+            PCRE2_AUTO_POSSESS..=PCRE2_START_OPTIMIZE_OFF => {
+                // Even directives from 64 switch a bit on, the odd ones
+                // after them switch the same bit off.
+                let bit = 1 << ((directive >> 1) - 32);
+                if directive & 1 != 0 {
+                    self.optimization_flags &= !bit;
+                } else {
+                    self.optimization_flags |= bit;
+                }
+            }
+            _ => return PCRE2_ERROR_BADOPTION,
+        }
+        0
+    }
+
+    /// The enabled optimizations as `PCRE2_OPTIM_` bits of the `internal`
+    /// module. The test driver shows them.
+    #[doc(hidden)]
+    pub fn optimization_flags(&self) -> u32 {
+        self.optimization_flags
+    }
+}
+
+/// The settings for a match.
+#[derive(Debug, Clone)]
+pub struct MatchContext {
+    offset_limit: usize,
+    heap_limit: u32,
+    match_limit: u32,
+    depth_limit: u32,
+}
+
+impl Default for MatchContext {
+    /// `PRIV(default_match_context)` of the original.
+    fn default() -> Self {
+        MatchContext {
+            offset_limit: PCRE2_UNSET,
+            heap_limit: HEAP_LIMIT,
+            match_limit: MATCH_LIMIT,
+            depth_limit: MATCH_LIMIT_DEPTH,
+        }
+    }
+}
+
+impl MatchContext {
+    /// A context with the default settings.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The greatest offset at which a match may start, or `PCRE2_UNSET`.
+    pub fn offset_limit(&self) -> usize {
+        self.offset_limit
+    }
+
+    /// `pcre2_set_offset_limit()`.
+    pub fn set_offset_limit(&mut self, limit: usize) -> i32 {
+        self.offset_limit = limit;
+        0
+    }
+
+    /// The limit on the heap memory of a match, in kibibytes.
+    pub fn heap_limit(&self) -> u32 {
+        self.heap_limit
+    }
+
+    /// `pcre2_set_heap_limit()`.
+    pub fn set_heap_limit(&mut self, limit: u32) -> i32 {
+        self.heap_limit = limit;
+        0
+    }
+
+    /// The limit on the number of calls of the internal match function.
+    pub fn match_limit(&self) -> u32 {
+        self.match_limit
+    }
+
+    /// `pcre2_set_match_limit()`.
+    pub fn set_match_limit(&mut self, limit: u32) -> i32 {
+        self.match_limit = limit;
+        0
+    }
+
+    /// The limit on the depth of nested backtracking.
+    pub fn depth_limit(&self) -> u32 {
+        self.depth_limit
+    }
+
+    /// `pcre2_set_depth_limit()`.
+    pub fn set_depth_limit(&mut self, limit: u32) -> i32 {
+        self.depth_limit = limit;
+        0
+    }
+
+    /// `pcre2_set_recursion_limit()`, an obsolete synonym of
+    /// `set_depth_limit`.
+    pub fn set_recursion_limit(&mut self, limit: u32) -> i32 {
+        self.set_depth_limit(limit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::consts::*;
+    use crate::internal::*;
+
+    #[test]
+    fn compile_context_defaults_are_those_of_the_original() {
+        let context = CompileContext::new();
+        assert_eq!(context.max_pattern_length(), usize::MAX);
+        assert_eq!(context.max_pattern_compiled_length(), usize::MAX);
+        assert_eq!(context.bsr(), PCRE2_BSR_UNICODE);
+        assert_eq!(context.newline(), PCRE2_NEWLINE_LF);
+        assert_eq!(context.parens_nest_limit(), 250);
+        assert_eq!(context.compile_extra_options(), 0);
+        assert_eq!(context.max_varlookbehind(), 255);
+        assert_eq!(context.optimization_flags(), 7);
+    }
+
+    #[test]
+    fn match_context_defaults_are_those_of_the_original() {
+        let context = MatchContext::new();
+        assert_eq!(context.offset_limit(), usize::MAX);
+        assert_eq!(context.heap_limit(), 20_000_000);
+        assert_eq!(context.match_limit(), 10_000_000);
+        assert_eq!(context.depth_limit(), 10_000_000);
+    }
+
+    #[test]
+    fn bsr_accepts_the_two_conventions_only() {
+        let mut context = CompileContext::new();
+        assert_eq!(context.set_bsr(PCRE2_BSR_ANYCRLF), 0);
+        assert_eq!(context.bsr(), PCRE2_BSR_ANYCRLF);
+        assert_eq!(context.set_bsr(0), PCRE2_ERROR_BADDATA);
+        assert_eq!(context.set_bsr(3), PCRE2_ERROR_BADDATA);
+        assert_eq!(context.bsr(), PCRE2_BSR_ANYCRLF);
+        assert_eq!(context.set_bsr(PCRE2_BSR_UNICODE), 0);
+        assert_eq!(context.bsr(), PCRE2_BSR_UNICODE);
+    }
+
+    #[test]
+    fn newline_accepts_the_six_conventions_only() {
+        let mut context = CompileContext::new();
+        for newline in PCRE2_NEWLINE_CR..=PCRE2_NEWLINE_NUL {
+            assert_eq!(context.set_newline(newline), 0);
+            assert_eq!(context.newline(), newline);
+        }
+        assert_eq!(context.set_newline(0), PCRE2_ERROR_BADDATA);
+        assert_eq!(context.set_newline(7), PCRE2_ERROR_BADDATA);
+        assert_eq!(context.newline(), PCRE2_NEWLINE_NUL);
+    }
+
+    #[test]
+    fn plain_setters_store_any_value() {
+        let mut compile = CompileContext::new();
+        assert_eq!(compile.set_max_pattern_length(10), 0);
+        assert_eq!(compile.set_max_pattern_compiled_length(20), 0);
+        assert_eq!(compile.set_max_varlookbehind(30), 0);
+        assert_eq!(compile.set_parens_nest_limit(40), 0);
+        assert_eq!(compile.set_compile_extra_options(u32::MAX), 0);
+        assert_eq!(compile.max_pattern_length(), 10);
+        assert_eq!(compile.max_pattern_compiled_length(), 20);
+        assert_eq!(compile.max_varlookbehind(), 30);
+        assert_eq!(compile.parens_nest_limit(), 40);
+        assert_eq!(compile.compile_extra_options(), u32::MAX);
+
+        let mut matching = MatchContext::new();
+        assert_eq!(matching.set_offset_limit(1), 0);
+        assert_eq!(matching.set_heap_limit(2), 0);
+        assert_eq!(matching.set_match_limit(3), 0);
+        assert_eq!(matching.set_depth_limit(4), 0);
+        assert_eq!(matching.offset_limit(), 1);
+        assert_eq!(matching.heap_limit(), 2);
+        assert_eq!(matching.match_limit(), 3);
+        assert_eq!(matching.depth_limit(), 4);
+    }
+
+    #[test]
+    fn optimize_directives_switch_single_bits() {
+        let mut context = CompileContext::new();
+        assert_eq!(context.set_optimize(PCRE2_OPTIMIZATION_NONE), 0);
+        assert_eq!(context.optimization_flags(), 0);
+
+        assert_eq!(context.set_optimize(PCRE2_AUTO_POSSESS), 0);
+        assert_eq!(context.optimization_flags(), PCRE2_OPTIM_AUTO_POSSESS);
+        assert_eq!(context.set_optimize(PCRE2_START_OPTIMIZE), 0);
+        assert_eq!(
+            context.optimization_flags(),
+            PCRE2_OPTIM_AUTO_POSSESS | PCRE2_OPTIM_START_OPTIMIZE
+        );
+        assert_eq!(context.set_optimize(PCRE2_AUTO_POSSESS_OFF), 0);
+        assert_eq!(context.optimization_flags(), PCRE2_OPTIM_START_OPTIMIZE);
+
+        assert_eq!(context.set_optimize(PCRE2_OPTIMIZATION_FULL), 0);
+        assert_eq!(context.optimization_flags(), PCRE2_OPTIMIZATION_ALL);
+        assert_eq!(context.set_optimize(PCRE2_DOTSTAR_ANCHOR_OFF), 0);
+        assert_eq!(
+            context.optimization_flags(),
+            PCRE2_OPTIM_AUTO_POSSESS | PCRE2_OPTIM_START_OPTIMIZE
+        );
+        assert_eq!(context.set_optimize(PCRE2_DOTSTAR_ANCHOR), 0);
+        assert_eq!(context.set_optimize(PCRE2_START_OPTIMIZE_OFF), 0);
+        assert_eq!(
+            context.optimization_flags(),
+            PCRE2_OPTIM_AUTO_POSSESS | PCRE2_OPTIM_DOTSTAR_ANCHOR
+        );
+    }
+
+    #[test]
+    fn optimize_directives_set_and_clear_instead_of_toggling() {
+        let mut context = CompileContext::new();
+        assert_eq!(context.set_optimize(PCRE2_AUTO_POSSESS), 0);
+        assert_eq!(context.optimization_flags(), PCRE2_OPTIMIZATION_ALL);
+        assert_eq!(context.set_optimize(PCRE2_OPTIMIZATION_NONE), 0);
+        assert_eq!(context.set_optimize(PCRE2_AUTO_POSSESS_OFF), 0);
+        assert_eq!(context.optimization_flags(), 0);
+    }
+
+    #[test]
+    fn recursion_limit_is_the_depth_limit() {
+        let mut context = MatchContext::new();
+        assert_eq!(context.set_recursion_limit(5), 0);
+        assert_eq!(context.depth_limit(), 5);
+    }
+
+    #[test]
+    fn unknown_optimize_directives_are_rejected() {
+        let mut context = CompileContext::new();
+        for directive in [2, 63, 70, u32::MAX] {
+            assert_eq!(context.set_optimize(directive), PCRE2_ERROR_BADOPTION);
+        }
+        assert_eq!(context.optimization_flags(), PCRE2_OPTIMIZATION_ALL);
+    }
+}
