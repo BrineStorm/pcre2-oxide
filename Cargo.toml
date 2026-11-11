@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = ["crates/pcre2", "crates/pcre2test"]
+
+[workspace.package]
+edition = "2021"
+license = "BSD-3-Clause WITH PCRE2-exception"
+publish = false
+
+[profile.dev]
+debug = "line-tables-only"

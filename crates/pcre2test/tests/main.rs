@@ -1,0 +1,5 @@
+//! All tests of the driver. They share one executable to keep the build
+//! directory small.
+
+mod driver;
+mod oracle;

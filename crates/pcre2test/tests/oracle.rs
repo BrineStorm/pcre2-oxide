@@ -1,0 +1,474 @@
+//! Comparison with the expected output files of the original test suite.
+//!
+//! The driver runs every test file listed in `FILES` and its output is
+//! compared with the `testoutput` file. A file passes when the outputs are
+//! identical. Progress inside a file is counted by tests, where a test is a
+//! pattern or a command line with everything up to the next one.
+//!
+//! `tests/PASSING.txt` records the tests and files that pass. The record only
+//! grows. A recorded test that fails makes `cargo test` fail, and new passes
+//! are added to the record by the run that finds them.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use pcre2test::{run, Run};
+
+/// The input and expected output files for the 8-bit library without JIT,
+/// after the RunTest script of the original.
+const FILES: &[(&str, &str)] = &[
+    ("testinput1", "testoutput1"),
+    ("testinput2", "testoutput2"),
+    ("testinput4", "testoutput4"),
+    ("testinput5", "testoutput5"),
+    ("testinput6", "testoutput6"),
+    ("testinput7", "testoutput7"),
+    ("testinput8", "testoutput8-8-2"),
+    ("testinput9", "testoutput9"),
+    ("testinput10", "testoutput10"),
+    ("testinput14", "testoutput14-8"),
+    ("testinput15", "testoutput15"),
+    ("testinput16", "testoutput16"),
+    ("testinput20", "testoutput20"),
+    ("testinput21", "testoutput21"),
+    ("testinput22", "testoutput22-8"),
+    ("testinput24", "testoutput24"),
+    ("testinput25", "testoutput25"),
+    ("testinput26", "testoutput26"),
+    ("testinput27", "testoutput27"),
+];
+
+const RECORD_WIDTH: usize = 100;
+
+/// The outcome of one test.
+#[derive(Debug, PartialEq)]
+struct TestResult {
+    /// The input line that starts the test.
+    line: usize,
+    passes: bool,
+    /// The first difference from the expected output of a failing test.
+    difference: String,
+}
+
+/// The outcome of one test file.
+struct FileResult {
+    /// The whole output is identical to the expected one.
+    full: bool,
+    tests: Vec<TestResult>,
+}
+
+/// The recorded passes of one test file.
+#[derive(Default, PartialEq)]
+struct Record {
+    full: bool,
+    /// Inclusive ranges of input lines. Both ends start a test, and every
+    /// test that starts in a range passes.
+    ranges: Vec<(usize, usize)>,
+}
+
+impl Record {
+    fn contains(&self, line: usize) -> bool {
+        self.ranges
+            .iter()
+            .any(|&(first, last)| first <= line && line <= last)
+    }
+}
+
+fn repository_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// Splits into lines that keep their newline, with the offset of each line.
+fn lines_with_offsets(bytes: &[u8]) -> Vec<(usize, &[u8])> {
+    let mut offset = 0;
+    bytes
+        .split_inclusive(|&b| b == b'\n')
+        .map(|line| {
+            let start = offset;
+            offset += line.len();
+            (start, line)
+        })
+        .collect()
+}
+
+/// Finds the echo of every echoed input line in the expected output. The
+/// echoes appear there in input order with result lines in between.
+fn align(input: &[u8], actual: &Run, expected: &[u8]) -> Vec<Option<usize>> {
+    let input_lines = lines_with_offsets(input);
+    let expected_lines = lines_with_offsets(expected);
+    let mut next = 0;
+    actual
+        .echoes
+        .iter()
+        .map(|echo| {
+            let (_, line) = input_lines[echo.line - 1];
+            let found = expected_lines[next..]
+                .iter()
+                .position(|&(_, expected_line)| expected_line == line)?;
+            let (offset, _) = expected_lines[next + found];
+            next += found + 1;
+            Some(offset)
+        })
+        .collect()
+}
+
+/// Describes the first line in which two outputs of a test differ.
+fn first_difference(actual: &[u8], expected: &[u8]) -> String {
+    let show = |line: Option<&[u8]>| match line {
+        Some(line) => format!("{:?}", String::from_utf8_lossy(line)),
+        None => "nothing".to_string(),
+    };
+    let mut actual_lines = actual.split_inclusive(|&b| b == b'\n');
+    let mut expected_lines = expected.split_inclusive(|&b| b == b'\n');
+    loop {
+        let (actual_line, expected_line) = (actual_lines.next(), expected_lines.next());
+        if actual_line != expected_line || actual_line.is_none() {
+            return format!(
+                "expected {}, got {}",
+                show(expected_line),
+                show(actual_line)
+            );
+        }
+    }
+}
+
+fn compare(input: &[u8], expected: &[u8]) -> FileResult {
+    let actual = run(input);
+    let expected_offsets = align(input, &actual, expected);
+
+    // The output range of each test in both outputs. It runs from the echo
+    // of the first line of the test to the echo of the first line of the next
+    // test.
+    let starts: Vec<usize> = actual
+        .test_starts
+        .iter()
+        .map(|line| {
+            actual
+                .echoes
+                .binary_search_by_key(line, |echo| echo.line)
+                .expect("the first line of a test is echoed")
+        })
+        .collect();
+
+    let tests = starts
+        .iter()
+        .enumerate()
+        .map(|(index, &start)| {
+            let next = starts.get(index + 1).copied();
+            let actual_start = actual.echoes[start].offset;
+            let actual_end = next.map_or(actual.output.len(), |next| actual.echoes[next].offset);
+            let actual_part = &actual.output[actual_start..actual_end];
+            let expected_start = expected_offsets[start];
+            let expected_end = match next {
+                Some(next) => expected_offsets[next],
+                None => Some(expected.len()),
+            };
+            let (passes, difference) = match (expected_start, expected_end) {
+                (Some(expected_start), Some(expected_end)) => {
+                    let expected_part = &expected[expected_start..expected_end];
+                    if actual_part == expected_part {
+                        (true, String::new())
+                    } else {
+                        (false, first_difference(actual_part, expected_part))
+                    }
+                }
+                _ => (
+                    false,
+                    "an input line is absent from the expected output".to_string(),
+                ),
+            };
+            TestResult {
+                line: actual.echoes[start].line,
+                passes,
+                difference,
+            }
+        })
+        .collect();
+
+    FileResult {
+        full: actual.output == expected,
+        tests,
+    }
+}
+
+/// Groups consecutive passing tests into ranges of input lines.
+fn passing_ranges(tests: &[TestResult]) -> Vec<(usize, usize)> {
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let mut open = false;
+    for test in tests {
+        if test.passes && open {
+            ranges.last_mut().expect("a range is open").1 = test.line;
+        } else if test.passes {
+            ranges.push((test.line, test.line));
+        }
+        open = test.passes;
+    }
+    ranges
+}
+
+/// Lists what the record promises and the current run does not deliver. With
+/// an empty list the passes of the current run cover the record.
+fn regressions(name: &str, record: &Record, result: &FileResult) -> Vec<String> {
+    let mut found = Vec::new();
+    if record.full && !result.full {
+        found.push(format!("{name} no longer passes as a whole"));
+    }
+    // A run that stops early, or that cuts the input into tests differently,
+    // loses recorded tests without failing them.
+    for &(first, last) in &record.ranges {
+        let ends = if first == last {
+            vec![first]
+        } else {
+            vec![first, last]
+        };
+        for end in ends {
+            if !result.tests.iter().any(|test| test.line == end) {
+                found.push(format!("{name} line {end} no longer starts a test"));
+            }
+        }
+    }
+    for test in &result.tests {
+        if !test.passes && record.contains(test.line) {
+            found.push(format!("{name} line {}: {}", test.line, test.difference));
+        }
+    }
+    found
+}
+
+fn parse_record(text: &str) -> BTreeMap<String, Record> {
+    let mut records: BTreeMap<String, Record> = BTreeMap::new();
+    for line in text.lines() {
+        if line.starts_with('#') {
+            continue;
+        }
+        let mut words = line.split_whitespace();
+        let Some(name) = words.next() else { continue };
+        let record = records.entry(name.to_string()).or_default();
+        for word in words {
+            if word == "full" {
+                record.full = true;
+                continue;
+            }
+            let (first, last) = word.split_once('-').unwrap_or((word, word));
+            let range = (
+                first.parse().expect("a line number in PASSING.txt"),
+                last.parse().expect("a line number in PASSING.txt"),
+            );
+            record.ranges.push(range);
+        }
+    }
+    records
+}
+
+fn format_record(records: &BTreeMap<String, Record>) -> String {
+    let mut text = String::from(
+        "# Tests of the original suite that pass, by input file. A number is the input line\n\
+         # that starts a test. A range covers every test that starts on its lines. The file\n\
+         # is written by the oracle test and only grows.\n",
+    );
+    for &(name, _) in FILES {
+        let Some(record) = records.get(name) else {
+            continue;
+        };
+        if record.full {
+            writeln!(text, "{name} full").unwrap();
+        }
+        let mut line = String::new();
+        for &(first, last) in &record.ranges {
+            let word = if first == last {
+                first.to_string()
+            } else {
+                format!("{first}-{last}")
+            };
+            if !line.is_empty() && name.len() + line.len() + word.len() + 1 > RECORD_WIDTH {
+                writeln!(text, "{name}{line}").unwrap();
+                line.clear();
+            }
+            write!(line, " {word}").unwrap();
+        }
+        if !line.is_empty() {
+            writeln!(text, "{name}{line}").unwrap();
+        }
+    }
+    text
+}
+
+#[test]
+fn original_test_suite() {
+    let root = repository_root();
+    let testdata = root.join("upstream/testdata");
+    assert!(
+        testdata.is_dir(),
+        "upstream/testdata is missing, clone the original as README.md describes"
+    );
+    let record_path = root.join("tests/PASSING.txt");
+    let record_text = std::fs::read_to_string(&record_path)
+        .expect("tests/PASSING.txt is missing, restore it from the repository");
+    let recorded = parse_record(&record_text);
+
+    let mut current = BTreeMap::new();
+    let mut lost = Vec::new();
+    for &(input_name, expected_name) in FILES {
+        let input = std::fs::read(testdata.join(input_name)).unwrap();
+        let expected = std::fs::read(testdata.join(expected_name)).unwrap();
+        let result = compare(&input, &expected);
+
+        let passing = result.tests.iter().filter(|test| test.passes).count();
+        println!(
+            "{input_name}: {passing}/{} tests{}",
+            result.tests.len(),
+            if result.full { ", full" } else { "" }
+        );
+
+        if let Some(record) = recorded.get(input_name) {
+            lost.extend(regressions(input_name, record, &result));
+        }
+        let record = Record {
+            full: result.full,
+            ranges: passing_ranges(&result.tests),
+        };
+        if record != Record::default() {
+            current.insert(input_name.to_string(), record);
+        }
+    }
+
+    assert!(
+        lost.is_empty(),
+        "{} recorded tests are lost, the first ones are:\n{}",
+        lost.len(),
+        lost[..lost.len().min(10)].join("\n")
+    );
+
+    // Nothing is lost, so the current passes cover the record.
+    if current != recorded {
+        std::fs::write(&record_path, format_record(&current)).unwrap();
+        println!("tests/PASSING.txt grew");
+    }
+}
+
+fn test(line: usize, passes: bool) -> TestResult {
+    TestResult {
+        line,
+        passes,
+        difference: String::new(),
+    }
+}
+
+#[test]
+fn ranges_group_consecutive_passes() {
+    let tests = [
+        test(3, true),
+        test(7, true),
+        test(9, false),
+        test(12, true),
+        test(20, false),
+    ];
+    assert_eq!(passing_ranges(&tests), [(3, 7), (12, 12)]);
+    assert_eq!(passing_ranges(&[]), []);
+}
+
+#[test]
+fn record_survives_formatting_and_parsing() {
+    let mut records = BTreeMap::new();
+    records.insert(
+        "testinput1".to_string(),
+        Record {
+            full: true,
+            ranges: (0..60).map(|n| (n * 1000, n * 1000 + n % 2)).collect(),
+        },
+    );
+    records.insert(
+        "testinput2".to_string(),
+        Record {
+            full: false,
+            ranges: vec![(5, 5)],
+        },
+    );
+    let text = format_record(&records);
+    assert!(text.lines().all(|line| line.len() <= RECORD_WIDTH));
+    assert!(parse_record(&text) == records);
+}
+
+#[test]
+fn comparison_counts_tests_by_their_own_output() {
+    // The second test differs, the first and the third are identical.
+    let input = b"#bogus\n\n#bogus2\n\n#bogus\n";
+    let expected = b"#bogus\n** Unknown command: #bogus\n\n#bogus2\nother\n\n#bogus\n** Unknown command: #bogus\n";
+    let result = compare(input, expected);
+    assert_eq!(
+        result.tests,
+        [
+            test(1, true),
+            TestResult {
+                line: 3,
+                passes: false,
+                difference: r#"expected "other\n", got "** Unknown command: #bogus2\n""#
+                    .to_string(),
+            },
+            test(5, true),
+        ]
+    );
+    assert!(!result.full);
+}
+
+#[test]
+fn comparison_tells_repeated_lines_apart() {
+    let input = b"#bogus\n#bogus\n";
+    let expected = b"#bogus\n** Unknown command: #bogus\n#bogus\n";
+    let result = compare(input, expected);
+    assert!(result.tests[0].passes);
+    assert_eq!(
+        result.tests[1],
+        TestResult {
+            line: 2,
+            passes: false,
+            difference: r#"expected nothing, got "** Unknown command: #bogus\n""#.to_string(),
+        }
+    );
+}
+
+#[test]
+fn comparison_fails_a_test_absent_from_the_expected_output() {
+    let result = compare(b"#bogus\n#other\n", b"#bogus\n** Unknown command: #bogus\n");
+    assert!(!result.tests[0].passes);
+    assert!(!result.tests[1].passes);
+}
+
+#[test]
+fn regressions_cover_failed_lost_and_partial_results() {
+    let record = Record {
+        full: true,
+        ranges: vec![(3, 7), (12, 12)],
+    };
+    let result = |full, tests| FileResult { full, tests };
+    let passing = || vec![test(3, true), test(5, true), test(7, true), test(12, true)];
+
+    assert!(regressions("f", &record, &result(true, passing())).is_empty());
+    assert_eq!(
+        regressions("f", &record, &result(false, passing())),
+        ["f no longer passes as a whole"]
+    );
+
+    // A recorded test fails.
+    let mut tests = passing();
+    tests[1] = TestResult {
+        line: 5,
+        passes: false,
+        difference: "why".to_string(),
+    };
+    assert_eq!(
+        regressions("f", &record, &result(true, tests)),
+        ["f line 5: why"]
+    );
+
+    // The run stopped before the recorded tests.
+    let tests = vec![test(3, true), test(5, true)];
+    assert_eq!(
+        regressions("f", &record, &result(true, tests)),
+        [
+            "f line 7 no longer starts a test",
+            "f line 12 no longer starts a test",
+        ]
+    );
+}

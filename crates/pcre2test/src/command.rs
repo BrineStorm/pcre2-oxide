@@ -1,0 +1,211 @@
+//! Command lines, which start with `#`. After `process_command()` in
+//! pcre2test_inc.h.
+
+use crate::input::{is_space, skip_space};
+use crate::{Outcome, Session};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Command {
+    Endif,
+    ForbidUtf,
+    If,
+    Load,
+    LoadTables,
+    NewlineDefault,
+    Pattern,
+    Perltest,
+    Pop,
+    PopCopy,
+    Save,
+    Subject,
+}
+
+/// `cmdlist` in pcre2test.c.
+const COMMANDS: &[(&str, Command)] = &[
+    ("endif", Command::Endif),
+    ("forbid_utf", Command::ForbidUtf),
+    ("if", Command::If),
+    ("load", Command::Load),
+    ("loadtables", Command::LoadTables),
+    ("newline_default", Command::NewlineDefault),
+    ("pattern", Command::Pattern),
+    ("perltest", Command::Perltest),
+    ("pop", Command::Pop),
+    ("popcopy", Command::PopCopy),
+    ("save", Command::Save),
+    ("subject", Command::Subject),
+];
+
+/// `newlines` in pcre2test.c. The index is the value of `PCRE2_NEWLINE_xx`.
+const NEWLINES: &[&str] = &["DEFAULT", "CR", "LF", "CRLF", "ANY", "ANYCRLF", "NUL"];
+
+/// The newline convention of the library build, `PCRE2_NEWLINE_LF`.
+const NEWLINE_DEFAULT: u16 = 2;
+
+/// The conditions that `#if` can test with their values in this build. They
+/// are the entries of `coptlist` in pcre2test.c that give a boolean or a
+/// number.
+const CONDITIONS: &[(&str, i32)] = &[
+    ("backslash-C", 1),
+    ("ebcdic", 0),
+    ("ebcdic-io", 0),
+    ("ebcdic-nl25", 0),
+    ("jit", 0),
+    ("linksize", 2),
+    ("pcre2-16", 0),
+    ("pcre2-32", 0),
+    ("pcre2-8", 1),
+    ("unicode", 1),
+];
+
+impl Session<'_> {
+    pub(crate) fn process_command(&mut self, line: &[u8]) -> Outcome {
+        let found = COMMANDS.iter().find(|(name, _)| {
+            line[1..].starts_with(name.as_bytes())
+                && line.get(name.len() + 1).is_none_or(|&c| is_space(c))
+        });
+
+        // For an unknown command the original goes on with the name of the
+        // last entry of its table.
+        let (name, command) = match found {
+            Some(&(name, command)) => (name, Some(command)),
+            None => (COMMANDS[COMMANDS.len() - 1].0, None),
+        };
+        let argument = line.get(name.len() + 1..).unwrap_or_default();
+
+        if self.restrict_for_perl_test
+            && !matches!(
+                command,
+                Some(Command::Pattern | Command::Subject | Command::If | Command::Endif)
+            )
+        {
+            self.print(&format!("** #{name} is not allowed after #perltest\n"));
+            return Outcome::Abend;
+        }
+
+        let Some(command) = command else {
+            self.out.extend_from_slice(b"** Unknown command: ");
+            self.out.extend_from_slice(line);
+            return Outcome::Ok;
+        };
+
+        match command {
+            Command::ForbidUtf => self.forbid_utf = true,
+            Command::Perltest => self.restrict_for_perl_test = true,
+            Command::NewlineDefault => self.local_newline_default = forced_newline(argument),
+            Command::If => return self.command_if(argument, line),
+            Command::Endif => {
+                if !self.inside_if {
+                    self.print("** Unexpected #endif\n");
+                    return Outcome::Abend;
+                }
+                self.inside_if = false;
+            }
+            Command::Pattern
+            | Command::Subject
+            | Command::Pop
+            | Command::PopCopy
+            | Command::Save
+            | Command::Load
+            | Command::LoadTables => self.not_implemented(&format!("#{name}")),
+        }
+        Outcome::Ok
+    }
+
+    fn command_if(&mut self, argument: &[u8], line: &[u8]) -> Outcome {
+        if self.inside_if {
+            self.print("** Nested #if not supported\n");
+            return Outcome::Abend;
+        }
+
+        let mut argument = skip_space(argument);
+        let inverted = argument.first() == Some(&b'!');
+        if inverted {
+            argument = skip_space(&argument[1..]);
+        }
+
+        let found = CONDITIONS.iter().find(|(name, _)| {
+            argument.starts_with(name.as_bytes()) && skip_space(&argument[name.len()..]).is_empty()
+        });
+        let Some(&(_, value)) = found else {
+            self.out.extend_from_slice(b"** Unknown condition: ");
+            self.out.extend_from_slice(line);
+            self.out.push(b'\n');
+            return Outcome::Abend;
+        };
+
+        self.inside_if = true;
+        if (value != 0) == inverted {
+            // The condition is false.
+            Outcome::Endif
+        } else {
+            Outcome::Ok
+        }
+    }
+}
+
+/// Checks the default newline of the build against the list given to
+/// `#newline_default`. Returns 0 when the default is listed or the list is
+/// empty. Otherwise returns the first listed convention, which later
+/// patterns then get.
+fn forced_newline(mut argument: &[u8]) -> u16 {
+    let mut first_listed = 0;
+    loop {
+        argument = skip_space(argument);
+        if argument.is_empty() {
+            return first_listed;
+        }
+        for (value, name) in NEWLINES.iter().enumerate().skip(1) {
+            // The name must be followed by white space, so the last word of a
+            // line that lacks a newline is never recognized.
+            let matches = argument.len() > name.len()
+                && argument[..name.len()].eq_ignore_ascii_case(name.as_bytes())
+                && is_space(argument[name.len()]);
+            if matches {
+                if value as u16 == NEWLINE_DEFAULT {
+                    return 0;
+                }
+                if first_listed == 0 {
+                    first_listed = value as u16;
+                }
+            }
+        }
+        let word = argument
+            .iter()
+            .position(|&c| is_space(c))
+            .unwrap_or(argument.len());
+        argument = &argument[word..];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::forced_newline;
+
+    #[test]
+    fn listed_default_forces_nothing() {
+        assert_eq!(forced_newline(b" lf any anycrlf\n"), 0);
+        assert_eq!(forced_newline(b" CR LF\n"), 0);
+    }
+
+    #[test]
+    fn first_listed_convention_is_forced() {
+        assert_eq!(forced_newline(b" cr\n"), 1);
+        assert_eq!(forced_newline(b" CRLF any\n"), 3);
+        assert_eq!(forced_newline(b"\tAnyCRLF NUL\n"), 5);
+    }
+
+    #[test]
+    fn unknown_words_and_empty_lists_force_nothing() {
+        assert_eq!(forced_newline(b"\n"), 0);
+        assert_eq!(forced_newline(b""), 0);
+        assert_eq!(forced_newline(b" bogus crx\n"), 0);
+        assert_eq!(forced_newline(b" bogus nul\n"), 6);
+    }
+
+    #[test]
+    fn last_word_without_white_space_is_not_recognized() {
+        assert_eq!(forced_newline(b" cr"), 0);
+        assert_eq!(forced_newline(b" cr crlf"), 1);
+    }
+}

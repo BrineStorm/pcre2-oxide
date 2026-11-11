@@ -27,6 +27,11 @@ git clone --depth 1 --branch pcre2-10.49 -c core.autocrlf=false https://github.c
 cargo test
 ```
 
+The run compares the driver output with the expected output of the original and prints a
+count of passing tests per file with `cargo test -- --nocapture`. `tests/PASSING.txt` records
+the passing tests. A recorded test that fails makes the run fail, and new passes are added to
+the record.
+
 ## Licence
 
 BSD-3-Clause WITH PCRE2-exception, the same as the original. See [LICENCE.md](LICENCE.md) and

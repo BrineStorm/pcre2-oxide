@@ -1,0 +1,12 @@
+//! A port of the PCRE2 regular expression library to pure Rust.
+//!
+//! The port follows the 8-bit library of PCRE2 and keeps its module layout, so
+//! that fixes from new releases of the original are easy to transfer.
+
+#![forbid(unsafe_code)]
+
+/// Major version of the PCRE2 release that the port follows.
+pub const PCRE2_MAJOR: u32 = 10;
+
+/// Minor version of the PCRE2 release that the port follows.
+pub const PCRE2_MINOR: u32 = 49;

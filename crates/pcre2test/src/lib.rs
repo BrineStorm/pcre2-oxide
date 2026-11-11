@@ -1,0 +1,218 @@
+//! A test driver compatible with `pcre2test` from PCRE2.
+//!
+//! The driver reads a test file, a sequence of patterns that are each
+//! followed by subject lines, and writes what `pcre2test -q` writes. The
+//! module layout follows pcre2test.c and pcre2test_inc.h of the original.
+//!
+//! A feature that the driver lacks so far reports itself with a line that
+//! starts with `** Not implemented`. The original never prints such a line,
+//! so the comparison with the expected output fails for the affected test.
+
+#![forbid(unsafe_code)]
+
+mod command;
+mod input;
+mod pattern;
+
+use input::{is_space, skip_space, BinaryZero, LineReader};
+
+/// The characters that can delimit a pattern.
+const PATTERN_DELIMITERS: &[u8] = b"/!\"'`%&-=_:;,@~";
+
+/// The echo of one input line in the output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Echo {
+    /// The 1-based number of the input line.
+    pub line: usize,
+    /// The offset in the output at which the echo starts.
+    pub offset: usize,
+}
+
+/// The result of processing one test file.
+#[derive(Debug)]
+pub struct Run {
+    /// Everything the driver wrote.
+    pub output: Vec<u8>,
+    /// The echoed input lines in input order. Lines inside a false `#if` are
+    /// absent.
+    pub echoes: Vec<Echo>,
+    /// The 1-based numbers of the input lines that start a test, which is a
+    /// pattern or a command line.
+    pub test_starts: Vec<usize>,
+    /// The exit code of the original for this input, 0 or 1.
+    pub exit_code: i32,
+}
+
+/// Processes a whole test file the way `pcre2test -q` does.
+pub fn run(input: &[u8]) -> Run {
+    let mut session = Session::new(input);
+    let exit_code = session.main_loop();
+    Run {
+        output: session.out,
+        echoes: session.echoes,
+        test_starts: session.test_starts,
+        exit_code,
+    }
+}
+
+/// What the processing of a line asks the main loop to do next. The values
+/// are those of the `PR_` enumeration in pcre2test.c.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    Ok,
+    /// Skip the subject lines up to the next blank line.
+    Skip,
+    /// Abandon the run.
+    Abend,
+    /// Skip the lines up to `#endif`.
+    Endif,
+}
+
+struct Session<'a> {
+    reader: LineReader<'a>,
+    out: Vec<u8>,
+    echoes: Vec<Echo>,
+    test_starts: Vec<usize>,
+    /// The current input line. A pattern that runs over several lines
+    /// accumulates here, like in `buffer` of the original.
+    buffer: Vec<u8>,
+    /// A compiled pattern is waiting for subject lines.
+    active_pattern: bool,
+    inside_if: bool,
+    forbid_utf: bool,
+    restrict_for_perl_test: bool,
+    /// The newline convention forced by `#newline_default`, or 0.
+    local_newline_default: u16,
+}
+
+impl<'a> Session<'a> {
+    fn new(input: &'a [u8]) -> Self {
+        Session {
+            reader: LineReader::new(input),
+            out: Vec::new(),
+            echoes: Vec::new(),
+            test_starts: Vec::new(),
+            buffer: Vec::new(),
+            active_pattern: false,
+            inside_if: false,
+            forbid_utf: false,
+            restrict_for_perl_test: false,
+            local_newline_default: 0,
+        }
+    }
+
+    fn print(&mut self, text: &str) {
+        self.out.extend_from_slice(text.as_bytes());
+    }
+
+    fn not_implemented(&mut self, what: &str) {
+        self.print(&format!("** Not implemented: {what}\n"));
+    }
+
+    /// Reads the next input line. `Err` is the exit code after input that the
+    /// original refuses to read.
+    fn read_line(&mut self) -> Result<Option<&'a [u8]>, i32> {
+        match self.reader.next_line() {
+            Ok(line) => Ok(line),
+            Err(BinaryZero) => {
+                self.print("** Binary zero encountered in input\n");
+                self.print("** pcre2test run abandoned\n");
+                Err(1)
+            }
+        }
+    }
+
+    /// Copies an input line to the output and records where it went.
+    fn echo(&mut self, line: &[u8]) {
+        self.echoes.push(Echo {
+            line: self.reader.line_number(),
+            offset: self.out.len(),
+        });
+        self.out.extend_from_slice(line);
+    }
+
+    /// The main loop of `main()` in pcre2test.c. Returns the exit code.
+    fn main_loop(&mut self) -> i32 {
+        let mut skipping = false;
+        let mut skipping_endif = false;
+
+        loop {
+            let expectdata = self.active_pattern;
+            let line = match self.read_line() {
+                Ok(Some(line)) => line,
+                Ok(None) => break,
+                Err(exit_code) => return exit_code,
+            };
+
+            // Lines inside a false #if are dropped without an echo.
+            if skipping_endif {
+                let is_endif =
+                    line.starts_with(b"#endif") && line.get(6).is_none_or(|&c| is_space(c));
+                if !is_endif {
+                    continue;
+                }
+                skipping_endif = false;
+            }
+
+            let not_space = skip_space(line);
+            let is_pattern_comment =
+                line[0] == b'#' && line.get(1).is_none_or(|&c| is_space(c) || c == b'!');
+            let is_data_comment = expectdata
+                && not_space.starts_with(b"\\=")
+                && not_space.get(2).is_none_or(|&c| is_space(c));
+
+            self.echo(line);
+            self.buffer.clear();
+            self.buffer.extend_from_slice(line);
+
+            let mut outcome = Outcome::Ok;
+
+            // With a pattern set up, or while skipping after a failed one, a
+            // blank line ends the test.
+            if expectdata || skipping {
+                if not_space.is_empty() {
+                    self.active_pattern = false;
+                    skipping = false;
+                } else if !skipping && !is_data_comment {
+                    self.not_implemented("subject lines");
+                }
+            } else if line[0] == b'#' {
+                if is_pattern_comment {
+                    continue;
+                }
+                self.test_starts.push(self.reader.line_number());
+                outcome = self.process_command(line);
+            } else if PATTERN_DELIMITERS.contains(&line[0]) {
+                self.test_starts.push(self.reader.line_number());
+                outcome = match self.process_pattern() {
+                    Ok(outcome) => outcome,
+                    Err(exit_code) => return exit_code,
+                };
+            } else if !not_space.is_empty() {
+                self.test_starts.push(self.reader.line_number());
+                let c = line[0];
+                self.out
+                    .extend_from_slice(b"** Invalid pattern delimiter '");
+                self.out.push(c);
+                self.print(&format!("' (x{c:x}).\n"));
+                outcome = Outcome::Skip;
+            }
+
+            match outcome {
+                Outcome::Ok => {}
+                Outcome::Skip => skipping = true,
+                Outcome::Endif => skipping_endif = true,
+                Outcome::Abend => {
+                    self.print("** pcre2test run abandoned\n");
+                    return 1;
+                }
+            }
+        }
+
+        if skipping_endif {
+            self.print("** Expected #endif\n");
+            return 1;
+        }
+        0
+    }
+}
