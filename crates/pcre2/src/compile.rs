@@ -1,26 +1,19 @@
 //! Compilation of a pattern. After pcre2_compile.c.
 
+mod errors;
+mod escape;
+mod meta;
+mod parse;
+
+use self::errors::*;
 use crate::consts::*;
 use crate::context::CompileContext;
 use crate::internal::{
-    ERROR_NOT_IMPLEMENTED, PCRE2_BSR_SET, PCRE2_NE_ATST_SET, PCRE2_NL_SET, PCRE2_NOJIT,
-    PCRE2_NOTEMPTY_SET, PCRE2_OPTIM_AUTO_POSSESS, PCRE2_OPTIM_DOTSTAR_ANCHOR,
-    PCRE2_OPTIM_START_OPTIMIZE,
+    CTYPES_OFFSET, DEFAULT_TABLES, ERROR_NOT_IMPLEMENTED, PCRE2_BSR_SET, PCRE2_NE_ATST_SET,
+    PCRE2_NL_SET, PCRE2_NOJIT, PCRE2_NOTEMPTY_SET, PCRE2_OPTIM_AUTO_POSSESS,
+    PCRE2_OPTIM_DOTSTAR_ANCHOR, PCRE2_OPTIM_START_OPTIMIZE,
 };
-
-// The compile-time errors that this file gives so far, with the names of
-// pcre2_compile.h. The number of an error is 100 more than the number in
-// its name.
-
-const ERR17: i32 = 117;
-const ERR60: i32 = 160;
-const ERR74: i32 = 174;
-const ERR75: i32 = 175;
-const ERR88: i32 = 188;
-const ERR92: i32 = 192;
-const ERR104: i32 = 204;
-const ERR105: i32 = 205;
-const ERR106: i32 = 206;
+use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF, NLTYPE_FIXED};
 
 /// The option bits that are allowed together with `PCRE2_LITERAL`.
 const PUBLIC_LITERAL_COMPILE_OPTIONS: u32 = PCRE2_ANCHORED
@@ -158,6 +151,25 @@ impl CompileError {
 pub struct Code {
     // The compiled form comes with the pattern compiler.
     _private: (),
+}
+
+/// The data that the passes over a pattern share, `compile_block` of the
+/// original.
+pub(crate) struct CompileBlock<'a> {
+    pub pattern: &'a [u8],
+    /// The table of character types.
+    pub ctypes: &'a [u8],
+    pub newline: Newline,
+    /// The count of capture groups so far.
+    pub bracount: u32,
+    /// The flags that go into the compiled pattern.
+    pub external_flags: u32,
+    /// The offset in the pattern of an error.
+    pub erroroffset: usize,
+    /// The offsets of the first back references to the groups 1 to 9, which
+    /// have no room for them in the parsed pattern.
+    pub small_ref_offset: [usize; 10],
+    pub parsed_pattern: Vec<u32>,
 }
 
 /// What the start of `pcre2_compile()` finds out before the pattern itself
@@ -372,8 +384,54 @@ pub fn compile(
 
     let start = pattern_start(pattern, options, ccontext)?;
 
-    // The parser and the code generator are absent so far.
-    Err(CompileError::new(ERROR_NOT_IMPLEMENTED, start.skipatstart))
+    // Put the newline convention into the form that the code tests.
+    let fixed = |nl: &[u8]| Newline {
+        nltype: NLTYPE_FIXED,
+        nllen: nl.len(),
+        nl: [nl[0], nl.get(1).copied().unwrap_or(0)],
+    };
+    let newline = match start.newline {
+        PCRE2_NEWLINE_CR => fixed(b"\r"),
+        PCRE2_NEWLINE_LF => fixed(b"\n"),
+        PCRE2_NEWLINE_NUL => fixed(b"\0"),
+        PCRE2_NEWLINE_CRLF => fixed(b"\r\n"),
+        PCRE2_NEWLINE_ANY | PCRE2_NEWLINE_ANYCRLF => Newline {
+            nltype: if start.newline == PCRE2_NEWLINE_ANY {
+                NLTYPE_ANY
+            } else {
+                NLTYPE_ANYCRLF
+            },
+            nllen: 0,
+            nl: [0, 0],
+        },
+        // A context accepts no other convention.
+        _ => return Err(CompileError::new(ERR56, start.skipatstart)),
+    };
+
+    let mut cb = CompileBlock {
+        pattern,
+        ctypes: &DEFAULT_TABLES[CTYPES_OFFSET..],
+        newline,
+        bracount: 0,
+        external_flags: 0,
+        erroroffset: 0,
+        small_ref_offset: [PCRE2_UNSET; 10],
+        parsed_pattern: Vec::new(),
+    };
+
+    // The first pass turns the pattern into its parsed form, with escapes
+    // interpreted and comments removed.
+    if let Err(code) = parse::parse_regex(
+        start.skipatstart,
+        start.external_options,
+        start.xoptions,
+        &mut cb,
+    ) {
+        return Err(CompileError::new(code, cb.erroroffset));
+    }
+
+    // The code generator is absent so far.
+    Err(CompileError::new(ERROR_NOT_IMPLEMENTED, 0))
 }
 
 #[cfg(test)]
@@ -683,7 +741,7 @@ mod tests {
     }
 
     #[test]
-    fn compile_reports_start_errors_and_the_absent_parser() {
+    fn compile_reports_start_errors_and_the_absent_code_generator() {
         assert_eq!(
             compile(b"(*LIMIT_MATCH=x)", 0, None).unwrap_err(),
             CompileError::new(PCRE2_ERROR_VERB_UNKNOWN, 14)
@@ -698,5 +756,42 @@ mod tests {
             compile(b"abc", 0, Some(&context)).unwrap_err(),
             CompileError::new(PCRE2_ERROR_PATTERN_STRING_TOO_LONG, 0)
         );
+    }
+
+    /// The error of a compilation with extra options, as its code and offset.
+    fn failure(pattern: &[u8], options: u32, extra: u32) -> (i32, usize) {
+        let mut context = CompileContext::new();
+        context.set_compile_extra_options(extra);
+        let error = compile(pattern, options, Some(&context)).unwrap_err();
+        (error.code, error.offset)
+    }
+
+    #[test]
+    fn parser_gets_the_pattern_after_its_start_items() {
+        // The options and the offset of the start items reach the parser.
+        assert_eq!(failure(b"(*UTF)\\x{d800}", 0, 0), (173, 13));
+        assert_eq!(failure(b"\\x{100}", 0, 0), (134, 6));
+        assert_eq!(failure(b"\\j", 0, 0), (103, 2));
+        // The extra options reach it too.
+        assert_eq!(
+            failure(b"\\j", 0, PCRE2_EXTRA_BAD_ESCAPE_IS_LITERAL).0,
+            ERROR_NOT_IMPLEMENTED
+        );
+    }
+
+    #[test]
+    fn newline_of_the_pattern_ends_its_comments() {
+        let extended = |pattern: &[u8]| failure(pattern, PCRE2_EXTENDED, 0);
+        // The invalid escape is seen when the comment ends before it.
+        assert_eq!(extended(b"#\n\\j\r"), (103, 4));
+        assert_eq!(extended(b"(*ANY)#\x0b\\j\n"), (103, 10));
+        for pattern in [
+            &b"(*CR)#\n\\j\r"[..],
+            b"(*NUL)#\n\\j\0",
+            b"(*CRLF)#\n\\j\r\n",
+            b"(*ANYCRLF)#\x0b\\j\n",
+        ] {
+            assert_eq!(extended(pattern).0, ERROR_NOT_IMPLEMENTED);
+        }
     }
 }

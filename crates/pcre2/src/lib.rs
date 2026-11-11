@@ -12,8 +12,10 @@ mod context;
 mod error;
 #[doc(hidden)]
 pub mod internal;
+mod newline;
 mod opcodes;
 mod tables;
+mod utf;
 
 pub use compile::{compile, Code, CompileError};
 pub use consts::*;

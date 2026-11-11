@@ -23,15 +23,22 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
 - Stage 1, compiler start. The library checks the compile options and reads the items at
   the start of a pattern, such as `(*UTF)`, `(*CRLF)` and `(*LIMIT_MATCH=n)`. The driver
   calls the compiler and reports a compile error with the surroundings of its offset.
+- Stage 1, parser, first part. Escape sequences, numbers and repeat counts, and the pass
+  over a pattern for literals, quoted text, comments, extended mode, quantifiers, the simple
+  metacharacters, back references by number and automatic callouts. Errors of these parts
+  are reported with the offsets of the original.
 
 The driver echoes input, handles comments, `#if`, `#endif`, `#forbid_utf`, `#perltest`,
 `#newline_default`, `#pattern` and `#subject`, and passes a prepared pattern to the compiler.
-The compiler stops after the start of the pattern. Everything else prints a
-`** Not implemented` line, so the affected tests fail in the comparison.
+The compiler parses a pattern without classes, groups, names and Unicode properties and
+stops before the code generator. Everything else prints a `** Not implemented` line, so the
+affected tests fail in the comparison.
 
 ## Next
 
-- Stage 1, library. The compiled pattern structure and the pattern parser.
+- Stage 1, parser. Character classes, groups and the items that start with `(?` and `(*`,
+  names, then the check of lookbehinds.
+- Stage 1, library. The compiled pattern structure and the code generator.
 - Stage 1. Pattern compiler and `pcre2_match` without UTF, aimed at `testinput1`.
 
 ## Known gaps

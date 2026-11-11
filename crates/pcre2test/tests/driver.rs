@@ -368,8 +368,11 @@ fn pattern_modifiers_are_decoded_before_compilation() {
 
 #[test]
 fn backslash_after_the_delimiter_belongs_to_the_pattern() {
-    assert_eq!(pattern_messages("/abc/\\"), NO_COMPILER);
-    assert_eq!(pattern_messages("/abc/\\i"), NO_COMPILER);
+    let failure = "Failed: error 101 at offset 4: \\ at end of pattern\n\
+                   \x20       here: abc\\ |<--|\n";
+    assert_eq!(pattern_messages("/abc/\\"), failure);
+    assert_eq!(pattern_messages("/abc/\\i"), failure);
+    assert_eq!(pattern_messages("/abc/i"), NO_COMPILER);
     assert_eq!(
         pattern_messages("/abc/\\\\"),
         "** Unrecognized modifier '\\' in modifier string \"\\\"\n"
