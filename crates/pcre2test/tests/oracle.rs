@@ -19,6 +19,7 @@ use pcre2test::{run, Run};
 /// after the RunTest script of the original.
 const FILES: &[(&str, &str)] = &[
     ("testinput1", "testoutput1"),
+    // The expected output ends with the messages of `ERROR_LIST`.
     ("testinput2", "testoutput2"),
     ("testinput4", "testoutput4"),
     ("testinput5", "testoutput5"),
@@ -38,6 +39,10 @@ const FILES: &[(&str, &str)] = &[
     ("testinput26", "testoutput26"),
     ("testinput27", "testoutput27"),
 ];
+
+/// The error numbers whose messages the RunTest script appends to the
+/// output of testinput2 by a second run with the `-error` option.
+const ERROR_LIST: &str = "-80,-62,-2,-1,0,100,101,191,300";
 
 const RECORD_WIDTH: usize = 100;
 
@@ -133,8 +138,14 @@ fn first_difference(actual: &[u8], expected: &[u8]) -> String {
     }
 }
 
-fn compare(input: &[u8], expected: &[u8]) -> FileResult {
-    let actual = run(input);
+/// Runs the driver over an input and compares its output, followed by
+/// `appended`, with the expected output.
+fn compare(input: &[u8], appended: &[u8], expected: &[u8]) -> FileResult {
+    let mut actual = run(input);
+    // The second run of the RunTest script happens after a clean first one.
+    if actual.exit_code == 0 {
+        actual.output.extend_from_slice(appended);
+    }
     let expected_offsets = align(input, &actual, expected);
 
     // The output range of each test in both outputs. It runs from the echo
@@ -187,7 +198,7 @@ fn compare(input: &[u8], expected: &[u8]) -> FileResult {
         .collect();
 
     FileResult {
-        full: actual.output == expected,
+        full: actual.exit_code == 0 && actual.output == expected,
         tests,
     }
 }
@@ -312,7 +323,11 @@ fn original_test_suite() {
     for &(input_name, expected_name) in FILES {
         let input = std::fs::read(testdata.join(input_name)).unwrap();
         let expected = std::fs::read(testdata.join(expected_name)).unwrap();
-        let result = compare(&input, &expected);
+        let appended = match input_name {
+            "testinput2" => pcre2test::error_list(ERROR_LIST).0,
+            _ => Vec::new(),
+        };
+        let result = compare(&input, &appended, &expected);
 
         let passing = result.tests.iter().filter(|test| test.passes).count();
         println!(
@@ -395,7 +410,7 @@ fn comparison_counts_tests_by_their_own_output() {
     // The second test differs, the first and the third are identical.
     let input = b"#bogus\n\n#bogus2\n\n#bogus\n";
     let expected = b"#bogus\n** Unknown command: #bogus\n\n#bogus2\nother\n\n#bogus\n** Unknown command: #bogus\n";
-    let result = compare(input, expected);
+    let result = compare(input, b"", expected);
     assert_eq!(
         result.tests,
         [
@@ -416,7 +431,7 @@ fn comparison_counts_tests_by_their_own_output() {
 fn comparison_tells_repeated_lines_apart() {
     let input = b"#bogus\n#bogus\n";
     let expected = b"#bogus\n** Unknown command: #bogus\n#bogus\n";
-    let result = compare(input, expected);
+    let result = compare(input, b"", expected);
     assert!(result.tests[0].passes);
     assert_eq!(
         result.tests[1],
@@ -430,9 +445,26 @@ fn comparison_tells_repeated_lines_apart() {
 
 #[test]
 fn comparison_fails_a_test_absent_from_the_expected_output() {
-    let result = compare(b"#bogus\n#other\n", b"#bogus\n** Unknown command: #bogus\n");
+    let result = compare(
+        b"#bogus\n#other\n",
+        b"",
+        b"#bogus\n** Unknown command: #bogus\n",
+    );
     assert!(!result.tests[0].passes);
     assert!(!result.tests[1].passes);
+}
+
+#[test]
+fn appended_output_belongs_to_the_last_test() {
+    let input = b"#bogus\n#bogus\n";
+    let expected =
+        b"#bogus\n** Unknown command: #bogus\n#bogus\n** Unknown command: #bogus\nmore\n";
+    let result = compare(input, b"more\n", expected);
+    assert!(result.full);
+    assert!(result.tests.iter().all(|test| test.passes));
+    let result = compare(input, b"", expected);
+    assert!(!result.full);
+    assert!(result.tests[0].passes && !result.tests[1].passes);
 }
 
 #[test]

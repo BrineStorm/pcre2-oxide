@@ -12,21 +12,33 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   test, the build-time defaults and the compile and match contexts.
 - Stage 0, modifiers. The driver decodes the modifier lists of patterns, `#pattern` and
   `#subject`, with the messages of the original for invalid ones.
+- Stage 0, error messages. The library has the message texts of the original, checked
+  against its source by a test. The driver shows them for `-error`, and the comparison
+  appends that output to `testinput2` like the RunTest script does.
+- Stage 0, pattern text. The driver decodes hex patterns, expands repeats, checks the table
+  and locale modifiers and reports what `push` ignores.
 
 The driver echoes input, handles comments, `#if`, `#endif`, `#forbid_utf`, `#perltest`,
-`#newline_default`, `#pattern` and `#subject`, and reads a pattern line up to the checks of
-its modifiers. Everything else prints a `** Not implemented` line, so the affected tests fail
+`#newline_default`, `#pattern` and `#subject`, and prepares a pattern up to the call of the
+compiler. Everything else prints a `** Not implemented` line, so the affected tests fail
 in the comparison.
 
 ## Next
 
-- Stage 1, driver side. Hex and expanded patterns, the call of the compiler and the report
-  of compile errors.
+- Stage 1, library. Character tables, opcodes and the compiled pattern structure, then the
+  pattern parser.
+- Stage 1, driver side. The call of the compiler and the report of compile errors.
 - Stage 1. Pattern compiler and `pcre2_match` without UTF, aimed at `testinput1`.
 
 ## Known gaps
 
-- `testoutput2` ends with the output of a second run, `pcre2test -error` with a list of
-  error numbers. The comparison lacks that run, so `testinput2` cannot pass as a whole yet.
+- The driver knows the C locale only. A pattern with another locale is refused the way the
+  original refuses a locale that the system lacks.
+- A repeat in an expanded pattern that does not fit into memory ends the run with exit code
+  1 and without the message that the original writes to the standard error stream.
+- In an expanded pattern that ends right after `]{` or a repeat count, the original scans
+  on into the modifiers for a closing brace. The driver stops at the end of the pattern.
+- `tables=1`, `tables=2`, `locale=C` and `stackguard` are accepted without effect until the
+  compiler is there. `tables=3` is refused because `#loadtables` is absent.
 - The `-E` mode and the version banner of the driver are absent. The test suite runs
   without them.

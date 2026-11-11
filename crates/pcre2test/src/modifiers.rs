@@ -526,7 +526,7 @@ fn scan_modifiers(name: &[u8]) -> Option<&'static Modifier> {
 
 /// `strtoul()` with base 10 for a 64-bit `unsigned long`. Returns the value
 /// and the number of bytes used, which is 0 when there is no number.
-fn strtoul(text: &[u8]) -> (u64, usize) {
+pub(crate) fn strtoul(text: &[u8]) -> (u64, usize) {
     let (negative, digits_start) = sign_and_start(text);
     let mut value: u64 = 0;
     let mut overflow = false;
@@ -552,7 +552,7 @@ fn strtoul(text: &[u8]) -> (u64, usize) {
 }
 
 /// `strtol()` with base 10 for a 64-bit `long`.
-fn strtol(text: &[u8]) -> (i64, usize) {
+pub(crate) fn strtol(text: &[u8]) -> (i64, usize) {
     let (negative, digits_start) = sign_and_start(text);
     // The magnitude of the most negative value is one more than i64::MAX.
     let limit = if negative {

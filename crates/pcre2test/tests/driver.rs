@@ -231,6 +231,119 @@ fn binary_zero_in_a_last_line_without_newline_cuts_the_line() {
     assert_eq!(result.exit_code, 0);
 }
 
+#[test]
+fn error_list_shows_messages_and_unknown_numbers() {
+    let (output, complaint) = pcre2test::error_list("-80,-62,-2,-1,0,100,101,191,300");
+    assert_eq!(complaint, None);
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        "Error -80: PCRE2_ERROR_BADDATA (unknown error number)\n\
+         Error -62: bad serialized data\n\
+         Error -2: partial match\n\
+         Error -1: no match\n\
+         Error 0: PCRE2_ERROR_BADDATA (unknown error number)\n\
+         Error 100: no error\n\
+         Error 101: \\ at end of pattern\n\
+         Error 191: PCRE2_EXTRA_ALLOW_SURROGATE_ESCAPES is not allowed in UTF-16 mode\n\
+         Error 300: PCRE2_ERROR_BADDATA (unknown error number)\n"
+    );
+    // Like strtol(), the list takes white space, a sign and no number at all.
+    assert_eq!(
+        pcre2test::error_list(" +101,").0,
+        b"Error 101: \\ at end of pattern\nError 0: PCRE2_ERROR_BADDATA (unknown error number)\n"
+    );
+}
+
+/// Runs the driver program and returns its exit code, standard output and
+/// standard error.
+fn program(arguments: &[&str]) -> (Option<i32>, String, String) {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_pcre2test"))
+        .args(arguments)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    (
+        output.status.code(),
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+#[test]
+fn error_option_of_the_program_shows_messages() {
+    assert_eq!(
+        program(&["-q", "-8", "-error", "-1,101"]),
+        (
+            Some(0),
+            "Error -1: no match\nError 101: \\ at end of pattern\n".to_string(),
+            String::new()
+        )
+    );
+    // The last list is the one that counts.
+    assert_eq!(
+        program(&["-error", "-1", "-error", "-2"]).1,
+        "Error -2: partial match\n"
+    );
+    assert_eq!(
+        program(&["-error", "-1,x"]),
+        (
+            Some(1),
+            "Error -1: no match\n".to_string(),
+            "pcre2test: \"x\" is not a valid error number list\n".to_string()
+        )
+    );
+    assert_eq!(
+        program(&["-error"]),
+        (
+            Some(1),
+            String::new(),
+            "pcre2test: Missing value for -error\n".to_string()
+        )
+    );
+    // The list is shown after all options are read.
+    let (code, output, _) = program(&["-error", "101", "-bogus"]);
+    assert_eq!((code, output), (Some(1), String::new()));
+}
+
+#[test]
+fn error_list_refuses_what_is_no_list_of_numbers() {
+    let (output, complaint) = pcre2test::error_list("-1,x");
+    assert_eq!(output, b"Error -1: no match\n");
+    assert_eq!(
+        complaint.as_deref(),
+        Some("pcre2test: \"x\" is not a valid error number list\n")
+    );
+    let (output, complaint) = pcre2test::error_list("101 ,102");
+    assert!(output.is_empty());
+    assert_eq!(
+        complaint.as_deref(),
+        Some("pcre2test: \"101 ,102\" is not a valid error number list\n")
+    );
+    assert!(pcre2test::error_list("2147483648").1.is_some());
+    assert!(pcre2test::error_list("-2147483649").1.is_some());
+    assert!(pcre2test::error_list("-2147483648").1.is_none());
+}
+
+#[test]
+fn checks_of_a_pattern_line_run_in_the_order_of_the_original() {
+    assert_eq!(
+        pattern_messages("/zz/hex,tables=4"),
+        "** Unexpected non-hex-digit 'z' at offset 0 in hex pattern: quote missing?\n"
+    );
+    assert_eq!(
+        pattern_messages("/a/posix,tables=4"),
+        "** 'Tables' must specify 0, 1, 2, or 3.\n"
+    );
+    assert_eq!(
+        pattern_messages("/a/push,replace=x,tables=4"),
+        "** 'Tables' must specify 0, 1, 2, or 3.\n"
+    );
+    assert_eq!(
+        pattern_messages("/a/convert=glob,push,replace=x"),
+        "** Replacement text is not supported with 'push'.\n"
+    );
+}
+
 /// The output for a pattern line without the echo of the line.
 fn pattern_messages(line: &str) -> String {
     let text = output(&format!("{line}\n"));
@@ -277,7 +390,10 @@ fn exclusive_pattern_modifiers_are_refused() {
         pattern_messages("/abc/hex,expand"),
         "** Not allowed together: expand hex\n"
     );
-    assert_eq!(pattern_messages("/abc/posix,hex"), NO_COMPILER);
+    assert_eq!(
+        pattern_messages("/6162/posix,hex"),
+        "** Not implemented: the POSIX interface\n"
+    );
     assert_eq!(
         pattern_messages("/abc/utf8_input"),
         "** The utf8_input modifier is not allowed in 8-bit mode\n"
@@ -286,6 +402,72 @@ fn exclusive_pattern_modifiers_are_refused() {
         pattern_messages("/abc/convert=glob,posix"),
         "** The convert and posix modifiers are mutually exclusive\n"
     );
+}
+
+#[test]
+fn hex_and_expanded_patterns_are_prepared() {
+    assert_eq!(pattern_messages("/61 'b' 63/hex"), NO_COMPILER);
+    assert_eq!(
+        pattern_messages("/61 6/hex"),
+        "** Odd number of digits in hex pattern\n"
+    );
+    assert_eq!(
+        pattern_messages("/a\\[bc]{2}d/expand,info"),
+        format!("Expanded: abcbcd\n{NO_COMPILER}")
+    );
+    assert_eq!(pattern_messages("/a\\[bc]{2}d/expand"), NO_COMPILER);
+    assert_eq!(
+        pattern_messages("/\\[a]{0}/expand,info"),
+        "** Zero repeat not allowed\n"
+    );
+}
+
+#[test]
+fn character_tables_are_checked() {
+    assert_eq!(
+        pattern_messages("/a/locale=C,tables=1"),
+        "** 'Locale' and 'tables' must not both be set\n"
+    );
+    assert_eq!(
+        pattern_messages("/a/locale=fr_FR"),
+        "** Failed to set locale \"fr_FR\"\n"
+    );
+    assert_eq!(pattern_messages("/a/locale=C"), NO_COMPILER);
+    assert_eq!(pattern_messages("/a/tables=2"), NO_COMPILER);
+    assert_eq!(
+        pattern_messages("/a/tables=3"),
+        "** 'Tables = 3' is invalid: binary tables have not been loaded\n"
+    );
+    assert_eq!(
+        pattern_messages("/a/tables=4"),
+        "** 'Tables' must specify 0, 1, 2, or 3.\n"
+    );
+}
+
+#[test]
+fn pushed_patterns_report_what_they_ignore() {
+    // The next line is a new pattern after this message.
+    assert_eq!(
+        output("/a/push,replace=x\n/b/bogus\n"),
+        "/a/push,replace=x\n** Replacement text is not supported with 'push'.\n\
+         /b/bogus\n** Unrecognized modifier 'b' in modifier string \"bogus\"\n"
+    );
+    assert_eq!(
+        pattern_messages("/a/push,aftertext,allvector,newline=cr"),
+        format!(
+            "** Ignored when compiled pattern is stacked with 'push': aftertext allvector\n\
+             {NO_COMPILER}"
+        )
+    );
+    assert_eq!(
+        pattern_messages("/a/pushcopy,jitverify,mark"),
+        format!(
+            "** Ignored when compiled pattern is stacked with 'push': mark\n\
+             ** Applies only to compile when pattern is stacked with 'push': jitverify\n\
+             {NO_COMPILER}"
+        )
+    );
+    assert_eq!(pattern_messages("/a/pushtablescopy,info"), NO_COMPILER);
 }
 
 #[test]

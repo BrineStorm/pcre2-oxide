@@ -2,7 +2,7 @@
 //!
 //! `pcre2test [-q] [input [output]]` reads the input file, or the standard
 //! input for `-` or no name, and writes to the output file or the standard
-//! output.
+//! output. `pcre2test -error <list>` shows the messages for error numbers.
 
 #![forbid(unsafe_code)]
 
@@ -12,10 +12,20 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let mut files: Vec<OsString> = Vec::new();
-    for argument in std::env::args_os().skip(1) {
+    let mut error_numbers = None;
+    let mut arguments = std::env::args_os().skip(1);
+    while let Some(argument) = arguments.next() {
         match argument.to_str() {
             // The driver always works the way the original does with -q.
             Some("-q" | "-8") => {}
+            // The list of error numbers is acted on after all options.
+            Some("-error") => {
+                let Some(list) = arguments.next() else {
+                    eprintln!("pcre2test: Missing value for -error");
+                    return ExitCode::FAILURE;
+                };
+                error_numbers = Some(list);
+            }
             Some(option) if option.len() > 1 && option.starts_with('-') => {
                 eprintln!("** Unknown or unsupported option '{option}'");
                 return ExitCode::FAILURE;
@@ -23,6 +33,20 @@ fn main() -> ExitCode {
             _ => files.push(argument),
         }
     }
+    // Show the messages for a list of error numbers and stop.
+    if let Some(list) = error_numbers {
+        let (output, complaint) = pcre2test::error_list(&list.to_string_lossy());
+        // A failed write to a closed pipe is no reason to complain.
+        let _ = std::io::stdout().write_all(&output);
+        return match complaint {
+            None => ExitCode::SUCCESS,
+            Some(complaint) => {
+                eprint!("{complaint}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
     if files.len() > 2 {
         eprintln!("** Too many file names");
         return ExitCode::FAILURE;

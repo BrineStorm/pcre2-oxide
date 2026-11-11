@@ -99,8 +99,119 @@ fn numbers_of_both_files_are_parsed() {
     assert_eq!(header_number("(-76)"), Some(-76));
     assert_eq!(header_number("101"), Some(101));
     assert_eq!(header_number("SIZE_MAX"), None);
-    assert_eq!(header_number("2026-09-28"), None);
+    assert_eq!(header_number("(~(PCRE2_SIZE)0)"), None);
     assert_eq!(rust_number("0x8000_0000"), Some(0x8000_0000));
     assert_eq!(rust_number("-76"), Some(-76));
     assert_eq!(rust_number("usize::MAX"), None);
+}
+
+/// The values that pcre2_error.c inserts into its messages.
+fn inserts() -> [(&'static str, String); 3] {
+    [
+        ("XSTRING(PCRE2_CODE_UNIT_WIDTH)", "8".to_string()),
+        (
+            "XSTRING(MAX_NAME_SIZE)",
+            pcre2_rs::config::MAX_NAME_SIZE.to_string(),
+        ),
+        (
+            "XSTRING(MAX_NAME_COUNT)",
+            pcre2_rs::config::MAX_NAME_COUNT.to_string(),
+        ),
+    ]
+}
+
+/// Reads one line of a message list, which is a sequence of string literals
+/// and inserts, and returns the text without the zero that ends it.
+fn message_of_line(line: &str) -> String {
+    let mut text = String::new();
+    let mut rest = line.trim();
+    while !rest.is_empty() {
+        if let Some(literal) = rest.strip_prefix('"') {
+            let mut characters = literal.char_indices();
+            let end = loop {
+                match characters.next() {
+                    Some((index, '"')) => break index,
+                    Some((_, '\\')) => match characters.next() {
+                        Some((_, '0')) => text.push('\0'),
+                        Some((_, c)) => text.push(c),
+                        None => panic!("an unfinished escape in {line}"),
+                    },
+                    Some((_, c)) => text.push(c),
+                    None => panic!("an unfinished string in {line}"),
+                }
+            };
+            rest = literal[end + 1..].trim_start();
+        } else if rest.starts_with("/*") {
+            // A comment ends the line.
+            break;
+        } else {
+            let inserts = inserts();
+            let (name, value) = inserts
+                .iter()
+                .find(|(name, _)| rest.starts_with(name))
+                .unwrap_or_else(|| panic!("an unknown insert in {line}"));
+            text.push_str(value);
+            rest = rest[name.len()..].trim_start();
+        }
+    }
+    text.strip_suffix('\0')
+        .unwrap_or_else(|| panic!("no zero at the end of {line}"))
+        .to_string()
+}
+
+/// The messages of one list of pcre2_error.c for a build that is not for
+/// EBCDIC.
+fn original_messages(source: &str, list: &str) -> Vec<String> {
+    let mut in_else = false;
+    source
+        .lines()
+        .skip_while(|line| !line.contains(list))
+        .skip(1)
+        .take_while(|line| line.trim() != ";")
+        .filter(|line| {
+            match line.trim() {
+                "#else" => in_else = true,
+                "#endif" => in_else = false,
+                _ => {}
+            }
+            !in_else && line.trim_start().starts_with('"')
+        })
+        .map(message_of_line)
+        .collect()
+}
+
+#[test]
+fn error_messages_match_the_original() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = std::fs::read_to_string(root.join("upstream/src/pcre2_error.c"))
+        .expect("upstream/src/pcre2_error.c is missing, clone the original");
+
+    let compile = original_messages(&source, "compile_error_texts[]");
+    assert!(compile.len() > 100, "the compile messages were not parsed");
+    for (number, message) in (100..).zip(&compile) {
+        assert_eq!(pcre2_rs::error_message(number), Some(message.as_str()));
+    }
+    assert_eq!(pcre2_rs::error_message(100 + compile.len() as i32), None);
+
+    let matching = original_messages(&source, "match_error_texts[]");
+    assert!(matching.len() > 70, "the match messages were not parsed");
+    for (index, message) in matching.iter().enumerate().skip(1) {
+        assert_eq!(
+            pcre2_rs::error_message(-(index as i32)),
+            Some(message.as_str())
+        );
+    }
+    assert_eq!(pcre2_rs::error_message(-(matching.len() as i32)), None);
+}
+
+#[test]
+fn message_lines_are_decoded() {
+    assert_eq!(
+        message_of_line(r#"  "\\ at end of pattern\0""#),
+        "\\ at end of pattern"
+    );
+    assert_eq!(
+        message_of_line(r#"  "too long (maximum " XSTRING(MAX_NAME_SIZE) " code units)\0""#),
+        "too long (maximum 128 code units)"
+    );
 }

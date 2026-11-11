@@ -11,10 +11,12 @@
 #![forbid(unsafe_code)]
 
 mod command;
+mod errors;
 mod input;
 mod modifiers;
 mod pattern;
 
+pub use errors::error_list;
 use input::{is_space, skip_space, BinaryZero, LineReader};
 use modifiers::{DatCtl, PatCtl};
 use pcre2_rs::{CompileContext, MatchContext};
@@ -83,6 +85,9 @@ struct Session<'a> {
     /// The current input line. A pattern that runs over several lines
     /// accumulates here, like in `buffer` of the original.
     buffer: Vec<u8>,
+    /// The text of the current pattern after hex decoding or expansion,
+    /// `pbuffer8` of the original.
+    pattern: Vec<u8>,
     /// A compiled pattern is waiting for subject lines.
     active_pattern: bool,
     inside_if: bool,
@@ -113,6 +118,7 @@ impl<'a> Session<'a> {
             echoes: Vec::new(),
             test_starts: Vec::new(),
             buffer: Vec::new(),
+            pattern: Vec::new(),
             active_pattern: false,
             inside_if: false,
             forbid_utf: false,

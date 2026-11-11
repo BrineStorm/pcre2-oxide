@@ -8,11 +8,13 @@
 pub mod config;
 mod consts;
 mod context;
+mod error;
 #[doc(hidden)]
 pub mod internal;
 
 pub use consts::*;
 pub use context::{CompileContext, MatchContext};
+pub use error::{error_message, get_error_message};
 
 /// Major version of the PCRE2 release that the port follows.
 pub const PCRE2_MAJOR: u32 = 10;
