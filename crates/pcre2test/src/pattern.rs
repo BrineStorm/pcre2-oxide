@@ -272,13 +272,14 @@ impl Session<'_> {
                 Ok(Outcome::Skip)
             }
             Err(error) => Ok(self.compile_failed(error, utf)),
-            Ok(_) => {
+            Ok(code) => {
                 // The pattern is ready for its subject lines. What the
                 // original shows about a compiled pattern is absent so far.
                 if control & (CTL_BINCODE | CTL_FULLBINCODE | CTL_INFO) != 0 {
                     self.not_implemented("pattern information");
                 }
-                self.pattern_utf = utf;
+                // The pattern itself can turn UTF mode on.
+                self.pattern_utf = code.real_code().overall_options & PCRE2_UTF != 0;
                 self.active_pattern = true;
                 Ok(Outcome::Ok)
             }

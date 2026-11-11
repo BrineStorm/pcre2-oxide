@@ -92,8 +92,7 @@ struct Session<'a> {
     pattern: Vec<u8>,
     /// A compiled pattern is waiting for subject lines.
     active_pattern: bool,
-    /// The current pattern is in UTF mode. The original reads this from the
-    /// options of the compiled pattern.
+    /// The compiled pattern is in UTF mode.
     pattern_utf: bool,
     inside_if: bool,
     forbid_utf: bool,

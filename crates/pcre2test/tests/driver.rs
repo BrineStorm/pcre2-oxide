@@ -95,6 +95,30 @@ fn invalid_delimiter_skips_to_the_blank_line() {
 }
 
 #[test]
+fn subject_lines_are_read_for_a_compiled_pattern() {
+    assert_eq!(
+        output(
+            "/abc/\n    abc\n    \\[abc]{0}\n\\= a comment\n    a\\qb\n    abc\\=offset=x\n\n\
+             /abc/\n"
+        ),
+        "/abc/\n    abc\n** Not implemented: matching\n    \\[abc]{0}\n\
+         ** Zero or negative repeat not allowed\n\\= a comment\n    a\\qb\n\
+         ** Unrecognized escape sequence \"\\q\"\n    abc\\=offset=x\n\
+         ** Invalid value in \"offset=x\"\n\n/abc/\n"
+    );
+
+    // A pattern that turns UTF mode on by itself wants valid UTF-8 in its
+    // subject lines.
+    let result = run(b"/(*UTF)abc/\n    a\xffb\n    a\\xffb\n\n/abc/\n    a\xffb\n");
+    assert_eq!(
+        result.output,
+        b"/(*UTF)abc/\n    a\xffb\n\
+          ** Failed: invalid UTF-8 string cannot be used as input in UTF mode\n    a\\xffb\n\
+          ** Not implemented: matching\n\n/abc/\n    a\xffb\n** Not implemented: matching\n"
+    );
+}
+
+#[test]
 fn pattern_runs_over_lines_until_the_delimiter() {
     // The escaped delimiter does not end the pattern.
     let result = run(b"/a\\/b\nc\n d/i\n    data\n\n/x/\n");
