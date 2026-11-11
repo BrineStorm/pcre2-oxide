@@ -124,12 +124,14 @@ pub fn valid_utf(string: &[u8]) -> Result<(), UtfError> {
 /// gets the old form of up to six bytes, and of a larger value the low
 /// byte is written, like in the original.
 pub fn ord2utf(cvalue: u32, buffer: &mut [u8; 6]) -> usize {
-    // The original compares the value as a signed number, so a value with
-    // the top bit takes one byte.
+    // The original compares the value as a signed number. A value with the
+    // top bit is negative there, so it is below every limit and takes one
+    // byte.
+    let signed = cvalue as i32;
     let additional = UTF8_TABLE1
         .iter()
-        .position(|&limit| cvalue as i32 <= limit)
-        .unwrap_or(0);
+        .take_while(|&&limit| signed > limit)
+        .count();
     let mut value = cvalue;
     for byte in buffer[1..=additional].iter_mut().rev() {
         *byte = 0x80 | (value & 0x3f) as u8;
@@ -379,6 +381,60 @@ mod tests {
                     assert_like_the_standard_library(&[a, b, c]);
                     for d in edges {
                         assert_like_the_standard_library(&[a, b, c, d]);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn order_of_the_checks_is_the_one_of_the_original() {
+        let cases: [(&[u8], i32); 16] = [
+            // Of two bad additional bytes the first one is reported.
+            (b"\xe2AA", PCRE2_ERROR_UTF8_ERR6),
+            (b"\xf0\x9fAA", PCRE2_ERROR_UTF8_ERR7),
+            (b"\xfc\x84A\x80A\x80", PCRE2_ERROR_UTF8_ERR7),
+            // A bad additional byte is reported before the value of the
+            // character is looked at.
+            (b"\xc0A", PCRE2_ERROR_UTF8_ERR6),
+            (b"\xed\xa0A", PCRE2_ERROR_UTF8_ERR7),
+            (b"\xf0\x80A\x80", PCRE2_ERROR_UTF8_ERR7),
+            (b"\xf0\x80\x80A", PCRE2_ERROR_UTF8_ERR8),
+            (b"\xf4\x90A\x80", PCRE2_ERROR_UTF8_ERR7),
+            (b"\xf5\x80\x80A", PCRE2_ERROR_UTF8_ERR8),
+            (b"\xf8\x80\x80\x80A", PCRE2_ERROR_UTF8_ERR9),
+            (b"\xfc\x80\x80\x80\x80A", PCRE2_ERROR_UTF8_ERR10),
+            // An overlong sequence starts with the lowest first byte of its
+            // length alone.
+            (b"\xf9\x80\x80\x80\x80", PCRE2_ERROR_UTF8_ERR11),
+            (b"\xfb\x87\xbf\xbf\xbf", PCRE2_ERROR_UTF8_ERR11),
+            (b"\xfd\x80\x80\x80\x80\x80", PCRE2_ERROR_UTF8_ERR12),
+            (b"\xfd\x83\xbf\xbf\xbf\xbf", PCRE2_ERROR_UTF8_ERR12),
+            // Every first byte above 0xf4.
+            (b"\xf6\x80\x80\x80", PCRE2_ERROR_UTF8_ERR13),
+        ];
+        for (bytes, code) in cases {
+            assert_eq!(valid_utf(bytes), error(code, 0), "{bytes:x?}");
+        }
+    }
+
+    #[test]
+    fn check_agrees_with_the_standard_library_on_every_first_two_bytes() {
+        // Every first byte outside ASCII, every second byte, and up to four
+        // more bytes that continue a character or do not.
+        for first in 0x80..=0xffu8 {
+            for second in 0..=0xffu8 {
+                for length in 0..=4 {
+                    for bits in 0..1u32 << length {
+                        let mut bytes = vec![first, second];
+                        bytes.extend((0..length).map(|i| {
+                            if (bits >> i) & 1 == 0 {
+                                0x80
+                            } else {
+                                0x41
+                            }
+                        }));
+                        assert_like_the_standard_library(&bytes);
                     }
                 }
             }
