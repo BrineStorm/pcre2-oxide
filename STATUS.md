@@ -27,17 +27,21 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   over a pattern for literals, quoted text, comments, extended mode, quantifiers, the simple
   metacharacters, back references by number and automatic callouts. Errors of these parts
   are reported with the offsets of the original.
+- Stage 1, parser, groups. Capture groups, groups without capture, the branch reset group
+  and the option settings such as `(?i)`, with the limits on nesting and on the number of
+  groups.
 
 The driver echoes input, handles comments, `#if`, `#endif`, `#forbid_utf`, `#perltest`,
 `#newline_default`, `#pattern` and `#subject`, and passes a prepared pattern to the compiler.
-The compiler parses a pattern without classes, groups, names and Unicode properties and
-stops before the code generator. Everything else prints a `** Not implemented` line, so the
+The compiler parses a pattern without classes, names, assertions, atomic groups,
+conditions, recursion, callouts, verbs and Unicode properties, and stops before the code
+generator. Everything else prints a `** Not implemented` line, so the
 affected tests fail in the comparison.
 
 ## Next
 
-- Stage 1, parser. Character classes, groups and the items that start with `(?` and `(*`,
-  names, then the check of lookbehinds.
+- Stage 1, parser. Character classes, the other items that start with `(?` and `(*`, names,
+  then the check of lookbehinds.
 - Stage 1, library. The compiled pattern structure and the code generator.
 - Stage 1. Pattern compiler and `pcre2_match` without UTF, aimed at `testinput1`.
 
@@ -53,5 +57,8 @@ affected tests fail in the comparison.
   compiler is there. `tables=3` is refused because `#loadtables` is absent.
 - The compiler has no check of a UTF pattern for validity yet. A UTF pattern with bytes
   outside ASCII is reported as not implemented, unless the check is switched off.
+- The count of open groups has 16 bits. The original lets it wrap, so that a pattern with
+  65536 open groups passes its parser as balanced. The port refuses such a pattern as
+  nested too deeply.
 - The `-E` mode and the version banner of the driver are absent. The test suite runs
   without them.

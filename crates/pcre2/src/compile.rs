@@ -169,6 +169,8 @@ pub(crate) struct CompileBlock<'a> {
     /// The offsets of the first back references to the groups 1 to 9, which
     /// have no room for them in the parsed pattern.
     pub small_ref_offset: [usize; 10],
+    /// The limit on the nesting of parentheses.
+    pub parens_nest_limit: u32,
     pub parsed_pattern: Vec<u32>,
 }
 
@@ -416,6 +418,7 @@ pub fn compile(
         external_flags: 0,
         erroroffset: 0,
         small_ref_offset: [PCRE2_UNSET; 10],
+        parens_nest_limit: ccontext.parens_nest_limit(),
         parsed_pattern: Vec::new(),
     };
 

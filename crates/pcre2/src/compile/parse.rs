@@ -16,15 +16,59 @@ use super::errors::*;
 use super::escape::{
     check_escape, read_repeat_counts, ESC_b, ESC_d, ESC_g, ESC_h, ESC_k, ESC_p, ESC_s, ESC_ub,
     ESC_v, ESC_w, Repeat, ESC_C, ESC_D, ESC_H, ESC_N, ESC_P, ESC_R, ESC_S, ESC_V, ESC_W, ESC_X,
+    MAX_GROUP_NUMBER,
 };
 use super::meta::*;
 use super::CompileBlock;
 use crate::consts::*;
-use crate::internal::{CTYPE_SPACE, ERROR_NOT_IMPLEMENTED};
+use crate::internal::{CTYPE_SPACE, ERROR_NOT_IMPLEMENTED, PCRE2_DUPCAPUSED, PCRE2_JCHANGED};
 use crate::utf::{forward_char, get_char_inc};
 
 /// The character NEL, which is white space in a pattern in extended mode.
 const CHAR_NEL: u32 = 0x85;
+
+/// The options that can change inside a pattern and are tracked during the
+/// pass. Some, like PCRE2_EXTENDED, act in the pass only. The others are
+/// needed to restore them at the end of a group.
+const PARSE_TRACKED_OPTIONS: u32 = PCRE2_CASELESS
+    | PCRE2_DOTALL
+    | PCRE2_DUPNAMES
+    | PCRE2_EXTENDED
+    | PCRE2_EXTENDED_MORE
+    | PCRE2_MULTILINE
+    | PCRE2_NO_AUTO_CAPTURE
+    | PCRE2_UNGREEDY;
+
+const PARSE_TRACKED_EXTRA_OPTIONS: u32 = PCRE2_EXTRA_CASELESS_RESTRICT
+    | PCRE2_EXTRA_ASCII_BSD
+    | PCRE2_EXTRA_ASCII_BSS
+    | PCRE2_EXTRA_ASCII_BSW
+    | PCRE2_EXTRA_ASCII_DIGIT
+    | PCRE2_EXTRA_ASCII_POSIX;
+
+/// The capture count starts again in every branch of the group.
+const NSF_RESET: u16 = 0x0001;
+/// The group is a condition that is an assertion.
+const NSF_CONDASSERT: u16 = 0x0002;
+/// The group is an atomic script run, which needs two closing items.
+const NSF_ATOMICSR: u16 = 0x0004;
+
+/// The number of blocks that the nest stack has room for. The original
+/// keeps the stack in its workspace of 3000 link sizes, in blocks of 16
+/// bytes.
+const NEST_STACK_SIZE: usize = 3000 * crate::config::LINK_SIZE / 16;
+
+/// What is remembered for a group that changes options or resets the
+/// capture count, `nest_save` of the original.
+#[derive(Debug, Clone, Copy)]
+struct NestSave {
+    nest_depth: u16,
+    reset_group: u16,
+    max_group: u16,
+    flags: u16,
+    options: u32,
+    xoptions: u32,
+}
 
 /// The state of the pass over a pattern.
 struct Parser<'a, 'b> {
@@ -49,6 +93,10 @@ struct Parser<'a, 'b> {
     after_manual_callout: i32,
     /// Inside \Q...\E.
     inescq: bool,
+    /// The count of open groups.
+    nest_depth: u16,
+    /// The nest stack.
+    nests: Vec<NestSave>,
 }
 
 impl Parser<'_, '_> {
@@ -230,6 +278,299 @@ impl Parser<'_, '_> {
         Ok(())
     }
 
+    /// Stops the pass at a construct that is absent so far.
+    fn absent(&mut self, thisptr: usize) -> Result<(), i32> {
+        self.ptr = thisptr;
+        Err(ERROR_NOT_IMPLEMENTED)
+    }
+
+    /// Counts one more open group. The count has 16 bits. In the original
+    /// it wraps, and a pattern with that many open groups then passes as
+    /// balanced. Here a group that does not fit is refused as nesting that
+    /// is too deep.
+    fn enter_group(&mut self) -> Result<(), i32> {
+        self.nest_depth = self.nest_depth.checked_add(1).ok_or(ERR19)?;
+        Ok(())
+    }
+
+    /// Handles an opening parenthesis. The position is after it, and
+    /// `thisptr` is the position of the parenthesis.
+    fn open_parenthesis(&mut self, thisptr: usize) -> Result<(), i32> {
+        let pattern = self.pattern;
+        let end = pattern.len();
+        if self.ptr >= end {
+            return Err(ERR14);
+        }
+
+        // Without a question mark it is a capture group, a verb or an
+        // assertion with a name.
+        if pattern[self.ptr] != b'?' {
+            if pattern[self.ptr] != b'*' {
+                // A capture group, or a plain group when automatic captures
+                // are switched off.
+                self.enter_group()?;
+                if self.options & PCRE2_NO_AUTO_CAPTURE == 0 {
+                    if self.cb.bracount >= MAX_GROUP_NUMBER {
+                        return Err(ERR97);
+                    }
+                    self.cb.bracount += 1;
+                    self.parsed.push(META_CAPTURE | self.cb.bracount);
+                } else {
+                    self.parsed.push(META_NOCAPTURE);
+                }
+                return Ok(());
+            }
+
+            // Nothing is done for (* at the end of the pattern or before a
+            // closing parenthesis. The asterisk then gives the error for a
+            // quantifier without an item.
+            if end - self.ptr <= 1 || pattern[self.ptr + 1] == b')' {
+                return Ok(());
+            }
+
+            // Verbs and assertions with names are absent so far.
+            return self.absent(thisptr);
+        }
+
+        // An item that starts with (?. What follows tells its kind.
+        self.ptr += 1;
+        if self.ptr >= end {
+            return Err(ERR14);
+        }
+        match pattern[self.ptr] {
+            // Named groups, references, recursion, callouts, conditions,
+            // atomic groups, assertions and extended classes are absent so
+            // far.
+            b'P'
+            | b'R'
+            | b'+'
+            | b'0'..=b'9'
+            | b'&'
+            | b'C'
+            | b'('
+            | b'>'
+            | b'='
+            | b'*'
+            | b'!'
+            | b'<'
+            | b'\''
+            | b'[' => self.absent(thisptr),
+            // A relative recursion or subroutine call.
+            b'-' if pattern.get(self.ptr + 1).is_some_and(u8::is_ascii_digit) => {
+                self.absent(thisptr)
+            }
+            // (?| or an option setting, which may start a group.
+            _ => self.option_setting(),
+        }
+    }
+
+    /// Handles `(?|`, which starts a group whose branches number their
+    /// capture groups alike, and an option setting such as `(?i)` or
+    /// `(?i-m:`, which may be empty. The position is after `(?`.
+    fn option_setting(&mut self) -> Result<(), i32> {
+        let pattern = self.pattern;
+        let end = pattern.len();
+
+        // Both need a block on the nest stack, which keeps the options that
+        // the closing parenthesis restores.
+        self.enter_group()?;
+        if self.nests.len() >= NEST_STACK_SIZE {
+            return Err(ERR84);
+        }
+        let reset = pattern[self.ptr] == b'|';
+        let groups = if reset { self.cb.bracount as u16 } else { 0 };
+        self.nests.push(NestSave {
+            nest_depth: self.nest_depth,
+            reset_group: groups,
+            max_group: groups,
+            flags: if reset { NSF_RESET } else { 0 },
+            options: self.options & PARSE_TRACKED_OPTIONS,
+            xoptions: self.xoptions & PARSE_TRACKED_EXTRA_OPTIONS,
+        });
+
+        if reset {
+            self.cb.external_flags |= PCRE2_DUPCAPUSED;
+            self.parsed.push(META_NOCAPTURE);
+            self.ptr += 1;
+            return Ok(());
+        }
+
+        // Scan for the options that are set or unset.
+        let oldoptions = self.options;
+        let oldxoptions = self.xoptions;
+        let mut hyphenok = true;
+        let mut unsetting = false;
+        let (mut set, mut unset, mut xset, mut xunset) = (0, 0, 0, 0);
+
+        // ^ at the start unsets imnsx and r, and then - is not allowed.
+        if pattern[self.ptr] == b'^' {
+            self.options &= !(PCRE2_CASELESS
+                | PCRE2_MULTILINE
+                | PCRE2_NO_AUTO_CAPTURE
+                | PCRE2_DOTALL
+                | PCRE2_EXTENDED
+                | PCRE2_EXTENDED_MORE);
+            self.xoptions &= !PCRE2_EXTRA_CASELESS_RESTRICT;
+            hyphenok = false;
+            self.ptr += 1;
+        }
+
+        while self.ptr < end && pattern[self.ptr] != b')' && pattern[self.ptr] != b':' {
+            let letter = pattern[self.ptr];
+            self.ptr += 1;
+            let (option, xoption) = match letter {
+                b'-' => {
+                    if !hyphenok {
+                        return Err(ERR94);
+                    }
+                    unsetting = true;
+                    hyphenok = false;
+                    continue;
+                }
+
+                // Some sequences of two characters start with a.
+                b'a' => {
+                    let ascii = match pattern.get(self.ptr) {
+                        Some(b'D') => Some(PCRE2_EXTRA_ASCII_BSD),
+                        Some(b'P') => Some(PCRE2_EXTRA_ASCII_POSIX | PCRE2_EXTRA_ASCII_DIGIT),
+                        Some(b'S') => Some(PCRE2_EXTRA_ASCII_BSS),
+                        Some(b'T') => Some(PCRE2_EXTRA_ASCII_DIGIT),
+                        Some(b'W') => Some(PCRE2_EXTRA_ASCII_BSW),
+                        _ => None,
+                    };
+                    match ascii {
+                        Some(xoption) => {
+                            self.ptr += 1;
+                            (0, xoption)
+                        }
+                        None => (
+                            0,
+                            PCRE2_EXTRA_ASCII_BSD
+                                | PCRE2_EXTRA_ASCII_BSS
+                                | PCRE2_EXTRA_ASCII_BSW
+                                | PCRE2_EXTRA_ASCII_DIGIT
+                                | PCRE2_EXTRA_ASCII_POSIX,
+                        ),
+                    }
+                }
+
+                // The change of J is recorded for the compiled pattern.
+                b'J' => {
+                    self.cb.external_flags |= PCRE2_JCHANGED;
+                    (PCRE2_DUPNAMES, 0)
+                }
+                b'i' => (PCRE2_CASELESS, 0),
+                b'm' => (PCRE2_MULTILINE, 0),
+                b'n' => (PCRE2_NO_AUTO_CAPTURE, 0),
+                b'r' => (0, PCRE2_EXTRA_CASELESS_RESTRICT),
+                b's' => (PCRE2_DOTALL, 0),
+                b'U' => (PCRE2_UNGREEDY, 0),
+
+                // A second x sets the longer form of the extended option.
+                b'x' => {
+                    if pattern.get(self.ptr) == Some(&b'x') {
+                        self.ptr += 1;
+                        (PCRE2_EXTENDED | PCRE2_EXTENDED_MORE, 0)
+                    } else {
+                        (PCRE2_EXTENDED, 0)
+                    }
+                }
+
+                _ => return Err(ERR11),
+            };
+            if unsetting {
+                unset |= option;
+                xunset |= xoption;
+            } else {
+                set |= option;
+                xset |= xoption;
+            }
+        }
+
+        // Setting extended without its longer form unsets the longer form,
+        // and so does unsetting extended.
+        if set & (PCRE2_EXTENDED | PCRE2_EXTENDED_MORE) == PCRE2_EXTENDED
+            || unset & PCRE2_EXTENDED != 0
+        {
+            unset |= PCRE2_EXTENDED_MORE;
+        }
+        self.options = (self.options | set) & !unset;
+        self.xoptions = (self.xoptions | xset) & !xunset;
+
+        // After ) the options change at this level, and this is no group.
+        // The block that was just made is dropped when the level has one
+        // already, and is given to the level otherwise. After : a group
+        // without capture starts.
+        if self.ptr >= end {
+            return Err(ERR14);
+        }
+        let closing = pattern[self.ptr];
+        self.ptr += 1;
+        if closing == b')' {
+            self.nest_depth = self.nest_depth.wrapping_sub(1);
+            let count = self.nests.len();
+            if count >= 2 && self.nests[count - 2].nest_depth == self.nest_depth {
+                self.nests.pop();
+            } else if let Some(top) = self.nests.last_mut() {
+                top.nest_depth = self.nest_depth;
+            }
+        } else {
+            self.parsed.push(META_NOCAPTURE);
+        }
+
+        // If nothing changed, there is nothing to record.
+        if self.options != oldoptions || self.xoptions != oldxoptions {
+            self.parsed
+                .extend([META_OPTIONS, self.options, self.xoptions]);
+        }
+        Ok(())
+    }
+
+    /// Handles a vertical bar. In a `(?|` group the count of capture groups
+    /// starts again for the next branch.
+    fn alternation(&mut self) {
+        if let Some(top) = self.nests.last_mut() {
+            if top.nest_depth == self.nest_depth && top.flags & NSF_RESET != 0 {
+                if self.cb.bracount > u32::from(top.max_group) {
+                    top.max_group = self.cb.bracount as u16;
+                }
+                self.cb.bracount = u32::from(top.reset_group);
+            }
+        }
+        self.parsed.push(META_ALT);
+    }
+
+    /// Handles a closing parenthesis. The options that are tracked during
+    /// the pass go back to the ones before the group, and after a `(?|`
+    /// group the count of capture groups is the greatest of its branches.
+    fn close_parenthesis(&mut self) -> Result<(), i32> {
+        self.okquantifier = true;
+        if let Some(&top) = self.nests.last() {
+            if top.nest_depth == self.nest_depth {
+                self.options = (self.options & !PARSE_TRACKED_OPTIONS) | top.options;
+                self.xoptions = (self.xoptions & !PARSE_TRACKED_EXTRA_OPTIONS) | top.xoptions;
+                if top.flags & NSF_RESET != 0 && u32::from(top.max_group) > self.cb.bracount {
+                    self.cb.bracount = u32::from(top.max_group);
+                }
+                // A condition that is an assertion takes no quantifier.
+                if top.flags & NSF_CONDASSERT != 0 {
+                    self.okquantifier = false;
+                }
+                if top.flags & NSF_ATOMICSR != 0 {
+                    self.parsed.push(META_KET);
+                }
+                self.nests.pop();
+            }
+        }
+        // An unmatched closing parenthesis.
+        if self.nest_depth == 0 {
+            return Err(ERR22);
+        }
+        self.nest_depth -= 1;
+        self.parsed.push(META_KET);
+        Ok(())
+    }
+
     /// The pass over a pattern that is a literal string.
     fn parse_literal(&mut self) {
         while self.ptr < self.pattern.len() {
@@ -254,6 +595,10 @@ impl Parser<'_, '_> {
         }
 
         while self.ptr < end {
+            if u32::from(self.nest_depth) > self.cb.parens_nest_limit {
+                return Err(ERR19);
+            }
+
             // Get the next character and keep its position for callouts.
             let thisptr = self.ptr;
             let c = get_char_inc(pattern, &mut self.ptr, self.utf);
@@ -295,7 +640,9 @@ impl Parser<'_, '_> {
                 if c == u32::from(b'#') {
                     while self.ptr < end {
                         if let Some(length) = self.cb.newline.at(pattern, self.ptr, self.utf) {
-                            self.ptr += length;
+                            // A newline that is cut off by the end of an
+                            // invalid UTF string ends at the end.
+                            self.ptr = (self.ptr + length).min(end);
                             break;
                         }
                         self.ptr = forward_char(pattern, self.ptr + 1, self.utf);
@@ -391,16 +738,12 @@ impl Parser<'_, '_> {
                     }
                 },
 
-                // Character classes and groups are absent so far.
-                b'[' | b'(' => {
-                    self.ptr = thisptr;
-                    return Err(ERROR_NOT_IMPLEMENTED);
-                }
+                // Character classes are absent so far.
+                b'[' => self.absent(thisptr)?,
 
-                b'|' => self.parsed.push(META_ALT),
-
-                // No group is open, so this parenthesis is unmatched.
-                b')' => return Err(ERR22),
+                b'(' => self.open_parenthesis(thisptr)?,
+                b'|' => self.alternation(),
+                b')' => self.close_parenthesis()?,
 
                 // A character that is not special.
                 _ => self.literal(c),
@@ -444,6 +787,8 @@ fn new_parser<'a, 'b>(
         meta_quantifier: 0,
         after_manual_callout: 0,
         inescq: false,
+        nest_depth: 0,
+        nests: Vec::new(),
         cb,
     }
 }
@@ -491,6 +836,12 @@ pub(crate) fn parse_regex(
 
     parser.parsed.push(META_END);
     parser.cb.parsed_pattern = std::mem::take(&mut parser.parsed);
+
+    // All groups must be closed.
+    if parser.nest_depth != 0 {
+        parser.cb.erroroffset = parser.ptr;
+        return Err(ERR14);
+    }
     Ok(())
 }
 
@@ -498,7 +849,9 @@ pub(crate) fn parse_regex(
 mod tests {
     use super::super::escape::{ESC_z, ESC_A, ESC_B, ESC_G, ESC_K, ESC_Z, REPEAT_UNLIMITED};
     use super::*;
-    use crate::internal::{CTYPES_OFFSET, DEFAULT_TABLES, PCRE2_HASBKPORX};
+    use crate::internal::{
+        CTYPES_OFFSET, DEFAULT_TABLES, PCRE2_DUPCAPUSED, PCRE2_HASBKPORX, PCRE2_JCHANGED,
+    };
     use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_FIXED};
 
     const LF: Newline = Newline {
@@ -516,6 +869,7 @@ mod tests {
             external_flags: 0,
             erroroffset: 0,
             small_ref_offset: [PCRE2_UNSET; 10],
+            parens_nest_limit: 250,
             parsed_pattern: Vec::new(),
         }
     }
@@ -895,9 +1249,29 @@ mod tests {
     fn absent_constructs_are_reported_as_such() {
         for pattern in [
             &b"a[b]"[..],
-            b"(a)",
-            b"a(?:b)",
             b"(*MARK:x)",
+            b"(?=a)",
+            b"(?<n>a)",
+            b"(?>a)",
+            b"(?-1)",
+            b"(?R)",
+            b"(?(1)a)",
+            b"(?C)",
+            b"(?P<n>a)",
+            b"(?P>n)",
+            b"(?+1)",
+            b"(?-2)",
+            b"(?1)",
+            b"(?&n)",
+            b"(?*a)",
+            b"(?!a)",
+            b"(?<=a)",
+            b"(?'n'a)",
+            b"(?[a])",
+            b"(*F)",
+            b"(*pla:a)",
+            b"(*a",
+            b"(*:x)",
             b"\\p{L}",
             b"\\PL",
             b"\\k{name}",
@@ -1058,5 +1432,447 @@ mod tests {
         let mut parser = new_parser(0, 0, 0, &mut cb);
         parser.manage_callouts(3);
         assert!(parser.parsed.is_empty());
+    }
+
+    const KET: u32 = META_KET;
+    const NOCAPTURE: u32 = META_NOCAPTURE;
+
+    fn capture(number: u32) -> u32 {
+        META_CAPTURE | number
+    }
+
+    /// The items that record a change of options.
+    fn options_item(options: u32, xoptions: u32) -> [u32; 3] {
+        [META_OPTIONS, options, xoptions]
+    }
+
+    #[test]
+    fn capture_groups_are_numbered_in_order() {
+        assert_eq!(parse(b"(a)"), Ok(vec![capture(1), A, KET]));
+        assert_eq!(
+            parse(b"(a)(b)"),
+            Ok(vec![capture(1), A, KET, capture(2), B, KET])
+        );
+        assert_eq!(
+            parse(b"((a)|b)"),
+            Ok(vec![capture(1), capture(2), A, KET, META_ALT, B, KET])
+        );
+        assert_eq!(parse(b"()"), Ok(vec![capture(1), KET]));
+        assert_eq!(parse(b"(?:a)"), Ok(vec![NOCAPTURE, A, KET]));
+        assert_eq!(parse(b"(?:)"), Ok(vec![NOCAPTURE, KET]));
+    }
+
+    #[test]
+    fn groups_can_be_quantified() {
+        assert_eq!(parse(b"(a)*"), Ok(vec![capture(1), A, KET, META_ASTERISK]));
+        assert_eq!(
+            parse(b"(?:a){2,3}?"),
+            Ok(vec![NOCAPTURE, A, KET, META_MINMAX_QUERY, 2, 3])
+        );
+        assert_eq!(parse(b"(?i)*"), Err((ERR9, 5)));
+    }
+
+    #[test]
+    fn automatic_capture_can_be_switched_off() {
+        assert_eq!(
+            parse_with(b"(a)", PCRE2_NO_AUTO_CAPTURE, 0),
+            Ok(vec![NOCAPTURE, A, KET])
+        );
+        let mut expected = options_item(PCRE2_NO_AUTO_CAPTURE, 0).to_vec();
+        expected.extend([NOCAPTURE, A, KET]);
+        assert_eq!(parse(b"(?n)(a)"), Ok(expected));
+
+        // The option ends with the group that sets it.
+        let mut expected = vec![NOCAPTURE];
+        expected.extend(options_item(PCRE2_NO_AUTO_CAPTURE, 0));
+        expected.extend([NOCAPTURE, A, KET, KET, capture(1), B, KET]);
+        assert_eq!(parse(b"(?n:(a))(b)"), Ok(expected));
+    }
+
+    #[test]
+    fn unclosed_and_unmatched_parentheses_are_errors() {
+        assert_eq!(parse(b"("), Err((ERR14, 1)));
+        assert_eq!(parse(b"(a"), Err((ERR14, 2)));
+        assert_eq!(parse(b"((a)"), Err((ERR14, 4)));
+        assert_eq!(parse(b"(?"), Err((ERR14, 2)));
+        assert_eq!(parse(b"(?i"), Err((ERR14, 3)));
+        assert_eq!(parse(b"(?i:a"), Err((ERR14, 5)));
+        assert_eq!(parse(b"(a))"), Err((ERR22, 4)));
+        assert_eq!(parse(b"(?i))"), Err((ERR22, 5)));
+        // (* at the end, or before a closing parenthesis, is no verb.
+        assert_eq!(parse(b"(*"), Err((ERR9, 2)));
+        assert_eq!(parse(b"(*)"), Err((ERR9, 2)));
+    }
+
+    #[test]
+    fn option_settings_are_recorded_when_they_change_something() {
+        let caseless = options_item(PCRE2_CASELESS, 0);
+        let mut expected = caseless.to_vec();
+        expected.push(A);
+        assert_eq!(parse(b"(?i)a"), Ok(expected.clone()));
+        assert_eq!(parse(b"(?i)(?i)a"), Ok(expected.clone()));
+        assert_eq!(parse(b"(?i)(?)a"), Ok(expected));
+        assert_eq!(parse(b"(?)a"), Ok(vec![A]));
+        assert_eq!(parse_with(b"(?i)a", PCRE2_CASELESS, 0), Ok(vec![A]));
+
+        let mut expected = vec![NOCAPTURE];
+        expected.extend(caseless);
+        expected.extend([A, KET, B]);
+        assert_eq!(parse(b"(?i:a)b"), Ok(expected));
+
+        assert_eq!(
+            parse(b"(?ims)"),
+            Ok(options_item(PCRE2_CASELESS | PCRE2_MULTILINE | PCRE2_DOTALL, 0).to_vec())
+        );
+        assert_eq!(parse(b"(?U)"), Ok(options_item(PCRE2_UNGREEDY, 0).to_vec()));
+        assert_eq!(
+            parse(b"(?r)"),
+            Ok(options_item(0, PCRE2_EXTRA_CASELESS_RESTRICT).to_vec())
+        );
+    }
+
+    #[test]
+    fn options_can_be_unset() {
+        assert_eq!(
+            parse_with(b"(?-i)", PCRE2_CASELESS | PCRE2_DOTALL, 0),
+            Ok(options_item(PCRE2_DOTALL, 0).to_vec())
+        );
+        assert_eq!(
+            parse_with(b"(?m-is)", PCRE2_CASELESS | PCRE2_DOTALL, 0),
+            Ok(options_item(PCRE2_MULTILINE, 0).to_vec())
+        );
+        assert_eq!(parse(b"(?-i)"), Ok(vec![]));
+        assert_eq!(parse(b"(?--i)"), Err((ERR94, 4)));
+        assert_eq!(parse(b"(?i-m-s)"), Err((ERR94, 6)));
+        assert_eq!(parse(b"(?z)"), Err((ERR11, 3)));
+        assert_eq!(parse(b"(?i z)"), Err((ERR11, 4)));
+    }
+
+    #[test]
+    fn circumflex_unsets_the_perl_options() {
+        let all = PCRE2_CASELESS
+            | PCRE2_MULTILINE
+            | PCRE2_NO_AUTO_CAPTURE
+            | PCRE2_DOTALL
+            | PCRE2_EXTENDED
+            | PCRE2_EXTENDED_MORE
+            | PCRE2_UNGREEDY;
+        assert_eq!(
+            parse_with(b"(?^)", all, PCRE2_EXTRA_CASELESS_RESTRICT),
+            Ok(options_item(PCRE2_UNGREEDY, 0).to_vec())
+        );
+        assert_eq!(
+            parse_with(b"(?^i)", all, 0),
+            Ok(options_item(PCRE2_UNGREEDY | PCRE2_CASELESS, 0).to_vec())
+        );
+        assert_eq!(parse(b"(?^)"), Ok(vec![]));
+        assert_eq!(parse(b"(?^-i)"), Err((ERR94, 4)));
+    }
+
+    #[test]
+    fn extended_option_has_a_longer_form() {
+        let extended = PCRE2_EXTENDED;
+        let more = PCRE2_EXTENDED | PCRE2_EXTENDED_MORE;
+        assert_eq!(parse(b"(?x)"), Ok(options_item(extended, 0).to_vec()));
+        assert_eq!(parse(b"(?xx)"), Ok(options_item(more, 0).to_vec()));
+        // The short form unsets the longer one, and so does unsetting.
+        let mut expected = options_item(more, 0).to_vec();
+        expected.extend(options_item(extended, 0));
+        assert_eq!(parse(b"(?xx)(?x)"), Ok(expected));
+        let mut expected = options_item(more, 0).to_vec();
+        expected.extend(options_item(0, 0));
+        assert_eq!(parse(b"(?xx)(?-x)"), Ok(expected));
+
+        // The option acts in the pass and ends with its group.
+        let mut expected = options_item(extended, 0).to_vec();
+        expected.extend([A, B]);
+        assert_eq!(parse(b"(?x) a b # c"), Ok(expected));
+        let mut expected = vec![NOCAPTURE];
+        expected.extend(options_item(extended, 0));
+        expected.extend([A, KET]);
+        expected.extend(chars(b"b c"));
+        assert_eq!(parse(b"(?x: a )b c"), Ok(expected));
+    }
+
+    #[test]
+    fn ascii_options_come_alone_or_with_a_letter() {
+        let xoptions = |pattern: &[u8]| parse(pattern).unwrap()[2];
+        assert_eq!(xoptions(b"(?aD)"), PCRE2_EXTRA_ASCII_BSD);
+        assert_eq!(xoptions(b"(?aS)"), PCRE2_EXTRA_ASCII_BSS);
+        assert_eq!(xoptions(b"(?aW)"), PCRE2_EXTRA_ASCII_BSW);
+        assert_eq!(xoptions(b"(?aT)"), PCRE2_EXTRA_ASCII_DIGIT);
+        assert_eq!(
+            xoptions(b"(?aP)"),
+            PCRE2_EXTRA_ASCII_POSIX | PCRE2_EXTRA_ASCII_DIGIT
+        );
+        let all = PCRE2_EXTRA_ASCII_BSD
+            | PCRE2_EXTRA_ASCII_BSS
+            | PCRE2_EXTRA_ASCII_BSW
+            | PCRE2_EXTRA_ASCII_DIGIT
+            | PCRE2_EXTRA_ASCII_POSIX;
+        assert_eq!(xoptions(b"(?a)"), all);
+        assert_eq!(xoptions(b"(?ai)"), all);
+        assert_eq!(
+            parse_with(b"(?-aD)", 0, all),
+            Ok(options_item(0, all & !PCRE2_EXTRA_ASCII_BSD).to_vec())
+        );
+        // The option reaches the escapes.
+        assert_eq!(
+            parse_with(b"(?aD)\\d", PCRE2_UCP, 0).map(|parsed| parsed[3]),
+            Ok(esc(ESC_d))
+        );
+    }
+
+    #[test]
+    fn change_of_duplicate_names_is_recorded_in_the_flags() {
+        for pattern in [&b"(?J)"[..], b"(?-J)"] {
+            let mut cb = block(pattern, LF);
+            parse_regex(0, 0, 0, &mut cb).unwrap();
+            assert_eq!(cb.external_flags, PCRE2_JCHANGED);
+        }
+        assert_eq!(parse(b"(?J)"), Ok(options_item(PCRE2_DUPNAMES, 0).to_vec()));
+    }
+
+    #[test]
+    fn options_go_back_at_the_end_of_their_group() {
+        let caseless = options_item(PCRE2_CASELESS, 0);
+        // The setting inside the capture group ends with the group, so the
+        // second setting changes the options again.
+        let mut expected = vec![capture(1), A];
+        expected.extend(caseless);
+        expected.extend([B, KET, C]);
+        expected.extend(caseless);
+        assert_eq!(parse(b"(a(?i)b)c(?i)"), Ok(expected));
+
+        let mut expected = vec![NOCAPTURE];
+        expected.extend(caseless);
+        expected.extend([A, KET]);
+        expected.extend(caseless);
+        assert_eq!(parse(b"(?i:a)(?i)"), Ok(expected));
+
+        // Two settings at one level share the block of the level.
+        let mut expected = vec![capture(1)];
+        expected.extend(caseless);
+        expected.extend(options_item(PCRE2_CASELESS | PCRE2_DOTALL, 0));
+        expected.push(KET);
+        expected.extend(options_item(PCRE2_DOTALL, 0));
+        assert_eq!(parse(b"((?i)(?s))(?s)"), Ok(expected));
+    }
+
+    #[test]
+    fn branch_reset_group_numbers_its_branches_alike() {
+        let mut cb = block(b"(?|(a)|(b))(c)", LF);
+        parse_regex(0, 0, 0, &mut cb).unwrap();
+        assert_eq!(
+            cb.parsed_pattern,
+            [
+                NOCAPTURE,
+                capture(1),
+                A,
+                KET,
+                META_ALT,
+                capture(1),
+                B,
+                KET,
+                KET,
+                capture(2),
+                C,
+                KET,
+                META_END
+            ]
+        );
+        assert_eq!(cb.external_flags, PCRE2_DUPCAPUSED);
+        assert_eq!(cb.bracount, 2);
+
+        // The count after the group is the greatest of the branches.
+        let numbers = |pattern: &[u8]| -> Vec<u32> {
+            parse(pattern)
+                .unwrap()
+                .into_iter()
+                .filter(|&item| meta_code(item) == META_CAPTURE)
+                .map(meta_data)
+                .collect()
+        };
+        assert_eq!(numbers(b"(?|(a)(b)|(c))(d)"), [1, 2, 1, 3]);
+        assert_eq!(numbers(b"(?|(a)|(b)(c))(d)"), [1, 1, 2, 3]);
+        assert_eq!(numbers(b"(x)(?|(a)|(?|(b)|(c)(d)))(e)"), [1, 2, 2, 2, 3, 4]);
+        // A bar inside a plain group does not reset the count.
+        assert_eq!(numbers(b"(?|((a)|(b))|(c))"), [1, 2, 3, 1]);
+    }
+
+    #[test]
+    fn nesting_of_parentheses_is_limited() {
+        let limited = |pattern: &[u8], limit| {
+            let mut cb = block(pattern, LF);
+            cb.parens_nest_limit = limit;
+            parse_regex(0, 0, 0, &mut cb).map_err(|code| (code, cb.erroroffset))
+        };
+        assert_eq!(limited(b"((a))", 2), Ok(()));
+        assert_eq!(limited(b"(((a)))", 2), Err((ERR19, 3)));
+        assert_eq!(limited(b"(a)", 0), Err((ERR19, 1)));
+        // A setting that is no group does not count.
+        assert_eq!(limited(b"(?i)(?s)a", 0), Ok(()));
+    }
+
+    #[test]
+    fn nest_stack_has_a_fixed_size() {
+        let nested = |count: usize| {
+            let mut pattern = b"(?:".repeat(count);
+            pattern.extend(b")".repeat(count));
+            let mut cb = block(&pattern, LF);
+            cb.parens_nest_limit = 1000;
+            parse_regex(0, 0, 0, &mut cb).map_err(|code| (code, cb.erroroffset))
+        };
+        assert_eq!(nested(375), Ok(()));
+        assert_eq!(nested(376), Err((ERR84, 375 * 3 + 2)));
+    }
+
+    #[test]
+    fn capture_groups_are_limited_in_number() {
+        let pattern = b"()".repeat(65536);
+        assert_eq!(parse(&pattern), Err((ERR97, 65535 * 2 + 1)));
+        assert!(parse(&pattern[..65535 * 2]).is_ok());
+    }
+
+    /// Parses a pattern and returns the options at the end of the pass.
+    fn final_options(pattern: &[u8], options: u32, xoptions: u32) -> (u32, u32) {
+        let mut cb = block(pattern, LF);
+        let mut parser = new_parser(0, options, xoptions, &mut cb);
+        parser.parse().unwrap();
+        (parser.options, parser.xoptions)
+    }
+
+    /// The numbers of the capture groups of a pattern in the order of their
+    /// opening parentheses.
+    fn capture_numbers(pattern: &[u8]) -> Vec<u32> {
+        parse(pattern)
+            .unwrap()
+            .into_iter()
+            .filter(|&item| meta_code(item) == META_CAPTURE)
+            .map(meta_data)
+            .collect()
+    }
+
+    fn limited(pattern: &[u8], options: u32, limit: u32) -> Result<(), (i32, usize)> {
+        let mut cb = block(pattern, LF);
+        cb.parens_nest_limit = limit;
+        parse_regex(0, options, 0, &mut cb).map_err(|code| (code, cb.erroroffset))
+    }
+
+    #[test]
+    fn every_tracked_option_ends_with_its_group() {
+        let all = PARSE_TRACKED_OPTIONS;
+        let xall = PARSE_TRACKED_EXTRA_OPTIONS;
+        for letters in ["i", "m", "s", "x", "xx", "n", "J", "U", "r", "a"] {
+            let group = format!("(?{letters}:a)");
+            assert_eq!(final_options(group.as_bytes(), 0, 0), (0, 0), "{group}");
+            let inside = format!("((?{letters})a)");
+            assert_eq!(final_options(inside.as_bytes(), 0, 0), (0, 0), "{inside}");
+            let unset = format!("(?-{letters}:a)");
+            assert_eq!(
+                final_options(unset.as_bytes(), all, xall),
+                (all, xall),
+                "{unset}"
+            );
+        }
+        // The options that are not tracked stay as they are.
+        let options = PCRE2_ANCHORED | PCRE2_UCP;
+        let xoptions = PCRE2_EXTRA_BAD_ESCAPE_IS_LITERAL;
+        assert_eq!(
+            final_options(b"(?i:a)", options, xoptions),
+            (options, xoptions)
+        );
+    }
+
+    #[test]
+    fn option_setting_sets_before_it_unsets() {
+        assert_eq!(final_options(b"(?i-i)", PCRE2_CASELESS, 0), (0, 0));
+        assert_eq!(
+            final_options(b"(?r-r)", 0, PCRE2_EXTRA_CASELESS_RESTRICT),
+            (0, 0)
+        );
+        // The circumflex leaves the options that have no letter in Perl.
+        assert_eq!(
+            final_options(b"(?^)", PARSE_TRACKED_OPTIONS, PARSE_TRACKED_EXTRA_OPTIONS),
+            (
+                PCRE2_UNGREEDY | PCRE2_DUPNAMES,
+                PARSE_TRACKED_EXTRA_OPTIONS & !PCRE2_EXTRA_CASELESS_RESTRICT
+            )
+        );
+    }
+
+    #[test]
+    fn setting_inside_a_group_keeps_the_block_of_the_outer_level() {
+        let both = PCRE2_CASELESS | PCRE2_DOTALL;
+        let mut expected = options_item(PCRE2_CASELESS, 0).to_vec();
+        expected.push(capture(1));
+        expected.extend(options_item(both, 0));
+        expected.extend([A, KET]);
+        expected.extend(options_item(both, 0));
+        assert_eq!(parse(b"(?i)((?s)a)(?s)"), Ok(expected));
+    }
+
+    #[test]
+    fn groups_in_a_row_do_not_fill_the_nest_stack() {
+        for group in [&b"(?:a)"[..], b"((?i)a)", b"(?|a)", b"(?i)"] {
+            assert!(parse(&group.repeat(400)).is_ok());
+        }
+    }
+
+    #[test]
+    fn only_a_branch_reset_group_resets_the_count() {
+        assert_eq!(capture_numbers(b"(?:(a)|(b))(c)"), [1, 2, 3]);
+        assert_eq!(capture_numbers(b"(?i:(a)|(b))(c)"), [1, 2, 3]);
+        // A later branch with fewer groups does not lower the count.
+        assert_eq!(capture_numbers(b"(?|(a)(b)|(c)|(d))(e)"), [1, 2, 1, 1, 3]);
+    }
+
+    #[test]
+    fn nesting_limit_is_checked_before_the_next_item() {
+        // The check comes first in the loop, before quotes and comments.
+        assert_eq!(limited(b"(((?#x)", 0, 1), Err((ERR19, 2)));
+        assert_eq!(limited(b"((\\Q\\E", 0, 1), Err((ERR19, 2)));
+        // At the end of the pattern the open groups are the error.
+        assert_eq!(limited(b"((?:", 0, 1), Err((ERR14, 4)));
+        assert_eq!(limited(b"(?|", 0, 0), Err((ERR14, 3)));
+    }
+
+    #[test]
+    fn count_of_open_groups_does_not_wrap() {
+        let mut pattern = b"(".repeat(65536);
+        pattern.push(b'a');
+        // The count has 16 bits. A group that does not fit is refused.
+        assert_eq!(
+            limited(&pattern, PCRE2_NO_AUTO_CAPTURE, u32::MAX),
+            Err((ERR19, 65536))
+        );
+        assert_eq!(
+            limited(&pattern, PCRE2_NO_AUTO_CAPTURE, 65534),
+            Err((ERR19, 65535))
+        );
+        assert_eq!(
+            limited(&pattern[1..], PCRE2_NO_AUTO_CAPTURE, u32::MAX),
+            Err((ERR14, 65536))
+        );
+        let nested = b"(?:".repeat(65536);
+        assert_eq!(limited(&nested, 0, u32::MAX), Err((ERR84, 375 * 3 + 2)));
+    }
+
+    #[test]
+    fn error_offset_stays_inside_the_pattern() {
+        // In UTF mode a lone byte of NEL counts as a newline of two bytes,
+        // which must not carry the position past the end.
+        let pattern = b"(#\x85";
+        let mut cb = block(
+            pattern,
+            Newline {
+                nltype: NLTYPE_ANY,
+                nllen: 0,
+                nl: [0, 0],
+            },
+        );
+        let options = PCRE2_EXTENDED | PCRE2_UTF | PCRE2_NO_UTF_CHECK;
+        assert_eq!(parse_regex(0, options, 0, &mut cb), Err(ERR14));
+        assert_eq!(cb.erroroffset, 3);
     }
 }
