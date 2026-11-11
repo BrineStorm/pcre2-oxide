@@ -3,6 +3,7 @@
 mod cgroup;
 mod errors;
 mod escape;
+mod generate;
 mod lookbehind;
 mod meta;
 mod parse;
@@ -17,12 +18,14 @@ mod parse_verb;
 mod test_support;
 
 use self::errors::*;
+use self::generate::{Generator, COMPILE_WORK_SIZE, MAX_PATTERN_SIZE};
 use crate::consts::*;
 use crate::context::CompileContext;
 use crate::internal::{
-    CTYPES_OFFSET, DEFAULT_TABLES, ERROR_NOT_IMPLEMENTED, PCRE2_BSR_SET, PCRE2_NE_ATST_SET,
-    PCRE2_NL_SET, PCRE2_NOJIT, PCRE2_NOTEMPTY_SET, PCRE2_OPTIM_AUTO_POSSESS,
-    PCRE2_OPTIM_DOTSTAR_ANCHOR, PCRE2_OPTIM_START_OPTIMIZE,
+    CTYPES_OFFSET, DEFAULT_TABLES, OP_BRA, OP_END, PCRE2_BSR_SET, PCRE2_HASACCEPT,
+    PCRE2_MATCH_EMPTY, PCRE2_MODE8, PCRE2_NE_ATST_SET, PCRE2_NL_SET, PCRE2_NOJIT,
+    PCRE2_NOTEMPTY_SET, PCRE2_OPTIM_AUTO_POSSESS, PCRE2_OPTIM_DOTSTAR_ANCHOR,
+    PCRE2_OPTIM_START_OPTIMIZE,
 };
 use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF, NLTYPE_FIXED};
 use crate::utf::valid_utf;
@@ -159,10 +162,56 @@ impl CompileError {
 }
 
 /// A compiled pattern.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Code {
-    // The compiled form comes with the pattern compiler.
-    _private: (),
+    pub(crate) re: RealCode,
+}
+
+impl Code {
+    /// The contents of the compiled pattern, for the test driver.
+    #[doc(hidden)]
+    pub fn real_code(&self) -> &RealCode {
+        &self.re
+    }
+}
+
+/// The contents of a compiled pattern. `pcre2_real_code` of the original,
+/// with the table of names and the code that follow it there.
+#[doc(hidden)]
+#[derive(Debug, Clone)]
+pub struct RealCode {
+    /// The character tables.
+    pub tables: &'static [u8],
+    /// The code units below 256 that can start a match.
+    pub start_bitmap: [u8; 32],
+    /// The options of the caller.
+    pub compile_options: u32,
+    /// The options with the ones that the pattern sets.
+    pub overall_options: u32,
+    pub extra_options: u32,
+    pub flags: u32,
+    pub limit_heap: u32,
+    pub limit_match: u32,
+    pub limit_depth: u32,
+    pub first_codeunit: u32,
+    pub last_codeunit: u32,
+    pub bsr_convention: u16,
+    pub newline_convention: u16,
+    /// The length of the longest lookbehind, in characters.
+    pub max_lookbehind: u16,
+    /// The least length of a match, in characters.
+    pub minlength: u16,
+    /// The highest number of a capture group.
+    pub top_bracket: u16,
+    /// The highest number of a group that a back reference refers to.
+    pub top_backref: u16,
+    pub name_entry_size: u16,
+    pub name_count: u16,
+    pub optimization_flags: u32,
+    /// The table of names. An entry has the number of a group and its
+    /// name.
+    pub name_table: Vec<u8>,
+    pub code: Vec<u8>,
 }
 
 /// The data that the passes over a pattern share, `compile_block` of the
@@ -193,6 +242,15 @@ pub(crate) struct CompileBlock<'a> {
     /// The limit on the length of a lookbehind whose branches vary in
     /// length.
     pub max_varlookbehind: u32,
+    /// The highest number of a group that a back reference refers to.
+    pub top_backref: u32,
+    /// `REQ_VARY` after an item of variable length, for the flags of a
+    /// required code unit.
+    pub req_varyopt: u32,
+    /// The count of open assertions.
+    pub assert_depth: u16,
+    /// The pattern has (*ACCEPT).
+    pub had_accept: bool,
     /// The groups with names, in the order of the pattern.
     pub named_groups: Vec<cgroup::NamedGroup>,
     /// The size of an entry of the name table.
@@ -453,6 +511,10 @@ pub fn compile(
         has_lookbehind: false,
         max_lookbehind: 0,
         max_varlookbehind: ccontext.max_varlookbehind(),
+        top_backref: 0,
+        req_varyopt: 0,
+        assert_depth: 0,
+        had_accept: false,
         named_groups: Vec::new(),
         name_entry_size: 0,
         dupnames: false,
@@ -478,14 +540,125 @@ pub fn compile(
         }
     }
 
-    // The code generator is absent so far.
-    Err(CompileError::new(ERROR_NOT_IMPLEMENTED, 0))
+    // The first run of the code generator finds the length of the code.
+    // An error that sets no offset of its own is at the end of the pattern.
+    cb.erroroffset = pattern.len();
+    let mut generator = Generator {
+        cb: &mut cb,
+        code: vec![0; COMPILE_WORK_SIZE],
+        lengthrun: true,
+    };
+    let mut length = 1; // The opcode that ends the code.
+    let mut ignored = 0;
+    generator.put(0, OP_BRA);
+    if let Err(code) = generator.compile_regex(
+        start.external_options,
+        start.xoptions,
+        &mut 0,
+        &mut 0,
+        0,
+        &mut length,
+    ) {
+        return Err(CompileError::new(code, generator.cb.erroroffset));
+    }
+    if length > MAX_PATTERN_SIZE {
+        return Err(CompileError::new(ERR20, 0));
+    }
+
+    // The table of names stands before the code. Both count for the limit
+    // on the size of a compiled pattern.
+    let entry_size = usize::from(generator.cb.name_entry_size);
+    let names = generator.cb.named_groups.len();
+    if names * entry_size + length > ccontext.max_pattern_compiled_length() {
+        return Err(CompileError::new(ERR101, 0));
+    }
+    let mut name_table = vec![0; names * entry_size];
+    let mut tablecount = 0;
+    for index in 0..names {
+        // A later entry of a name was added with the first one.
+        if generator.cb.named_groups[index].length > 0 {
+            tablecount = cgroup::add_name_to_table(
+                pattern,
+                &generator.cb.named_groups,
+                index,
+                &mut name_table,
+                entry_size,
+                tablecount,
+            );
+        }
+    }
+
+    // The second run writes the code.
+    generator.cb.assert_depth = 0;
+    generator.cb.req_varyopt = 0;
+    generator.cb.had_accept = false;
+    generator.code = vec![0; length];
+    generator.lengthrun = false;
+    generator.put(0, OP_BRA);
+    let mut code = 0;
+    let (nonempty, _units) = match generator.compile_regex(
+        start.external_options,
+        start.xoptions,
+        &mut code,
+        &mut 0,
+        0,
+        &mut ignored,
+    ) {
+        Ok(compiled) => compiled,
+        Err(code) => return Err(CompileError::new(code, generator.cb.erroroffset)),
+    };
+    generator.put(code, OP_END);
+    let usedlength = code + 1;
+    if usedlength > length {
+        return Err(CompileError::new(ERR23, 0));
+    }
+    generator.code.truncate(usedlength);
+    let code = std::mem::take(&mut generator.code);
+
+    let mut flags = PCRE2_MODE8 | cb.external_flags | start.setflags;
+    if !nonempty {
+        flags |= PCRE2_MATCH_EMPTY;
+    }
+    if cb.had_accept {
+        flags |= PCRE2_HASACCEPT;
+    }
+
+    // What follows in the original is absent so far. It is the automatic
+    // possessification, the check for an anchored pattern, the first and
+    // the required code unit and the study of the pattern. A pattern
+    // matches the same without them.
+    Ok(Code {
+        re: RealCode {
+            tables: &DEFAULT_TABLES,
+            start_bitmap: [0; 32],
+            compile_options: start.options,
+            overall_options: start.external_options,
+            extra_options: start.xoptions,
+            flags,
+            limit_heap: start.limit_heap,
+            limit_match: start.limit_match,
+            limit_depth: start.limit_depth,
+            first_codeunit: 0,
+            last_codeunit: 0,
+            bsr_convention: start.bsr as u16,
+            newline_convention: start.newline as u16,
+            max_lookbehind: cb.max_lookbehind as u16,
+            minlength: 0,
+            top_bracket: cb.bracount as u16,
+            top_backref: cb.top_backref as u16,
+            name_entry_size: cb.name_entry_size,
+            name_count: names as u16,
+            optimization_flags: start.optim_flags,
+            name_table,
+            code,
+        },
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::internal::PCRE2_OPTIMIZATION_ALL;
+    use crate::internal::{OP_CHAR, OP_KET, PCRE2_OPTIMIZATION_ALL};
 
     fn start(pattern: &[u8], options: u32) -> Result<Start, CompileError> {
         pattern_start(pattern, options, &CompileContext::new())
@@ -803,14 +976,15 @@ mod tests {
     }
 
     #[test]
-    fn compile_reports_start_errors_and_the_absent_code_generator() {
+    fn compile_reports_start_errors_and_gives_the_code() {
         assert_eq!(
             compile(b"(*LIMIT_MATCH=x)", 0, None).unwrap_err(),
             CompileError::new(PCRE2_ERROR_VERB_UNKNOWN, 14)
         );
+        let code = compile(b"abc", 0, None).unwrap();
         assert_eq!(
-            compile(b"abc", 0, None).unwrap_err().code,
-            ERROR_NOT_IMPLEMENTED
+            code.real_code().code,
+            [OP_BRA, 0, 9, OP_CHAR, b'a', OP_CHAR, b'b', OP_CHAR, b'c', OP_KET, 0, 9, OP_END]
         );
         let mut context = CompileContext::new();
         context.set_max_pattern_length(1);
@@ -835,20 +1009,16 @@ mod tests {
         assert_eq!(failure(b"\\x{100}", 0, 0), (134, 6));
         assert_eq!(failure(b"\\j", 0, 0), (103, 2));
         // The extra options reach it too.
-        assert_eq!(
-            failure(b"\\j", 0, PCRE2_EXTRA_BAD_ESCAPE_IS_LITERAL).0,
-            ERROR_NOT_IMPLEMENTED
-        );
+        let mut context = CompileContext::new();
+        context.set_compile_extra_options(PCRE2_EXTRA_BAD_ESCAPE_IS_LITERAL);
+        assert!(compile(b"\\j", 0, Some(&context)).is_ok());
     }
 
     #[test]
     fn options_of_the_caller_reach_the_parser() {
         // An empty class is a class with its option only.
         assert_eq!(failure(b"[]", 0, 0), (106, 2));
-        assert_eq!(
-            failure(b"[]", PCRE2_ALLOW_EMPTY_CLASS, 0).0,
-            ERROR_NOT_IMPLEMENTED
-        );
+        assert!(compile(b"[]", PCRE2_ALLOW_EMPTY_CLASS, None).is_ok());
     }
 
     #[test]
@@ -863,7 +1033,10 @@ mod tests {
             b"(*CRLF)#\n\\j\r\n",
             b"(*ANYCRLF)#\x0b\\j\n",
         ] {
-            assert_eq!(extended(pattern).0, ERROR_NOT_IMPLEMENTED);
+            assert!(
+                compile(pattern, PCRE2_EXTENDED, None).is_ok(),
+                "{pattern:?}"
+            );
         }
     }
 }

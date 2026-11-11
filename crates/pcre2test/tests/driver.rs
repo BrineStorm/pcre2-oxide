@@ -350,12 +350,14 @@ fn pattern_messages(line: &str) -> String {
     text[line.len() + 1..].to_string()
 }
 
-const NO_COMPILER: &str = "** Not implemented: pattern compilation\n";
+/// What a pattern gives that the compiler accepts. The use of a compiled
+/// pattern is absent so far.
+const COMPILED: &str = "** Not implemented: compiled patterns\n";
 
 #[test]
 fn pattern_modifiers_are_decoded_before_compilation() {
-    assert_eq!(pattern_messages("/abc/"), NO_COMPILER);
-    assert_eq!(pattern_messages("/abc/gi,aftertext"), NO_COMPILER);
+    assert_eq!(pattern_messages("/abc/"), COMPILED);
+    assert_eq!(pattern_messages("/abc/gi,aftertext"), COMPILED);
     assert_eq!(
         pattern_messages("/abc/bogus"),
         "** Unrecognized modifier 'b' in modifier string \"bogus\"\n"
@@ -372,7 +374,7 @@ fn backslash_after_the_delimiter_belongs_to_the_pattern() {
                    \x20       here: abc\\ |<--|\n";
     assert_eq!(pattern_messages("/abc/\\"), failure);
     assert_eq!(pattern_messages("/abc/\\i"), failure);
-    assert_eq!(pattern_messages("/abc/i"), NO_COMPILER);
+    assert_eq!(pattern_messages("/abc/i"), COMPILED);
     assert_eq!(
         pattern_messages("/abc/\\\\"),
         "** Unrecognized modifier '\\' in modifier string \"\\\"\n"
@@ -409,16 +411,16 @@ fn exclusive_pattern_modifiers_are_refused() {
 
 #[test]
 fn hex_and_expanded_patterns_are_prepared() {
-    assert_eq!(pattern_messages("/61 'b' 63/hex"), NO_COMPILER);
+    assert_eq!(pattern_messages("/61 'b' 63/hex"), COMPILED);
     assert_eq!(
         pattern_messages("/61 6/hex"),
         "** Odd number of digits in hex pattern\n"
     );
     assert_eq!(
         pattern_messages("/a\\[bc]{2}d/expand,info"),
-        format!("Expanded: abcbcd\n{NO_COMPILER}")
+        format!("Expanded: abcbcd\n{COMPILED}")
     );
-    assert_eq!(pattern_messages("/a\\[bc]{2}d/expand"), NO_COMPILER);
+    assert_eq!(pattern_messages("/a\\[bc]{2}d/expand"), COMPILED);
     assert_eq!(
         pattern_messages("/\\[a]{0}/expand,info"),
         "** Zero repeat not allowed\n"
@@ -435,8 +437,8 @@ fn character_tables_are_checked() {
         pattern_messages("/a/locale=fr_FR"),
         "** Failed to set locale \"fr_FR\"\n"
     );
-    assert_eq!(pattern_messages("/a/locale=C"), NO_COMPILER);
-    assert_eq!(pattern_messages("/a/tables=2"), NO_COMPILER);
+    assert_eq!(pattern_messages("/a/locale=C"), COMPILED);
+    assert_eq!(pattern_messages("/a/tables=2"), COMPILED);
     assert_eq!(
         pattern_messages("/a/tables=3"),
         "** 'Tables = 3' is invalid: binary tables have not been loaded\n"
@@ -459,7 +461,7 @@ fn pushed_patterns_report_what_they_ignore() {
         pattern_messages("/a/push,aftertext,allvector,newline=cr"),
         format!(
             "** Ignored when compiled pattern is stacked with 'push': aftertext allvector\n\
-             {NO_COMPILER}"
+             {COMPILED}"
         )
     );
     assert_eq!(
@@ -467,10 +469,10 @@ fn pushed_patterns_report_what_they_ignore() {
         format!(
             "** Ignored when compiled pattern is stacked with 'push': mark\n\
              ** Applies only to compile when pattern is stacked with 'push': jitverify\n\
-             {NO_COMPILER}"
+             {COMPILED}"
         )
     );
-    assert_eq!(pattern_messages("/a/pushtablescopy,info"), NO_COMPILER);
+    assert_eq!(pattern_messages("/a/pushtablescopy,info"), COMPILED);
 }
 
 #[test]
@@ -538,7 +540,7 @@ fn compile_errors_without_a_place_have_no_context_line() {
         "Failed: error 188 at offset 0: pattern string is longer than the limit set by the \
          application\n"
     );
-    assert_eq!(pattern_messages("/abc/max_pattern_length=3"), NO_COMPILER);
+    assert_eq!(pattern_messages("/abc/max_pattern_length=3"), COMPILED);
     assert_eq!(
         pattern_messages("/abc/utf,never_utf"),
         "Failed: error 174 at offset 0: using UTF is disabled by the application\n"
@@ -555,7 +557,7 @@ fn forbid_utf_locks_utf_and_ucp_out() {
              /(*UCP)abc/\n\
              Failed: error 175 at offset 6: using UCP is disabled by the application\n\
              \x20       here: (*UCP) |<--| abc\n\n\
-             /abc/literal\n{NO_COMPILER}"
+             /abc/literal\n{COMPILED}"
         )
     );
 }
@@ -565,8 +567,8 @@ fn null_pattern_is_valid_with_a_zero_length_only() {
     let failure = "Failed: error 116 at offset 0: pattern passed as NULL with non-zero length\n";
     assert_eq!(pattern_messages("//null_pattern"), failure);
     assert_eq!(pattern_messages("/abc/null_pattern,use_length"), failure);
-    assert_eq!(pattern_messages("//null_pattern,use_length"), NO_COMPILER);
-    assert_eq!(pattern_messages("//null_pattern,hex"), NO_COMPILER);
+    assert_eq!(pattern_messages("//null_pattern,use_length"), COMPILED);
+    assert_eq!(pattern_messages("//null_pattern,hex"), COMPILED);
 }
 
 #[test]
@@ -574,7 +576,7 @@ fn newline_default_and_null_context_reach_the_compiler() {
     // Without a context the limit of the context does not apply.
     assert_eq!(
         pattern_messages("/abcd/max_pattern_length=3,null_context"),
-        NO_COMPILER
+        COMPILED
     );
 }
 
@@ -596,7 +598,7 @@ fn default_modifiers_apply_to_later_patterns() {
     // A pattern starts from the defaults again, its own modifiers are gone.
     assert_eq!(
         output("/abc/push\n\n/abc/pushcopy\n"),
-        format!("/abc/push\n{NO_COMPILER}\n/abc/pushcopy\n{NO_COMPILER}")
+        format!("/abc/push\n{COMPILED}\n/abc/pushcopy\n{COMPILED}")
     );
     // Modifiers before an error in #pattern stay set.
     assert_eq!(
@@ -622,7 +624,7 @@ fn perltest_restricts_modifiers() {
     assert_eq!(
         output("#perltest\n/abc/gi\n\n/abc/I\n"),
         format!(
-            "#perltest\n/abc/gi\n{NO_COMPILER}\n/abc/I\n\
+            "#perltest\n/abc/gi\n{COMPILED}\n/abc/I\n\
              ** \"info\" is not allowed in a Perl-compatible test\n"
         )
     );

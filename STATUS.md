@@ -45,6 +45,10 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   number and with a string.
 - Stage 1, parser, Unicode. Properties by `\p` and `\P`, the properties that `\d`, `\s`,
   `\w` and the POSIX classes stand for in UCP mode, and names of groups in UTF mode.
+- Stage 1, code generator, first part. The compiled pattern with its table of names, and
+  the code for literals, `^`, `$`, `.`, escapes, properties and option settings. A test
+  compares the code with the code of the original for the patterns of its test files,
+  which `maint/original_code.py` records in `tests/original_code.txt`.
 - Stage 1, lookbehinds. Every branch of a lookbehind assertion gets its length, measured
   through groups, back references and calls. A branch without a limited length is refused.
 - A UTF pattern is checked for validity before it is parsed.
@@ -54,16 +58,22 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
 
 The driver echoes input, handles comments, `#if`, `#endif`, `#forbid_utf`, `#perltest`,
 `#newline_default`, `#pattern` and `#subject`, and passes a prepared pattern to the compiler.
-The compiler parses a whole pattern and stops before the code generator.
+The compiler parses a whole pattern and generates code for the simple items. A pattern
+with other items is reported as not implemented.
 Everything else prints a `** Not implemented` line, so the affected tests fail in the
 comparison.
 
 ## Next
 
-- Stage 1, library. The compiled pattern structure and the code generator.
+- Stage 1, code generator. Groups, quantifiers, classes, back references, calls, verbs
+  and callouts, then the passes after the generator.
 - Stage 1. Pattern compiler and `pcre2_match` without UTF, aimed at `testinput1`.
 
 ## Known gaps
+
+- The passes after the code generator are absent. They are the automatic
+  possessification, the check for an anchored pattern, the first and the required code
+  unit and the study of the pattern. A pattern matches the same without them.
 
 - The driver knows the C locale only. A pattern with another locale is refused the way the
   original refuses a locale that the system lacks.
