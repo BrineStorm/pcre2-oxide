@@ -384,9 +384,10 @@ impl Parser<'_, '_> {
                 Some(b'=') => self.lookbehind(META_LOOKBEHIND),
                 Some(b'!') => self.lookbehind(META_LOOKBEHINDNOT),
                 Some(b'*') => self.lookbehind(META_LOOKBEHIND_NA),
-                _ => self.absent(thisptr),
+                _ => self.define_name(b'>'),
             },
-            b'P' => self.python_item(thisptr),
+            b'\'' => self.define_name(b'\''),
+            b'P' => self.python_item(),
             // Calls of the pattern and of groups as subroutines.
             b'R' => self.recurse_pattern(),
             b'+' => self.recurse_forward(),
@@ -395,8 +396,8 @@ impl Parser<'_, '_> {
                 self.recurse_by_number()
             }
             b'&' => self.recurse_by_name(),
-            // Named groups, callouts and conditions are absent so far.
-            b'C' | b'(' | b'\'' => self.absent(thisptr),
+            // Callouts and conditions are absent so far.
+            b'C' | b'(' => self.absent(thisptr),
             // (?| or an option setting, which may start a group.
             _ => self.option_setting(),
         }
@@ -1262,16 +1263,7 @@ mod tests {
 
     #[test]
     fn absent_constructs_are_reported_as_such() {
-        for pattern in [
-            &b"(?<n>a)"[..],
-            b"(?<",
-            b"(?(1)a)",
-            b"(?C)",
-            b"(?P<n>a)",
-            b"(?'n'a)",
-            b"\\p{L}",
-            b"\\PL",
-        ] {
+        for pattern in [&b"(?(1)a)"[..], b"(?C)", b"\\p{L}", b"\\PL"] {
             assert_eq!(parse(pattern).unwrap_err().0, ERROR_NOT_IMPLEMENTED);
         }
         // With UCP the class escapes stand for properties.

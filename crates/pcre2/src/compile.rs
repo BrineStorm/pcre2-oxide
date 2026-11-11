@@ -1,11 +1,13 @@
 //! Compilation of a pattern. After pcre2_compile.c.
 
+mod cgroup;
 mod errors;
 mod escape;
 mod meta;
 mod parse;
 mod parse_assert;
 mod parse_class;
+mod parse_name;
 mod parse_ref;
 mod parse_verb;
 #[cfg(test)]
@@ -182,6 +184,13 @@ pub(crate) struct CompileBlock<'a> {
     pub external_options: u32,
     /// The pattern has a lookbehind assertion.
     pub has_lookbehind: bool,
+    /// The groups with names, in the order of the pattern.
+    pub named_groups: Vec<cgroup::NamedGroup>,
+    /// The size of an entry of the name table.
+    pub name_entry_size: u16,
+    /// A name stands for more than one group. The original sets this and
+    /// reads the mark in the entries of the list instead.
+    pub dupnames: bool,
     pub parsed_pattern: Vec<u32>,
 }
 
@@ -432,6 +441,9 @@ pub fn compile(
         parens_nest_limit: ccontext.parens_nest_limit(),
         external_options: start.external_options,
         has_lookbehind: false,
+        named_groups: Vec::new(),
+        name_entry_size: 0,
+        dupnames: false,
         parsed_pattern: Vec::new(),
     };
 

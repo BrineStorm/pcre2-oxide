@@ -79,16 +79,14 @@ impl Parser<'_, '_> {
     }
 
     /// Handles the items of Python that start with `(?P`, `case CHAR_P` of
-    /// the original. The position is at the letter, and `thisptr` is the
-    /// position of the parenthesis.
-    pub(super) fn python_item(&mut self, thisptr: usize) -> Result<(), i32> {
+    /// the original. The position is at the letter.
+    pub(super) fn python_item(&mut self) -> Result<(), i32> {
         let pattern = self.pattern;
         self.ptr += 1;
         match pattern.get(self.ptr) {
             None => Err(ERR14),
-            // (?P<name> is (?<name>, a group with a name. These are absent
-            // so far.
-            Some(b'<') => self.absent(thisptr),
+            // (?P<name> is (?<name>, a group with a name.
+            Some(b'<') => self.define_name(b'>'),
             // (?P>name) is (?&name).
             Some(b'>') => self.recurse_by_name(),
             // (?P=name) is \k<name>.
@@ -289,7 +287,7 @@ mod tests {
         assert_eq!(parse(b"(?&name)"), Ok(vec![BYNAME, 4, 0, 3]));
         assert_eq!(parse(b"a(?P>n_1)b"), Ok(vec![A, BYNAME, 3, 0, 5, B]));
         // Cases of testinput2.
-        assert_eq!(parse(b"(?<a>)(?&)").unwrap_err().0, ERROR_NOT_IMPLEMENTED);
+        assert_eq!(parse(b"(?<a>)(?&)"), Err((ERR62, 9)));
         assert_eq!(parse(b"(?&)"), Err((ERR62, 3)));
         assert_eq!(parse(b"(?P>)"), Err((ERR62, 4)));
         // Other cases.
