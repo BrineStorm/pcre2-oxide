@@ -42,7 +42,7 @@ fn body<'a>(source: &'a str, marker: &str, end: &str) -> &'a str {
 
 /// The numbers of a C table.
 fn numbers(source: &str, name: &str) -> Vec<i64> {
-    let text = without_comments(body(source, &format!("PRIV({name})[] = {{"), "};"));
+    let text = without_comments(body(source, &format!("PRIV({name})[] ="), "};"));
     text.split(|c: char| c == ',' || c == '{' || c == '}' || c.is_whitespace())
         .filter(|token| !token.is_empty())
         .map(|token| {
@@ -359,4 +359,13 @@ fn layout_of_a_record_matches_the_original() {
         assert_eq!(theirs[5] >> 11, i64::from(ours.bidiclass()));
         assert_eq!(theirs[6] & 0xfff, ours.bprops() as i64);
     }
+}
+
+#[test]
+fn utf8_tables_match_the_original() {
+    let source = read("upstream/src/pcre2_tables.c");
+    assert_eq!(numbers(&source, "utf8_table1"), wide(&port::UTF8_TABLE1));
+    assert_eq!(numbers(&source, "utf8_table2"), wide(&port::UTF8_TABLE2));
+    assert_eq!(numbers(&source, "utf8_table3"), wide(&port::UTF8_TABLE3));
+    assert_eq!(numbers(&source, "utf8_table4"), wide(&port::UTF8_TABLE4));
 }
