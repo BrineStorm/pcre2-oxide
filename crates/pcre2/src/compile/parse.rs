@@ -52,7 +52,7 @@ const PARSE_TRACKED_EXTRA_OPTIONS: u32 = PCRE2_EXTRA_CASELESS_RESTRICT
 /// The capture count starts again in every branch of the group.
 const NSF_RESET: u16 = 0x0001;
 /// The group is a condition that is an assertion.
-const NSF_CONDASSERT: u16 = 0x0002;
+pub(super) const NSF_CONDASSERT: u16 = 0x0002;
 /// The group is an atomic script run, which needs two closing items.
 pub(super) const NSF_ATOMICSR: u16 = 0x0004;
 
@@ -114,6 +114,11 @@ pub(super) struct Parser<'a, 'b> {
     this_parsed_item: Option<usize>,
     /// The index in the parsed pattern at which the item before starts.
     prev_parsed_item: Option<usize>,
+    /// Above zero when the next item must be the assertion of a condition.
+    /// It is 2 after `(?(` and one less after a callout.
+    pub(super) expect_cond_assert: i32,
+    /// The value of `expect_cond_assert` for the current item.
+    pub(super) prev_expect_cond_assert: i32,
 }
 
 impl Parser<'_, '_> {
@@ -288,12 +293,6 @@ impl Parser<'_, '_> {
         Ok(())
     }
 
-    /// Stops the pass at a construct that is absent so far.
-    pub(super) fn absent(&mut self, thisptr: usize) -> Result<(), i32> {
-        self.ptr = thisptr;
-        Err(ERROR_NOT_IMPLEMENTED)
-    }
-
     /// Counts one more open group. The count has 16 bits. In the original
     /// it wraps, and a pattern with that many open groups then passes as
     /// balanced. Here a group that does not fit is refused as nesting that
@@ -320,9 +319,8 @@ impl Parser<'_, '_> {
         Ok(())
     }
 
-    /// Handles an opening parenthesis. The position is after it, and
-    /// `thisptr` is the position of the parenthesis.
-    fn open_parenthesis(&mut self, thisptr: usize) -> Result<(), i32> {
+    /// Handles an opening parenthesis. The position is after it.
+    fn open_parenthesis(&mut self) -> Result<(), i32> {
         let pattern = self.pattern;
         let end = pattern.len();
         if self.ptr >= end {
@@ -396,8 +394,8 @@ impl Parser<'_, '_> {
                 self.recurse_by_number()
             }
             b'&' => self.recurse_by_name(),
-            // Callouts and conditions are absent so far.
-            b'C' | b'(' => self.absent(thisptr),
+            b'C' => self.callout(),
+            b'(' => self.condition(),
             // (?| or an option setting, which may start a group.
             _ => self.option_setting(),
         }
@@ -670,6 +668,15 @@ impl Parser<'_, '_> {
             if c == u32::from(b'\\') && self.ptr < end {
                 let next = pattern[self.ptr];
                 if next == b'Q' || next == b'E' {
+                    // Where the assertion of a condition must stand, a
+                    // quotation is allowed only when it is empty.
+                    if self.expect_cond_assert > 0
+                        && next == b'Q'
+                        && !pattern[self.ptr + 1..].starts_with(b"\\E")
+                    {
+                        self.ptr -= 1;
+                        return Err(ERR28);
+                    }
                     self.inescq = next == b'Q';
                     self.ptr += 1;
                     continue;
@@ -732,6 +739,12 @@ impl Parser<'_, '_> {
                 self.this_parsed_item = Some(self.parsed.len());
             }
 
+            // After the start of a condition that is an assertion, this
+            // item must be that assertion or the callout before it.
+            self.check_cond_assert(c)?;
+            self.prev_expect_cond_assert = self.expect_cond_assert;
+            self.expect_cond_assert = 0;
+
             // Remember the quantification state of the item before, then
             // set the default for this item.
             let prev_okquantifier = self.okquantifier;
@@ -789,7 +802,7 @@ impl Parser<'_, '_> {
 
                 b'[' => self.open_class()?,
 
-                b'(' => self.open_parenthesis(thisptr)?,
+                b'(' => self.open_parenthesis()?,
                 b'|' => self.alternation(),
                 b')' => self.close_parenthesis()?,
 
@@ -855,6 +868,8 @@ pub(super) fn new_parser<'a, 'b>(
         add_after_mark: 0,
         this_parsed_item: None,
         prev_parsed_item: None,
+        expect_cond_assert: 0,
+        prev_expect_cond_assert: 0,
         cb,
     }
 }
@@ -1263,7 +1278,7 @@ mod tests {
 
     #[test]
     fn absent_constructs_are_reported_as_such() {
-        for pattern in [&b"(?(1)a)"[..], b"(?C)", b"\\p{L}", b"\\PL"] {
+        for pattern in [&b"\\p{L}"[..], b"\\PL"] {
             assert_eq!(parse(pattern).unwrap_err().0, ERROR_NOT_IMPLEMENTED);
         }
         // With UCP the class escapes stand for properties.

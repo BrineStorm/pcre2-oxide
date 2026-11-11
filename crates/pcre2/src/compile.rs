@@ -7,6 +7,7 @@ mod meta;
 mod parse;
 mod parse_assert;
 mod parse_class;
+mod parse_cond;
 mod parse_name;
 mod parse_ref;
 mod parse_verb;

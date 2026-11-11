@@ -5,7 +5,7 @@
 use super::errors::*;
 use super::escape::{read_number, Number, MAX_GROUP_NUMBER};
 use super::meta::*;
-use super::parse::{Parser, NSF_ATOMICSR};
+use super::parse::{Parser, NSF_ATOMICSR, NSF_CONDASSERT};
 use crate::utf::forward_char;
 
 /// The alphabetic assertions, `alasnames` and `alasmeta` of the original.
@@ -41,8 +41,15 @@ impl Parser<'_, '_> {
     }
 
     /// Opens the group of an assertion, `POST_ASSERTION` of the original.
+    /// An assertion that is the condition of a group gets a block on the
+    /// nest stack, by which its closing parenthesis knows that it takes no
+    /// quantifier.
     fn post_assertion(&mut self) -> Result<(), i32> {
-        self.enter_group()
+        self.enter_group()?;
+        if self.prev_expect_cond_assert > 0 {
+            self.save_nest(NSF_CONDASSERT, 0)?;
+        }
+        Ok(())
     }
 
     /// Starts a lookahead. The position is at the last character of what
@@ -83,6 +90,13 @@ impl Parser<'_, '_> {
             .iter()
             .find(|(known, _)| *known == name)
             .ok_or(ERR95)?;
+
+        // The condition of a group can only be an atomic lookaround.
+        if self.prev_expect_cond_assert > 0
+            && !(META_LOOKAHEAD..=META_LOOKBEHINDNOT).contains(&meta)
+        {
+            return Err(ERR28);
+        }
 
         match meta {
             META_ATOMIC => self.atomic_group(),
