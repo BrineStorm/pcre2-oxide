@@ -74,7 +74,7 @@ fn is_blank(c: u8) -> bool {
 }
 
 /// Moves a position over spaces and tabs.
-fn skip_blanks(pattern: &[u8], mut ptr: usize) -> usize {
+pub(crate) fn skip_blanks(pattern: &[u8], mut ptr: usize) -> usize {
     while ptr < pattern.len() && is_blank(pattern[ptr]) {
         ptr += 1;
     }

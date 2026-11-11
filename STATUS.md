@@ -32,18 +32,20 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   groups.
 - Stage 1, parser, classes. Character classes with ranges, escapes and POSIX names, nested
   classes with set operators and the extended classes of Perl.
+- Stage 1, parser, verbs. Verbs such as `(*PRUNE)` with their names, and `(*ACCEPT)` with a
+  quantifier.
 
 The driver echoes input, handles comments, `#if`, `#endif`, `#forbid_utf`, `#perltest`,
 `#newline_default`, `#pattern` and `#subject`, and passes a prepared pattern to the compiler.
 The compiler parses a pattern without names, assertions, atomic groups, conditions,
-recursion, callouts, verbs and Unicode properties, and stops before the code generator.
+recursion, callouts and Unicode properties, and stops before the code generator.
 Everything else prints a `** Not implemented` line, so the affected tests fail in the
 comparison.
 
 ## Next
 
-- Stage 1, parser. The other items that start with `(?` and `(*`, names, then the check of
-  lookbehinds.
+- Stage 1, parser. Assertions and atomic groups, names, recursion, conditions and callouts,
+  then the check of lookbehinds.
 - Stage 1, library. The compiled pattern structure and the code generator.
 - Stage 1. Pattern compiler and `pcre2_match` without UTF, aimed at `testinput1`.
 

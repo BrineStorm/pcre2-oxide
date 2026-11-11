@@ -5,6 +5,7 @@ mod escape;
 mod meta;
 mod parse;
 mod parse_class;
+mod parse_verb;
 #[cfg(test)]
 mod test_support;
 

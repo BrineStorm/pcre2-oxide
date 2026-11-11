@@ -22,11 +22,13 @@ use super::meta::*;
 use super::parse_class::CLASS_MODE_PERL_EXT;
 use super::CompileBlock;
 use crate::consts::*;
-use crate::internal::{CTYPE_SPACE, ERROR_NOT_IMPLEMENTED, PCRE2_DUPCAPUSED, PCRE2_JCHANGED};
+use crate::internal::{
+    CTYPE_LCLETTER, CTYPE_SPACE, ERROR_NOT_IMPLEMENTED, PCRE2_DUPCAPUSED, PCRE2_JCHANGED,
+};
 use crate::utf::{forward_char, get_char_inc};
 
 /// The character NEL, which is white space in a pattern in extended mode.
-const CHAR_NEL: u32 = 0x85;
+pub(super) const CHAR_NEL: u32 = 0x85;
 
 /// The options that can change inside a pattern and are tracked during the
 /// pass. Some, like PCRE2_EXTENDED, act in the pass only. The others are
@@ -98,6 +100,20 @@ pub(super) struct Parser<'a, 'b> {
     pub(super) nest_depth: u16,
     /// The nest stack.
     nests: Vec<NestSave>,
+    /// Inside the name of a verb.
+    pub(super) inverbname: bool,
+    /// The index in the parsed pattern of the length of a verb name.
+    pub(super) verblengthptr: usize,
+    /// The position in the pattern at which a verb name starts.
+    pub(super) verbnamestart: usize,
+    /// The index in the parsed pattern at which the last verb starts.
+    pub(super) verbstartptr: usize,
+    /// The verb that follows the mark made of its name, or zero.
+    pub(super) add_after_mark: u32,
+    /// The index in the parsed pattern at which the current item starts.
+    this_parsed_item: Option<usize>,
+    /// The index in the parsed pattern at which the item before starts.
+    prev_parsed_item: Option<usize>,
 }
 
 impl Parser<'_, '_> {
@@ -329,8 +345,12 @@ impl Parser<'_, '_> {
                 return Ok(());
             }
 
-            // Verbs and assertions with names are absent so far.
-            return self.absent(thisptr);
+            // An assertion with a name starts with a lower case letter.
+            // These are absent so far.
+            if self.cb.ctypes[usize::from(pattern[self.ptr + 1])] & CTYPE_LCLETTER != 0 {
+                return self.absent(thisptr);
+            }
+            return self.verb();
         }
 
         // An item that starts with (?. What follows tells its kind.
@@ -604,20 +624,39 @@ impl Parser<'_, '_> {
                 return Err(ERR19);
             }
 
+            // When the last turn added something, the item before is the
+            // one that turn started. Some turns add nothing, for example
+            // for white space that is ignored.
+            if self.this_parsed_item != Some(self.parsed.len()) {
+                self.prev_parsed_item = self.this_parsed_item;
+                self.this_parsed_item = Some(self.parsed.len());
+            }
+
             // Get the next character and keep its position for callouts.
             let thisptr = self.ptr;
             let c = get_char_inc(pattern, &mut self.ptr, self.utf);
 
-            // Copy quoted literals until \E.
+            // Copy quoted literals until \E. In the name of a verb they get
+            // no callouts and do not change whether a quantifier may follow.
             if self.inescq {
                 if c == u32::from(b'\\') && pattern.get(self.ptr) == Some(&b'E') {
                     self.inescq = false;
                     self.ptr += 1;
                 } else {
-                    self.callouts_unless_manual(thisptr);
-                    self.literal(c);
+                    if self.inverbname {
+                        self.parsed.push(c);
+                    } else {
+                        self.callouts_unless_manual(thisptr);
+                        self.literal(c);
+                    }
                     self.meta_quantifier = 0;
                 }
+                continue;
+            }
+
+            // The name of a verb.
+            if self.inverbname && self.is_verb_name_char(c) {
+                self.verb_name_char(c)?;
                 continue;
             }
 
@@ -684,8 +723,9 @@ impl Parser<'_, '_> {
                 }
                 _ => false,
             };
-            if !quantifier {
-                self.callouts_unless_manual(thisptr);
+            if !quantifier && self.callouts_unless_manual(thisptr) {
+                // The current item starts after its callout.
+                self.this_parsed_item = Some(self.parsed.len());
             }
 
             // Remember the quantification state of the item before, then
@@ -760,6 +800,12 @@ impl Parser<'_, '_> {
                 if !prev_okquantifier {
                     return Err(ERR9);
                 }
+
+                // Most verbs take no quantifier. (*ACCEPT) does.
+                let previous = self.prev_parsed_item.and_then(|item| self.parsed.get(item));
+                if previous == Some(&META_ACCEPT) {
+                    self.wrap_accept();
+                }
                 self.parsed.push(self.meta_quantifier);
                 if self.meta_quantifier == META_MINMAX {
                     self.parsed.push(min_repeat);
@@ -767,12 +813,17 @@ impl Parser<'_, '_> {
                 }
             }
         }
+
+        // The name of a verb must end before the pattern does.
+        if self.inverbname {
+            return Err(ERR60);
+        }
         Ok(())
     }
 }
 
 /// Makes the state for a pass over the pattern of a compile block.
-fn new_parser<'a, 'b>(
+pub(super) fn new_parser<'a, 'b>(
     ptr: usize,
     options: u32,
     xoptions: u32,
@@ -793,6 +844,13 @@ fn new_parser<'a, 'b>(
         inescq: false,
         nest_depth: 0,
         nests: Vec::new(),
+        inverbname: false,
+        verblengthptr: 0,
+        verbnamestart: 0,
+        verbstartptr: 0,
+        add_after_mark: 0,
+        this_parsed_item: None,
+        prev_parsed_item: None,
         cb,
     }
 }
@@ -1202,8 +1260,7 @@ mod tests {
     #[test]
     fn absent_constructs_are_reported_as_such() {
         for pattern in [
-            &b"(*MARK:x)"[..],
-            b"(?=a)",
+            &b"(?=a)"[..],
             b"(?<n>a)",
             b"(?>a)",
             b"(?-1)",
@@ -1220,10 +1277,8 @@ mod tests {
             b"(?!a)",
             b"(?<=a)",
             b"(?'n'a)",
-            b"(*F)",
             b"(*pla:a)",
             b"(*a",
-            b"(*:x)",
             b"\\p{L}",
             b"\\PL",
             b"\\k{name}",
