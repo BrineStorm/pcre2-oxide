@@ -188,7 +188,7 @@ impl Parser<'_, '_> {
     /// Handles an invalid escape. It is an error, or the character after the
     /// backslash is taken as a literal when the caller asks for that.
     /// `after_backslash` is the position after the backslash.
-    fn escape_failed(&mut self, after_backslash: usize, code: i32) -> Result<(), i32> {
+    pub(super) fn escape_failed(&mut self, after_backslash: usize, code: i32) -> Result<(), i32> {
         if self.xoptions & PCRE2_EXTRA_BAD_ESCAPE_IS_LITERAL == 0 {
             return Err(code);
         }
@@ -280,14 +280,7 @@ impl Parser<'_, '_> {
             // \k is a back reference by name. \g with quotes or angle
             // brackets is a subroutine call, and with braces it is a
             // reference.
-            ESC_g | ESC_k => {
-                if !matches!(self.pattern.get(self.ptr), Some(b'{' | b'<' | b'\'')) {
-                    let code = if escape == ESC_g { ERR57 } else { ERR69 };
-                    return self.escape_failed(after_backslash, code);
-                }
-                // Names and subroutine calls are absent so far.
-                return Err(ERROR_NOT_IMPLEMENTED);
-            }
+            ESC_g | ESC_k => return self.reference_escape(escape, after_backslash),
 
             // \A, \B, \b, \G, \K, \Z and \z cannot be quantified.
             _ => self.parsed.push(META_ESCAPE + escape as u32),
@@ -393,13 +386,17 @@ impl Parser<'_, '_> {
                 Some(b'*') => self.lookbehind(META_LOOKBEHIND_NA),
                 _ => self.absent(thisptr),
             },
-            // Named groups, references, recursion, callouts and conditions
-            // are absent so far.
-            b'P' | b'R' | b'+' | b'0'..=b'9' | b'&' | b'C' | b'(' | b'\'' => self.absent(thisptr),
-            // A relative recursion or subroutine call.
+            b'P' => self.python_item(thisptr),
+            // Calls of the pattern and of groups as subroutines.
+            b'R' => self.recurse_pattern(),
+            b'+' => self.recurse_forward(),
+            b'0'..=b'9' => self.recurse_by_number(),
             b'-' if pattern.get(self.ptr + 1).is_some_and(u8::is_ascii_digit) => {
-                self.absent(thisptr)
+                self.recurse_by_number()
             }
+            b'&' => self.recurse_by_name(),
+            // Named groups, callouts and conditions are absent so far.
+            b'C' | b'(' | b'\'' => self.absent(thisptr),
             // (?| or an option setting, which may start a group.
             _ => self.option_setting(),
         }
@@ -1268,21 +1265,12 @@ mod tests {
         for pattern in [
             &b"(?<n>a)"[..],
             b"(?<",
-            b"(?-1)",
-            b"(?R)",
             b"(?(1)a)",
             b"(?C)",
             b"(?P<n>a)",
-            b"(?P>n)",
-            b"(?+1)",
-            b"(?-2)",
-            b"(?1)",
-            b"(?&n)",
             b"(?'n'a)",
             b"\\p{L}",
             b"\\PL",
-            b"\\k{name}",
-            b"\\g<1>",
         ] {
             assert_eq!(parse(pattern).unwrap_err().0, ERROR_NOT_IMPLEMENTED);
         }

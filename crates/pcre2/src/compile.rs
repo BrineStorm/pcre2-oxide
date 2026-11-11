@@ -6,6 +6,7 @@ mod meta;
 mod parse;
 mod parse_assert;
 mod parse_class;
+mod parse_ref;
 mod parse_verb;
 #[cfg(test)]
 mod test_support;
