@@ -7,7 +7,7 @@ use super::meta::*;
 use super::parse::Parser;
 use crate::consts::PCRE2_EXTRA_NEVER_CALLOUT;
 use crate::internal::CTYPE_LCLETTER;
-use crate::utf::forward_char;
+use crate::utf::{back_char, forward_char};
 
 /// The delimiter that ends a callout string that starts with the given
 /// one. `callout_start_delims` and `callout_end_delims` of pcre2_tables.c.
@@ -31,9 +31,7 @@ impl Parser<'_, '_> {
     fn back_char(&mut self) {
         self.ptr = self.ptr.saturating_sub(1);
         if self.utf {
-            while self.ptr > 0 && self.pattern[self.ptr] & 0xc0 == 0x80 {
-                self.ptr -= 1;
-            }
+            self.ptr = back_char(self.pattern, self.ptr);
         }
     }
 
@@ -88,7 +86,7 @@ impl Parser<'_, '_> {
 
         // After (?( a callout may stand before the assertion. Any callout
         // lowers the count, so that a second one is refused.
-        self.expect_cond_assert = self.prev_expect_cond_assert - 1;
+        self.expect_cond_assert = self.prev_expect_cond_assert.saturating_sub(1);
 
         // An automatic callout right before this one is dropped. After
         // another callout of the pattern nothing is done, and its length of
@@ -322,6 +320,7 @@ impl Parser<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::super::escape::ESC_d;
+    use super::super::parse::parse_regex;
     use super::super::test_support::*;
     use super::*;
     use crate::consts::*;
@@ -947,6 +946,41 @@ mod tests {
                 &[META_LOOKAHEAD, A, KET, B, KET]
             ])
         );
+    }
+
+    #[test]
+    fn comment_may_stand_between_the_start_of_a_condition_and_its_assertion() {
+        assert_eq!(
+            parse(b"(?(?#c)(?=a)b)"),
+            Ok(vec![META_COND_ASSERT, META_LOOKAHEAD, A, KET, B, KET])
+        );
+        // The count is still 2, so the error is after the item.
+        assert_eq!(parse(b"(?(?#c)a)"), Err((ERR28, 8)));
+    }
+
+    /// Parses a pattern with a limit on the nesting of parentheses.
+    fn nested(pattern: &[u8], limit: u32) -> Result<(), (i32, usize)> {
+        let mut cb = block(pattern, LF);
+        cb.parens_nest_limit = limit;
+        parse_regex(0, 0, 0, &mut cb).map_err(|code| (code, cb.erroroffset))
+    }
+
+    #[test]
+    fn assertion_of_a_condition_takes_a_block_of_the_nest_stack() {
+        // Each condition by an assertion opens two groups and takes one
+        // block. The stack has room for 375 blocks.
+        let conditions = |count: usize| [b"(?(?=".repeat(count), b"a".to_vec()].concat();
+        assert_eq!(nested(&conditions(375), 10000), Err((ERR14, 1876)));
+        assert_eq!(nested(&conditions(376), 10000), Err((ERR84, 1880)));
+    }
+
+    #[test]
+    fn nesting_limit_counts_a_condition_and_its_assertion() {
+        assert_eq!(nested(b"(?(?=a)b)", 2), Ok(()));
+        assert_eq!(nested(b"(?(?=a)b)", 1), Err((ERR19, 5)));
+        assert_eq!(nested(b"(?(?=a)b)", 0), Err((ERR19, 2)));
+        assert_eq!(nested(b"(?(1)a)", 1), Ok(()));
+        assert_eq!(nested(b"(?(1)a)", 0), Err((ERR19, 5)));
     }
 
     #[test]
