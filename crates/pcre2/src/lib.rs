@@ -15,6 +15,7 @@ pub mod internal;
 mod newline;
 mod opcodes;
 mod tables;
+mod ucd;
 mod utf;
 
 pub use compile::{compile, Code, CompileError};

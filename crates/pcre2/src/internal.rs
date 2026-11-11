@@ -126,3 +126,71 @@ pub const CBITS_OFFSET: usize = 512;
 pub const CTYPES_OFFSET: usize = CBITS_OFFSET + CBIT_LENGTH;
 /// The length of a set of character tables.
 pub const TABLES_LENGTH: usize = CTYPES_OFFSET + 256;
+
+// Unicode.
+
+pub use crate::ucd::*;
+
+/// A value that is no character. It ends the lists of characters.
+pub const NOTACHAR: u32 = 0xffff_ffff;
+/// The last code point of Unicode.
+pub const MAX_UTF_CODE_POINT: u32 = 0x10_ffff;
+
+// The types of Unicode properties. The table of auto-possessification
+// depends on these values.
+
+/// `L&`, the union of Lu, Ll and Lt.
+pub const PT_LAMP: u8 = 0;
+/// A general category such as L.
+pub const PT_GC: u8 = 1;
+/// A particular category such as Lu.
+pub const PT_PC: u8 = 2;
+/// A script alone, such as Han.
+pub const PT_SC: u8 = 3;
+/// A script with the script extensions.
+pub const PT_SCX: u8 = 4;
+/// Alphanumeric, the union of L and N.
+pub const PT_ALNUM: u8 = 5;
+/// The space of Perl, the general category Z and the characters 9, 10, 12, 13.
+pub const PT_SPACE: u8 = 6;
+/// The space of POSIX, Z and the characters 9 to 13.
+pub const PT_PXSPACE: u8 = 7;
+/// A word character, one of L, N, Mn and Pc.
+pub const PT_WORD: u8 = 8;
+/// A pseudo-property that matches a list of characters.
+pub const PT_CLIST: u8 = 9;
+/// A character that a universal character name can give.
+pub const PT_UCNC: u8 = 10;
+/// A bidi class.
+pub const PT_BIDICL: u8 = 11;
+/// A Boolean property.
+pub const PT_BOOL: u8 = 12;
+/// Any character. This must be the last type of this group.
+pub const PT_ANY: u8 = 13;
+
+// The types that only an extended class has, for the POSIX classes of a
+// pattern with PCRE2_UCP.
+
+/// `[:graph:]`, the characters that mark the paper.
+pub const PT_PXGRAPH: u8 = 14;
+/// `[:print:]`, `[:graph:]` and the spaces that are no controls.
+pub const PT_PXPRINT: u8 = 15;
+/// `[:punct:]`.
+pub const PT_PXPUNCT: u8 = 16;
+/// `[:xdigit:]`.
+pub const PT_PXXDIGIT: u8 = 17;
+
+/// Tells the parser of `\p` that neither a script nor a script extension
+/// was named.
+pub const PT_NOTSCRIPT: u8 = 255;
+
+// The layout of the records of the Unicode character database.
+
+/// The number of characters in a block of the second stage of the index.
+pub const UCD_BLOCK_SIZE: usize = 128;
+/// The bits of the script extension offset in a record.
+pub const UCD_SCRIPTX_MASK: u16 = 0x3ff;
+/// The position of the bidi class in a record.
+pub const UCD_BIDICLASS_SHIFT: u32 = 11;
+/// The bits of the offset of the Boolean properties in a record.
+pub const UCD_BPROPS_MASK: u16 = 0xfff;

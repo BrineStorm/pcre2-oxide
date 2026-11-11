@@ -6,3 +6,4 @@ mod header;
 mod internals;
 mod oracle;
 mod tables;
+mod unicode;
