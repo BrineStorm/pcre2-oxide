@@ -129,6 +129,8 @@ pub const TABLES_LENGTH: usize = CTYPES_OFFSET + 256;
 
 // Unicode.
 
+pub use crate::extuni::extuni;
+pub use crate::script_run::script_run;
 pub use crate::ucd::*;
 pub use crate::utf::{
     ord2utf, valid_utf, UtfError, UTF8_TABLE1, UTF8_TABLE2, UTF8_TABLE3, UTF8_TABLE4,

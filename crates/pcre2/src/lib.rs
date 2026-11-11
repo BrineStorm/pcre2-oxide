@@ -10,10 +10,12 @@ pub mod config;
 mod consts;
 mod context;
 mod error;
+mod extuni;
 #[doc(hidden)]
 pub mod internal;
 mod newline;
 mod opcodes;
+mod script_run;
 mod tables;
 mod ucd;
 mod utf;

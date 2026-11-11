@@ -177,6 +177,23 @@ pub(crate) fn forward_char(text: &[u8], mut ptr: usize, utf: bool) -> usize {
     ptr
 }
 
+/// Reads the character at a position without a move and tells its length
+/// in bytes, `GETCHARLEN`. Without UTF mode the character is one byte.
+pub(crate) fn get_char_len(text: &[u8], ptr: usize, utf: bool) -> (u32, usize) {
+    let mut end = ptr;
+    let c = get_char_inc(text, &mut end, utf);
+    (c, end - ptr)
+}
+
+/// Moves a position back to the first byte of its character, `BACKCHAR`.
+/// It is for UTF mode alone. The start of the string stops the move.
+pub(crate) fn back_char(text: &[u8], mut ptr: usize) -> usize {
+    while ptr > 0 && text.get(ptr).is_some_and(|byte| byte & 0xc0 == 0x80) {
+        ptr -= 1;
+    }
+    ptr
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,6 +226,31 @@ mod tests {
         assert_eq!(forward_char(text, 1, true), 1);
         assert_eq!(forward_char(text, 2, false), 2);
         assert_eq!(forward_char(text, 6, true), 6);
+    }
+
+    #[test]
+    fn character_is_read_with_its_length() {
+        let text = "aé€😀".as_bytes();
+        assert_eq!(get_char_len(text, 0, true), (0x61, 1));
+        assert_eq!(get_char_len(text, 1, true), (0xe9, 2));
+        assert_eq!(get_char_len(text, 3, true), (0x20ac, 3));
+        assert_eq!(get_char_len(text, 6, true), (0x1f600, 4));
+        assert_eq!(get_char_len(text, 1, false), (0xc3, 1));
+        // A character that is cut off ends with the string.
+        assert_eq!(get_char_len(&text[..8], 6, true).1, 2);
+    }
+
+    #[test]
+    fn back_finds_the_first_byte_of_a_character() {
+        let text = "aé€😀".as_bytes();
+        assert_eq!(back_char(text, 0), 0);
+        assert_eq!(back_char(text, 1), 1);
+        assert_eq!(back_char(text, 2), 1);
+        assert_eq!(back_char(text, 5), 3);
+        assert_eq!(back_char(text, 9), 6);
+        // Bytes that start no character at the start of a string.
+        assert_eq!(back_char(b"\x80\x80", 1), 0);
+        assert_eq!(back_char(text, text.len()), text.len());
     }
 
     fn error(code: i32, offset: usize) -> Result<(), UtfError> {
