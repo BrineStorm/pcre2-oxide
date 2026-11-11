@@ -34,18 +34,20 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   classes with set operators and the extended classes of Perl.
 - Stage 1, parser, verbs. Verbs such as `(*PRUNE)` with their names, and `(*ACCEPT)` with a
   quantifier.
+- Stage 1, parser, assertions. Lookaheads, lookbehinds, atomic groups, script runs and the
+  scan of a substring, in the symbolic and in the alphabetic form.
 
 The driver echoes input, handles comments, `#if`, `#endif`, `#forbid_utf`, `#perltest`,
 `#newline_default`, `#pattern` and `#subject`, and passes a prepared pattern to the compiler.
-The compiler parses a pattern without names, assertions, atomic groups, conditions,
-recursion, callouts and Unicode properties, and stops before the code generator.
+The compiler parses a pattern without names, conditions, recursion, callouts and Unicode
+properties, and stops before the code generator.
 Everything else prints a `** Not implemented` line, so the affected tests fail in the
 comparison.
 
 ## Next
 
-- Stage 1, parser. Assertions and atomic groups, names, recursion, conditions and callouts,
-  then the check of lookbehinds.
+- Stage 1, parser. Names, recursion, conditions and callouts, then the check of
+  lookbehinds.
 - Stage 1, library. The compiled pattern structure and the code generator.
 - Stage 1. Pattern compiler and `pcre2_match` without UTF, aimed at `testinput1`.
 

@@ -54,7 +54,7 @@ const NSF_RESET: u16 = 0x0001;
 /// The group is a condition that is an assertion.
 const NSF_CONDASSERT: u16 = 0x0002;
 /// The group is an atomic script run, which needs two closing items.
-const NSF_ATOMICSR: u16 = 0x0004;
+pub(super) const NSF_ATOMICSR: u16 = 0x0004;
 
 /// The number of blocks that the nest stack has room for. The original
 /// keeps the stack in its workspace of 3000 link sizes, in blocks of 16
@@ -296,7 +296,7 @@ impl Parser<'_, '_> {
     }
 
     /// Stops the pass at a construct that is absent so far.
-    fn absent(&mut self, thisptr: usize) -> Result<(), i32> {
+    pub(super) fn absent(&mut self, thisptr: usize) -> Result<(), i32> {
         self.ptr = thisptr;
         Err(ERROR_NOT_IMPLEMENTED)
     }
@@ -305,8 +305,25 @@ impl Parser<'_, '_> {
     /// it wraps, and a pattern with that many open groups then passes as
     /// balanced. Here a group that does not fit is refused as nesting that
     /// is too deep.
-    fn enter_group(&mut self) -> Result<(), i32> {
+    pub(super) fn enter_group(&mut self) -> Result<(), i32> {
         self.nest_depth = self.nest_depth.checked_add(1).ok_or(ERR19)?;
+        Ok(())
+    }
+
+    /// Puts a block for the current group on the nest stack. It keeps the
+    /// options that the closing parenthesis restores.
+    pub(super) fn save_nest(&mut self, flags: u16, groups: u16) -> Result<(), i32> {
+        if self.nests.len() >= NEST_STACK_SIZE {
+            return Err(ERR84);
+        }
+        self.nests.push(NestSave {
+            nest_depth: self.nest_depth,
+            reset_group: groups,
+            max_group: groups,
+            flags,
+            options: self.options & PARSE_TRACKED_OPTIONS,
+            xoptions: self.xoptions & PARSE_TRACKED_EXTRA_OPTIONS,
+        });
         Ok(())
     }
 
@@ -345,10 +362,10 @@ impl Parser<'_, '_> {
                 return Ok(());
             }
 
-            // An assertion with a name starts with a lower case letter.
-            // These are absent so far.
+            // An assertion in the alphabetic form starts with a lower case
+            // letter.
             if self.cb.ctypes[usize::from(pattern[self.ptr + 1])] & CTYPE_LCLETTER != 0 {
-                return self.absent(thisptr);
+                return self.alpha_assertion();
             }
             return self.verb();
         }
@@ -365,21 +382,20 @@ impl Parser<'_, '_> {
                 self.ptr += 1;
                 self.parse_class(CLASS_MODE_PERL_EXT)
             }
-            // Named groups, references, recursion, callouts, conditions,
-            // atomic groups and assertions are absent so far.
-            b'P'
-            | b'R'
-            | b'+'
-            | b'0'..=b'9'
-            | b'&'
-            | b'C'
-            | b'('
-            | b'>'
-            | b'='
-            | b'*'
-            | b'!'
-            | b'<'
-            | b'\'' => self.absent(thisptr),
+            b'>' => self.atomic_group(),
+            b'=' => self.lookahead(META_LOOKAHEAD),
+            b'*' => self.lookahead(META_LOOKAHEAD_NA),
+            b'!' => self.lookahead(META_LOOKAHEADNOT),
+            // (?< starts a lookbehind or the name of a group.
+            b'<' => match pattern.get(self.ptr + 1) {
+                Some(b'=') => self.lookbehind(META_LOOKBEHIND),
+                Some(b'!') => self.lookbehind(META_LOOKBEHINDNOT),
+                Some(b'*') => self.lookbehind(META_LOOKBEHIND_NA),
+                _ => self.absent(thisptr),
+            },
+            // Named groups, references, recursion, callouts and conditions
+            // are absent so far.
+            b'P' | b'R' | b'+' | b'0'..=b'9' | b'&' | b'C' | b'(' | b'\'' => self.absent(thisptr),
             // A relative recursion or subroutine call.
             b'-' if pattern.get(self.ptr + 1).is_some_and(u8::is_ascii_digit) => {
                 self.absent(thisptr)
@@ -399,19 +415,9 @@ impl Parser<'_, '_> {
         // Both need a block on the nest stack, which keeps the options that
         // the closing parenthesis restores.
         self.enter_group()?;
-        if self.nests.len() >= NEST_STACK_SIZE {
-            return Err(ERR84);
-        }
         let reset = pattern[self.ptr] == b'|';
         let groups = if reset { self.cb.bracount as u16 } else { 0 };
-        self.nests.push(NestSave {
-            nest_depth: self.nest_depth,
-            reset_group: groups,
-            max_group: groups,
-            flags: if reset { NSF_RESET } else { 0 },
-            options: self.options & PARSE_TRACKED_OPTIONS,
-            xoptions: self.xoptions & PARSE_TRACKED_EXTRA_OPTIONS,
-        });
+        self.save_nest(if reset { NSF_RESET } else { 0 }, groups)?;
 
         if reset {
             self.cb.external_flags |= PCRE2_DUPCAPUSED;
@@ -1260,9 +1266,8 @@ mod tests {
     #[test]
     fn absent_constructs_are_reported_as_such() {
         for pattern in [
-            &b"(?=a)"[..],
-            b"(?<n>a)",
-            b"(?>a)",
+            &b"(?<n>a)"[..],
+            b"(?<",
             b"(?-1)",
             b"(?R)",
             b"(?(1)a)",
@@ -1273,12 +1278,7 @@ mod tests {
             b"(?-2)",
             b"(?1)",
             b"(?&n)",
-            b"(?*a)",
-            b"(?!a)",
-            b"(?<=a)",
             b"(?'n'a)",
-            b"(*pla:a)",
-            b"(*a",
             b"\\p{L}",
             b"\\PL",
             b"\\k{name}",

@@ -4,6 +4,7 @@ mod errors;
 mod escape;
 mod meta;
 mod parse;
+mod parse_assert;
 mod parse_class;
 mod parse_verb;
 #[cfg(test)]
