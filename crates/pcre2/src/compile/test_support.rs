@@ -34,6 +34,8 @@ pub(super) fn block(pattern: &[u8], newline: Newline) -> CompileBlock<'_> {
         max_lookbehind: 0,
         max_varlookbehind: 255,
         top_backref: 0,
+        backref_map: 0,
+        name_table: Vec::new(),
         req_varyopt: 0,
         assert_depth: 0,
         had_accept: false,

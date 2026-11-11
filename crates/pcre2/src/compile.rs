@@ -244,6 +244,12 @@ pub(crate) struct CompileBlock<'a> {
     pub max_varlookbehind: u32,
     /// The highest number of a group that a back reference refers to.
     pub top_backref: u32,
+    /// A bit for each group below 32 that a back reference refers to. The
+    /// lowest bit stands for the higher groups as well.
+    pub backref_map: u32,
+    /// The table of names, which is made between the two runs of the code
+    /// generator.
+    pub name_table: Vec<u8>,
     /// `REQ_VARY` after an item of variable length, for the flags of a
     /// required code unit.
     pub req_varyopt: u32,
@@ -512,6 +518,8 @@ pub fn compile(
         max_lookbehind: 0,
         max_varlookbehind: ccontext.max_varlookbehind(),
         top_backref: 0,
+        backref_map: 0,
+        name_table: Vec::new(),
         req_varyopt: 0,
         assert_depth: 0,
         had_accept: false,
@@ -588,6 +596,8 @@ pub fn compile(
         }
     }
 
+    generator.cb.name_table = name_table;
+
     // The second run writes the code.
     generator.cb.assert_depth = 0;
     generator.cb.req_varyopt = 0;
@@ -649,7 +659,7 @@ pub fn compile(
             name_entry_size: cb.name_entry_size,
             name_count: names as u16,
             optimization_flags: start.optim_flags,
-            name_table,
+            name_table: std::mem::take(&mut cb.name_table),
             code,
         },
     })

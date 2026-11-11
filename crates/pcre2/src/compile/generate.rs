@@ -13,19 +13,22 @@
 // letter is the case of the escape.
 #![allow(non_upper_case_globals)]
 
+use super::cgroup::{find_dupname_details, find_named_group, NAMED_GROUP_IS_DUPNAME};
 use super::errors::*;
-use super::escape::{ESC_b, ESC_p, ESC_A, ESC_B, ESC_C, ESC_K, ESC_P, ESC_Z};
+use super::escape::{ESC_b, ESC_p, ESC_A, ESC_B, ESC_C, ESC_K, ESC_P, ESC_Z, MAX_GROUP_NUMBER};
 use super::meta::*;
 use super::CompileBlock;
 use crate::config::LINK_SIZE;
 use crate::consts::*;
 use crate::internal::{
     ucd_any_i, ucd_caseset, ucd_dotted_i, ERROR_NOT_IMPLEMENTED, IMM2_SIZE, OP_ALLANY, OP_ALT,
-    OP_ANY, OP_ASSERTBACK, OP_ASSERTBACK_NA, OP_ASSERTBACK_NOT, OP_CHAR, OP_CHARI, OP_CIRC,
-    OP_CIRCM, OP_CLASS, OP_DOLL, OP_DOLLM, OP_KET, OP_NOTPROP, OP_NOT_UCP_WORD_BOUNDARY, OP_PROP,
-    OP_REVERSE, OP_UCP_WORD_BOUNDARY, OP_VREVERSE, PCRE2_HASBKC, PCRE2_HASBSK, PCRE2_HASCRORLF,
-    PT_ANY, PT_CLIST, PT_LAMP, PT_PC, UCD_CASELESS_SETS, UCD_TURKISH_DOTTED_I_CASESET, UCP_LL,
-    UCP_LT, UCP_LU,
+    OP_ANY, OP_ASSERT, OP_ASSERTBACK, OP_ASSERTBACK_NA, OP_ASSERTBACK_NOT, OP_ASSERT_NA,
+    OP_ASSERT_NOT, OP_ASSERT_SCS, OP_BRA, OP_CBRA, OP_CHAR, OP_CHARI, OP_CIRC, OP_CIRCM, OP_CLASS,
+    OP_COND, OP_CREF, OP_DEFINE, OP_DNCREF, OP_DNRREF, OP_DOLL, OP_DOLLM, OP_FAIL, OP_FALSE,
+    OP_KET, OP_NOTPROP, OP_NOT_UCP_WORD_BOUNDARY, OP_ONCE, OP_PROP, OP_REVERSE, OP_RREF,
+    OP_SCRIPT_RUN, OP_TRUE, OP_UCP_WORD_BOUNDARY, OP_VREVERSE, PCRE2_HASBKC, PCRE2_HASBSK,
+    PCRE2_HASCRORLF, PT_ANY, PT_CLIST, PT_LAMP, PT_PC, UCD_CASELESS_SETS,
+    UCD_TURKISH_DOTTED_I_CASESET, UCP_LL, UCP_LT, UCP_LU,
 };
 use crate::utf::ord2utf;
 
@@ -37,6 +40,9 @@ pub(super) const REQ_NONE: u32 = 0xffff_fffe;
 pub(super) const REQ_CASELESS: u32 = 0x0000_0001;
 /// An item of variable length follows the code unit.
 pub(super) const REQ_VARY: u32 = 0x0000_0002;
+
+/// The number in a test for a call that stands for any group.
+const RREF_ANY: u32 = 0xffff;
 
 /// The size of the workspace of the first run, in code units.
 pub(super) const COMPILE_WORK_SIZE: usize = 3000 * LINK_SIZE;
@@ -88,6 +94,13 @@ struct Branch {
     matched_char: bool,
     /// Caseless matching is on for one character only.
     reset_caseful: bool,
+    /// The first code unit of the branch came from the last group.
+    groupsetfirstcu: bool,
+    /// The offset in the pattern of the last item that has one, for the
+    /// messages. Some items leave the one of an item before them.
+    offset: usize,
+    /// The length of the last group, for the first run.
+    length_prevgroup: usize,
 }
 
 pub(super) struct Generator<'a, 'b> {
@@ -353,6 +366,9 @@ impl Generator<'_, '_> {
             req_caseopt: 0,
             matched_char: false,
             reset_caseful: false,
+            groupsetfirstcu: false,
+            offset: 0,
+            length_prevgroup: 0,
         };
 
         // UTF and UCP cannot change inside a pattern.
@@ -491,6 +507,90 @@ impl Generator<'_, '_> {
 
                 META_ESCAPE => self.escape(&mut b, meta_arg as i32, utf)?,
 
+                // A capture group has its number after the link.
+                META_CAPTURE => {
+                    self.put2(b.code + 1 + LINK_SIZE, meta_arg);
+                    self.group(&mut b, OP_CBRA, IMM2_SIZE, true, lengthptr)?;
+                }
+                META_NOCAPTURE => self.group(&mut b, OP_BRA, 0, true, lengthptr)?,
+                META_ATOMIC => self.group(&mut b, OP_ONCE, 0, true, lengthptr)?,
+                META_SCRIPT_RUN => self.group(&mut b, OP_SCRIPT_RUN, 0, true, lengthptr)?,
+
+                META_LOOKAHEAD => self.assertion(&mut b, OP_ASSERT, lengthptr)?,
+                META_LOOKAHEAD_NA => self.assertion(&mut b, OP_ASSERT_NA, lengthptr)?,
+                META_LOOKBEHIND => self.assertion(&mut b, OP_ASSERTBACK, lengthptr)?,
+                META_LOOKBEHINDNOT => self.assertion(&mut b, OP_ASSERTBACK_NOT, lengthptr)?,
+                META_LOOKBEHIND_NA => self.assertion(&mut b, OP_ASSERTBACK_NA, lengthptr)?,
+                META_SCS => self.assertion(&mut b, OP_ASSERT_SCS, lengthptr)?,
+
+                // (?!) is compiled like (*FAIL), unless it has a
+                // quantifier. Perl allows that for all assertions.
+                META_LOOKAHEADNOT => {
+                    if self.at(b.pptr + 1) == META_KET && !is_quantifier(self.at(b.pptr + 2)) {
+                        self.emit(&mut b, OP_FAIL);
+                        b.pptr += 1;
+                    } else {
+                        self.assertion(&mut b, OP_ASSERT_NOT, lengthptr)?;
+                    }
+                }
+
+                // The conditions of conditional groups. What a condition
+                // tests stands after the link of the group.
+                META_COND_RNUMBER | META_COND_NAME | META_COND_RNAME => {
+                    let skipunits = self.named_condition(&mut b, meta, meta_arg)?;
+                    self.group(&mut b, OP_COND, skipunits, true, lengthptr)?;
+                }
+
+                // The condition of a DEFINE group is always false. Its
+                // contents may never be run, so they do not tell whether
+                // the branch matches a character.
+                META_COND_DEFINE => {
+                    b.offset = self.offset_after(b.pptr);
+                    b.pptr += SIZEOFFSET;
+                    self.put(b.code + 1 + LINK_SIZE, OP_DEFINE);
+                    self.group(&mut b, OP_COND, 1, false, lengthptr)?;
+                }
+
+                // The test whether a group is set.
+                META_COND_NUMBER => {
+                    b.offset = self.offset_after(b.pptr);
+                    b.pptr += SIZEOFFSET + 1;
+                    let groupnumber = self.at(b.pptr);
+                    if groupnumber > self.cb.bracount {
+                        self.cb.erroroffset = b.offset;
+                        return Err(ERR15);
+                    }
+                    self.cb.top_backref = self.cb.top_backref.max(groupnumber);
+
+                    // For the message about too many branches the offset is
+                    // the one of the parenthesis.
+                    b.offset = b.offset.wrapping_sub(2);
+                    self.put(b.code + 1 + LINK_SIZE, OP_CREF);
+                    self.put2(b.code + 2 + LINK_SIZE, groupnumber);
+                    self.group(&mut b, OP_COND, 1 + IMM2_SIZE, true, lengthptr)?;
+                }
+
+                // The test of the version is decided here.
+                META_COND_VERSION => {
+                    let (major, minor) = (self.at(b.pptr + 2), self.at(b.pptr + 3));
+                    let holds = if self.at(b.pptr + 1) > 0 {
+                        crate::PCRE2_MAJOR > major
+                            || (crate::PCRE2_MAJOR == major && crate::PCRE2_MINOR >= minor)
+                    } else {
+                        crate::PCRE2_MAJOR == major && crate::PCRE2_MINOR == minor
+                    };
+                    self.put(
+                        b.code + 1 + LINK_SIZE,
+                        if holds { OP_TRUE } else { OP_FALSE },
+                    );
+                    b.pptr += 3;
+                    self.group(&mut b, OP_COND, 1, true, lengthptr)?;
+                }
+
+                // The condition is an assertion, which is the first item
+                // of the group. A callout may stand before it.
+                META_COND_ASSERT => self.group(&mut b, OP_COND, 0, true, lengthptr)?,
+
                 // A literal that is as big as the codes of a parsed
                 // pattern.
                 META_BIGVALUE => {
@@ -508,6 +608,289 @@ impl Generator<'_, '_> {
 
             b.pptr += 1;
         }
+    }
+
+    /// The offset into the pattern that is stored after an element of
+    /// the parsed pattern.
+    fn offset_after(&self, index: usize) -> usize {
+        ((u64::from(self.at(index + 1)) << 32) | u64::from(self.at(index + 2))) as usize
+    }
+
+    /// Changes an element of the parsed pattern.
+    fn set_parsed(&mut self, index: usize, value: u32) {
+        if let Some(element) = self.cb.parsed_pattern.get_mut(index) {
+            *element = value;
+        }
+    }
+
+    /// Handles the condition of a group that tests a name. Returns the
+    /// count of code units that the condition takes after the link of the
+    /// group. The index in the parsed pattern is left at the last element
+    /// of the condition.
+    ///
+    /// The name of a group tests whether the group is set, `R&name`
+    /// whether the group is being called. R with digits is a test for a
+    /// call of a group by number, unless a group has that name.
+    ///
+    /// The first run looks the name up and leaves what it finds in the
+    /// parsed pattern for the second run. That is the number of the group,
+    /// or for a name with duplicates the index of its entry in the list of
+    /// names and a mark in the item.
+    fn named_condition(&mut self, b: &mut Branch, meta: u32, meta_arg: u32) -> Result<usize, i32> {
+        if !self.lengthrun {
+            let data = self.at(b.pptr + 1);
+            b.pptr += 1 + SIZEOFFSET;
+            if meta == META_COND_RNUMBER || meta_arg == 0 {
+                let op = if meta == META_COND_NAME {
+                    OP_CREF
+                } else {
+                    OP_RREF
+                };
+                self.put(b.code + 1 + LINK_SIZE, op);
+                self.put2(b.code + 2 + LINK_SIZE, data);
+                return Ok(1 + IMM2_SIZE);
+            }
+
+            // A name with duplicates. The condition has the index of its
+            // first entry in the table of names and the count of entries.
+            let pattern = self.cb.pattern;
+            let found = self.cb.named_groups.get(data as usize).and_then(|ng| {
+                let name = pattern.get(ng.name..ng.name + usize::from(ng.length))?;
+                let entry_size = usize::from(self.cb.name_entry_size);
+                find_dupname_details(name, &self.cb.name_table, entry_size)
+            });
+            let Some((index, numbers)) = found else {
+                self.cb.erroroffset = b.offset;
+                return Err(ERR53);
+            };
+            for &number in &numbers {
+                self.cb.backref_map |= if number < 32 { 1 << number } else { 1 };
+                self.cb.top_backref = self.cb.top_backref.max(number);
+            }
+            let op = if meta == META_COND_RNAME {
+                OP_DNRREF
+            } else {
+                OP_DNCREF
+            };
+            self.put(b.code + 1 + LINK_SIZE, op);
+            self.put2(b.code + 2 + LINK_SIZE, index as u32);
+            self.put2(b.code + 2 + LINK_SIZE + IMM2_SIZE, numbers.len() as u32);
+            return Ok(1 + 2 * IMM2_SIZE);
+        }
+
+        let start_pptr = b.pptr;
+        let length = self.at(b.pptr + 1) as usize;
+        b.offset = self.offset_after(b.pptr + 1);
+        b.pptr += 1 + SIZEOFFSET;
+        let offset = b.offset;
+        let pattern = self.cb.pattern;
+        let name = pattern.get(offset..offset.saturating_add(length));
+        let found = name
+            .and_then(|name| find_named_group(pattern, &self.cb.named_groups, name))
+            .copied();
+
+        let Some(ng) = found else {
+            // Without a group of that name, R with digits is a test for a
+            // call by number, and anything else is a bad reference.
+            let mut groupnumber: u32 = 0;
+            if meta == META_COND_RNUMBER {
+                for (i, &digit) in name.unwrap_or_default().iter().enumerate().skip(1) {
+                    groupnumber = groupnumber * 10 + u32::from(digit.wrapping_sub(b'0'));
+                    if groupnumber > MAX_GROUP_NUMBER {
+                        self.cb.erroroffset = offset + i;
+                        return Err(ERR61);
+                    }
+                }
+            }
+            if meta != META_COND_RNUMBER || groupnumber > self.cb.bracount {
+                self.cb.erroroffset = offset;
+                return Err(ERR15);
+            }
+
+            // Zero, which is what (?(R) gives, means a call of any group.
+            if groupnumber == 0 {
+                groupnumber = RREF_ANY;
+            }
+            self.set_parsed(start_pptr + 1, groupnumber);
+            return Ok(1 + IMM2_SIZE);
+        };
+
+        // There is a group of that name, so R with digits is a name too.
+        let meta = if meta == META_COND_RNUMBER {
+            META_COND_NAME
+        } else {
+            meta
+        };
+        if ng.hash_dup & NAMED_GROUP_IS_DUPNAME == 0 {
+            self.cb.top_backref = self.cb.top_backref.max(ng.number);
+            self.set_parsed(start_pptr, meta);
+            self.set_parsed(start_pptr + 1, ng.number);
+            return Ok(1 + IMM2_SIZE);
+        }
+        let index = self
+            .cb
+            .named_groups
+            .iter()
+            .position(|group| *group == ng)
+            .unwrap_or(0);
+        self.set_parsed(start_pptr, meta | 1);
+        self.set_parsed(start_pptr + 1, index as u32);
+        Ok(1 + 2 * IMM2_SIZE)
+    }
+
+    /// Compiles an assertion, which counts as open while its contents are
+    /// compiled.
+    fn assertion(
+        &mut self,
+        b: &mut Branch,
+        bravalue: u8,
+        lengthptr: &mut usize,
+    ) -> Result<(), i32> {
+        self.cb.assert_depth = self.cb.assert_depth.saturating_add(1);
+        self.group(b, bravalue, 0, false, lengthptr)
+    }
+
+    /// Compiles a group, `GROUP_PROCESS` of the original. `bravalue` is
+    /// the opcode that starts it and `skipunits` the count of code units
+    /// that follow its link. The index in the parsed pattern is at the
+    /// last element of the start of the group and is left at its closing.
+    ///
+    /// `note_group_empty` is set for the groups whose contents tell
+    /// whether the branch matches a character. Assertions and DEFINE
+    /// groups do not.
+    fn group(
+        &mut self,
+        b: &mut Branch,
+        mut bravalue: u8,
+        skipunits: usize,
+        note_group_empty: bool,
+        lengthptr: &mut usize,
+    ) -> Result<(), i32> {
+        self.put(b.code, bravalue);
+        b.pptr += 1;
+        let mut tempcode = b.code;
+        let tempreqvary = self.cb.req_varyopt;
+        b.length_prevgroup = 0;
+
+        let (group_nonempty, mut sub) = self.compile_regex(
+            b.options,
+            b.xoptions,
+            &mut tempcode,
+            &mut b.pptr,
+            skipunits,
+            &mut b.length_prevgroup,
+        )?;
+
+        // A group that is no condition and must match a character makes
+        // the item match one. Conditions are handled below.
+        if note_group_empty && bravalue != OP_COND && group_nonempty {
+            b.matched_char = true;
+        }
+        if (OP_ASSERT..=OP_ASSERT_SCS).contains(&bravalue) {
+            self.cb.assert_depth = self.cb.assert_depth.saturating_sub(1);
+        }
+
+        // A conditional group has two branches at most, and a DEFINE group
+        // has one. This is checked in the second run, when the whole group
+        // is there.
+        if bravalue == OP_COND && !self.lengthrun {
+            let mut tc = b.code;
+            let mut condcount = 0;
+            loop {
+                condcount += 1;
+                let link = self.get2(tc + 1) as usize;
+                tc += link;
+                if link == 0 || self.get(tc) == OP_KET {
+                    break;
+                }
+            }
+
+            if self.get(b.code + LINK_SIZE + 1) == OP_DEFINE {
+                // A DEFINE group is never run in place. Its condition is
+                // false, and the code units of its contents do not count.
+                if condcount > 1 {
+                    self.cb.erroroffset = b.offset;
+                    return Err(ERR54);
+                }
+                self.put(b.code + LINK_SIZE + 1, OP_FALSE);
+                bravalue = OP_DEFINE;
+            } else {
+                if condcount > 2 {
+                    self.cb.erroroffset = b.offset;
+                    return Err(ERR27);
+                }
+                // One branch stands for an empty second one, so its code
+                // units do not count and it may match nothing.
+                if condcount == 1 {
+                    sub.firstcuflags = REQ_NONE;
+                    sub.reqcuflags = REQ_NONE;
+                } else if group_nonempty {
+                    b.matched_char = true;
+                }
+            }
+        }
+
+        // In the first run the length of the group is counted, without
+        // its start and its end. What stays in the workspace is an empty
+        // group, so that a quantifier that copies it needs little room.
+        if self.lengthrun {
+            let inside = b.length_prevgroup.saturating_sub(2 + 2 * LINK_SIZE);
+            if OFLOW_MAX.saturating_sub(*lengthptr) < inside {
+                return Err(ERR20);
+            }
+            *lengthptr += inside;
+            self.put2(b.code + 1, (1 + LINK_SIZE) as u32);
+            self.put(b.code + 1 + LINK_SIZE, OP_KET);
+            self.put2(b.code + 2 + LINK_SIZE, (1 + LINK_SIZE) as u32);
+            b.code += 2 + 2 * LINK_SIZE;
+            return Ok(());
+        }
+
+        b.code = tempcode;
+        if bravalue == OP_DEFINE {
+            return Ok(());
+        }
+
+        // The code units of the group go into the ones of the branch. A
+        // repeat of zero after the group takes them back.
+        b.zero = b.cu;
+        b.groupsetfirstcu = false;
+
+        if bravalue >= OP_ONCE {
+            // The group is no assertion. Without a first code unit so far,
+            // the branch takes the one of the group, or has none when the
+            // group has none.
+            if b.cu.firstcuflags == REQ_UNSET && sub.firstcuflags != REQ_UNSET {
+                if sub.firstcuflags < REQ_NONE {
+                    b.cu.firstcu = sub.firstcu;
+                    b.cu.firstcuflags = sub.firstcuflags;
+                    b.groupsetfirstcu = true;
+                } else {
+                    b.cu.firstcuflags = REQ_NONE;
+                }
+                b.zero.firstcuflags = REQ_NONE;
+            } else if sub.firstcuflags < REQ_NONE && sub.reqcuflags >= REQ_NONE {
+                // With a first code unit already, the one of the group is
+                // a required one when the group has no other.
+                sub.reqcu = sub.firstcu;
+                sub.reqcuflags = sub.firstcuflags | tempreqvary;
+            }
+
+            if sub.reqcuflags < REQ_NONE {
+                b.cu.reqcu = sub.reqcu;
+                b.cu.reqcuflags = sub.reqcuflags;
+            }
+        } else if (bravalue == OP_ASSERT || bravalue == OP_ASSERT_NA)
+            && sub.reqcuflags < REQ_NONE
+            && sub.firstcuflags < REQ_NONE
+        {
+            // A lookahead gives its required code unit when it has a first
+            // one as well. Its first one cannot be taken, because the
+            // character after the assertion may be the same.
+            b.cu.reqcu = sub.reqcu;
+            b.cu.reqcuflags = sub.reqcuflags;
+        }
+        Ok(())
     }
 
     /// Adds a code unit to the code of a branch.

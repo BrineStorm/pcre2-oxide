@@ -49,6 +49,8 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   the code for literals, `^`, `$`, `.`, escapes, properties and option settings. A test
   compares the code with the code of the original for the patterns of its test files,
   which `maint/original_code.py` records in `tests/original_code.txt`.
+- Stage 1, code generator, groups. Capture groups, groups without capture, atomic groups,
+  script runs, lookaheads, lookbehinds and conditional groups with their conditions.
 - Stage 1, lookbehinds. Every branch of a lookbehind assertion gets its length, measured
   through groups, back references and calls. A branch without a limited length is refused.
 - A UTF pattern is checked for validity before it is parsed.
@@ -65,8 +67,8 @@ comparison.
 
 ## Next
 
-- Stage 1, code generator. Groups, quantifiers, classes, back references, calls, verbs
-  and callouts, then the passes after the generator.
+- Stage 1, code generator. Quantifiers, classes, back references, calls, verbs, callouts
+  and the scan of a substring, then the passes after the generator.
 - Stage 1. Pattern compiler and `pcre2_match` without UTF, aimed at `testinput1`.
 
 ## Known gaps

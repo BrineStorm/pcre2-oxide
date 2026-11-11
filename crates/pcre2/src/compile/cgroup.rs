@@ -51,6 +51,32 @@ pub(crate) fn find_named_group<'g>(
     })
 }
 
+/// Finds the entries of a name with duplicates in the table of names.
+/// Returns the index of the first one and their count, together with the
+/// numbers of their groups. `_pcre2_compile_find_dupname_details()` of the
+/// original, which notes the numbers as back references itself.
+pub(crate) fn find_dupname_details(
+    name: &[u8],
+    table: &[u8],
+    entry_size: usize,
+) -> Option<(usize, Vec<u32>)> {
+    let is_name = |entry: &[u8]| {
+        entry.get(IMM2_SIZE..IMM2_SIZE + name.len()) == Some(name)
+            && entry.get(IMM2_SIZE + name.len()) == Some(&0)
+    };
+    let mut entries = table.chunks(entry_size.max(1)).enumerate();
+    let (index, first) = entries.find(|(_, entry)| is_name(entry))?;
+    let number = |entry: &[u8]| (u32::from(entry[0]) << 8) | u32::from(entry[1]);
+    let mut numbers = vec![number(first)];
+    numbers.extend(
+        entries
+            .map(|(_, entry)| entry)
+            .take_while(|entry| is_name(entry))
+            .map(number),
+    );
+    Some((index, numbers))
+}
+
 /// Adds a name to the table of names, which is kept in the order of the
 /// names. `_pcre2_compile_add_name_to_table()` of the original.
 ///
