@@ -4,17 +4,24 @@
 //! library over the types that implement `CodeUnit`, and the places where
 //! the builds of the original differ ask for `U::WIDTH`.
 //!
-//! Only the 8-bit code unit exists so far.
+//! The 16-bit code units are UTF-16 in UTF mode, the 32-bit ones UTF-32,
+//! after the macros of pcre2_intmodedep.h and pcre2_valid_utf.c.
 
 use std::fmt::Debug;
 use std::hash::Hash;
 
+use crate::consts::{
+    PCRE2_ERROR_UTF16_ERR1, PCRE2_ERROR_UTF16_ERR2, PCRE2_ERROR_UTF16_ERR3, PCRE2_ERROR_UTF32_ERR1,
+    PCRE2_ERROR_UTF32_ERR2,
+};
 use crate::opcodes::{op_lengths, OP_TABLE_LENGTH};
 use crate::utf::{self, UtfError};
 
 mod sealed {
     pub trait Sealed {}
     impl Sealed for u8 {}
+    impl Sealed for u16 {}
+    impl Sealed for u32 {}
 }
 
 /// A code unit of one of the widths of the original. The trait is sealed.
@@ -29,6 +36,9 @@ pub trait CodeUnit:
     const IMM2_SIZE: usize;
     /// The most code units of one character in UTF mode.
     const MAX_UTF_UNITS: usize;
+    /// The highest value of a code unit, the highest character outside UTF
+    /// mode, `MAX_UCHAR_VALUE`.
+    const MAX_CHAR: u32;
     /// The code units of the bitmap of a class, 32 bytes.
     const CLASS_MAP_SIZE: usize = 32 / (Self::WIDTH as usize / 8);
     /// The lengths of the opcodes, `OP_lengths` of this width.
@@ -111,6 +121,7 @@ impl CodeUnit for u8 {
     const LINK_SIZE: usize = 2;
     const IMM2_SIZE: usize = 2;
     const MAX_UTF_UNITS: usize = 6;
+    const MAX_CHAR: u32 = 0xff;
 
     fn to_u32(self) -> u32 {
         u32::from(self)
@@ -152,6 +163,169 @@ impl CodeUnit for u8 {
     }
 }
 
+/// A high surrogate, the first half of a character from 0x10000 on.
+fn is_high_surrogate(c: u32) -> bool {
+    c & 0xfc00 == 0xd800
+}
+
+/// A low surrogate, the second half.
+fn is_low_surrogate(c: u32) -> bool {
+    c & 0xfc00 == 0xdc00
+}
+
+impl CodeUnit for u16 {
+    const WIDTH: u32 = 16;
+    const LINK_SIZE: usize = 1;
+    const IMM2_SIZE: usize = 1;
+    const MAX_UTF_UNITS: usize = 2;
+    const MAX_CHAR: u32 = 0xffff;
+
+    fn to_u32(self) -> u32 {
+        u32::from(self)
+    }
+
+    fn from_u32(value: u32) -> Self {
+        value as u16
+    }
+
+    fn valid_utf(text: &[Self]) -> Result<(), UtfError> {
+        let mut p = 0;
+        while p < text.len() {
+            let c = u32::from(text[p]);
+            if c & 0xf800 == 0xd800 {
+                if !is_high_surrogate(c) {
+                    return Err(UtfError {
+                        code: PCRE2_ERROR_UTF16_ERR3,
+                        offset: p,
+                    });
+                }
+                // A high surrogate needs a low one after it.
+                let Some(&next) = text.get(p + 1) else {
+                    return Err(UtfError {
+                        code: PCRE2_ERROR_UTF16_ERR1,
+                        offset: p,
+                    });
+                };
+                if !is_low_surrogate(u32::from(next)) {
+                    return Err(UtfError {
+                        code: PCRE2_ERROR_UTF16_ERR2,
+                        offset: p,
+                    });
+                }
+                p += 1;
+            }
+            p += 1;
+        }
+        Ok(())
+    }
+
+    fn get_char_inc(text: &[Self], ptr: &mut usize, utf: bool) -> u32 {
+        let c = u32::from(text[*ptr]);
+        *ptr += 1;
+        if !utf || !is_high_surrogate(c) {
+            return c;
+        }
+        // A pair cut off by the end of the text is completed with zero bits.
+        let low = text.get(*ptr).map_or(0, |&low| u32::from(low));
+        if *ptr < text.len() {
+            *ptr += 1;
+        }
+        (((c & 0x3ff) << 10) | (low & 0x3ff)) + 0x10000
+    }
+
+    fn extra_units(first: Self) -> usize {
+        usize::from(is_high_surrogate(u32::from(first)))
+    }
+
+    fn not_first_cu(unit: Self) -> bool {
+        is_low_surrogate(u32::from(unit))
+    }
+
+    fn back_char(text: &[Self], ptr: usize) -> usize {
+        if ptr > 0 && text.get(ptr).is_some_and(|&unit| Self::not_first_cu(unit)) {
+            ptr - 1
+        } else {
+            ptr
+        }
+    }
+
+    fn ord2utf(c: u32, buffer: &mut [Self]) -> usize {
+        if c <= 0xffff {
+            buffer[0] = c as u16;
+            return 1;
+        }
+        let c = c - 0x10000;
+        buffer[0] = (0xd800 | (c >> 10)) as u16;
+        buffer[1] = (0xdc00 | (c & 0x3ff)) as u16;
+        2
+    }
+
+    fn byte_of(units: &[Self], index: usize) -> Option<u8> {
+        units
+            .get(index / 2)
+            .map(|unit| unit.to_ne_bytes()[index % 2])
+    }
+}
+
+impl CodeUnit for u32 {
+    const WIDTH: u32 = 32;
+    const LINK_SIZE: usize = 1;
+    const IMM2_SIZE: usize = 1;
+    const MAX_UTF_UNITS: usize = 1;
+    const MAX_CHAR: u32 = u32::MAX;
+
+    fn to_u32(self) -> u32 {
+        self
+    }
+
+    fn from_u32(value: u32) -> Self {
+        value
+    }
+
+    fn valid_utf(text: &[Self]) -> Result<(), UtfError> {
+        for (offset, &c) in text.iter().enumerate() {
+            let code = if c & 0xffff_f800 == 0xd800 {
+                PCRE2_ERROR_UTF32_ERR1
+            } else if c > 0x10_ffff {
+                PCRE2_ERROR_UTF32_ERR2
+            } else {
+                continue;
+            };
+            return Err(UtfError { code, offset });
+        }
+        Ok(())
+    }
+
+    fn get_char_inc(text: &[Self], ptr: &mut usize, _utf: bool) -> u32 {
+        let c = text[*ptr];
+        *ptr += 1;
+        c
+    }
+
+    fn extra_units(_first: Self) -> usize {
+        0
+    }
+
+    fn not_first_cu(_unit: Self) -> bool {
+        false
+    }
+
+    fn back_char(_text: &[Self], ptr: usize) -> usize {
+        ptr
+    }
+
+    fn ord2utf(c: u32, buffer: &mut [Self]) -> usize {
+        buffer[0] = c;
+        1
+    }
+
+    fn byte_of(units: &[Self], index: usize) -> Option<u8> {
+        units
+            .get(index / 4)
+            .map(|unit| unit.to_ne_bytes()[index % 4])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,5 +343,96 @@ mod tests {
         assert_eq!(ptr, 2);
         assert_eq!(u8::extra_units(0xe2), 2);
         assert!(u8::not_first_cu(0x80));
+    }
+
+    #[test]
+    fn utf_16_has_surrogate_pairs() {
+        let text: Vec<u16> = "a\u{1f600}b".encode_utf16().collect();
+        assert_eq!(text.len(), 4);
+        let mut ptr = 1;
+        assert_eq!(u16::get_char_inc(&text, &mut ptr, true), 0x1f600);
+        assert_eq!(ptr, 3);
+        assert_eq!(u16::back_char(&text, 2), 1);
+        let mut buffer = [0u16; 2];
+        assert_eq!(u16::ord2utf(0x1f600, &mut buffer), 2);
+        assert_eq!(buffer, [text[1], text[2]]);
+        assert_eq!(u16::valid_utf(&text), Ok(()));
+        let error = |code, offset| Err(UtfError { code, offset });
+        assert_eq!(
+            u16::valid_utf(&[0x61, 0xd800]),
+            error(PCRE2_ERROR_UTF16_ERR1, 1)
+        );
+        assert_eq!(
+            u16::valid_utf(&[0xd800, 0x61]),
+            error(PCRE2_ERROR_UTF16_ERR2, 0)
+        );
+        assert_eq!(u16::valid_utf(&[0xdc00]), error(PCRE2_ERROR_UTF16_ERR3, 0));
+        assert_eq!(<u16 as CodeUnit>::CLASS_MAP_SIZE, 16);
+    }
+
+    /// Compiles and matches a pattern in a width, for a first look at the
+    /// libraries of 16 and 32 bits.
+    fn wide_match<U: CodeUnit>(pattern: &str, subject: &str, options: u32) -> (i32, Vec<usize>) {
+        let units = |text: &str| -> Vec<U> {
+            if U::WIDTH == 16 {
+                text.encode_utf16()
+                    .map(u32::from)
+                    .map(U::from_u32)
+                    .collect()
+            } else {
+                text.chars().map(u32::from).map(U::from_u32).collect()
+            }
+        };
+        let code = crate::compile(&units(pattern), options, None).expect("a valid pattern");
+        let mut data = crate::MatchData::from_pattern(&code);
+        let rc = crate::match_pattern(&code, &units(subject), 0, 0, &mut data, None);
+        (rc, data.ovector().to_vec())
+    }
+
+    #[test]
+    fn wide_libraries_compile_and_match() {
+        use crate::consts::PCRE2_UTF;
+        for options in [0, PCRE2_UTF] {
+            assert_eq!(
+                wide_match::<u16>("a(b+)c", "xabbc", options),
+                (2, vec![1, 5, 2, 4])
+            );
+            assert_eq!(
+                wide_match::<u32>("a(b+)c", "xabbc", options),
+                (2, vec![1, 5, 2, 4])
+            );
+        }
+        // A character outside the plane of 16 bits is two units in UTF-16.
+        assert_eq!(
+            wide_match::<u16>("\u{1f600}.", "a\u{1f600}\u{1f601}", PCRE2_UTF),
+            (1, vec![1, 5])
+        );
+        assert_eq!(
+            wide_match::<u32>("\u{1f600}.", "a\u{1f600}\u{1f601}", PCRE2_UTF),
+            (1, vec![1, 3])
+        );
+        assert_eq!(
+            wide_match::<u16>("[\u{100}-\u{200}]+", "a\u{150}\u{151}", 0),
+            (1, vec![1, 3])
+        );
+    }
+
+    #[test]
+    fn utf_32_has_one_unit_per_character() {
+        assert_eq!(u32::valid_utf(&[0x10_ffff]), Ok(()));
+        let error = |code, offset| Err(UtfError { code, offset });
+        assert_eq!(
+            u32::valid_utf(&[0x61, 0xdfff]),
+            error(PCRE2_ERROR_UTF32_ERR1, 1)
+        );
+        assert_eq!(
+            u32::valid_utf(&[0x11_0000]),
+            error(PCRE2_ERROR_UTF32_ERR2, 0)
+        );
+        assert_eq!(<u32 as CodeUnit>::CLASS_MAP_SIZE, 8);
+        assert_eq!(
+            u32::byte_of(&[0x0403_0201], 2),
+            Some(if cfg!(target_endian = "little") { 3 } else { 2 })
+        );
     }
 }

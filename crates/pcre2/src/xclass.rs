@@ -541,7 +541,7 @@ mod tests {
             &[],
             true
         ));
-        assert!(!eclass(0x100, &[0, 9], &[], true));
+        assert!(!eclass(0x100, &[0u8, 9], &[], true));
     }
 
     #[test]

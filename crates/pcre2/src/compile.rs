@@ -31,7 +31,7 @@ use crate::find_bracket::{find_bracket, find_recurse};
 use crate::internal::{
     CBITS_OFFSET, CTYPES_OFFSET, FCC_OFFSET, OP_BRA, OP_END, PCRE2_BSR_SET, PCRE2_DEREF_TABLES,
     PCRE2_FIRSTCASELESS, PCRE2_FIRSTMAPSET, PCRE2_FIRSTSET, PCRE2_HASACCEPT, PCRE2_LASTCASELESS,
-    PCRE2_LASTSET, PCRE2_MATCH_EMPTY, PCRE2_MODE8, PCRE2_NE_ATST_SET, PCRE2_NL_SET, PCRE2_NOJIT,
+    PCRE2_LASTSET, PCRE2_MATCH_EMPTY, PCRE2_NE_ATST_SET, PCRE2_NL_SET, PCRE2_NOJIT,
     PCRE2_NOTEMPTY_SET, PCRE2_OPTIM_AUTO_POSSESS, PCRE2_OPTIM_DOTSTAR_ANCHOR,
     PCRE2_OPTIM_START_OPTIMIZE, PCRE2_STARTLINE,
 };
@@ -860,7 +860,7 @@ fn finish_compile<U: CodeUnit>(
         }
     }
 
-    let mut flags = PCRE2_MODE8 | cb.external_flags | start.setflags;
+    let mut flags = (U::WIDTH / 8) | cb.external_flags | start.setflags;
     if !nonempty {
         flags |= PCRE2_MATCH_EMPTY;
     }

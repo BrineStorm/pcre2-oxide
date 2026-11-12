@@ -578,9 +578,14 @@ fn use_start_bits<U: CodeUnit>(re: &mut RealCode<U>, utf: bool, ucp: bool) {
             if x.isolate_lowest_one() != x {
                 break 'scan false;
             }
+            // In 16 and 32 bits the bit of 255 stands for every code unit
+            // from 255 on.
+            if U::WIDTH != 8 && i == 31 && x == 0x80 {
+                break 'scan false;
+            }
             let c = (i * 8) as u32 + x.trailing_zeros();
             // A byte above 127 in UTF-8 mode is part of a character.
-            if utf && c > 127 {
+            if U::WIDTH == 8 && utf && c > 127 {
                 break 'scan false;
             }
             if first.is_none() {

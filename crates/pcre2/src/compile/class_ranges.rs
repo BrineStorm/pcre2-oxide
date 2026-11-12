@@ -142,13 +142,13 @@ fn append_char_list(list: &[u32], buffer: &mut Vec<(u32, u32)>) {
 
 /// Adds the characters that a list lacks. `append_negated_char_list()` of
 /// the original. No list starts with the character zero.
-fn append_negated_char_list(list: &[u32], buffer: &mut Vec<(u32, u32)>) {
+fn append_negated_char_list(list: &[u32], buffer: &mut Vec<(u32, u32)>, max_char: u32) {
     let mut start = 0;
     for (first, last) in runs_of(list) {
         buffer.push((start, first.wrapping_sub(1)));
         start = last.wrapping_add(1);
     }
-    buffer.push((start, MAX_UTF_CODE_POINT));
+    buffer.push((start, max_char));
 }
 
 /// Collects the characters of a class as ranges, in the order of the
@@ -157,7 +157,14 @@ fn append_negated_char_list(list: &[u32], buffer: &mut Vec<(u32, u32)>) {
 ///
 /// `ptr` is the index of the first item of the class in the parsed
 /// pattern. With `caseless` the other cases of the characters are added.
-fn parse_class(parsed: &[u32], mut ptr: usize, caseless: bool, xoptions: u32) -> Vec<(u32, u32)> {
+/// `max_char` is the highest character, `get_max_char()`.
+fn parse_class(
+    parsed: &[u32],
+    mut ptr: usize,
+    caseless: bool,
+    xoptions: u32,
+    max_char: u32,
+) -> Vec<(u32, u32)> {
     let at = |index: usize| parsed.get(index).copied().unwrap_or(META_END);
     let mut buffer = Vec::new();
 
@@ -168,17 +175,17 @@ fn parse_class(parsed: &[u32], mut ptr: usize, caseless: bool, xoptions: u32) ->
                 let escape = meta_data(item) as i32;
                 match escape {
                     // A negated type has every character from 256 on.
-                    ESC_D | ESC_W | ESC_S => buffer.push((0x100, MAX_UTF_CODE_POINT)),
+                    ESC_D | ESC_W | ESC_S => buffer.push((0x100, max_char)),
                     ESC_h => append_char_list(&HSPACE_LIST, &mut buffer),
-                    ESC_H => append_negated_char_list(&HSPACE_LIST, &mut buffer),
+                    ESC_H => append_negated_char_list(&HSPACE_LIST, &mut buffer, max_char),
                     ESC_v => append_char_list(&VSPACE_LIST, &mut buffer),
-                    ESC_V => append_negated_char_list(&VSPACE_LIST, &mut buffer),
+                    ESC_V => append_negated_char_list(&VSPACE_LIST, &mut buffer, max_char),
                     // A property stays an item of the class, but the one
                     // for any character is a range.
                     ESC_p | ESC_P => {
                         ptr += 1;
                         if escape == ESC_p && at(ptr) >> 16 == u32::from(PT_ANY) {
-                            buffer.push((0, MAX_UTF_CODE_POINT));
+                            buffer.push((0, max_char));
                         }
                     }
                     _ => {}
@@ -187,7 +194,7 @@ fn parse_class(parsed: &[u32], mut ptr: usize, caseless: bool, xoptions: u32) ->
                 continue;
             }
             META_POSIX_NEG => {
-                buffer.push((0x100, MAX_UTF_CODE_POINT));
+                buffer.push((0x100, max_char));
                 ptr += 2;
                 continue;
             }
@@ -334,9 +341,10 @@ pub(super) fn compile_optimize_class(
     start_ptr: usize,
     options: u32,
     xoptions: u32,
+    max_char: u32,
 ) -> ClassRanges {
     let caseless = options & PCRE2_CASELESS != 0 && options & (PCRE2_UTF | PCRE2_UCP) != 0;
-    let mut buffer = parse_class(parsed, start_ptr, caseless, xoptions);
+    let mut buffer = parse_class(parsed, start_ptr, caseless, xoptions, max_char);
     let mut cranges = ClassRanges::default();
 
     // The original sorts the ranges by their starts in place. The order of
@@ -373,7 +381,13 @@ mod tests {
     fn ranges_of(pattern: &[u8], options: u32, xoptions: u32) -> ClassRanges {
         let parsed = parse_with(pattern, options | PCRE2_UTF, xoptions).expect("a valid pattern");
         assert!(matches!(parsed[0], META_CLASS | META_CLASS_NOT));
-        compile_optimize_class(&parsed, 1, options | PCRE2_UTF, xoptions)
+        compile_optimize_class(
+            &parsed,
+            1,
+            options | PCRE2_UTF,
+            xoptions,
+            MAX_UTF_CODE_POINT,
+        )
     }
 
     #[test]

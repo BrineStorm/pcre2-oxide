@@ -134,6 +134,15 @@ pub(super) fn update_classbits(ptype: u32, pdata: u32, negated: bool, classbits:
     }
 }
 
+/// The highest character, `GET_MAX_CHAR_VALUE`.
+fn max_char<U: CodeUnit>(utf: bool) -> u32 {
+    if utf {
+        MAX_UTF_CODE_POINT
+    } else {
+        U::MAX_CHAR
+    }
+}
+
 impl<U: CodeUnit> Generator<'_, '_, U> {
     /// Adds a range of characters to the map of the class that is being
     /// built. `add_to_class()` of the original. In caseless matching the
@@ -236,8 +245,9 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
         has_bitmap: Option<&mut bool>,
         lengthptr: &mut usize,
     ) -> Result<usize, i32> {
-        // Only UTF mode has characters from 256 on in this library.
-        if options & PCRE2_UTF == 0 {
+        // In 8 bits only UTF mode has characters from 256 on.
+        let utf = options & PCRE2_UTF != 0;
+        if U::WIDTH == 8 && !utf {
             return self.class_item(
                 options,
                 xoptions,
@@ -254,7 +264,13 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
         // first run makes the ranges and keeps them for the second run,
         // which meets the classes in the same order.
         let cranges = if self.lengthrun {
-            compile_optimize_class(&self.cb.parsed_pattern, start_ptr, options, xoptions)
+            compile_optimize_class(
+                &self.cb.parsed_pattern,
+                start_ptr,
+                options,
+                xoptions,
+                max_char::<U>(utf),
+            )
         } else {
             self.cb.class_ranges.pop_front().ok_or(ERR89)?
         };
@@ -352,7 +368,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                 if first.0 <= 255 {
                     xclass_props |= XCLASS_HAS_8BIT_CHARS;
                 }
-                if last.1 == MAX_UTF_CODE_POINT && last.0 <= 256 {
+                if last.1 == max_char::<U>(utf) && last.0 <= 256 {
                     xclass_props |= XCLASS_HIGH_ANY;
                 }
             }
