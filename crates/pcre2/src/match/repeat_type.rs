@@ -1,13 +1,14 @@
 //! Repeats of character types, such as `\d+` and `.*`. After the cases of
 //! `match()` in pcre2_match.c from `OP_TYPEEXACT` to `OP_TYPEMINQUERY`.
 //!
-//! The repeats of Unicode properties and of `\X`, and all repeats in UTF
-//! mode, come with the stage for UTF.
+//! The repeats of Unicode properties and of `\X` are in `repeat_prop`. The
+//! other repeats in UTF mode come with the stage for UTF.
 
 use super::engine::*;
 use super::repeat_char::{REPTYPE_MIN, REPTYPE_POS};
 use crate::consts::*;
 use crate::internal::*;
+use crate::utf::back_char;
 use crate::xclass::{is_hspace, is_vspace};
 
 impl Matcher<'_> {
@@ -44,14 +45,17 @@ impl Matcher<'_> {
     pub(super) fn type_repeat(&mut self, op: u8) -> Outcome {
         let (min, max, reptype, ecode) = self.single_repeat(op, OP_TYPESTAR);
         let ctype = self.op_at(ecode);
-        if self.utf || matches!(ctype, OP_PROP | OP_NOTPROP | OP_EXTUNI) {
-            return Err(ERROR_MATCH_NOT_IMPLEMENTED);
-        }
         let frame = self.fm();
         frame.ecode = ecode + 1;
         frame.locals.min = min;
         frame.locals.max = max;
         frame.locals.c = u32::from(ctype);
+        match ctype {
+            OP_PROP | OP_NOTPROP => return self.prop_repeat(reptype),
+            OP_EXTUNI => return self.extuni_repeat(reptype),
+            _ if self.utf => return Err(ERROR_MATCH_NOT_IMPLEMENTED),
+            _ => {}
+        }
 
         if let Some(outcome) = self.type_min_count(ctype, min) {
             return outcome;
@@ -233,21 +237,29 @@ impl Matcher<'_> {
     }
 
     /// The backing off of a maximizing type repeat. The last try goes on in
-    /// this frame.
-    fn type_back(&mut self) -> Step {
-        if self.fr().eptr == self.fr().locals.start_eptr {
+    /// this frame. After `\C` in UTF mode the start of the run may be inside
+    /// a character, so a position before it ends the run too.
+    pub(super) fn type_back(&mut self) -> Step {
+        if self.fr().eptr <= self.fr().locals.start_eptr {
             return Step::Next;
         }
-        self.try_rest(RM34)
+        let rm = match self.fr().locals.c as u8 {
+            OP_PROP | OP_NOTPROP => RM221,
+            _ => RM34,
+        };
+        self.try_rest(rm)
     }
 
-    /// `RM34`, after a try of a maximizing type repeat. `\R` backs off over
-    /// a CRLF as a whole.
+    /// `RM34` and `RM221`, after a try of a maximizing repeat of a type or
+    /// of a property. `\R` backs off over a CRLF as a whole.
     pub(super) fn type_max_resume(&mut self, rrc: i32) -> Step {
         if rrc != MATCH_NOMATCH {
             return Step::Return(rrc);
         }
         let mut eptr = self.fr().eptr - 1;
+        if self.utf {
+            eptr = back_char(self.subject, eptr);
+        }
         if self.fr().locals.c as u8 == OP_ANYNL
             && eptr > self.fr().locals.start_eptr
             && self.subject[eptr] == b'\n'

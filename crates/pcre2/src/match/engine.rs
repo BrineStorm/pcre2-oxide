@@ -91,6 +91,21 @@ pub(crate) const RM204: u8 = 204;
 pub(crate) const RM205: u8 = 205;
 pub(crate) const RM206: u8 = 206;
 pub(crate) const RM207: u8 = 207;
+pub(crate) const RM208: u8 = 208;
+pub(crate) const RM209: u8 = 209;
+pub(crate) const RM210: u8 = 210;
+pub(crate) const RM211: u8 = 211;
+pub(crate) const RM212: u8 = 212;
+pub(crate) const RM213: u8 = 213;
+pub(crate) const RM214: u8 = 214;
+pub(crate) const RM215: u8 = 215;
+pub(crate) const RM216: u8 = 216;
+pub(crate) const RM217: u8 = 217;
+pub(crate) const RM219: u8 = 219;
+pub(crate) const RM221: u8 = 221;
+pub(crate) const RM222: u8 = 222;
+pub(crate) const RM223: u8 = 223;
+pub(crate) const RM224: u8 = 224;
 
 /// The size of a frame in the 64-bit build of the original before its
 /// vector of offsets, `offsetof(heapframe, ovector)`, as the library of the
@@ -647,13 +662,16 @@ impl Matcher<'_> {
             RM29 | RM31 | RM204 | RM206 => self.not_min_resume(rrc),
             RM30 | RM32 | RM205 | RM207 => Ok(self.not_max_resume(rrc)),
             RM33 => self.type_min_resume(rrc),
-            RM34 => Ok(self.type_max_resume(rrc)),
+            RM34 | RM221 => Ok(self.type_max_resume(rrc)),
             RM35 => Ok(self.scond_resume(rrc)),
             RM37 => Ok(self.vreverse_resume(rrc)),
             RM38 => self.assert_scs_resume(rrc),
             RM39 => Ok(self.scs_ket_resume(rrc)),
             RM202 => self.wide_char_min_resume(rrc),
             RM203 => Ok(self.wide_char_max_resume(rrc)),
+            RM208..=RM216 | RM222..=RM224 => self.prop_min_resume(rm, rrc),
+            RM217 => self.extuni_min_resume(rrc),
+            RM219 => Ok(self.extuni_max_resume(rrc)),
             _ => Err(PCRE2_ERROR_INTERNAL),
         }
     }

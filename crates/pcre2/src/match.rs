@@ -11,6 +11,7 @@ mod recurse;
 mod reference;
 mod repeat_char;
 mod repeat_class;
+mod repeat_prop;
 mod repeat_type;
 mod single;
 mod verb;
@@ -1326,6 +1327,165 @@ mod tests {
         assert_eq!(
             match_pattern(&code, b"\x85", 0, PCRE2_NO_UTF_CHECK, &mut data, None),
             1
+        );
+    }
+
+    /// A match with compile options and match options. A failure has no
+    /// offsets.
+    fn found_as(pattern: &[u8], options: u32, subject: &[u8], match_options: u32) -> Found {
+        let code = compile(pattern, options, None).unwrap();
+        let mut data = MatchData::from_pattern(&code);
+        let rc = match_pattern(&code, subject, 0, match_options, &mut data, None);
+        let pairs = match rc {
+            PCRE2_ERROR_PARTIAL => 1,
+            _ => usize::try_from(rc).unwrap_or(0),
+        };
+        if pairs == 0 {
+            return (rc, Vec::new(), (0, 0));
+        }
+        (
+            rc,
+            data.ovector()[..2 * pairs].to_vec(),
+            (data.leftchar(), data.rightchar()),
+        )
+    }
+
+    #[test]
+    fn repeats_of_properties_and_clusters_match_like_the_original() {
+        assert_eq!(
+            found_as(
+                b"\\p{L}+\\p{Ll}",
+                PCRE2_UTF,
+                b"1\xc3\x89\xc3\xa9\xc3\xa8 2",
+                0
+            ),
+            (1, vec![1, 7], (1, 8))
+        );
+        assert_eq!(
+            found_as(
+                b"\\p{Lu}{2}\\d",
+                PCRE2_UTF,
+                b"\xc3\x89\xc3\x89x\xc3\x89\xc3\x891",
+                0
+            ),
+            (1, vec![5, 10], (5, 10))
+        );
+        assert_eq!(
+            found_as(b"\\p{L}*?\\d", PCRE2_UTF, b"\xc3\xa9a1", 0),
+            (1, vec![0, 4], (0, 4))
+        );
+        assert_eq!(
+            found_as(b"\\P{L}{1,2}?b", PCRE2_UTF, b"\xe2\x82\xac\xe2\x82\xacb", 0),
+            (1, vec![0, 7], (0, 7))
+        );
+        assert_eq!(
+            found_as(b"\\P{Nd}++\\d", PCRE2_UTF, b"ab1", 0),
+            (1, vec![0, 3], (0, 3))
+        );
+        assert_eq!(
+            found_as(b"^\\p{L}{3}", PCRE2_UTF, b"ab1", 0),
+            (-1, vec![], (0, 0))
+        );
+        assert_eq!(
+            found_as(
+                b"(\\p{Greek}*)(\\p{Greek}{2})",
+                PCRE2_UTF,
+                b"\xce\xb1\xce\xb2\xce\xb3\xce\xb4x",
+                0
+            ),
+            (3, vec![0, 8, 0, 4, 4, 8], (0, 9))
+        );
+        assert_eq!(
+            found_as(
+                b"\\p{Han}+?\\p{scx:Han}",
+                PCRE2_UTF,
+                b"\xe4\xb8\x80\xe4\xb8\x81\xe3\x80\x81",
+                0
+            ),
+            (1, vec![0, 6], (0, 6))
+        );
+        assert_eq!(
+            found_as(
+                b"\\p{Xan}+\\p{Xsp}*\\p{Xwd}{2,}",
+                PCRE2_UTF,
+                b"ab1  c_d!",
+                0
+            ),
+            (1, vec![0, 8], (0, 8))
+        );
+        assert_eq!(
+            found_as(
+                b"\\p{Bidi_Class:AL}+|\\p{Alphabetic}+?",
+                PCRE2_UTF,
+                b"\xd8\xa7\xd8\xa8a",
+                0
+            ),
+            (1, vec![0, 4], (0, 4))
+        );
+        assert_eq!(
+            found_as(b"\\w+\\W", PCRE2_UCP, b"a\xe9\xe8 ", 0),
+            (1, vec![0, 4], (0, 4))
+        );
+        assert_eq!(
+            found_as(b"\\w+?\\s+\\d*", PCRE2_UCP, b"\xe9\xe8\xa0\xa01", 0),
+            (1, vec![0, 5], (0, 5))
+        );
+        assert_eq!(
+            found_as(b"(?i)k+?K\\x{212a}", PCRE2_UTF, b"kK\xe2\x84\xaak", 0),
+            (1, vec![0, 5], (0, 5))
+        );
+        assert_eq!(
+            found_as(b"\\p{L}+", PCRE2_UTF, b"ab", PCRE2_PARTIAL_HARD),
+            (-2, vec![0, 2], (0, 2))
+        );
+        assert_eq!(
+            found_as(b"\\p{L}{3}", PCRE2_UTF, b"ab", PCRE2_PARTIAL_SOFT),
+            (-2, vec![0, 2], (0, 2))
+        );
+        assert_eq!(
+            found_as(b"\\p{L}+?1", PCRE2_UTF, b"ab", PCRE2_PARTIAL_SOFT),
+            (-2, vec![0, 2], (0, 2))
+        );
+        assert_eq!(
+            found_as(b"^\\X+e\\x{301}", PCRE2_UTF, b"e\xcc\x81e\xcc\x81x", 0),
+            (1, vec![0, 6], (0, 7))
+        );
+        assert_eq!(
+            found_as(b"\\X{2}", PCRE2_UTF, b"a\xcc\x81\xcc\x82b\xcc\x83c", 0),
+            (1, vec![0, 8], (0, 8))
+        );
+        assert_eq!(
+            found_as(b"\\X*?c", PCRE2_UTF, b"a\xcc\x81b\xcc\x83c", 0),
+            (1, vec![0, 7], (0, 7))
+        );
+        assert_eq!(
+            found_as(b"\\X++\\x{303}", PCRE2_UTF, b"a\xcc\x81b\xcc\x83", 0),
+            (-1, vec![], (0, 0))
+        );
+        assert_eq!(
+            found_as(
+                b"(\\X+)(\\X)",
+                PCRE2_UTF,
+                b"\xf0\x9f\x87\xa6\xf0\x9f\x87\xa7\xf0\x9f\x87\xa8\xf0\x9f\x87\xa9\r\n",
+                0
+            ),
+            (3, vec![0, 18, 0, 16, 16, 18], (0, 18))
+        );
+        assert_eq!(
+            found_as(b"\\X+\\r", 0, b"a\r\n\r\n", 0),
+            (1, vec![0, 4], (0, 5))
+        );
+        assert_eq!(
+            found_as(b"\\X{3}", PCRE2_UTF, b"a\xcc\x81b", PCRE2_PARTIAL_SOFT),
+            (-2, vec![0, 4], (0, 4))
+        );
+        assert_eq!(
+            found_as(b"\\X+", PCRE2_UTF, b"a\xcc\x81b", PCRE2_PARTIAL_HARD),
+            (-2, vec![0, 4], (0, 4))
+        );
+        assert_eq!(
+            found_as(b"\\X+?z", PCRE2_UTF, b"a\xcc\x81b", PCRE2_PARTIAL_HARD),
+            (-2, vec![0, 4], (0, 4))
         );
     }
 

@@ -108,6 +108,8 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
 - The scan of a substring, `(*scs:...)`, in the code generator and in `pcre2_match`.
 - `pcre2_match` with `PCRE2_MATCH_INVALID_UTF`, in fragments of valid UTF. The match corpus
   has the subjects of `testinput10`.
+- Stage 2, `pcre2_match`, repeats of Unicode properties and of `\X`, with and without
+  UTF mode.
 - The captured strings by number and by name, and the driver modifiers that copy them,
   get them and find the least limits of a match.
 - Stage 2, code generator, classes in UTF mode. The characters of a class are sorted into
@@ -129,8 +131,6 @@ Line numbers are those of the original files.
 
 4. Code generator, classes with set operators and the extended classes of Perl, `OP_ECLASS`
    (`pcre2_compile_class.c` 1889-2779).
-5. hard. `pcre2_match`, repeats of properties and of `\X` (`pcre2_match.c` 2993-3259,
-   3778-4082, 4373-4718).
 6. hard. `pcre2_match`, repeats of character types in UTF mode (`pcre2_match.c` 3260-3500,
    4083-4215, 4719-4971).
 7. Study, a check of the start map and the least length for `OP_ECLASS` against the

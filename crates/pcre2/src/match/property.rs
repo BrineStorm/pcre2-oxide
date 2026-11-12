@@ -46,16 +46,25 @@ impl Matcher<'_> {
         Ok(Step::Next)
     }
 
-    /// `OP_EXTUNI`, an extended grapheme cluster, `\X`.
-    pub(super) fn extuni(&mut self) -> Outcome {
+    /// Moves past one extended grapheme cluster, for `OP_EXTUNI` alone and
+    /// for its repeats. Gives the outcome of a failure, which is the end of
+    /// the subject before the cluster or a hard partial match after it.
+    pub(super) fn extuni_step(&mut self) -> Option<Outcome> {
         if let Err(outcome) = self.need_char() {
-            return outcome;
+            return Some(outcome);
         }
         let c = self.next_char();
         let subject = &self.subject[..self.mb.end_subject];
         let (eptr, _) = extuni(c, subject, self.fr().eptr, self.mb.check_subject, self.utf);
         self.fm().eptr = eptr;
-        self.check_partial()?;
+        self.check_partial().err().map(Err)
+    }
+
+    /// `OP_EXTUNI`, an extended grapheme cluster, `\X`.
+    pub(super) fn extuni(&mut self) -> Outcome {
+        if let Some(outcome) = self.extuni_step() {
+            return outcome;
+        }
         self.fm().ecode += 1;
         Ok(Step::Next)
     }
