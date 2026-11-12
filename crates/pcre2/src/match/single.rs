@@ -25,7 +25,7 @@ impl Matcher<'_> {
 
     /// Reads the character at the subject position and moves past it,
     /// `GETCHARINCTEST`. There must be a character.
-    fn next_char(&mut self) -> u32 {
+    pub(super) fn next_char(&mut self) -> u32 {
         let mut eptr = self.fr().eptr;
         let c = get_char_inc(self.subject, &mut eptr, self.utf);
         self.fm().eptr = eptr;
@@ -182,42 +182,6 @@ impl Matcher<'_> {
                 u32::from(self.fcc(ch as u8))
             };
             if other == fc {
-                return NOMATCH;
-            }
-        }
-        self.fm().ecode = ecode;
-        Ok(Step::Next)
-    }
-
-    /// `OP_CLASS` and `OP_NCLASS`, a class of characters below 256 in a
-    /// bitmap. Repeats of a varying count come later.
-    pub(super) fn class(&mut self, op: u8) -> Outcome {
-        let map = self.fr().ecode + 1;
-        let mut ecode = map + 32;
-        let (min, max) = match self.code[ecode] {
-            OP_CRRANGE | OP_CRMINRANGE | OP_CRPOSRANGE => {
-                let min = self.imm2(ecode + 1);
-                let max = self.imm2(ecode + 1 + IMM2_SIZE);
-                ecode += 1 + 2 * IMM2_SIZE;
-                (min, max)
-            }
-            OP_CRSTAR..=OP_CRPOSQUERY => return Err(ERROR_MATCH_NOT_IMPLEMENTED),
-            _ => (1, 1),
-        };
-        if min != max {
-            return Err(ERROR_MATCH_NOT_IMPLEMENTED);
-        }
-        for _ in 0..min {
-            if let Err(outcome) = self.need_char() {
-                return outcome;
-            }
-            let fc = self.next_char();
-            let inside = if fc > 255 {
-                op == OP_NCLASS
-            } else {
-                self.code[map + (fc / 8) as usize] & (1 << (fc & 7)) != 0
-            };
-            if !inside {
                 return NOMATCH;
             }
         }

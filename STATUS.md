@@ -74,6 +74,8 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
 - The driver matches subject lines and shows the captured strings, partial matches, marks
   and errors, with global matching and the modifiers for the text after and around a
   match.
+- Stage 1, `pcre2_match`, repeats of characters, of characters that must not match and
+  of classes, in the greedy, the lazy and the possessive form.
 
 The driver echoes input, handles comments, `#if`, `#endif`, `#forbid_utf`, `#perltest`,
 `#newline_default`, `#pattern` and `#subject`, and passes a prepared pattern to the compiler.
@@ -86,21 +88,20 @@ comparison.
 
 The order of the steps for `pcre2_match`. Steps marked hard are larger or more intricate.
 
-1. Repeats of characters and classes.
-2. Repeats of character types.
-3. Repeats of groups.
-4. Assertions, conditions and lookbehinds.
-5. Back references.
-6. Calls of groups and (*ACCEPT). Hard.
-7. Backtracking verbs, marks and `\K`.
-8. The rest of the outer match function, with the optimizations of the start, partial
+1. Repeats of character types.
+2. Repeats of groups.
+3. Assertions, conditions and lookbehinds.
+4. Back references.
+5. Calls of groups and (*ACCEPT). Hard.
+6. Backtracking verbs, marks and `\K`.
+7. The rest of the outer match function, with the optimizations of the start, partial
    matches, the offset limit and the first line.
-9. The passes after the code generator for the anchors and the first and the required
+8. The passes after the code generator for the anchors and the first and the required
    code unit.
-10. The study of the least length of a match. Hard.
-11. The study of the code units that can start a match. Hard.
-12. The automatic possessification. Hard.
-13. Callouts in the engine and in the driver.
+9. The study of the least length of a match. Hard.
+10. The study of the code units that can start a match. Hard.
+11. The automatic possessification. Hard.
+12. Callouts in the engine and in the driver.
 
 Later, the code generator for classes in UTF mode, classes with set operators, the list of
 groups that a call gives back and the scan of a substring.

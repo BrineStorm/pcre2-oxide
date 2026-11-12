@@ -4,6 +4,8 @@
 
 pub(crate) mod engine;
 mod groups;
+mod repeat_char;
+mod repeat_class;
 mod single;
 
 use crate::compile::Code;
@@ -507,7 +509,20 @@ mod tests {
     }
 
     #[test]
+    fn repeats_of_characters_and_classes_match_like_the_original() {
+        assert_eq!(found(b"a*b", b"xaaab"), (1, vec![1, 5], (1, 5)));
+        assert_eq!(found(b"a+?c", b"aaac"), (1, vec![0, 4], (0, 4)));
+        assert_eq!(found(b"[ab]{2,3}c", b"abbbc"), (1, vec![1, 5], (1, 5)));
+        assert_eq!(found(b"x[^y]*y", b"xabyz"), (1, vec![0, 4], (0, 4)));
+        assert_eq!(found(b"(?i)a{2}b+", b"AaBBc"), (1, vec![0, 4], (0, 4)));
+        assert_eq!(found(b"[^a]+?b", b"ccb"), (1, vec![0, 3], (0, 3)));
+        assert_eq!(found(b"\xe9*", b"\xe9\xe9x"), (1, vec![0, 2], (0, 2)));
+        // A possessive repeat gives nothing back.
+        assert_eq!(rc(b"a*+a", b"aaa", 0), PCRE2_ERROR_NOMATCH);
+    }
+
+    #[test]
     fn opcodes_that_are_not_ported_are_reported() {
-        assert_eq!(rc(b"a*", b"aa", 0), ERROR_MATCH_NOT_IMPLEMENTED);
+        assert_eq!(rc(b"(?=a)", b"aa", 0), ERROR_MATCH_NOT_IMPLEMENTED);
     }
 }

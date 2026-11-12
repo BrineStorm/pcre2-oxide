@@ -44,6 +44,24 @@ pub(crate) const RM1: u8 = 1;
 pub(crate) const RM2: u8 = 2;
 pub(crate) const RM6: u8 = 6;
 pub(crate) const RM7: u8 = 7;
+pub(crate) const RM23: u8 = 23;
+pub(crate) const RM24: u8 = 24;
+pub(crate) const RM25: u8 = 25;
+pub(crate) const RM26: u8 = 26;
+pub(crate) const RM27: u8 = 27;
+pub(crate) const RM28: u8 = 28;
+pub(crate) const RM29: u8 = 29;
+pub(crate) const RM30: u8 = 30;
+pub(crate) const RM31: u8 = 31;
+pub(crate) const RM32: u8 = 32;
+pub(crate) const RM200: u8 = 200;
+pub(crate) const RM201: u8 = 201;
+pub(crate) const RM202: u8 = 202;
+pub(crate) const RM203: u8 = 203;
+pub(crate) const RM204: u8 = 204;
+pub(crate) const RM205: u8 = 205;
+pub(crate) const RM206: u8 = 206;
+pub(crate) const RM207: u8 = 207;
 
 /// The size of a frame in the 64-bit build of the original before its
 /// vector of offsets, `offsetof(heapframe, ovector)`, as the library of the
@@ -58,9 +76,26 @@ pub(crate) const START_FRAMES_SIZE: usize = 20480;
 /// `fields` of `heapframe`. A new frame does not take them over.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Locals {
+    /// The position in the subject where a repeat started.
+    pub start_eptr: usize,
+    /// A position in the code, such as the repeated character or the map of
+    /// a class.
+    pub ptr: usize,
+    /// The least and the greatest count of a repeat. A minimizing repeat
+    /// counts up in `min`.
+    pub min: u32,
+    pub max: u32,
+    /// A repeated character and its other case. For a character of several
+    /// code units the other case is kept as its UTF-8 bytes.
+    pub c: u32,
+    pub oc: u32,
     /// The kind of frame that a group loop gives to the frames of its
     /// branches.
     pub frame_type: u32,
+    /// Small values, such as the lengths of a character and of its other
+    /// case, `byte1` and `byte2` of the original.
+    pub byte1: u8,
+    pub byte2: u8,
 }
 
 /// A backtracking frame, `heapframe` of the original.
@@ -479,7 +514,9 @@ impl Matcher<'_> {
             OP_CHAR => self.char(),
             OP_CHARI => self.chari(),
             OP_NOT | OP_NOTI => self.not(op),
-            OP_CLASS | OP_NCLASS => self.class(op),
+            OP_STAR..=OP_POSUPTOI => self.char_repeat(op),
+            OP_NOTSTAR..=OP_NOTPOSUPTOI => self.not_repeat(op),
+            OP_CLASS | OP_NCLASS => self.class(),
             OP_NOT_DIGIT..=OP_WORDCHAR => self.char_type(op),
             OP_ANYNL => self.anynl(),
             OP_NOT_HSPACE..=OP_VSPACE => self.space(op),
@@ -516,6 +553,14 @@ impl Matcher<'_> {
             RM1 => Ok(self.bra_resume(rrc)),
             RM2 => Ok(self.group_loop_resume(rrc)),
             RM6 | RM7 => Ok(self.ket_resume(rm, rrc)),
+            RM23 | RM200 => self.class_min_resume(rrc),
+            RM24 | RM201 => Ok(self.class_max_resume(rm, rrc)),
+            RM25 | RM27 => self.char_min_resume(rrc),
+            RM26 | RM28 => Ok(self.char_max_resume(rrc)),
+            RM29 | RM31 | RM204 | RM206 => self.not_min_resume(rrc),
+            RM30 | RM32 | RM205 | RM207 => Ok(self.not_max_resume(rrc)),
+            RM202 => self.wide_char_min_resume(rrc),
+            RM203 => Ok(self.wide_char_max_resume(rrc)),
             _ => Err(PCRE2_ERROR_INTERNAL),
         }
     }
