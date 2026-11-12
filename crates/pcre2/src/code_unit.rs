@@ -9,6 +9,7 @@
 use std::fmt::Debug;
 use std::hash::Hash;
 
+use crate::opcodes::{op_lengths, OP_TABLE_LENGTH};
 use crate::utf::{self, UtfError};
 
 mod sealed {
@@ -28,6 +29,11 @@ pub trait CodeUnit:
     const IMM2_SIZE: usize;
     /// The most code units of one character in UTF mode.
     const MAX_UTF_UNITS: usize;
+    /// The code units of the bitmap of a class, 32 bytes.
+    const CLASS_MAP_SIZE: usize = 32 / (Self::WIDTH as usize / 8);
+    /// The lengths of the opcodes, `OP_lengths` of this width.
+    const OP_LENGTHS: [usize; OP_TABLE_LENGTH] =
+        op_lengths(Self::LINK_SIZE, Self::IMM2_SIZE, Self::CLASS_MAP_SIZE);
 
     /// The value of the code unit.
     fn to_u32(self) -> u32;

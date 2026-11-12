@@ -476,181 +476,188 @@ pub static OP_NAMES: [&str; OP_TABLE_LENGTH] = [
     "\\b (ucp)",
 ];
 
-/// The lengths of the opcodes in code units. A zero marks a variable length.
-/// Some are minima. The length of a single-character repeat varies in UTF
-/// mode, for example, and the code that uses the table knows about that.
-pub static OP_LENGTHS: [usize; OP_TABLE_LENGTH] = [
-    1,                         // OP_END
-    1,                         // OP_SOD
-    1,                         // OP_SOM
-    1,                         // OP_SET_SOM
-    1,                         // OP_NOT_WORD_BOUNDARY
-    1,                         // OP_WORD_BOUNDARY
-    1,                         // OP_NOT_DIGIT
-    1,                         // OP_DIGIT
-    1,                         // OP_NOT_WHITESPACE
-    1,                         // OP_WHITESPACE
-    1,                         // OP_NOT_WORDCHAR
-    1,                         // OP_WORDCHAR
-    1,                         // OP_ANY
-    1,                         // OP_ALLANY
-    1,                         // OP_ANYBYTE
-    3,                         // OP_NOTPROP
-    3,                         // OP_PROP
-    1,                         // OP_ANYNL
-    1,                         // OP_NOT_HSPACE
-    1,                         // OP_HSPACE
-    1,                         // OP_NOT_VSPACE
-    1,                         // OP_VSPACE
-    1,                         // OP_EXTUNI
-    1,                         // OP_EODN
-    1,                         // OP_EOD
-    1,                         // OP_DOLL
-    1,                         // OP_DOLLM
-    1,                         // OP_CIRC
-    1,                         // OP_CIRCM
-    2,                         // OP_CHAR
-    2,                         // OP_CHARI
-    2,                         // OP_NOT
-    2,                         // OP_NOTI
-    2,                         // OP_STAR
-    2,                         // OP_MINSTAR
-    2,                         // OP_PLUS
-    2,                         // OP_MINPLUS
-    2,                         // OP_QUERY
-    2,                         // OP_MINQUERY
-    2 + IMM2_SIZE,             // OP_UPTO
-    2 + IMM2_SIZE,             // OP_MINUPTO
-    2 + IMM2_SIZE,             // OP_EXACT
-    2,                         // OP_POSSTAR
-    2,                         // OP_POSPLUS
-    2,                         // OP_POSQUERY
-    2 + IMM2_SIZE,             // OP_POSUPTO
-    2,                         // OP_STARI
-    2,                         // OP_MINSTARI
-    2,                         // OP_PLUSI
-    2,                         // OP_MINPLUSI
-    2,                         // OP_QUERYI
-    2,                         // OP_MINQUERYI
-    2 + IMM2_SIZE,             // OP_UPTOI
-    2 + IMM2_SIZE,             // OP_MINUPTOI
-    2 + IMM2_SIZE,             // OP_EXACTI
-    2,                         // OP_POSSTARI
-    2,                         // OP_POSPLUSI
-    2,                         // OP_POSQUERYI
-    2 + IMM2_SIZE,             // OP_POSUPTOI
-    2,                         // OP_NOTSTAR
-    2,                         // OP_NOTMINSTAR
-    2,                         // OP_NOTPLUS
-    2,                         // OP_NOTMINPLUS
-    2,                         // OP_NOTQUERY
-    2,                         // OP_NOTMINQUERY
-    2 + IMM2_SIZE,             // OP_NOTUPTO
-    2 + IMM2_SIZE,             // OP_NOTMINUPTO
-    2 + IMM2_SIZE,             // OP_NOTEXACT
-    2,                         // OP_NOTPOSSTAR
-    2,                         // OP_NOTPOSPLUS
-    2,                         // OP_NOTPOSQUERY
-    2 + IMM2_SIZE,             // OP_NOTPOSUPTO
-    2,                         // OP_NOTSTARI
-    2,                         // OP_NOTMINSTARI
-    2,                         // OP_NOTPLUSI
-    2,                         // OP_NOTMINPLUSI
-    2,                         // OP_NOTQUERYI
-    2,                         // OP_NOTMINQUERYI
-    2 + IMM2_SIZE,             // OP_NOTUPTOI
-    2 + IMM2_SIZE,             // OP_NOTMINUPTOI
-    2 + IMM2_SIZE,             // OP_NOTEXACTI
-    2,                         // OP_NOTPOSSTARI
-    2,                         // OP_NOTPOSPLUSI
-    2,                         // OP_NOTPOSQUERYI
-    2 + IMM2_SIZE,             // OP_NOTPOSUPTOI
-    2,                         // OP_TYPESTAR
-    2,                         // OP_TYPEMINSTAR
-    2,                         // OP_TYPEPLUS
-    2,                         // OP_TYPEMINPLUS
-    2,                         // OP_TYPEQUERY
-    2,                         // OP_TYPEMINQUERY
-    2 + IMM2_SIZE,             // OP_TYPEUPTO
-    2 + IMM2_SIZE,             // OP_TYPEMINUPTO
-    2 + IMM2_SIZE,             // OP_TYPEEXACT
-    2,                         // OP_TYPEPOSSTAR
-    2,                         // OP_TYPEPOSPLUS
-    2,                         // OP_TYPEPOSQUERY
-    2 + IMM2_SIZE,             // OP_TYPEPOSUPTO
-    1,                         // OP_CRSTAR
-    1,                         // OP_CRMINSTAR
-    1,                         // OP_CRPLUS
-    1,                         // OP_CRMINPLUS
-    1,                         // OP_CRQUERY
-    1,                         // OP_CRMINQUERY
-    1 + 2 * IMM2_SIZE,         // OP_CRRANGE
-    1 + 2 * IMM2_SIZE,         // OP_CRMINRANGE
-    1,                         // OP_CRPOSSTAR
-    1,                         // OP_CRPOSPLUS
-    1,                         // OP_CRPOSQUERY
-    1 + 2 * IMM2_SIZE,         // OP_CRPOSRANGE
-    1 + CLASS_MAP_SIZE,        // OP_CLASS
-    1 + CLASS_MAP_SIZE,        // OP_NCLASS
-    0,                         // OP_XCLASS
-    0,                         // OP_ECLASS
-    1 + IMM2_SIZE,             // OP_REF
-    1 + IMM2_SIZE + 1,         // OP_REFI
-    1 + 2 * IMM2_SIZE,         // OP_DNREF
-    1 + 2 * IMM2_SIZE + 1,     // OP_DNREFI
-    1 + LINK_SIZE,             // OP_RECURSE
-    1 + 2 * LINK_SIZE + 1,     // OP_CALLOUT
-    0,                         // OP_CALLOUT_STR
-    1 + LINK_SIZE,             // OP_ALT
-    1 + LINK_SIZE,             // OP_KET
-    1 + LINK_SIZE,             // OP_KETRMAX
-    1 + LINK_SIZE,             // OP_KETRMIN
-    1 + LINK_SIZE,             // OP_KETRPOS
-    1 + IMM2_SIZE,             // OP_REVERSE
-    1 + 2 * IMM2_SIZE,         // OP_VREVERSE
-    1 + LINK_SIZE,             // OP_ASSERT
-    1 + LINK_SIZE,             // OP_ASSERT_NOT
-    1 + LINK_SIZE,             // OP_ASSERTBACK
-    1 + LINK_SIZE,             // OP_ASSERTBACK_NOT
-    1 + LINK_SIZE,             // OP_ASSERT_NA
-    1 + LINK_SIZE,             // OP_ASSERTBACK_NA
-    1 + LINK_SIZE,             // OP_ASSERT_SCS
-    1 + LINK_SIZE,             // OP_ONCE
-    1 + LINK_SIZE,             // OP_SCRIPT_RUN
-    1 + LINK_SIZE,             // OP_BRA
-    1 + LINK_SIZE,             // OP_BRAPOS
-    1 + LINK_SIZE + IMM2_SIZE, // OP_CBRA
-    1 + LINK_SIZE + IMM2_SIZE, // OP_CBRAPOS
-    1 + LINK_SIZE,             // OP_COND
-    1 + LINK_SIZE,             // OP_SBRA
-    1 + LINK_SIZE,             // OP_SBRAPOS
-    1 + LINK_SIZE + IMM2_SIZE, // OP_SCBRA
-    1 + LINK_SIZE + IMM2_SIZE, // OP_SCBRAPOS
-    1 + LINK_SIZE,             // OP_SCOND
-    1 + IMM2_SIZE,             // OP_CREF
-    1 + 2 * IMM2_SIZE,         // OP_DNCREF
-    1 + IMM2_SIZE,             // OP_RREF
-    1 + 2 * IMM2_SIZE,         // OP_DNRREF
-    1,                         // OP_FALSE
-    1,                         // OP_TRUE
-    1,                         // OP_BRAZERO
-    1,                         // OP_BRAMINZERO
-    1,                         // OP_BRAPOSZERO
-    3,                         // OP_MARK
-    1,                         // OP_PRUNE
-    3,                         // OP_PRUNE_ARG
-    1,                         // OP_SKIP
-    3,                         // OP_SKIP_ARG
-    1,                         // OP_THEN
-    3,                         // OP_THEN_ARG
-    1,                         // OP_COMMIT
-    3,                         // OP_COMMIT_ARG
-    1,                         // OP_FAIL
-    1,                         // OP_ACCEPT
-    1,                         // OP_ASSERT_ACCEPT
-    1 + IMM2_SIZE,             // OP_CLOSE
-    1,                         // OP_SKIPZERO
-    1,                         // OP_DEFINE
-    1,                         // OP_NOT_UCP_WORD_BOUNDARY
-    1,                         // OP_UCP_WORD_BOUNDARY
-];
+/// The lengths of the opcodes in code units, for a width with links,
+/// 16-bit values and class maps of the given numbers of code units,
+/// `OP_LENGTHS` of pcre2_internal.h. A zero marks a variable length. Some
+/// are minima. The length of a single-character repeat varies in UTF mode,
+/// for example, and the code that uses the table knows about that.
+pub const fn op_lengths(link: usize, imm2: usize, class_map: usize) -> [usize; OP_TABLE_LENGTH] {
+    [
+        1,                // OP_END
+        1,                // OP_SOD
+        1,                // OP_SOM
+        1,                // OP_SET_SOM
+        1,                // OP_NOT_WORD_BOUNDARY
+        1,                // OP_WORD_BOUNDARY
+        1,                // OP_NOT_DIGIT
+        1,                // OP_DIGIT
+        1,                // OP_NOT_WHITESPACE
+        1,                // OP_WHITESPACE
+        1,                // OP_NOT_WORDCHAR
+        1,                // OP_WORDCHAR
+        1,                // OP_ANY
+        1,                // OP_ALLANY
+        1,                // OP_ANYBYTE
+        3,                // OP_NOTPROP
+        3,                // OP_PROP
+        1,                // OP_ANYNL
+        1,                // OP_NOT_HSPACE
+        1,                // OP_HSPACE
+        1,                // OP_NOT_VSPACE
+        1,                // OP_VSPACE
+        1,                // OP_EXTUNI
+        1,                // OP_EODN
+        1,                // OP_EOD
+        1,                // OP_DOLL
+        1,                // OP_DOLLM
+        1,                // OP_CIRC
+        1,                // OP_CIRCM
+        2,                // OP_CHAR
+        2,                // OP_CHARI
+        2,                // OP_NOT
+        2,                // OP_NOTI
+        2,                // OP_STAR
+        2,                // OP_MINSTAR
+        2,                // OP_PLUS
+        2,                // OP_MINPLUS
+        2,                // OP_QUERY
+        2,                // OP_MINQUERY
+        2 + imm2,         // OP_UPTO
+        2 + imm2,         // OP_MINUPTO
+        2 + imm2,         // OP_EXACT
+        2,                // OP_POSSTAR
+        2,                // OP_POSPLUS
+        2,                // OP_POSQUERY
+        2 + imm2,         // OP_POSUPTO
+        2,                // OP_STARI
+        2,                // OP_MINSTARI
+        2,                // OP_PLUSI
+        2,                // OP_MINPLUSI
+        2,                // OP_QUERYI
+        2,                // OP_MINQUERYI
+        2 + imm2,         // OP_UPTOI
+        2 + imm2,         // OP_MINUPTOI
+        2 + imm2,         // OP_EXACTI
+        2,                // OP_POSSTARI
+        2,                // OP_POSPLUSI
+        2,                // OP_POSQUERYI
+        2 + imm2,         // OP_POSUPTOI
+        2,                // OP_NOTSTAR
+        2,                // OP_NOTMINSTAR
+        2,                // OP_NOTPLUS
+        2,                // OP_NOTMINPLUS
+        2,                // OP_NOTQUERY
+        2,                // OP_NOTMINQUERY
+        2 + imm2,         // OP_NOTUPTO
+        2 + imm2,         // OP_NOTMINUPTO
+        2 + imm2,         // OP_NOTEXACT
+        2,                // OP_NOTPOSSTAR
+        2,                // OP_NOTPOSPLUS
+        2,                // OP_NOTPOSQUERY
+        2 + imm2,         // OP_NOTPOSUPTO
+        2,                // OP_NOTSTARI
+        2,                // OP_NOTMINSTARI
+        2,                // OP_NOTPLUSI
+        2,                // OP_NOTMINPLUSI
+        2,                // OP_NOTQUERYI
+        2,                // OP_NOTMINQUERYI
+        2 + imm2,         // OP_NOTUPTOI
+        2 + imm2,         // OP_NOTMINUPTOI
+        2 + imm2,         // OP_NOTEXACTI
+        2,                // OP_NOTPOSSTARI
+        2,                // OP_NOTPOSPLUSI
+        2,                // OP_NOTPOSQUERYI
+        2 + imm2,         // OP_NOTPOSUPTOI
+        2,                // OP_TYPESTAR
+        2,                // OP_TYPEMINSTAR
+        2,                // OP_TYPEPLUS
+        2,                // OP_TYPEMINPLUS
+        2,                // OP_TYPEQUERY
+        2,                // OP_TYPEMINQUERY
+        2 + imm2,         // OP_TYPEUPTO
+        2 + imm2,         // OP_TYPEMINUPTO
+        2 + imm2,         // OP_TYPEEXACT
+        2,                // OP_TYPEPOSSTAR
+        2,                // OP_TYPEPOSPLUS
+        2,                // OP_TYPEPOSQUERY
+        2 + imm2,         // OP_TYPEPOSUPTO
+        1,                // OP_CRSTAR
+        1,                // OP_CRMINSTAR
+        1,                // OP_CRPLUS
+        1,                // OP_CRMINPLUS
+        1,                // OP_CRQUERY
+        1,                // OP_CRMINQUERY
+        1 + 2 * imm2,     // OP_CRRANGE
+        1 + 2 * imm2,     // OP_CRMINRANGE
+        1,                // OP_CRPOSSTAR
+        1,                // OP_CRPOSPLUS
+        1,                // OP_CRPOSQUERY
+        1 + 2 * imm2,     // OP_CRPOSRANGE
+        1 + class_map,    // OP_CLASS
+        1 + class_map,    // OP_NCLASS
+        0,                // OP_XCLASS
+        0,                // OP_ECLASS
+        1 + imm2,         // OP_REF
+        1 + imm2 + 1,     // OP_REFI
+        1 + 2 * imm2,     // OP_DNREF
+        1 + 2 * imm2 + 1, // OP_DNREFI
+        1 + link,         // OP_RECURSE
+        1 + 2 * link + 1, // OP_CALLOUT
+        0,                // OP_CALLOUT_STR
+        1 + link,         // OP_ALT
+        1 + link,         // OP_KET
+        1 + link,         // OP_KETRMAX
+        1 + link,         // OP_KETRMIN
+        1 + link,         // OP_KETRPOS
+        1 + imm2,         // OP_REVERSE
+        1 + 2 * imm2,     // OP_VREVERSE
+        1 + link,         // OP_ASSERT
+        1 + link,         // OP_ASSERT_NOT
+        1 + link,         // OP_ASSERTBACK
+        1 + link,         // OP_ASSERTBACK_NOT
+        1 + link,         // OP_ASSERT_NA
+        1 + link,         // OP_ASSERTBACK_NA
+        1 + link,         // OP_ASSERT_SCS
+        1 + link,         // OP_ONCE
+        1 + link,         // OP_SCRIPT_RUN
+        1 + link,         // OP_BRA
+        1 + link,         // OP_BRAPOS
+        1 + link + imm2,  // OP_CBRA
+        1 + link + imm2,  // OP_CBRAPOS
+        1 + link,         // OP_COND
+        1 + link,         // OP_SBRA
+        1 + link,         // OP_SBRAPOS
+        1 + link + imm2,  // OP_SCBRA
+        1 + link + imm2,  // OP_SCBRAPOS
+        1 + link,         // OP_SCOND
+        1 + imm2,         // OP_CREF
+        1 + 2 * imm2,     // OP_DNCREF
+        1 + imm2,         // OP_RREF
+        1 + 2 * imm2,     // OP_DNRREF
+        1,                // OP_FALSE
+        1,                // OP_TRUE
+        1,                // OP_BRAZERO
+        1,                // OP_BRAMINZERO
+        1,                // OP_BRAPOSZERO
+        3,                // OP_MARK
+        1,                // OP_PRUNE
+        3,                // OP_PRUNE_ARG
+        1,                // OP_SKIP
+        3,                // OP_SKIP_ARG
+        1,                // OP_THEN
+        3,                // OP_THEN_ARG
+        1,                // OP_COMMIT
+        3,                // OP_COMMIT_ARG
+        1,                // OP_FAIL
+        1,                // OP_ACCEPT
+        1,                // OP_ASSERT_ACCEPT
+        1 + imm2,         // OP_CLOSE
+        1,                // OP_SKIPZERO
+        1,                // OP_DEFINE
+        1,                // OP_NOT_UCP_WORD_BOUNDARY
+        1,                // OP_UCP_WORD_BOUNDARY
+    ]
+}
+
+/// The lengths of the opcodes for 8-bit code units.
+pub static OP_LENGTHS: [usize; OP_TABLE_LENGTH] = op_lengths(LINK_SIZE, IMM2_SIZE, CLASS_MAP_SIZE);

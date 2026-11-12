@@ -7,30 +7,44 @@
 //! Past the end of the code an opcode reads as `OP_END` and a number as
 //! zero, so that damaged code ends a walk instead of a panic.
 
-use crate::config::LINK_SIZE;
+use crate::code_unit::CodeUnit;
 use crate::internal::*;
-use crate::utf::extra_units;
 
-/// The opcode or code unit at an index of the code.
-pub fn op(code: &[u8], index: usize) -> u8 {
-    code.get(index).copied().unwrap_or(OP_END)
+/// The opcode at an index of the code. Opcodes are below 256 in every
+/// width. A character or another value in the code is read by `unit`.
+pub fn op<U: CodeUnit>(code: &[U], index: usize) -> u8 {
+    code.get(index).map_or(OP_END, |&unit| unit.to_u32() as u8)
+}
+
+/// The value of the code unit at an index of the code.
+pub fn unit<U: CodeUnit>(code: &[U], index: usize) -> u32 {
+    code.get(index).map_or(0, |&unit| unit.to_u32())
+}
+
+/// A number of `count` code units, the high part first. In 16 and 32 bits
+/// the numbers of the code have one code unit.
+fn number<U: CodeUnit>(code: &[U], index: usize, count: usize) -> u32 {
+    if count == 1 {
+        return unit(code, index);
+    }
+    (0..count).fold(0, |value, i| value << 8 | unit(code, index + i))
 }
 
 /// A link, the distance to another part of the same group, `GET`.
-pub fn link(code: &[u8], index: usize) -> usize {
-    (0..LINK_SIZE).fold(0, |value, i| value << 8 | usize::from(op(code, index + i)))
+pub fn link<U: CodeUnit>(code: &[U], index: usize) -> usize {
+    number(code, index, U::LINK_SIZE) as usize
 }
 
 /// A value of `IMM2_SIZE` code units, such as a group number or a repeat
 /// count, `GET2`.
-pub fn imm2(code: &[u8], index: usize) -> u32 {
-    (0..IMM2_SIZE).fold(0, |value, i| value << 8 | u32::from(op(code, index + i)))
+pub fn imm2<U: CodeUnit>(code: &[U], index: usize) -> u32 {
+    number(code, index, U::IMM2_SIZE)
 }
 
 /// The end of a group whose first branch starts at `index`, which is the
 /// opcode of the `OP_KET` kind after the last branch. A link of zero, which
 /// only damaged code has, gives `None`, as the walk would not end.
-pub fn group_end(code: &[u8], mut index: usize) -> Option<usize> {
+pub fn group_end<U: CodeUnit>(code: &[U], mut index: usize) -> Option<usize> {
     loop {
         let next = link(code, index + 1);
         if next == 0 {
@@ -46,7 +60,7 @@ pub fn group_end(code: &[u8], mut index: usize) -> Option<usize> {
 /// The index of the item after the one at `index`. Most items have a fixed
 /// length. The others have it in the code, or are followed by a property,
 /// by the name of a verb or by a character of several code units.
-pub fn next_item(code: &[u8], index: usize, utf: bool) -> usize {
+pub fn next_item<U: CodeUnit>(code: &[U], index: usize, utf: bool) -> usize {
     let c = op(code, index);
 
     // A class with a list of characters, a class with set operations and a
@@ -55,7 +69,7 @@ pub fn next_item(code: &[u8], index: usize, utf: bool) -> usize {
         return index + link(code, index + 1);
     }
     if c == OP_CALLOUT_STR {
-        return index + link(code, index + 1 + 2 * LINK_SIZE);
+        return index + link(code, index + 1 + 2 * U::LINK_SIZE);
     }
 
     let mut next = index;
@@ -69,7 +83,7 @@ pub fn next_item(code: &[u8], index: usize, utf: bool) -> usize {
             }
         }
         OP_TYPEUPTO | OP_TYPEMINUPTO | OP_TYPEEXACT | OP_TYPEPOSUPTO => {
-            let item = op(code, index + 1 + IMM2_SIZE);
+            let item = op(code, index + 1 + U::IMM2_SIZE);
             if item == OP_PROP || item == OP_NOTPROP {
                 next += 2;
             }
@@ -77,17 +91,19 @@ pub fn next_item(code: &[u8], index: usize, utf: bool) -> usize {
 
         // A verb with a name has the length of the name.
         OP_MARK | OP_COMMIT_ARG | OP_PRUNE_ARG | OP_SKIP_ARG | OP_THEN_ARG => {
-            next += usize::from(op(code, index + 1));
+            next += unit(code, index + 1) as usize;
         }
         _ => {}
     }
-    next += OP_LENGTHS[usize::from(c)];
+    next += U::OP_LENGTHS.get(usize::from(c)).copied().unwrap_or(0);
 
     // In UTF mode the opcodes for a character and its repeats may be
     // followed by a character of several code units. The length in the
     // table is for one.
     if utf && (OP_CHAR..=OP_NOTPOSUPTOI).contains(&c) {
-        next += extra_units(op(code, next.saturating_sub(1)));
+        next += code
+            .get(next.saturating_sub(1))
+            .map_or(0, |&last| U::extra_units(last));
     }
     next
 }
