@@ -1,11 +1,11 @@
 //! Recognition of newlines. After pcre2_newline.c and the `IS_NEWLINE` macro
 //! of pcre2_internal.h.
 
+use crate::code_unit::CodeUnit;
 use crate::consts::{
     PCRE2_NEWLINE_ANY, PCRE2_NEWLINE_ANYCRLF, PCRE2_NEWLINE_CR, PCRE2_NEWLINE_CRLF,
     PCRE2_NEWLINE_LF, PCRE2_NEWLINE_NUL,
 };
-use crate::utf::{back_char, get_char_inc};
 
 /// A newline is a fixed string of one or two code units.
 pub(crate) const NLTYPE_FIXED: u32 = 0;
@@ -54,43 +54,61 @@ impl Newline {
 
     /// Tests for a newline at a position. Returns its length in code
     /// units. `IS_NEWLINE` of the original.
-    pub(crate) fn at(&self, text: &[u8], ptr: usize, utf: bool) -> Option<usize> {
+    pub(crate) fn at<U: CodeUnit>(&self, text: &[U], ptr: usize, utf: bool) -> Option<usize> {
         if self.nltype != NLTYPE_FIXED {
             return is_newline(text, ptr, self.nltype, utf);
         }
+        let is = |at: usize, unit: u8| text[at].to_u32() == u32::from(unit);
         let found = ptr + self.nllen <= text.len()
-            && text[ptr] == self.nl[0]
-            && (self.nllen == 1 || text[ptr + 1] == self.nl[1]);
+            && is(ptr, self.nl[0])
+            && (self.nllen == 1 || is(ptr + 1, self.nl[1]));
         found.then_some(self.nllen)
     }
 
     /// Tests for a newline that ends before a position. Returns its length
     /// in code units. `WAS_NEWLINE` of the original.
-    pub(crate) fn before(&self, text: &[u8], ptr: usize, utf: bool) -> Option<usize> {
+    pub(crate) fn before<U: CodeUnit>(&self, text: &[U], ptr: usize, utf: bool) -> Option<usize> {
         if self.nltype != NLTYPE_FIXED {
             return was_newline(text, ptr, self.nltype, utf);
         }
+        let is = |at: usize, unit: u8| text[at].to_u32() == u32::from(unit);
         let found = ptr >= self.nllen
             && ptr <= text.len()
-            && text[ptr - self.nllen] == self.nl[0]
-            && (self.nllen == 1 || text[ptr - self.nllen + 1] == self.nl[1]);
+            && is(ptr - self.nllen, self.nl[0])
+            && (self.nllen == 1 || is(ptr - self.nllen + 1, self.nl[1]));
         found.then_some(self.nllen)
+    }
+}
+
+/// The lengths of NEL and of LS and PS. In 8 bits they have two and three
+/// code units in UTF mode. In 16 and 32 bits every one of them has one.
+fn unicode_newline_lengths<U: CodeUnit>(utf: bool) -> (usize, usize) {
+    if U::WIDTH == 8 {
+        (if utf { 2 } else { 1 }, 3)
+    } else {
+        (1, 1)
     }
 }
 
 /// Tests for a newline of the types `NLTYPE_ANY` and `NLTYPE_ANYCRLF` at a
 /// position. Returns its length in code units. `PRIV(is_newline)`.
-pub(crate) fn is_newline(text: &[u8], ptr: usize, nltype: u32, utf: bool) -> Option<usize> {
+pub(crate) fn is_newline<U: CodeUnit>(
+    text: &[U],
+    ptr: usize,
+    nltype: u32,
+    utf: bool,
+) -> Option<usize> {
     if ptr >= text.len() {
         return None;
     }
     let mut after = ptr;
-    let c = get_char_inc(text, &mut after, utf);
-    let crlf = if text.get(ptr + 1) == Some(&b'\n') {
+    let c = U::get_char_inc(text, &mut after, utf);
+    let crlf = if text.get(ptr + 1).map(|unit| unit.to_u32()) == Some(0x0a) {
         2
     } else {
         1
     };
+    let (nel, lsps) = unicode_newline_lengths::<U>(utf);
 
     if nltype == NLTYPE_ANYCRLF {
         return match c {
@@ -103,9 +121,8 @@ pub(crate) fn is_newline(text: &[u8], ptr: usize, nltype: u32, utf: bool) -> Opt
     match c {
         0x0a..=0x0c => Some(1),
         0x0d => Some(crlf),
-        // NEL has two bytes in UTF mode, LS and PS have three.
-        0x85 => Some(if utf { 2 } else { 1 }),
-        0x2028 | 0x2029 => Some(3),
+        0x85 => Some(nel),
+        0x2028 | 0x2029 => Some(lsps),
         _ => None,
     }
 }
@@ -113,21 +130,27 @@ pub(crate) fn is_newline(text: &[u8], ptr: usize, nltype: u32, utf: bool) -> Opt
 /// Tests for a newline of the types `NLTYPE_ANY` and `NLTYPE_ANYCRLF` that
 /// ends before a position. Returns its length in code units.
 /// `PRIV(was_newline)`.
-pub(crate) fn was_newline(text: &[u8], ptr: usize, nltype: u32, utf: bool) -> Option<usize> {
+pub(crate) fn was_newline<U: CodeUnit>(
+    text: &[U],
+    ptr: usize,
+    nltype: u32,
+    utf: bool,
+) -> Option<usize> {
     if ptr == 0 {
         return None;
     }
     let mut start = ptr - 1;
     if utf {
-        start = back_char(text, start);
+        start = U::back_char(text, start);
     }
     let mut after = start;
-    let c = get_char_inc(text, &mut after, utf);
-    let crlf = if start > 0 && text[start - 1] == b'\r' {
+    let c = U::get_char_inc(text, &mut after, utf);
+    let crlf = if start > 0 && text[start - 1].to_u32() == 0x0d {
         2
     } else {
         1
     };
+    let (nel, lsps) = unicode_newline_lengths::<U>(utf);
 
     if nltype == NLTYPE_ANYCRLF {
         return match c {
@@ -140,8 +163,8 @@ pub(crate) fn was_newline(text: &[u8], ptr: usize, nltype: u32, utf: bool) -> Op
     match c {
         0x0a => Some(crlf),
         0x0b..=0x0d => Some(1),
-        0x85 => Some(if utf { 2 } else { 1 }),
-        0x2028 | 0x2029 => Some(3),
+        0x85 => Some(nel),
+        0x2028 | 0x2029 => Some(lsps),
         _ => None,
     }
 }

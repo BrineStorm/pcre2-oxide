@@ -51,6 +51,9 @@ pub trait CodeUnit:
     /// Whether a code unit continues a character in UTF mode,
     /// `NOT_FIRSTCU`.
     fn not_first_cu(unit: Self) -> bool;
+    /// Moves a position in UTF mode back to the first code unit of its
+    /// character, `BACKCHAR`. The start of the text stops the move.
+    fn back_char(text: &[Self], ptr: usize) -> usize;
 }
 
 impl CodeUnit for u8 {
@@ -81,6 +84,10 @@ impl CodeUnit for u8 {
 
     fn not_first_cu(unit: Self) -> bool {
         utf::not_first_cu(unit)
+    }
+
+    fn back_char(text: &[Self], ptr: usize) -> usize {
+        utf::back_char(text, ptr)
     }
 }
 
