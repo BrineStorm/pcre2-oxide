@@ -252,7 +252,7 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
                     (0, c)
                 };
                 match escape {
-                    0 => self.parsed.push(c),
+                    0 => self.push_char(c),
                     // \u{ that is no escape. The original marks the brace
                     // as an item that can be quantified.
                     ESC_ub => {
@@ -265,7 +265,7 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
                 }
             }
 
-            _ => self.parsed.push(c),
+            _ => self.push_char(c),
         }
         Ok(())
     }

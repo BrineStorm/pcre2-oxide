@@ -416,7 +416,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
             let (d, dlen) = get_char_len(self.code, code + cop, true);
             (d, dlen as i32)
         } else {
-            (u32::from(self.cu(code + cop)), 1)
+            (reader::unit(self.code, code + cop), 1)
         };
 
         match op {

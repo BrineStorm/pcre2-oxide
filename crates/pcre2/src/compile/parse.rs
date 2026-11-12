@@ -121,10 +121,19 @@ pub(super) struct Parser<'a, 'b, U: CodeUnit = u8> {
 }
 
 impl<U: CodeUnit> Parser<'_, '_, U> {
-    /// Adds a literal character, which can be quantified.
+    /// Adds a literal character, which can be quantified. `PARSED_LITERAL`.
     pub(super) fn literal(&mut self, c: u32) {
-        self.parsed.push(c);
+        self.push_char(c);
         self.okquantifier = true;
+    }
+
+    /// Adds a character. Only in 32 bits a character can reach the values
+    /// of the meta items, and then `META_BIGVALUE` comes first.
+    pub(super) fn push_char(&mut self, c: u32) {
+        if c >= META_END {
+            self.parsed.push(META_BIGVALUE);
+        }
+        self.parsed.push(c);
     }
 
     /// Stores an offset into the pattern in the parsed pattern.
@@ -652,7 +661,7 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
                     self.ptr += 1;
                 } else {
                     if self.inverbname {
-                        self.parsed.push(c);
+                        self.push_char(c);
                     } else {
                         self.callouts_unless_manual(thisptr);
                         self.literal(c);

@@ -194,10 +194,18 @@ def random_wide(rng, width):
     utf = copts & UTF != 0
     pattern = encode_wide(pattern.decode("utf-8"), width, utf)
     subject = encode_wide(subject.decode("utf-8", "replace"), width, utf)
-    if not utf and rng.random() < 0.3:
-        # A code unit above 255, which only these widths have.
-        top = 0xffff if width == 16 else 0x10ffff
-        subject.insert(rng.randrange(len(subject) + 1), rng.randrange(256, top))
+    if not utf and rng.random() < 0.4:
+        # A code unit above 255, which only these widths have. In 32 bits
+        # it can also reach the values that the compiler uses for itself.
+        top = 0xffff if width == 16 else rng.choice([0x10ffff, 0xffffffff])
+        unit = rng.randrange(256, top + 1)
+        subject.insert(rng.randrange(len(subject) + 1), unit)
+        if rng.random() < 0.5:
+            pattern.insert(rng.randrange(len(pattern) + 1), unit)
+        if rng.random() < 0.3:
+            escape = [ord(c) for c in f"\\x{{{unit:x}}}"]
+            at = rng.randrange(len(pattern) + 1)
+            pattern[at:at] = escape
     return ("W", width, copts, pattern, mopts, subject)
 
 

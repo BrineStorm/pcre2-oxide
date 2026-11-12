@@ -774,25 +774,28 @@ fn finish_compile<U: CodeUnit>(
     ) {
         return Err(CompileError::new(code, generator.cb.erroroffset));
     }
+    // The lists of characters are counted in bytes, the code in code units.
+    let unit_bytes = U::WIDTH as usize / 8;
     let lists_size = generator.cb.char_lists_size;
+    let lists_units = lists_size / unit_bytes;
     if length > MAX_PATTERN_SIZE
-        || lists_size > MAX_PATTERN_SIZE
-        || MAX_PATTERN_SIZE - length < lists_size
+        || lists_units > MAX_PATTERN_SIZE
+        || MAX_PATTERN_SIZE - length < lists_units
     {
         return Err(CompileError::new(ERR20, 0));
     }
 
     // The table of names stands before the code, and after the table the
     // lists of characters of the classes, which start at a multiple of
-    // four bytes. All count for the limit on the size of a compiled
-    // pattern.
+    // four bytes. All count in bytes for the limit on the size of a
+    // compiled pattern.
     let entry_size = usize::from(generator.cb.name_entry_size);
     let names = generator.cb.named_groups.len();
-    let mut before_code = names * entry_size;
+    let mut before_code = names * entry_size * unit_bytes;
     if lists_size != 0 {
         before_code = before_code.next_multiple_of(4) + lists_size;
     }
-    if before_code + length > ccontext.max_pattern_compiled_length() {
+    if before_code + length * unit_bytes > ccontext.max_pattern_compiled_length() {
         return Err(CompileError::new(ERR101, 0));
     }
     let mut name_table = vec![U::default(); names * entry_size];
@@ -848,7 +851,10 @@ fn finish_compile<U: CodeUnit>(
     // The original leaves the bytes of the padding as they are.
     let mut char_lists = Vec::new();
     if lists_size != 0 {
-        char_lists.resize(before_code - lists_size - cb.name_table.len(), 0);
+        char_lists.resize(
+            before_code - lists_size - cb.name_table.len() * unit_bytes,
+            0,
+        );
         char_lists.append(&mut cb.char_lists);
     }
 

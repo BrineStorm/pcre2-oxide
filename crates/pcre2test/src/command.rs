@@ -214,7 +214,7 @@ impl Session<'_> {
             return Outcome::Abend;
         };
 
-        let mut count = serialize_get_number_of_codes(data);
+        let mut count = serialize_get_number_of_codes::<u8>(data);
         if count < 0 {
             return self.serial_error(count, "Get number of codes");
         }

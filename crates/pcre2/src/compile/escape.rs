@@ -57,8 +57,6 @@ pub(crate) const MAX_GROUP_NUMBER: u32 = 65535;
 pub(crate) const MAX_REPEAT_COUNT: u32 = 65535;
 /// The value that stands for an unlimited repeat.
 pub(crate) const REPEAT_UNLIMITED: u32 = MAX_REPEAT_COUNT + 1;
-/// The greatest code point of a character outside UTF mode.
-const MAX_NON_UTF_CHAR: u32 = 0xff;
 
 /// The value of a hex digit, or 0xff for any other byte.
 fn xdigit(c: u8) -> u32 {
@@ -316,7 +314,15 @@ struct Braced {
 
 /// Reads the hex digits of `\x{...}` or `\N{U+...}` up to the closing
 /// brace. The position is after the opening brace or after `U+`.
-fn braced_hex(pattern: &[u8], mut ptr: usize, utf: bool, xoptions: u32) -> Braced {
+/// `max_non_utf` is the highest character outside UTF mode, which depends on
+/// the width of the code units.
+fn braced_hex(
+    pattern: &[u8],
+    mut ptr: usize,
+    utf: bool,
+    max_non_utf: u32,
+    xoptions: u32,
+) -> Braced {
     let end = pattern.len();
     let mut braced = Braced {
         c: 0,
@@ -338,8 +344,13 @@ fn braced_hex(pattern: &[u8], mut ptr: usize, utf: bool, xoptions: u32) -> Brace
         if c == 0 && cc == 0 {
             continue;
         }
+        // Only 32 bits come so far.
+        if c >= 0x1000_0000 {
+            overflow = true;
+            break;
+        }
         c = (c << 4) | cc;
-        if (utf && c > 0x10_ffff) || (!utf && c > MAX_NON_UTF_CHAR) {
+        if (utf && c > 0x10_ffff) || (!utf && c > max_non_utf) {
             overflow = true;
             break;
         }
@@ -447,7 +458,7 @@ pub(crate) fn check_escape<U: CodeUnit>(
                     // \N{U+ forces Unicode semantics in Perl, so it is
                     // allowed in UTF mode only. There it is like \x{.
                     if utf {
-                        let braced = braced_hex(pattern, p + 2, utf, xoptions);
+                        let braced = braced_hex(pattern, p + 2, utf, U::MAX_CHAR, xoptions);
                         escape = 0;
                         c = braced.c;
                         ptr = braced.ptr;
@@ -560,7 +571,7 @@ pub(crate) fn check_escape<U: CodeUnit>(
                         {
                             error = ERR73;
                         }
-                    } else if c > MAX_NON_UTF_CHAR {
+                    } else if c > U::MAX_CHAR {
                         error = ERR77;
                     }
                 }
@@ -737,7 +748,7 @@ pub(crate) fn check_escape<U: CodeUnit>(
                     if c > 0xff {
                         if xoptions & PCRE2_EXTRA_PYTHON_OCTAL != 0 {
                             error = ERR102;
-                        } else if !utf {
+                        } else if !utf && U::WIDTH == 8 {
                             error = ERR51;
                         }
                     }
@@ -769,8 +780,13 @@ pub(crate) fn check_escape<U: CodeUnit>(
                         if c == 0 && cc == 0 {
                             continue;
                         }
+                        // Only 32 bits come so far.
+                        if c >= 0x2000_0000 {
+                            overflow = true;
+                            break;
+                        }
                         c = (c << 3) + cc;
-                        if c > if utf { 0x10_ffff } else { 0xff } {
+                        if c > if utf { 0x10_ffff } else { U::MAX_CHAR } {
                             overflow = true;
                             break;
                         }
@@ -809,7 +825,7 @@ pub(crate) fn check_escape<U: CodeUnit>(
                     } else if ptr < end && pattern[ptr] == b'{' {
                         // \x{ddd}, a code point in hex digits.
                         let start = skip_blanks(pattern, ptr + 1);
-                        let braced = braced_hex(pattern, start, utf, xoptions);
+                        let braced = braced_hex(pattern, start, utf, U::MAX_CHAR, xoptions);
                         c = braced.c;
                         ptr = braced.ptr;
                         error = braced.error;
@@ -1271,6 +1287,34 @@ mod tests {
             escape_with(b"o{154000}", PCRE2_UTF, 0, 0, false),
             fails(ERR73, 8)
         );
+    }
+
+    /// The result of compiling an escape in a library of other code units,
+    /// `None` for a valid pattern.
+    fn wide_error<U: CodeUnit>(text: &str) -> Option<(i32, usize)> {
+        let units: Vec<U> = text.chars().map(|c| U::from_u32(c as u32)).collect();
+        crate::compile(&units, 0, None)
+            .err()
+            .map(|e| (e.code, e.offset))
+    }
+
+    #[test]
+    fn wider_code_units_take_greater_characters() {
+        // Outside UTF mode a character is limited by the code unit, as in
+        // the 16-bit and 32-bit libraries of the original.
+        let w16 = wide_error::<u16>;
+        assert_eq!(w16("\\x{ffff}"), None);
+        assert_eq!(w16("\\x{10000}"), Some((ERR34, 8)));
+        assert_eq!(w16("\\x{ffffffff}"), Some((ERR34, 11)));
+        assert_eq!(w16("\\o{177777}"), None);
+        assert_eq!(w16("\\o{200000}"), Some((ERR34, 9)));
+        assert_eq!(w16("\\400"), None);
+        let w32 = wide_error::<u32>;
+        assert_eq!(w32("\\x{ffffffff}"), None);
+        assert_eq!(w32("\\x{100000000}"), Some((ERR34, 12)));
+        assert_eq!(w32("\\o{37777777777}"), None);
+        assert_eq!(w32("\\o{40000000000}"), Some((ERR34, 14)));
+        assert_eq!(w32("\\400"), None);
     }
 
     #[test]

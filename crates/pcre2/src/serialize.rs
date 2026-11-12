@@ -7,7 +7,8 @@
 //! follow, which all patterns share. Then each pattern follows as the block
 //! of `pcre2_real_code`, which is its header with the fields that hold
 //! pointers set to zero, its table of names, its lists of characters and
-//! its code.
+//! its code. The sizes and offsets in a block are in bytes, and the table
+//! of names and the code have code units of the width of the library.
 //!
 //! The original checks a serialized pattern only for its magic number and
 //! for limits on its names. The port checks also that the parts of a block
@@ -15,10 +16,11 @@
 
 use std::sync::Arc;
 
+use crate::code_unit::CodeUnit;
 use crate::compile::{Code, RealCode};
 use crate::config::{MAX_NAME_COUNT, MAX_NAME_SIZE};
 use crate::consts::*;
-use crate::internal::{IMM2_SIZE, MAGIC_NUMBER, PCRE2_DEREF_TABLES, TABLES_LENGTH};
+use crate::internal::{MAGIC_NUMBER, PCRE2_DEREF_TABLES, TABLES_LENGTH};
 use crate::tables::Tables;
 use crate::{PCRE2_MAJOR, PCRE2_MINOR};
 
@@ -27,8 +29,35 @@ const SERIALIZED_DATA_MAGIC: u32 = 0x5052_3253;
 /// Only data of the same version is read.
 const SERIALIZED_DATA_VERSION: u32 = PCRE2_MAJOR | (PCRE2_MINOR << 16);
 /// The size of a code unit, of a pointer and of `PCRE2_SIZE` in the
-/// original, which the port takes as 1, 8 and 8.
-const SERIALIZED_DATA_CONFIG: u32 = 1 | (8 << 8) | (8 << 16);
+/// original. The port takes a pointer and `PCRE2_SIZE` as 8 bytes.
+const fn serialized_data_config<U: CodeUnit>() -> u32 {
+    (U::WIDTH / 8) | (8 << 8) | (8 << 16)
+}
+
+/// The count of bytes in a code unit.
+const fn unit_bytes<U: CodeUnit>() -> usize {
+    U::WIDTH as usize / 8
+}
+
+/// Appends code units in the byte order of the machine.
+fn put_units<U: CodeUnit>(data: &mut Vec<u8>, units: &[U]) {
+    for unit in units {
+        data.extend_from_slice(&unit.to_u32().to_le_bytes()[..unit_bytes::<U>()]);
+    }
+}
+
+/// Reads code units in the byte order of the machine. The count of bytes
+/// is a multiple of the size of a unit.
+fn get_units<U: CodeUnit>(bytes: &[u8]) -> Vec<U> {
+    bytes
+        .chunks_exact(unit_bytes::<U>())
+        .map(|unit| {
+            let mut word = [0; 4];
+            word[..unit.len()].copy_from_slice(unit);
+            U::from_u32(u32::from_le_bytes(word))
+        })
+        .collect()
+}
 /// The size of `pcre2_serialized_data`.
 const DATA_HEADER_SIZE: usize = 16;
 
@@ -48,7 +77,7 @@ const OPTIMIZATION_FLAGS: usize = 144;
 
 /// `pcre2_serialize_encode()`. Writes the patterns, which must share their
 /// character tables, into one block of data.
-pub fn serialize_encode(codes: &[&Code]) -> Result<Vec<u8>, i32> {
+pub fn serialize_encode<U: CodeUnit>(codes: &[&Code<U>]) -> Result<Vec<u8>, i32> {
     let Some(first) = codes.first() else {
         return Err(PCRE2_ERROR_BADDATA);
     };
@@ -65,7 +94,7 @@ pub fn serialize_encode(codes: &[&Code]) -> Result<Vec<u8>, i32> {
     for value in [
         SERIALIZED_DATA_MAGIC,
         SERIALIZED_DATA_VERSION,
-        SERIALIZED_DATA_CONFIG,
+        serialized_data_config::<U>(),
         count as u32,
     ] {
         data.extend_from_slice(&value.to_le_bytes());
@@ -78,9 +107,10 @@ pub fn serialize_encode(codes: &[&Code]) -> Result<Vec<u8>, i32> {
 }
 
 /// Writes the block of one pattern.
-fn encode_code(re: &RealCode, data: &mut Vec<u8>) {
-    let code_start = CODE_HEADER_SIZE + re.name_table.len() + re.char_lists.len();
-    let blocksize = code_start + re.code.len();
+fn encode_code<U: CodeUnit>(re: &RealCode<U>, data: &mut Vec<u8>) {
+    let unit = unit_bytes::<U>();
+    let code_start = CODE_HEADER_SIZE + re.name_table.len() * unit + re.char_lists.len();
+    let blocksize = code_start + re.code.len() * unit;
     let start = data.len();
     data.resize(start + CODE_HEADER_SIZE, 0);
     let header = &mut data[start..];
@@ -119,13 +149,13 @@ fn encode_code(re: &RealCode, data: &mut Vec<u8>) {
     header[OPTIMIZATION_FLAGS..OPTIMIZATION_FLAGS + 4]
         .copy_from_slice(&re.optimization_flags.to_le_bytes());
 
-    data.extend_from_slice(&re.name_table);
+    put_units(data, &re.name_table);
     data.extend_from_slice(&re.char_lists);
-    data.extend_from_slice(&re.code);
+    put_units(data, &re.code);
 }
 
 /// Reads the header of serialized data. Returns the count of patterns.
-fn data_header(bytes: &[u8]) -> Result<i32, i32> {
+fn data_header<U: CodeUnit>(bytes: &[u8]) -> Result<i32, i32> {
     let word = |i: usize| {
         bytes
             .get(4 * i..4 * i + 4)
@@ -139,22 +169,26 @@ fn data_header(bytes: &[u8]) -> Result<i32, i32> {
     if magic != SERIALIZED_DATA_MAGIC {
         return Err(PCRE2_ERROR_BADMAGIC);
     }
-    if version != SERIALIZED_DATA_VERSION || config != SERIALIZED_DATA_CONFIG {
+    if version != SERIALIZED_DATA_VERSION || config != serialized_data_config::<U>() {
         return Err(PCRE2_ERROR_BADMODE);
     }
     Ok(count as i32)
 }
 
 /// `pcre2_serialize_get_number_of_codes()`. The count of patterns in
-/// serialized data, or a negative error code.
-pub fn serialize_get_number_of_codes(bytes: &[u8]) -> i32 {
-    data_header(bytes).unwrap_or_else(|error| error)
+/// serialized data, or a negative error code. Data of another width of
+/// code units gives `PCRE2_ERROR_BADMODE`.
+pub fn serialize_get_number_of_codes<U: CodeUnit>(bytes: &[u8]) -> i32 {
+    data_header::<U>(bytes).unwrap_or_else(|error| error)
 }
 
 /// `pcre2_serialize_decode()`. Reads up to `number_of_codes` patterns
 /// from serialized data. The patterns share one copy of the character
 /// tables.
-pub fn serialize_decode(bytes: &[u8], number_of_codes: usize) -> Result<Vec<Code>, i32> {
+pub fn serialize_decode<U: CodeUnit>(
+    bytes: &[u8],
+    number_of_codes: usize,
+) -> Result<Vec<Code<U>>, i32> {
     if number_of_codes == 0 {
         return Err(PCRE2_ERROR_BADDATA);
     }
@@ -163,7 +197,7 @@ pub fn serialize_decode(bytes: &[u8], number_of_codes: usize) -> Result<Vec<Code
         Some(count) if i32::from_le_bytes(count.try_into().expect("four bytes")) <= 0 => {
             return Err(PCRE2_ERROR_BADSERIALIZEDDATA)
         }
-        _ => data_header(bytes)?,
+        _ => data_header::<U>(bytes)?,
     };
     let count = number_of_codes.min(count as usize);
 
@@ -187,7 +221,7 @@ pub fn serialize_decode(bytes: &[u8], number_of_codes: usize) -> Result<Vec<Code
 
 /// Reads the block of one pattern at the start of `block`. Returns the
 /// pattern and the size of its block.
-fn decode_code(block: &[u8], tables: Tables) -> Result<(RealCode, usize), i32> {
+fn decode_code<U: CodeUnit>(block: &[u8], tables: Tables) -> Result<(RealCode<U>, usize), i32> {
     const BAD: i32 = PCRE2_ERROR_BADSERIALIZEDDATA;
     let size = |at: usize| {
         block
@@ -206,16 +240,20 @@ fn decode_code(block: &[u8], tables: Tables) -> Result<(RealCode, usize), i32> {
     let name_entry_size = half(CONVENTIONS + 12);
     let name_count = half(CONVENTIONS + 14);
     if word(MAGIC) != MAGIC_NUMBER
-        || usize::from(name_entry_size) > MAX_NAME_SIZE + IMM2_SIZE + 1
+        || usize::from(name_entry_size) > MAX_NAME_SIZE + U::IMM2_SIZE + 1
         || usize::from(name_count) > MAX_NAME_COUNT
     {
         return Err(BAD);
     }
     // The table of names must fit before the code, which must have room
-    // for its end.
+    // for its end and whole code units.
+    let unit = unit_bytes::<U>();
     let code_start = size(CODE_START).ok_or(BAD)?;
-    let names = usize::from(name_entry_size) * usize::from(name_count);
-    if code_start < CODE_HEADER_SIZE + names || code_start >= blocksize {
+    let names = usize::from(name_entry_size) * usize::from(name_count) * unit;
+    if code_start < CODE_HEADER_SIZE + names
+        || code_start >= blocksize
+        || (blocksize - code_start) % unit != 0
+    {
         return Err(BAD);
     }
 
@@ -242,9 +280,9 @@ fn decode_code(block: &[u8], tables: Tables) -> Result<(RealCode, usize), i32> {
         name_entry_size,
         name_count,
         optimization_flags: word(OPTIMIZATION_FLAGS),
-        name_table: block[CODE_HEADER_SIZE..CODE_HEADER_SIZE + names].to_vec(),
+        name_table: get_units(&block[CODE_HEADER_SIZE..CODE_HEADER_SIZE + names]),
         char_lists: block[CODE_HEADER_SIZE + names..code_start].to_vec(),
-        code: block[code_start..].to_vec(),
+        code: get_units(&block[code_start..]),
     };
     Ok((re, blocksize))
 }
@@ -264,9 +302,9 @@ mod tests {
         let first = pattern(b"(?<word>[a-z]+)\\s+(\\d+)");
         let second = pattern(b"(*MARK:A)x|y");
         let data = serialize_encode(&[&first, &second]).expect("data");
-        assert_eq!(serialize_get_number_of_codes(&data), 2);
+        assert_eq!(serialize_get_number_of_codes::<u8>(&data), 2);
 
-        let codes = serialize_decode(&data, 5).expect("patterns");
+        let codes = serialize_decode::<u8>(&data, 5).expect("patterns");
         assert_eq!(codes.len(), 2);
         let re = codes[0].real_code();
         assert_eq!(re.code, first.real_code().code);
@@ -280,7 +318,10 @@ mod tests {
         assert_eq!(data_block.ovector()[..6], [0, 11, 0, 8, 9, 11]);
 
         // A smaller count reads only the first patterns.
-        assert_eq!(serialize_decode(&data, 1).expect("a pattern").len(), 1);
+        assert_eq!(
+            serialize_decode::<u8>(&data, 1).expect("a pattern").len(),
+            1
+        );
     }
 
     #[test]
@@ -310,28 +351,37 @@ mod tests {
             serialize_encode(&[&pattern(b"x"), &other]).err(),
             Some(PCRE2_ERROR_MIXEDTABLES)
         );
-        assert_eq!(serialize_encode(&[]).err(), Some(PCRE2_ERROR_BADDATA));
+        assert_eq!(serialize_encode::<u8>(&[]).err(), Some(PCRE2_ERROR_BADDATA));
     }
 
     #[test]
     fn bad_data_is_refused() {
         let data = serialize_encode(&[&pattern(b"abc")]).expect("data");
-        assert_eq!(serialize_decode(&data, 0).err(), Some(PCRE2_ERROR_BADDATA));
         assert_eq!(
-            serialize_get_number_of_codes(&data[..3]),
+            serialize_decode::<u8>(&data, 0).err(),
+            Some(PCRE2_ERROR_BADDATA)
+        );
+        assert_eq!(
+            serialize_get_number_of_codes::<u8>(&data[..3]),
             PCRE2_ERROR_BADSERIALIZEDDATA
         );
 
         let mut bad = data.clone();
         bad[0] ^= 1;
-        assert_eq!(serialize_decode(&bad, 1).err(), Some(PCRE2_ERROR_BADMAGIC));
+        assert_eq!(
+            serialize_decode::<u8>(&bad, 1).err(),
+            Some(PCRE2_ERROR_BADMAGIC)
+        );
         let mut bad = data.clone();
         bad[4] ^= 1;
-        assert_eq!(serialize_decode(&bad, 1).err(), Some(PCRE2_ERROR_BADMODE));
+        assert_eq!(
+            serialize_decode::<u8>(&bad, 1).err(),
+            Some(PCRE2_ERROR_BADMODE)
+        );
         let mut bad = data.clone();
         bad[12..16].copy_from_slice(&0u32.to_le_bytes());
         assert_eq!(
-            serialize_decode(&bad, 1).err(),
+            serialize_decode::<u8>(&bad, 1).err(),
             Some(PCRE2_ERROR_BADSERIALIZEDDATA)
         );
 
@@ -339,19 +389,68 @@ mod tests {
         // without a panic.
         let block = 16 + TABLES_LENGTH;
         for end in 0..data.len() {
-            let _ = serialize_decode(&data[..end], 1);
+            let _ = serialize_decode::<u8>(&data[..end], 1);
         }
         for at in block..data.len() {
             let mut bad = data.clone();
             bad[at] = 0xff;
-            let _ = serialize_decode(&bad, 1);
+            let _ = serialize_decode::<u8>(&bad, 1);
         }
         // A block that claims more than the data has is refused.
         let mut bad = data.clone();
         bad[block + BLOCKSIZE] += 1;
         assert_eq!(
-            serialize_decode(&bad, 1).err(),
+            serialize_decode::<u8>(&bad, 1).err(),
             Some(PCRE2_ERROR_BADSERIALIZEDDATA)
         );
+    }
+
+    /// A pattern of 16 or 32 bits with names and lists of characters comes
+    /// back from its data and matches as before. Data of another width is
+    /// refused.
+    fn wide_round_trip<U: CodeUnit>() {
+        let text: Vec<U> = "(?<word>[\u{100}-\u{17f}\u{2c00}-\u{2c5f}\u{1e00}]+)z"
+            .chars()
+            .map(|c| U::from_u32(c as u32))
+            .collect();
+        let options = PCRE2_UTF | PCRE2_CASELESS;
+        let code = crate::compile(&text, options, None).expect("a valid pattern");
+        let data = serialize_encode(&[&code]).expect("data");
+        assert_eq!(serialize_get_number_of_codes::<U>(&data), 1);
+        assert_eq!(
+            serialize_get_number_of_codes::<u8>(&data),
+            PCRE2_ERROR_BADMODE
+        );
+        let codes = serialize_decode::<U>(&data, 1).expect("a pattern");
+        let (before, after) = (code.real_code(), codes[0].real_code());
+        assert_eq!(before.name_table, after.name_table);
+        assert_eq!(before.char_lists, after.char_lists);
+        assert_eq!(before.code, after.code);
+
+        let subject: Vec<U> = "-\u{101}\u{2c30}Z"
+            .chars()
+            .map(|c| U::from_u32(c as u32))
+            .collect();
+        let mut match_data = MatchData::from_pattern(&codes[0]);
+        assert_eq!(
+            match_pattern(&codes[0], &subject, 0, 0, &mut match_data, None),
+            2
+        );
+        assert_eq!(match_data.ovector()[..2], [1, subject.len()]);
+        // A cut in the middle of a code unit is refused.
+        let mut bad = data.clone();
+        let block = DATA_HEADER_SIZE + TABLES_LENGTH;
+        bad[block + BLOCKSIZE] -= 1;
+        bad.pop();
+        assert_eq!(
+            serialize_decode::<U>(&bad, 1).err(),
+            Some(PCRE2_ERROR_BADSERIALIZEDDATA)
+        );
+    }
+
+    #[test]
+    fn wide_patterns_come_back_from_their_data() {
+        wide_round_trip::<u16>();
+        wide_round_trip::<u32>();
     }
 }
