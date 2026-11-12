@@ -2,9 +2,11 @@
 
 use pcre2_rs::internal::{ERROR_NOT_IMPLEMENTED, PCRE2_HASBKPORX, PCRE2_NL_SET};
 use pcre2_rs::{
-    callout_enumerate, compile, serialize_encode, Code, CompileError, StackGuard, Tables,
-    PCRE2_ERROR_JIT_BADOPTION, PCRE2_ERROR_NULL_PATTERN, PCRE2_LITERAL, PCRE2_MATCH_INVALID_UTF,
-    PCRE2_NEVER_UCP, PCRE2_NEVER_UTF, PCRE2_UTF,
+    callout_enumerate, compile, pattern_convert, pattern_convert_into, serialize_encode, Code,
+    CompileError, ConvertContext, ConvertError, StackGuard, Tables, PCRE2_CONVERT_NO_UTF_CHECK,
+    PCRE2_CONVERT_UTF, PCRE2_ERROR_JIT_BADOPTION, PCRE2_ERROR_NULL, PCRE2_ERROR_NULL_PATTERN,
+    PCRE2_LITERAL, PCRE2_MATCH_INVALID_UTF, PCRE2_NEVER_UCP, PCRE2_NEVER_UTF, PCRE2_NO_UTF_CHECK,
+    PCRE2_UTF,
 };
 use std::rc::Rc;
 use std::sync::Arc;
@@ -86,7 +88,7 @@ impl Session<'_> {
             if end < self.buffer.len() {
                 break;
             }
-            let Some(line) = self.read_line()? else {
+            let Some(line) = self.read_line(self.buffer.len())? else {
                 self.print("** Unexpected EOF\n");
                 return Ok(Outcome::Abend);
             };
@@ -159,6 +161,10 @@ impl Session<'_> {
                 // The original stops when it cannot get the memory.
                 Err(ExpandError::Memory) => return Err(1),
             };
+            // The original doubles its buffers until the expansion fits.
+            while pattern.len() > self.pbuffer_size {
+                self.pbuffer_size *= 2;
+            }
             if control & CTL_INFO != 0 {
                 self.out.extend_from_slice(b"Expanded: ");
                 self.out.extend_from_slice(&pattern);
@@ -254,9 +260,13 @@ impl Session<'_> {
             }
         }
 
+        let options = self.pat_patctl.shared.options;
+        let utf = options & (PCRE2_UTF | PCRE2_MATCH_INVALID_UTF) != 0;
+
         if self.pat_patctl.convert_type != CONVERT_UNSET {
-            self.not_implemented("pattern conversion");
-            return Ok(Outcome::Skip);
+            if let Some(outcome) = self.convert_pattern(utf) {
+                return Ok(outcome);
+            }
         }
 
         // A newline convention that #newline_default forces applies when the
@@ -267,8 +277,6 @@ impl Session<'_> {
 
         // #forbid_utf locks UTF and UCP out. The lock options are invalid
         // with PCRE2_LITERAL.
-        let options = self.pat_patctl.shared.options;
-        let utf = options & (PCRE2_UTF | PCRE2_MATCH_INVALID_UTF) != 0;
         let forbid_utf = if self.forbid_utf && options & PCRE2_LITERAL == 0 {
             PCRE2_NEVER_UTF | PCRE2_NEVER_UCP
         } else {
@@ -372,6 +380,90 @@ impl Session<'_> {
                 self.compiled_code = Some(code);
                 self.active_pattern = true;
                 Ok(Outcome::Ok)
+            }
+        }
+    }
+
+    /// Converts the pattern with the convert modifiers and shows the result,
+    /// which then replaces the pattern. The part of `process_pattern()` in
+    /// pcre2test_inc.h that calls `pcre2_pattern_convert()`. Returns the
+    /// outcome of a failed conversion.
+    fn convert_pattern(&mut self, utf: bool) -> Option<Outcome> {
+        let patctl = &self.pat_patctl;
+        let control = patctl.shared.control;
+        let mut options = patctl.convert_type;
+        if utf {
+            options |= PCRE2_CONVERT_UTF;
+        }
+        if patctl.shared.options & PCRE2_NO_UTF_CHECK != 0 {
+            options |= PCRE2_CONVERT_NO_UTF_CHECK;
+        }
+
+        // The escape character 0 stands for no escape.
+        let mut context = ConvertContext::new();
+        let escape = patctl.convert_glob_escape;
+        let separator = patctl.convert_glob_separator;
+        let convert_length = patctl.convert_length;
+        let value = if escape == u32::from(b'0') { 0 } else { escape };
+        if escape != 0 && context.set_glob_escape(value) != 0 {
+            self.print("** Invalid glob escape '");
+            self.out.push(escape as u8);
+            self.print("'\n");
+            return Some(Outcome::Skip);
+        }
+        if separator != 0 && context.set_glob_separator(separator) != 0 {
+            self.print("** Invalid glob separator '");
+            self.out.push(separator as u8);
+            self.print("'\n");
+            return Some(Outcome::Skip);
+        }
+
+        // Without a pattern the length must be zero, as for the compiler. A
+        // given length stands for a buffer of that size. A buffer larger
+        // than any conversion of the pattern gives the result of a
+        // conversion without a buffer, so a huge length allocates no more.
+        let converted = if self.pat_patctl.shared.control2 & CTL2_NULL_PATTERN != 0
+            && (control & (CTL_HEXPAT | CTL_USE_LENGTH) == 0 || !self.pattern.is_empty())
+        {
+            Err(ConvertError {
+                code: PCRE2_ERROR_NULL,
+                offset: 0,
+            })
+        } else if convert_length != CONVERT_UNSET {
+            let most = 32 * self.pattern.len() + 64;
+            let mut buffer = vec![0; (convert_length as usize).min(most)];
+            pattern_convert_into(&self.pattern, options, &mut buffer, Some(&context)).map(
+                |length| {
+                    buffer.truncate(length);
+                    buffer
+                },
+            )
+        } else {
+            pattern_convert(&self.pattern, options, Some(&context))
+        };
+
+        match converted {
+            Err(error) => {
+                self.print(&format!(
+                    "** Pattern conversion error at offset {}: ",
+                    error.offset
+                ));
+                if print_error_message(&mut self.out, error.code, "", "\n", false) {
+                    Some(Outcome::Skip)
+                } else {
+                    Some(Outcome::Abend)
+                }
+            }
+            Ok(converted) => {
+                pchars(&mut self.out, &converted, utf);
+                self.print("\n");
+                // The original copies the result into its pattern buffer.
+                if converted.len() + 1 > self.pbuffer_size {
+                    self.print("** Pattern conversion is too long for the buffer\n");
+                    return Some(Outcome::Skip);
+                }
+                self.pattern = converted;
+                None
             }
         }
     }

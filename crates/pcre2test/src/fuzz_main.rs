@@ -12,14 +12,18 @@
 //! where the offsets are the pairs that the return code covers, with a
 //! hyphen for an unset offset. Both matches run with a match limit and a
 //! depth limit of 100000.
+//!
+//! A line that starts with `V` is a pattern conversion. Its fields are the
+//! convert options, the pattern, the glob separator and the glob escape, all
+//! in hex. The answer is `V <error> <offset>` or `V 0 <converted pattern>`.
 
 #![forbid(unsafe_code)]
 
 use std::io::{BufRead, Write};
 
 use pcre2_rs::{
-    compile, dfa_match, match_pattern, Code, MatchContext, MatchData, PCRE2_ERROR_PARTIAL,
-    PCRE2_UNSET,
+    compile, dfa_match, match_pattern, pattern_convert, Code, ConvertContext, MatchContext,
+    MatchData, PCRE2_ERROR_PARTIAL, PCRE2_UNSET,
 };
 
 /// The limits of both matches, which keep a case short.
@@ -56,8 +60,37 @@ fn result(rc: i32, data: &MatchData) -> String {
     text
 }
 
+/// Converts a pattern with the settings of a `V` line.
+fn run_conversion(fields: &[&str]) -> String {
+    let [options, pattern, separator, escape] = fields[..] else {
+        return "E bad line".to_string();
+    };
+    let (Ok(options), Some(pattern), Ok(separator), Ok(escape)) = (
+        u32::from_str_radix(options, 16),
+        bytes(pattern),
+        u32::from_str_radix(separator, 16),
+        u32::from_str_radix(escape, 16),
+    ) else {
+        return "E bad field".to_string();
+    };
+    let mut context = ConvertContext::new();
+    if context.set_glob_separator(separator) != 0 || context.set_glob_escape(escape) != 0 {
+        return "E bad glob setting".to_string();
+    }
+    match pattern_convert(&pattern, options, Some(&context)) {
+        Ok(converted) => {
+            let hex: String = converted.iter().map(|c| format!("{c:02x}")).collect();
+            format!("V 0 {}", if hex.is_empty() { "-" } else { &hex })
+        }
+        Err(error) => format!("V {} {}", error.code, error.offset),
+    }
+}
+
 fn run_case(line: &str) -> String {
     let fields: Vec<&str> = line.split(' ').collect();
+    if fields.first() == Some(&"V") {
+        return run_conversion(&fields[1..]);
+    }
     let [copts, pattern, mopts, subject] = fields[..] else {
         return "E bad line".to_string();
     };

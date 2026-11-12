@@ -69,6 +69,9 @@ pub struct Run {
 /// The room of the stack of patterns, `PATSTACKSIZE` of pcre2test.c.
 const PATSTACKSIZE: usize = 20;
 
+/// The first size of the input buffers, `pbuffer8_size` of pcre2test.c.
+const PBUFFER_START_SIZE: usize = 50000;
+
 /// Processes a whole test file the way `pcre2test -q` does.
 pub fn run(input: &[u8]) -> Run {
     run_in(input, Path::new("."))
@@ -152,6 +155,9 @@ struct Session<'a> {
     /// The character tables that `#loadtables` loaded, `tables3` of the
     /// original.
     tables3: Option<Arc<[u8; TABLES_LENGTH]>>,
+    /// The size of the input buffers of the original, `pbuffer8_size`. It
+    /// limits a converted pattern.
+    pbuffer_size: usize,
 }
 
 impl<'a> Session<'a> {
@@ -193,6 +199,7 @@ impl<'a> Session<'a> {
             files: files.to_path_buf(),
             tables3: None,
             patstack: Vec::new(),
+            pbuffer_size: PBUFFER_START_SIZE,
         }
     }
 
@@ -204,15 +211,38 @@ impl<'a> Session<'a> {
         self.print(&format!("** Not implemented: {what}\n"));
     }
 
-    /// Reads the next input line. `Err` is the exit code after input that the
-    /// original refuses to read.
-    fn read_line(&mut self) -> Result<Option<&'a [u8]>, i32> {
+    /// Reads the next input line into the buffer from `start` on. `Err` is
+    /// the exit code after input that the original refuses to read.
+    fn read_line(&mut self, start: usize) -> Result<Option<&'a [u8]>, i32> {
         match self.reader.next_line() {
-            Ok(line) => Ok(line),
+            Ok(line) => {
+                if let Some(line) = line {
+                    self.grow_for_line(start, line.len());
+                }
+                Ok(line)
+            }
             Err(BinaryZero) => {
                 self.print("** Binary zero encountered in input\n");
                 self.print("** pcre2test run abandoned\n");
                 Err(1)
+            }
+        }
+    }
+
+    /// Doubles the buffer size like `extend_inputline()` of the original,
+    /// which reads with `fgets()` into the rest of the buffer and doubles the
+    /// buffers whenever 1000 bytes or less are left.
+    fn grow_for_line(&mut self, start: usize, length: usize) {
+        let mut here = start;
+        let mut left = length;
+        while left > 0 {
+            let rest = self.pbuffer_size.saturating_sub(here);
+            if rest > 1000 {
+                let read = left.min(rest - 1);
+                here += read;
+                left -= read;
+            } else {
+                self.pbuffer_size *= 2;
             }
         }
     }
@@ -233,7 +263,7 @@ impl<'a> Session<'a> {
 
         loop {
             let expectdata = self.active_pattern;
-            let line = match self.read_line() {
+            let line = match self.read_line(0) {
                 Ok(Some(line)) => line,
                 Ok(None) => break,
                 Err(exit_code) => return exit_code,

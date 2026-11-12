@@ -144,6 +144,10 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   `#save`, `#load`, `#pop` and `#popcopy`. `testinput20` passes in full.
 - The driver shows the sizes of the code and of the table of names of a pattern.
   `testinput8` passes in full.
+- Pattern conversion of globs and of basic and extended POSIX patterns, with the convert
+  modifiers of the driver. `maint/fuzz.py` compares conversions with the original too.
+  `testinput24` and `testinput25` pass in full, and so does every test file of the 8-bit
+  library that the RunTest script runs without JIT.
 
 The driver echoes input, handles comments, `#if`, `#endif`, `#forbid_utf`, `#perltest`,
 `#newline_default`, `#pattern` and `#subject`, and passes a prepared pattern to the compiler.
@@ -157,8 +161,8 @@ comparison.
 Stage 2 first, then stage 3. Steps marked hard are larger or more intricate.
 Line numbers are those of the original files.
 
-The queue is empty. The remaining part is pattern conversion (`testinput24`,
-`testinput25`).
+The queue is empty. Every test file in scope passes in full. The next parts are the
+fixes from the reviews and the later stages that the author chooses.
 
 ## Known gaps
 

@@ -5,7 +5,9 @@ Usage: fuzz.py <libpcre2-8 shared library> [--batches N] [--seed S]
 
 Each batch has random cases. A case is a pattern with compile options and a
 subject with match options. The original compiles and matches it through
-its shared library, with pcre2_match() and with pcre2_dfa_match(). The port
+its shared library, with pcre2_match() and with pcre2_dfa_match(). A share
+of the cases are glob and POSIX patterns, which go through
+pcre2_pattern_convert() instead. The port
 does the same in the program pcre2fuzz, which the script copies from
 target/debug to target/fuzz first, so that a new build can replace the
 original file while the script runs.
@@ -89,6 +91,24 @@ QUANTIFIERS = ["", "", "", "*", "+", "?", "{2}", "{1,3}", "{0,}", "*?", "+?", "?
 GROUPS = ["(", "(?:", "(?=", "(?!", "(?<=", "(?<!", "(?>", "(?|", "(?i:", "(*sr:", "(?<n>"]
 SUBJECT_UNITS = ["a", "b", "c", "x", "\n", "\r", " ", "1", "_", "é", "Ā", "α", "😀", "́"]
 
+# The share of pattern conversions among the cases.
+CONVERT_SHARE = 0.1
+CONVERT_UTF = 0x01
+CONVERT_TYPES = [
+    0x10,  # glob
+    0x30,  # glob_no_wild_separator
+    0x50,  # glob_no_starstar
+    0x04,  # posix_basic
+    0x08,  # posix_extended
+]
+CONVERT_UNITS = [
+    "a", "b", "/", "\\", ".", "*", "**", "**/", "?", "[", "]", "[!", "[^", "-", ":", "(", ")",
+    "|", "+", "{", "}", "$", "^", "`", "%", "[:alpha:]", "[:punct:]", "[:x:]", "\\(", "\\1",
+    "é", "😀",
+]
+SEPARATORS = "/\\."
+ESCAPES = ["\\", "`", "!", "%", ""]
+
 
 def random_pattern(rng, utf, depth=0):
     """A random pattern, mostly valid, sometimes broken."""
@@ -114,7 +134,24 @@ def random_pattern(rng, utf, depth=0):
     return pattern
 
 
+def random_conversion(rng):
+    """A glob or a POSIX pattern with the options and glob settings."""
+    utf = rng.random() < 0.3
+    options = rng.choice(CONVERT_TYPES) | (CONVERT_UTF if utf else 0)
+    units = CONVERT_UNITS if utf else CONVERT_UNITS[:-2]
+    pattern = "".join(rng.choice(units) for _ in range(rng.randint(0, 10))).encode("utf-8")
+    if rng.random() < 0.1:
+        # A byte of any value, invalid UTF at times.
+        cut = rng.randrange(len(pattern) + 1)
+        pattern = pattern[:cut] + bytes([rng.randrange(256)]) + pattern[cut:]
+    separator = ord(rng.choice(SEPARATORS))
+    escape = ord(rng.choice(ESCAPES) or "\0")
+    return ("V", options, pattern, separator, escape)
+
+
 def random_case(rng):
+    if rng.random() < CONVERT_SHARE:
+        return random_conversion(rng)
     utf = rng.random() < 0.4
     copts = UTF | (UCP if rng.random() < 0.5 else 0) if utf else 0
     for option in COMPILE_OPTIONS:
@@ -158,6 +195,15 @@ class Library:
         lib.pcre2_match_context_create_8.argtypes = [vp]
         lib.pcre2_set_match_limit_8.argtypes = [vp, u32]
         lib.pcre2_set_depth_limit_8.argtypes = [vp, u32]
+        lib.pcre2_convert_context_create_8.restype = vp
+        lib.pcre2_convert_context_create_8.argtypes = [vp]
+        lib.pcre2_convert_context_free_8.argtypes = [vp]
+        lib.pcre2_set_glob_separator_8.argtypes = [vp, u32]
+        lib.pcre2_set_glob_escape_8.argtypes = [vp, u32]
+        lib.pcre2_pattern_convert_8.argtypes = [
+            ctypes.c_char_p, sz, u32, ctypes.POINTER(vp), ctypes.POINTER(sz), vp,
+        ]
+        lib.pcre2_converted_pattern_free_8.argtypes = [vp]
         self.lib = lib
         self.context = lib.pcre2_match_context_create_8(None)
         lib.pcre2_set_match_limit_8(self.context, LIMIT)
@@ -170,6 +216,26 @@ class Library:
         ovector = self.lib.pcre2_get_ovector_pointer_8(data)
         offsets = ["-" if ovector[i] == 2**64 - 1 else str(ovector[i]) for i in range(2 * pairs)]
         return " ".join([str(rc)] + offsets)
+
+    def convert(self, options, pattern, separator, escape):
+        lib = self.lib
+        context = lib.pcre2_convert_context_create_8(None)
+        lib.pcre2_set_glob_separator_8(context, separator)
+        lib.pcre2_set_glob_escape_8(context, escape)
+        buffer, length = ctypes.c_void_p(), ctypes.c_size_t()
+        rc = lib.pcre2_pattern_convert_8(pattern, len(pattern), options, ctypes.byref(buffer),
+                                         ctypes.byref(length), context)
+        lib.pcre2_convert_context_free_8(context)
+        if rc != 0:
+            return f"V {rc} {length.value}"
+        converted = ctypes.string_at(buffer, length.value)
+        lib.pcre2_converted_pattern_free_8(buffer)
+        return f"V 0 {converted.hex() or '-'}"
+
+    def answer(self, case):
+        if case[0] == "V":
+            return self.convert(*case[1:])
+        return self.run(*case)
 
     def run(self, copts, pattern, mopts, subject):
         lib = self.lib
@@ -192,8 +258,18 @@ class Library:
 
 
 def line_of(case):
+    if case[0] == "V":
+        _, options, pattern, separator, escape = case
+        return f"V {options:x} {pattern.hex() or '-'} {separator:x} {escape:x}"
     copts, pattern, mopts, subject = case
     return f"{copts:x} {pattern.hex() or '-'} {mopts:x} {subject.hex() or '-'}"
+
+
+def describe(case):
+    """The pattern and the subject or the kind of conversion, for a finding."""
+    if case[0] == "V":
+        return f"conversion {case[2]!r} with options {case[1]:x}"
+    return f"{case[1]!r} on {case[3]!r}"
 
 
 def run_port(cases):
@@ -259,13 +335,13 @@ def main():
         refresh_program()
         number += 1
         cases = [random_case(rng) for _ in range(BATCH)]
-        expected = [library.run(*case) for case in cases]
+        expected = [library.answer(case) for case in cases]
         answers = run_port(cases)
         found = 0
         if answers is None:
             bad = culprits(cases)
             for case in bad:
-                findings.write(f"CRASH OR HANG {case[1]!r} on {case[3]!r}\n  {line_of(case)}\n")
+                findings.write(f"CRASH OR HANG {describe(case)}\n  {line_of(case)}\n")
                 found += 1
             kept = [i for i, case in enumerate(cases) if case not in bad]
             cases = [cases[i] for i in kept]
@@ -273,7 +349,7 @@ def main():
             answers = run_port(cases) or []
         for case, theirs, ours in zip(cases, expected, answers):
             if theirs != ours:
-                findings.write(f"DIFF {case[1]!r} on {case[3]!r}\n  {line_of(case)}\n"
+                findings.write(f"DIFF {describe(case)}\n  {line_of(case)}\n"
                                f"  theirs: {theirs}\n  ours:   {ours}\n")
                 found += 1
         findings.flush()

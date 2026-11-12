@@ -1,4 +1,4 @@
-//! Compile and match contexts. After pcre2_context.c.
+//! Compile, match and convert contexts. After pcre2_context.c.
 //!
 //! A context collects the settings that are too rare to be arguments of the
 //! compile and match functions. The setters return 0, or a negative error
@@ -372,6 +372,67 @@ impl MatchContext {
     /// `set_depth_limit`.
     pub fn set_recursion_limit(&mut self, limit: u32) -> i32 {
         self.set_depth_limit(limit)
+    }
+}
+
+/// The settings for the conversion of a glob or a POSIX pattern.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConvertContext {
+    glob_separator: u32,
+    glob_escape: u32,
+}
+
+impl Default for ConvertContext {
+    /// The separator of paths and the escape character of the system, like
+    /// `default_convert_context` of the original.
+    fn default() -> Self {
+        if cfg!(windows) {
+            ConvertContext {
+                glob_separator: u32::from(b'\\'),
+                glob_escape: u32::from(b'`'),
+            }
+        } else {
+            ConvertContext {
+                glob_separator: u32::from(b'/'),
+                glob_escape: u32::from(b'\\'),
+            }
+        }
+    }
+}
+
+impl ConvertContext {
+    /// `pcre2_convert_context_create()`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn glob_separator(&self) -> u32 {
+        self.glob_separator
+    }
+
+    /// `pcre2_set_glob_separator()`. The separator is `/`, `\` or `.`.
+    pub fn set_glob_separator(&mut self, separator: u32) -> i32 {
+        if !u8::try_from(separator).is_ok_and(|separator| b"/\\.".contains(&separator)) {
+            return PCRE2_ERROR_BADDATA;
+        }
+        self.glob_separator = separator;
+        0
+    }
+
+    /// The escape character of globs, or zero for none.
+    pub fn glob_escape(&self) -> u32 {
+        self.glob_escape
+    }
+
+    /// `pcre2_set_glob_escape()`. The escape is an ASCII punctuation
+    /// character, or zero for none.
+    pub fn set_glob_escape(&mut self, escape: u32) -> i32 {
+        let punctuation = u8::try_from(escape).is_ok_and(|escape| escape.is_ascii_punctuation());
+        if escape != 0 && !punctuation {
+            return PCRE2_ERROR_BADDATA;
+        }
+        self.glob_escape = escape;
+        0
     }
 }
 

@@ -10,6 +10,7 @@ mod compile;
 pub mod config;
 mod consts;
 mod context;
+mod convert;
 mod dfa_match;
 mod error;
 mod extuni;
@@ -34,7 +35,8 @@ mod xclass;
 
 pub use compile::{compile, Code, CompileError};
 pub use consts::*;
-pub use context::{CompileContext, MatchContext, StackGuard};
+pub use context::{CompileContext, ConvertContext, MatchContext, StackGuard};
+pub use convert::{pattern_convert, pattern_convert_into, ConvertError};
 pub use dfa_match::dfa_match;
 pub use error::{error_message, get_error_message};
 pub use match_data::MatchData;

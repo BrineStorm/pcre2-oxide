@@ -31,8 +31,10 @@ testinput21 full
 testinput21 4-16
 testinput22 full
 testinput22 6-104
-testinput24 4-14 24 28 155 164 176 184 189 199 312 318-319 333-334 368 410
-testinput25 4-11
+testinput24 full
+testinput24 4-446
+testinput25 full
+testinput25 4-20
 testinput26 full
 testinput26 7-2751
 testinput27 full
