@@ -2,18 +2,19 @@
 //! pcre2_pattern_info.c. The other information about a pattern is in the
 //! fields of its compiled code.
 
+use crate::code_unit::CodeUnit;
 use crate::compile::Code;
-use crate::config::LINK_SIZE;
+
 use crate::consts::*;
 use crate::internal::*;
-use crate::opcodes::OP_LENGTHS;
+
 use crate::reader::{link, next_item, op};
 
 /// A callout of a compiled pattern. `pcre2_callout_enumerate_block` of the
 /// original.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct CalloutEnumerateBlock<'a> {
+pub struct CalloutEnumerateBlock<'a, U: CodeUnit = u8> {
     /// The version of the block, zero.
     pub version: u32,
     /// The offset in the pattern of the item after the callout.
@@ -25,7 +26,7 @@ pub struct CalloutEnumerateBlock<'a> {
     /// The offset in the pattern of the string of a callout with a string.
     pub callout_string_offset: usize,
     /// The string of a callout with a string.
-    pub callout_string: Option<&'a [u8]>,
+    pub callout_string: Option<&'a [U]>,
     /// The delimiter that the string starts with in the pattern. The
     /// original leaves it in the byte before the string.
     pub callout_string_delimiter: u8,
@@ -34,9 +35,9 @@ pub struct CalloutEnumerateBlock<'a> {
 /// Calls `callback` for each callout of a pattern, in the order of the
 /// pattern. A callback that returns a value other than zero ends the
 /// enumeration with that value. Returns zero after the last callout.
-pub fn callout_enumerate<F>(code: &Code, mut callback: F) -> i32
+pub fn callout_enumerate<U: CodeUnit, F>(code: &Code<U>, mut callback: F) -> i32
 where
-    F: FnMut(&CalloutEnumerateBlock) -> i32,
+    F: FnMut(&CalloutEnumerateBlock<U>) -> i32,
 {
     let re = code.real_code();
     let utf = re.overall_options & PCRE2_UTF != 0;
@@ -47,7 +48,7 @@ where
 
     loop {
         let op = at(cc);
-        let Some(&length) = OP_LENGTHS.get(usize::from(op)) else {
+        let Some(&length) = U::OP_LENGTHS.get(usize::from(op)) else {
             return PCRE2_ERROR_INTERNAL;
         };
         match op {
@@ -56,8 +57,8 @@ where
                 let block = CalloutEnumerateBlock {
                     version: 0,
                     pattern_position: link(cc + 1),
-                    next_item_length: link(cc + 1 + LINK_SIZE),
-                    callout_number: u32::from(at(cc + 1 + 2 * LINK_SIZE)),
+                    next_item_length: link(cc + 1 + U::LINK_SIZE),
+                    callout_number: u32::from(at(cc + 1 + 2 * U::LINK_SIZE)),
                     callout_string_offset: 0,
                     callout_string: None,
                     callout_string_delimiter: 0,
@@ -71,15 +72,15 @@ where
             OP_CALLOUT_STR => {
                 // The string ends with a zero, and its delimiter is the
                 // code unit before it.
-                let total = link(cc + 1 + 2 * LINK_SIZE);
-                let start = cc + 1 + 4 * LINK_SIZE + 1;
-                let string_length = total.saturating_sub(1 + 4 * LINK_SIZE + 2);
+                let total = link(cc + 1 + 2 * U::LINK_SIZE);
+                let start = cc + 1 + 4 * U::LINK_SIZE + 1;
+                let string_length = total.saturating_sub(1 + 4 * U::LINK_SIZE + 2);
                 let block = CalloutEnumerateBlock {
                     version: 0,
                     pattern_position: link(cc + 1),
-                    next_item_length: link(cc + 1 + LINK_SIZE),
+                    next_item_length: link(cc + 1 + U::LINK_SIZE),
                     callout_number: 0,
-                    callout_string_offset: link(cc + 1 + 3 * LINK_SIZE),
+                    callout_string_offset: link(cc + 1 + 3 * U::LINK_SIZE),
                     callout_string: code.get(start..start + string_length),
                     callout_string_delimiter: at(start - 1),
                 };

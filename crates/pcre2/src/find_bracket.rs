@@ -1,14 +1,19 @@
 //! Steps through compiled code. After pcre2_find_bracket.c and
 //! `find_recurse()` of pcre2_compile.c.
 
-use crate::config::LINK_SIZE;
+use crate::code_unit::CodeUnit;
 use crate::internal::*;
 use crate::reader::{imm2, next_item, op};
 
 /// Finds the start of a capture group by its number, from an index in the
 /// code. A negative number finds the next step back of a lookbehind
 /// instead. `_pcre2_find_bracket()` of the original.
-pub(crate) fn find_bracket(code: &[u8], mut index: usize, utf: bool, number: i32) -> Option<usize> {
+pub(crate) fn find_bracket<U: CodeUnit>(
+    code: &[U],
+    mut index: usize,
+    utf: bool,
+    number: i32,
+) -> Option<usize> {
     loop {
         let c = op(code, index);
         if c == OP_END {
@@ -18,7 +23,7 @@ pub(crate) fn find_bracket(code: &[u8], mut index: usize, utf: bool, number: i32
             return Some(index);
         }
         if matches!(c, OP_CBRA | OP_SCBRA | OP_CBRAPOS | OP_SCBRAPOS)
-            && imm2(code, index + 1 + LINK_SIZE) as i32 == number
+            && imm2(code, index + 1 + U::LINK_SIZE) as i32 == number
         {
             return Some(index);
         }
@@ -32,7 +37,7 @@ pub(crate) fn find_bracket(code: &[u8], mut index: usize, utf: bool, number: i32
 
 /// Finds the next call of a group from an index in the code.
 /// `find_recurse()` of the original.
-pub(crate) fn find_recurse(code: &[u8], mut index: usize, utf: bool) -> Option<usize> {
+pub(crate) fn find_recurse<U: CodeUnit>(code: &[U], mut index: usize, utf: bool) -> Option<usize> {
     loop {
         let c = op(code, index);
         if c == OP_END {
@@ -52,6 +57,7 @@ pub(crate) fn find_recurse(code: &[u8], mut index: usize, utf: bool) -> Option<u
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::LINK_SIZE;
 
     #[test]
     fn capture_group_is_found_by_its_number() {

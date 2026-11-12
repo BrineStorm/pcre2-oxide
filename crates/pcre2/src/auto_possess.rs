@@ -1,10 +1,10 @@
 //! Changes repeats into possessive repeats where the item that follows
 //! cannot match what the repeat matches. After pcre2_auto_possess.c.
 
-use crate::config::LINK_SIZE;
+use crate::code_unit::get_char_inc;
+use crate::code_unit::CodeUnit;
 use crate::internal::*;
 use crate::reader;
-use crate::utf::get_char_inc;
 use crate::xclass::{is_hspace, is_vspace};
 
 /// The count of values that an item keeps after its opcode and its flag,
@@ -261,12 +261,12 @@ fn check_char_prop(c: u32, ptype: u32, pdata: u32, negated: bool) -> bool {
 }
 
 /// The code of a pattern with what the pass knows about the pattern.
-struct Scan<'a> {
-    code: &'a [u8],
+struct Scan<'a, U: CodeUnit> {
+    code: &'a [U],
     cb: &'a AutoPossess<'a>,
 }
 
-impl Scan<'_> {
+impl<U: CodeUnit> Scan<'_, U> {
     /// The code unit at an index. Past the end it is the opcode that ends
     /// the code.
     fn op(&self, index: usize) -> u8 {
@@ -304,7 +304,7 @@ impl Scan<'_> {
             c -= base - OP_STAR;
 
             if matches!(c, OP_UPTO | OP_MINUPTO | OP_EXACT | OP_POSUPTO) {
-                code += IMM2_SIZE;
+                code += U::IMM2_SIZE;
             }
             item.flag = !matches!(c, OP_PLUS | OP_MINPLUS | OP_EXACT | OP_POSPLUS);
 
@@ -387,7 +387,7 @@ impl Scan<'_> {
                         .checked_sub(1)
                         .filter(|&end| end > code)?
                 } else {
-                    code + CLASS_MAP_SIZE
+                    code + U::CLASS_MAP_SIZE
                 };
                 let class_end = end;
 
@@ -400,7 +400,7 @@ impl Scan<'_> {
                     OP_CRPLUS | OP_CRMINPLUS | OP_CRPOSPLUS => end += 1,
                     OP_CRRANGE | OP_CRMINRANGE | OP_CRPOSRANGE => {
                         item.flag = self.get2(end + 1) == 0;
-                        end += 1 + 2 * IMM2_SIZE;
+                        end += 1 + 2 * U::IMM2_SIZE;
                     }
                     _ => {}
                 }
@@ -419,9 +419,17 @@ impl Scan<'_> {
         end.checked_sub(item.data[0] as usize)
     }
 
-    /// The 32 bytes of a map at an index of the code.
-    fn map(&self, index: usize) -> Option<&[u8]> {
-        self.code.get(index..index.checked_add(CLASS_MAP_SIZE)?)
+    /// The 32 bytes of a map at an index of the code, in the order of
+    /// memory.
+    fn map(&self, index: usize) -> Option<[u8; 32]> {
+        let units = self
+            .code
+            .get(index..index.checked_add(U::CLASS_MAP_SIZE)?)?;
+        let mut bytes = [0; 32];
+        for (k, byte) in bytes.iter_mut().enumerate() {
+            *byte = U::byte_of(units, k)?;
+        }
+        Some(bytes)
     }
 
     /// Tells whether an item that is no character can match a character.
@@ -475,14 +483,14 @@ impl Scan<'_> {
             OP_XCLASS => {
                 let data = self
                     .class_data(other, end)
-                    .and_then(|at| self.code.get(at + LINK_SIZE..));
+                    .and_then(|at| self.code.get(at + U::LINK_SIZE..));
                 data.is_none_or(|data| xclass(chr, data, self.cb.char_lists, self.cb.utf))
             }
 
             OP_ECLASS => {
                 let data = self.class_data(other, end).and_then(|at| {
                     let class_end = end.checked_sub(other.data[1] as usize)?;
-                    self.code.get(at + LINK_SIZE..class_end)
+                    self.code.get(at + U::LINK_SIZE..class_end)
                 });
                 data.is_none_or(|data| eclass(chr, data, self.cb.char_lists, self.cb.utf))
             }
@@ -562,11 +570,11 @@ impl Scan<'_> {
 
         // Skip over callouts.
         if c == OP_CALLOUT {
-            *code += OP_LENGTHS[usize::from(c)];
+            *code += U::OP_LENGTHS[usize::from(c)];
             return Step::Next;
         }
         if c == OP_CALLOUT_STR {
-            let length = self.get(*code + 1 + 2 * LINK_SIZE);
+            let length = self.get(*code + 1 + 2 * U::LINK_SIZE);
             if length == 0 {
                 return Step::Fail;
             }
@@ -623,7 +631,7 @@ impl Scan<'_> {
                     // The same for a lookbehind of fixed length. In one of
                     // variable length some branch starts with OP_VREVERSE.
                     OP_ASSERTBACK | OP_ASSERTBACK_NOT => loop {
-                        if self.op(bracode + 1 + LINK_SIZE) == OP_VREVERSE {
+                        if self.op(bracode + 1 + U::LINK_SIZE) == OP_VREVERSE {
                             return Step::Fail;
                         }
                         let link = self.get(bracode + 1);
@@ -639,14 +647,14 @@ impl Scan<'_> {
                     OP_ASSERT_NA | OP_ASSERTBACK_NA => return Step::Fail,
                     _ => {}
                 }
-                *code += OP_LENGTHS[usize::from(c)];
+                *code += U::OP_LENGTHS[usize::from(c)];
                 return Step::Next;
             }
 
             // The next item is a group.
             OP_ONCE | OP_BRA | OP_CBRA => {
                 let end = *code + self.get(*code + 1);
-                *code += OP_LENGTHS[usize::from(c)];
+                *code += U::OP_LENGTHS[usize::from(c)];
                 return Step::Branches(end);
             }
 
@@ -658,8 +666,8 @@ impl Scan<'_> {
                 let Some(end) = self.skip_branches(group) else {
                     return Step::Fail;
                 };
-                *code += OP_LENGTHS[usize::from(c)];
-                return Step::Skipped(end + 1 + LINK_SIZE);
+                *code += U::OP_LENGTHS[usize::from(c)];
+                return Step::Skipped(end + 1 + U::LINK_SIZE);
             }
 
             _ => {}
@@ -710,7 +718,7 @@ impl Scan<'_> {
                     let Some(flags_at) = self.class_data(other, other_end) else {
                         return Step::Fail;
                     };
-                    let flags_at = flags_at + LINK_SIZE;
+                    let flags_at = flags_at + U::LINK_SIZE;
                     let flags = self.op(flags_at);
                     if flags & XCL_HASPROP != 0 {
                         return Step::Fail;
@@ -726,15 +734,24 @@ impl Scan<'_> {
                 }
                 OP_NOT_DIGIT | OP_DIGIT => {
                     invert_bits = other.op == OP_NOT_DIGIT;
-                    self.cb.cbits.get(CBIT_DIGIT..CBIT_DIGIT + 32)
+                    self.cb
+                        .cbits
+                        .get(CBIT_DIGIT..CBIT_DIGIT + 32)
+                        .and_then(|bits| bits.try_into().ok())
                 }
                 OP_NOT_WHITESPACE | OP_WHITESPACE => {
                     invert_bits = other.op == OP_NOT_WHITESPACE;
-                    self.cb.cbits.get(CBIT_SPACE..CBIT_SPACE + 32)
+                    self.cb
+                        .cbits
+                        .get(CBIT_SPACE..CBIT_SPACE + 32)
+                        .and_then(|bits| bits.try_into().ok())
                 }
                 OP_NOT_WORDCHAR | OP_WORDCHAR => {
                     invert_bits = other.op == OP_NOT_WORDCHAR;
-                    self.cb.cbits.get(CBIT_WORD..CBIT_WORD + 32)
+                    self.cb
+                        .cbits
+                        .get(CBIT_WORD..CBIT_WORD + 32)
+                        .and_then(|bits| bits.try_into().ok())
                 }
                 _ => return Step::Fail,
             };
@@ -835,7 +852,7 @@ impl Scan<'_> {
                         if link == 0 {
                             return false;
                         }
-                        code = end + 1 + LINK_SIZE;
+                        code = end + 1 + U::LINK_SIZE;
                         branch = Some(end + link);
                     }
                     Some(Resume::Inside {
@@ -856,7 +873,7 @@ impl Scan<'_> {
 /// pattern matches. `_pcre2_auto_possessify()` of the original.
 ///
 /// The result is 0, or -1 for code with an opcode that does not exist.
-pub(crate) fn auto_possessify(code: &mut [u8], cb: &AutoPossess) -> i32 {
+pub(crate) fn auto_possessify<U: CodeUnit>(code: &mut [U], cb: &AutoPossess) -> i32 {
     let mut pos = 0;
     let mut rec_limit = REC_LIMIT;
 
@@ -864,10 +881,10 @@ pub(crate) fn auto_possessify(code: &mut [u8], cb: &AutoPossess) -> i32 {
         let Some(&first) = code.get(pos) else {
             return -1;
         };
-        let mut c = first;
-        if usize::from(c) >= OP_TABLE_LENGTH {
+        if first.to_u32() as usize >= OP_TABLE_LENGTH {
             return -1;
         }
+        let mut c = first.to_u32() as u8;
         let scan = Scan { code, cb };
 
         if (OP_STAR..=OP_TYPEPOSUPTO).contains(&c) {
@@ -878,7 +895,7 @@ pub(crate) fn auto_possessify(code: &mut [u8], cb: &AutoPossess) -> i32 {
                     scan.compare_opcodes(end, &item, end, &mut rec_limit)
                 });
             if possessive {
-                code[pos] += match c {
+                let delta = match c {
                     OP_STAR => OP_POSSTAR - OP_STAR,
                     OP_MINSTAR => OP_POSSTAR - OP_MINSTAR,
                     OP_PLUS => OP_POSPLUS - OP_PLUS,
@@ -889,13 +906,14 @@ pub(crate) fn auto_possessify(code: &mut [u8], cb: &AutoPossess) -> i32 {
                     OP_MINUPTO => OP_POSUPTO - OP_MINUPTO,
                     _ => 0,
                 };
+                code[pos] = U::from_u32(code[pos].to_u32() + u32::from(delta));
             }
-            c = code[pos];
+            c = code[pos].to_u32() as u8;
         } else if matches!(c, OP_CLASS | OP_NCLASS | OP_XCLASS | OP_ECLASS) {
             let repeat_at = if c == OP_XCLASS || c == OP_ECLASS {
                 pos + scan.get(pos + 1)
             } else {
-                pos + 1 + CLASS_MAP_SIZE
+                pos + 1 + U::CLASS_MAP_SIZE
             };
             let repeat = scan.op(repeat_at);
             if (OP_CRSTAR..=OP_CRMINRANGE).contains(&repeat) {
@@ -904,12 +922,13 @@ pub(crate) fn auto_possessify(code: &mut [u8], cb: &AutoPossess) -> i32 {
                     scan.compare_opcodes(end, &item, end, &mut rec_limit)
                 });
                 if possessive {
-                    code[repeat_at] = match repeat {
+                    let possessive_repeat = match repeat {
                         OP_CRSTAR | OP_CRMINSTAR => OP_CRPOSSTAR,
                         OP_CRPLUS | OP_CRMINPLUS => OP_CRPOSPLUS,
                         OP_CRQUERY | OP_CRMINQUERY => OP_CRPOSQUERY,
                         _ => OP_CRPOSRANGE,
                     };
+                    code[repeat_at] = U::from_u32(u32::from(possessive_repeat));
                 }
             }
         }
