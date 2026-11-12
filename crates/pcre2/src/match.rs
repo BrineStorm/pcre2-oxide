@@ -259,7 +259,7 @@ fn run_match(
 
     // The start positions are tried one after another. The optimizations
     // of the start skip the ones where no match can begin.
-    let units = StartUnits::of(&matcher);
+    let units = StartUnits::of(re, utf, ucp);
     let mut req_cu_ptr = None;
     let mut start_partial;
     let mut match_partial;
@@ -274,16 +274,22 @@ fn run_match(
         matcher.mb.hitend = false;
         loop {
             if re.optimization_flags & PCRE2_OPTIM_START_OPTIMIZE != 0 {
-                match units.skip(&mut matcher, start_match, start_offset, anchored, firstline) {
+                let at = StartSubject {
+                    re,
+                    subject,
+                    end_subject: matcher.mb.end_subject,
+                    utf,
+                    partial: partial != 0,
+                    newline: matcher.mb.newline,
+                };
+                match units.skip(&at, start_match, start_offset, anchored, firstline) {
                     Some(next) => start_match = next,
                     None => {
                         rc = MATCH_NOMATCH;
                         break;
                     }
                 }
-                if partial == 0
-                    && !units.may_match(&matcher, start_match, anchored, &mut req_cu_ptr)
-                {
+                if partial == 0 && !units.may_match(&at, start_match, anchored, &mut req_cu_ptr) {
                     rc = MATCH_NOMATCH;
                     break;
                 }
@@ -442,6 +448,31 @@ fn run_match(
     PCRE2_ERROR_NOMATCH
 }
 
+/// What the optimizations of the start read from a match: the pattern, the
+/// subject with its end for this match, and the settings of the match.
+pub(crate) struct StartSubject<'a> {
+    pub re: &'a RealCode,
+    pub subject: &'a [u8],
+    pub end_subject: usize,
+    pub utf: bool,
+    /// The match is a partial one, soft or hard.
+    pub partial: bool,
+    pub newline: Newline,
+}
+
+impl StartSubject<'_> {
+    /// Tests for a newline at a position, `IS_NEWLINE`.
+    fn is_newline(&self, ptr: usize) -> bool {
+        let text = &self.subject[..self.end_subject];
+        self.newline.at(text, ptr, self.utf).is_some()
+    }
+
+    /// Tests for a newline before a position, `WAS_NEWLINE`.
+    fn was_newline(&self, ptr: usize) -> bool {
+        self.newline.before(self.subject, ptr, self.utf).is_some()
+    }
+}
+
 /// The longest part of the subject that is searched for the required code
 /// unit of an anchored pattern, `REQ_CU_MAX`. An unanchored pattern
 /// searches a thousand times more.
@@ -450,8 +481,8 @@ const REQ_CU_MAX: usize = 5000;
 /// What the optimizations of the start know from the compiled pattern: the
 /// first code unit of a match in its two cases, the map of the code units
 /// that can start a match, the code unit that a match must have, and
-/// whether a match must start a line.
-struct StartUnits {
+/// whether a match must start a line. Both matchers use them.
+pub(crate) struct StartUnits {
     first: Option<(u8, u8)>,
     start_bits: Option<[u8; 32]>,
     required: Option<(u8, u8)>,
@@ -461,15 +492,14 @@ struct StartUnits {
 impl StartUnits {
     /// The units of a pattern, C 7531-7571. The other case of a code unit
     /// above 127 in UCP mode is cut to a code unit, as in the original.
-    fn of(matcher: &Matcher) -> Self {
-        let re = matcher.re;
+    pub(crate) fn of(re: &RealCode, utf: bool, ucp: bool) -> Self {
         let other_case = |unit: u8, caseless: bool| {
             if !caseless {
                 unit
-            } else if unit > 127 && matcher.ucp && !matcher.utf {
+            } else if unit > 127 && ucp && !utf {
                 ucd_othercase(u32::from(unit)) as u8
             } else {
-                matcher.fcc(unit)
+                re.tables[FCC_OFFSET + usize::from(unit)]
             }
         };
         let first = (re.flags & PCRE2_FIRSTSET != 0).then(|| {
@@ -499,16 +529,16 @@ impl StartUnits {
     /// Moves the start of a match to a place where a match can begin, C
     /// 7604-7820. Gives nothing when no match can begin. With
     /// PCRE2_FIRSTLINE the search stops at the end of the first line.
-    fn skip(
+    pub(crate) fn skip(
         &self,
-        matcher: &mut Matcher,
+        matcher: &StartSubject,
         mut start_match: usize,
         start_offset: usize,
         anchored: bool,
         firstline: bool,
     ) -> Option<usize> {
         let subject = matcher.subject;
-        let mut end = matcher.mb.end_subject;
+        let mut end = matcher.end_subject;
         if firstline {
             let mut t = start_match;
             while t < end && !matcher.is_newline(t) {
@@ -541,7 +571,7 @@ impl StartUnits {
                 .map_or(end, |found| start_match + found);
             // A partial match may still begin at the end, as in a
             // lookbehind before the first code unit.
-            if matcher.mb.partial == 0 && start_match >= matcher.mb.end_subject {
+            if !matcher.partial && start_match >= matcher.end_subject {
                 return None;
             }
         } else if self.startline {
@@ -556,7 +586,7 @@ impl StartUnits {
                 }
                 // After a CR the start goes past an LF when CRLF counts as
                 // one newline.
-                let nltype = matcher.mb.newline.nltype;
+                let nltype = matcher.newline.nltype;
                 if subject[start_match - 1] == b'\r'
                     && (nltype == NLTYPE_ANY || nltype == NLTYPE_ANYCRLF)
                     && start_match < end
@@ -569,7 +599,7 @@ impl StartUnits {
             while start_match < end && !Self::in_bits(bits, subject[start_match]) {
                 start_match += 1;
             }
-            if matcher.mb.partial == 0 && start_match >= matcher.mb.end_subject {
+            if !matcher.partial && start_match >= matcher.end_subject {
                 return None;
             }
         }
@@ -580,14 +610,14 @@ impl StartUnits {
     /// required code unit, C 7824-7920. The search for the code unit is
     /// remembered, and a long subject is not searched. It is not used for
     /// partial matching.
-    fn may_match(
+    pub(crate) fn may_match(
         &self,
-        matcher: &Matcher,
+        matcher: &StartSubject,
         start_match: usize,
         anchored: bool,
         req_cu_ptr: &mut Option<usize>,
     ) -> bool {
-        let end = matcher.mb.end_subject;
+        let end = matcher.end_subject;
         if end.saturating_sub(start_match) < usize::from(matcher.re.minlength) {
             return false;
         }

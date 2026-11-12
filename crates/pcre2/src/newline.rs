@@ -33,6 +33,19 @@ impl Newline {
             && (self.nllen == 1 || text[ptr + 1] == self.nl[1]);
         found.then_some(self.nllen)
     }
+
+    /// Tests for a newline that ends before a position. Returns its length
+    /// in code units. `WAS_NEWLINE` of the original.
+    pub(crate) fn before(&self, text: &[u8], ptr: usize, utf: bool) -> Option<usize> {
+        if self.nltype != NLTYPE_FIXED {
+            return was_newline(text, ptr, self.nltype, utf);
+        }
+        let found = ptr >= self.nllen
+            && ptr <= text.len()
+            && text[ptr - self.nllen] == self.nl[0]
+            && (self.nllen == 1 || text[ptr - self.nllen + 1] == self.nl[1]);
+        found.then_some(self.nllen)
+    }
 }
 
 /// Tests for a newline of the types `NLTYPE_ANY` and `NLTYPE_ANYCRLF` at a
