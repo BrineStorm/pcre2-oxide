@@ -16,7 +16,7 @@ const NOMATCH: Outcome = Ok(Step::Return(MATCH_NOMATCH));
 impl Matcher<'_> {
     /// Moves a position past the bytes that continue a UTF character,
     /// `ACROSSCHAR`.
-    fn across_char(&self, mut ptr: usize) -> usize {
+    pub(super) fn across_char(&self, mut ptr: usize) -> usize {
         while ptr < self.mb.end_subject && self.subject[ptr] & 0xc0 == 0x80 {
             ptr += 1;
         }

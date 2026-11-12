@@ -1,23 +1,37 @@
 //! Repeats of character types, such as `\d+` and `.*`. After the cases of
 //! `match()` in pcre2_match.c from `OP_TYPEEXACT` to `OP_TYPEMINQUERY`.
 //!
-//! The repeats of Unicode properties and of `\X` are in `repeat_prop`. The
-//! other repeats in UTF mode come with the stage for UTF.
+//! The original has separate code for UTF mode. Here one loop serves both
+//! modes where they differ only in the reading of a character, and the
+//! places where UTF mode behaves in its own way say so. The repeats of
+//! Unicode properties and of `\X` are in `repeat_prop`.
 
 use super::engine::*;
 use super::repeat_char::{REPTYPE_MIN, REPTYPE_POS};
 use crate::consts::*;
 use crate::internal::*;
-use crate::utf::back_char;
+use crate::newline::NLTYPE_FIXED;
+use crate::utf::{back_char, get_char_len};
 use crate::xclass::{is_hspace, is_vspace};
+
+/// The bit in the table of character types for a type from `OP_NOT_DIGIT`
+/// to `OP_WORDCHAR`.
+fn type_bit(ctype: u8) -> u8 {
+    match ctype {
+        OP_NOT_DIGIT | OP_DIGIT => CTYPE_DIGIT,
+        OP_NOT_WHITESPACE | OP_WHITESPACE => CTYPE_SPACE,
+        _ => CTYPE_WORD,
+    }
+}
 
 impl Matcher<'_> {
     /// Tells whether a character has a type that the tables or the lists of
     /// spaces define, from `OP_NOT_DIGIT` to `OP_VSPACE` without `OP_ANY`
-    /// to `OP_ANYNL`.
-    fn has_type(&self, ctype: u8, fc: u32) -> bool {
+    /// to `OP_ANYNL`. Another opcode gives nothing, and the original
+    /// reports an internal error for it.
+    fn has_type(&self, ctype: u8, fc: u32) -> Option<bool> {
         let table = |bit: u8| fc <= 255 && self.ctypes(fc) & bit != 0;
-        match ctype {
+        Some(match ctype {
             OP_NOT_DIGIT => !table(CTYPE_DIGIT),
             OP_DIGIT => table(CTYPE_DIGIT),
             OP_NOT_WHITESPACE => !table(CTYPE_SPACE),
@@ -27,17 +41,41 @@ impl Matcher<'_> {
             OP_NOT_HSPACE => !is_hspace(fc),
             OP_HSPACE => is_hspace(fc),
             OP_NOT_VSPACE => !is_vspace(fc),
-            _ => is_vspace(fc),
-        }
+            OP_VSPACE => is_vspace(fc),
+            _ => return None,
+        })
     }
 
     /// Tells whether a character after a newline sequence of `\R` may stand
     /// in it alone. CR may have an LF after it.
-    fn is_anynl(&self, fc: u8) -> bool {
+    fn is_anynl(&self, fc: u32) -> bool {
         match fc {
-            b'\r' | b'\n' => true,
-            0x0b | 0x0c | 0x85 => u32::from(self.mb.bsr_convention) != PCRE2_BSR_ANYCRLF,
+            0x0d | 0x0a => true,
+            0x0b | 0x0c | 0x85 | 0x2028 | 0x2029 => {
+                u32::from(self.mb.bsr_convention) != PCRE2_BSR_ANYCRLF
+            }
             _ => false,
+        }
+    }
+
+    /// The position after the character at a position, for `.` and for the
+    /// types that do not look at the whole character. In UTF mode it is
+    /// after the code units that continue the character, `ACROSSCHAR`.
+    fn after_any(&self, eptr: usize) -> usize {
+        if self.utf {
+            self.across_char(eptr + 1)
+        } else {
+            eptr + 1
+        }
+    }
+
+    /// The place where a minimizing type repeat resumes, with the number
+    /// of the original for the mode.
+    fn type_min_resume_point(&self) -> u8 {
+        if self.utf {
+            RM218
+        } else {
+            RM33
         }
     }
 
@@ -53,7 +91,6 @@ impl Matcher<'_> {
         match ctype {
             OP_PROP | OP_NOTPROP => return self.prop_repeat(reptype),
             OP_EXTUNI => return self.extuni_repeat(reptype),
-            _ if self.utf => return Err(ERROR_MATCH_NOT_IMPLEMENTED),
             _ => {}
         }
 
@@ -64,10 +101,10 @@ impl Matcher<'_> {
             return Ok(Step::Next);
         }
         if reptype == REPTYPE_MIN {
-            return Ok(self.try_rest(RM33));
+            return Ok(self.try_rest(self.type_min_resume_point()));
         }
         self.fm().locals.start_eptr = self.fr().eptr;
-        self.type_max_scan(ctype, max - min)?;
+        self.type_max_scan(ctype, min, max)?;
         if reptype == REPTYPE_POS {
             return Ok(Step::Next);
         }
@@ -76,62 +113,97 @@ impl Matcher<'_> {
 
     /// Matches the least count of a type repeat. Gives the outcome of a
     /// failure. The position after a failure is where the original leaves
-    /// it.
+    /// it, which differs between the types and between the modes.
     fn type_min_count(&mut self, ctype: u8, min: u32) -> Option<Outcome> {
         const NOMATCH: Option<Outcome> = Some(Ok(Step::Return(MATCH_NOMATCH)));
         let end = self.mb.end_subject;
-        if matches!(ctype, OP_ALLANY | OP_ANYBYTE) {
+        let utf = self.utf;
+
+        // Code units are taken all at once. `\C` in UTF mode fails without
+        // a check for a partial match, as in the original.
+        if ctype == OP_ANYBYTE || (ctype == OP_ALLANY && !utf) {
             let eptr = self.fr().eptr;
-            if eptr + min as usize > end {
+            if min as usize > end.saturating_sub(eptr) {
+                if utf {
+                    return NOMATCH;
+                }
                 return Some(self.scheck_partial().map(|()| Step::Return(MATCH_NOMATCH)));
             }
             self.fm().eptr = eptr + min as usize;
             return None;
         }
+
+        // The least count in UTF mode looks at the first code unit for the
+        // types of the tables and gives a type to the ones below 128 only.
+        let limit = if utf { 128 } else { 256 };
         for _ in 0..min {
             let eptr = self.fr().eptr;
             if eptr >= end {
                 return Some(self.scheck_partial().map(|()| Step::Return(MATCH_NOMATCH)));
             }
-            let fc = self.subject[eptr];
+            let cc = u32::from(self.subject[eptr]);
+            let in_table = cc < limit && self.ctypes(cc) & type_bit(ctype) != 0;
             match ctype {
-                OP_ANY => {
-                    if self.is_newline(eptr) {
-                        return NOMATCH;
+                // `OP_ALLANY` comes here in UTF mode only.
+                OP_ANY | OP_ALLANY => {
+                    if ctype == OP_ANY {
+                        if self.is_newline(eptr) {
+                            return NOMATCH;
+                        }
+                        if let Err(rc) = self.partial_crlf(eptr) {
+                            return Some(Err(rc));
+                        }
                     }
-                    if let Err(rc) = self.partial_crlf(eptr) {
-                        return Some(Err(rc));
-                    }
-                    self.fm().eptr = eptr + 1;
+                    self.fm().eptr = self.after_any(eptr);
                 }
                 OP_ANYNL => {
-                    self.fm().eptr = eptr + 1;
+                    let fc = self.next_char();
                     if !self.is_anynl(fc) {
                         return NOMATCH;
                     }
-                    if fc == b'\r' && eptr + 1 < end && self.subject[eptr + 1] == b'\n' {
-                        self.fm().eptr = eptr + 2;
+                    let after = self.fr().eptr;
+                    if fc == 0x0d && after < end && self.subject[after] == b'\n' {
+                        self.fm().eptr = after + 1;
                     }
                 }
                 // The spaces look at the character after moving past it.
                 OP_NOT_HSPACE..=OP_VSPACE => {
-                    self.fm().eptr = eptr + 1;
-                    if !self.has_type(ctype, u32::from(fc)) {
+                    let fc = self.next_char();
+                    if self.has_type(ctype, fc) != Some(true) {
                         return NOMATCH;
                     }
                 }
-                _ => {
-                    if !self.has_type(ctype, u32::from(fc)) {
+                // In UTF mode `\D` reads its character before the test, so
+                // a digit leaves the position after it.
+                OP_NOT_DIGIT => {
+                    if in_table {
+                        if utf {
+                            self.fm().eptr = eptr + 1;
+                        }
+                        return NOMATCH;
+                    }
+                    self.next_char();
+                }
+                OP_NOT_WHITESPACE | OP_NOT_WORDCHAR => {
+                    if in_table {
+                        return NOMATCH;
+                    }
+                    self.fm().eptr = self.after_any(eptr);
+                }
+                OP_DIGIT | OP_WHITESPACE | OP_WORDCHAR => {
+                    if !in_table {
                         return NOMATCH;
                     }
                     self.fm().eptr = eptr + 1;
                 }
+                _ => return Some(Err(PCRE2_ERROR_INTERNAL)),
             }
         }
         None
     }
 
-    /// `RM33`, after a try of a minimizing type repeat.
+    /// `RM33` and `RM218`, after a try of a minimizing type repeat. In UTF
+    /// mode it reads a whole character for every type, also for `\C`.
     pub(super) fn type_min_resume(&mut self, rrc: i32) -> Outcome {
         if rrc != MATCH_NOMATCH {
             return Ok(Step::Return(rrc));
@@ -149,17 +221,17 @@ impl Matcher<'_> {
         if ctype == OP_ANY && self.is_newline(eptr) {
             return Ok(Step::Return(MATCH_NOMATCH));
         }
-        let fc = self.subject[eptr];
-        self.fm().eptr = eptr + 1;
+        let fc = self.next_char();
+        let after = self.fr().eptr;
         let ok = match ctype {
             OP_ANY => {
                 // A CR at the end may start a CRLF.
                 let nl = self.mb.newline;
                 if self.mb.partial != 0
-                    && eptr + 1 >= end
-                    && nl.nltype == crate::newline::NLTYPE_FIXED
+                    && after >= end
+                    && nl.nltype == NLTYPE_FIXED
                     && nl.nllen == 2
-                    && fc == nl.nl[0]
+                    && fc == u32::from(nl.nl[0])
                 {
                     self.hit_end()?;
                 }
@@ -167,49 +239,66 @@ impl Matcher<'_> {
             }
             OP_ALLANY | OP_ANYBYTE => true,
             OP_ANYNL => {
-                if fc == b'\r' && eptr + 1 < end && self.subject[eptr + 1] == b'\n' {
-                    self.fm().eptr = eptr + 2;
+                if fc == 0x0d && after < end && self.subject[after] == b'\n' {
+                    self.fm().eptr = after + 1;
                 }
                 self.is_anynl(fc)
             }
-            _ => self.has_type(ctype, u32::from(fc)),
+            _ => self.has_type(ctype, fc).ok_or(PCRE2_ERROR_INTERNAL)?,
         };
         if !ok {
             return Ok(Step::Return(MATCH_NOMATCH));
         }
-        Ok(self.try_rest(RM33))
+        Ok(self.try_rest(self.type_min_resume_point()))
     }
 
-    /// Takes as many characters of a type as a maximizing repeat may, up to
-    /// `count` more.
-    fn type_max_scan(&mut self, ctype: u8, count: u32) -> Result<(), i32> {
+    /// Takes as many characters of a type as a maximizing repeat may, from
+    /// the least count up to the greatest.
+    fn type_max_scan(&mut self, ctype: u8, min: u32, max: u32) -> Result<(), i32> {
         let end = self.mb.end_subject;
-        if matches!(ctype, OP_ALLANY | OP_ANYBYTE) {
+        let utf = self.utf;
+        let count = max - min;
+
+        let units = match ctype {
+            // Code units are taken all at once.
+            OP_ANYBYTE => Some(count as usize),
+            OP_ALLANY if !utf => Some(count as usize),
+            // An unlimited repeat in UTF mode takes the rest of the subject
+            // without a look at its characters.
+            OP_ALLANY if max == u32::MAX => Some(usize::MAX),
+            _ => None,
+        };
+        if let Some(units) = units {
             let eptr = self.fr().eptr;
-            if count as usize > end - eptr {
+            if units > end.saturating_sub(eptr) {
                 self.fm().eptr = end;
                 self.scheck_partial()?;
             } else {
-                self.fm().eptr = eptr + count as usize;
+                self.fm().eptr = eptr + units;
             }
             return Ok(());
         }
+
         for _ in 0..count {
             let eptr = self.fr().eptr;
             if eptr >= end {
                 self.scheck_partial()?;
                 break;
             }
-            let fc = self.subject[eptr];
             match ctype {
-                OP_ANY => {
-                    if self.is_newline(eptr) {
-                        break;
+                // `OP_ALLANY` comes here in UTF mode with a limit only.
+                OP_ANY | OP_ALLANY => {
+                    if ctype == OP_ANY {
+                        if self.is_newline(eptr) {
+                            break;
+                        }
+                        self.partial_crlf(eptr)?;
                     }
-                    self.partial_crlf(eptr)?;
+                    self.fm().eptr = self.after_any(eptr);
                 }
                 OP_ANYNL => {
-                    if fc == b'\r' {
+                    let (fc, length) = get_char_len(self.subject, eptr, utf);
+                    if fc == 0x0d {
                         // A CR at the end is taken without a check for a
                         // partial match, as in the original.
                         self.fm().eptr = eptr + 1;
@@ -219,39 +308,43 @@ impl Matcher<'_> {
                         if self.subject[eptr + 1] == b'\n' {
                             self.fm().eptr = eptr + 2;
                         }
-                        continue;
-                    }
-                    if !self.is_anynl(fc) {
-                        break;
+                    } else {
+                        if !self.is_anynl(fc) {
+                            break;
+                        }
+                        self.fm().eptr = eptr + length;
                     }
                 }
                 _ => {
-                    if !self.has_type(ctype, u32::from(fc)) {
+                    let (fc, length) = get_char_len(self.subject, eptr, utf);
+                    if !self.has_type(ctype, fc).ok_or(PCRE2_ERROR_INTERNAL)? {
                         break;
                     }
+                    self.fm().eptr = eptr + length;
                 }
             }
-            self.fm().eptr = eptr + 1;
         }
         Ok(())
     }
 
-    /// The backing off of a maximizing type repeat. The last try goes on in
-    /// this frame. After `\C` in UTF mode the start of the run may be inside
-    /// a character, so a position before it ends the run too.
+    /// The backing off of a maximizing repeat of a type or of a property.
+    /// The last try goes on in this frame. After `\C` in UTF mode the start
+    /// of the run may be inside a character, so a position before it ends
+    /// the run too.
     pub(super) fn type_back(&mut self) -> Step {
         if self.fr().eptr <= self.fr().locals.start_eptr {
             return Step::Next;
         }
         let rm = match self.fr().locals.c as u8 {
             OP_PROP | OP_NOTPROP => RM221,
+            _ if self.utf => RM220,
             _ => RM34,
         };
         self.try_rest(rm)
     }
 
-    /// `RM34` and `RM221`, after a try of a maximizing repeat of a type or
-    /// of a property. `\R` backs off over a CRLF as a whole.
+    /// `RM34`, `RM220` and `RM221`, after a try of a maximizing repeat of a
+    /// type or of a property. `\R` backs off over a CRLF as a whole.
     pub(super) fn type_max_resume(&mut self, rrc: i32) -> Step {
         if rrc != MATCH_NOMATCH {
             return Step::Return(rrc);
