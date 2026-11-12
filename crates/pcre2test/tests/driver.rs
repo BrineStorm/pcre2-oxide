@@ -710,3 +710,82 @@ fn a_replacement_substitutes_with_callouts_and_a_size_of_the_buffer() {
          Failed: error -69: error performing replacement case transformation\n"
     );
 }
+
+/// The output for the subject lines of a pattern, without the echo of
+/// the input.
+fn results(pattern: &str, subjects: &[&str]) -> Vec<String> {
+    let mut input = format!("{pattern}\n");
+    for subject in subjects {
+        input += &format!("    {subject}\n");
+    }
+    output(&input)
+        .lines()
+        .skip(1)
+        .filter(|line| !line.starts_with("    "))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn dfa_matches_show_all_matches_from_the_longest() {
+    assert_eq!(
+        results("/a*/no_auto_possess", &["aaa\\=dfa"]),
+        [" 0: aaa", " 1: aa", " 2: a", " 3: "]
+    );
+    assert_eq!(
+        results("/a*/no_auto_possess", &["aaa\\=dfa,ovector=2"]),
+        [
+            "Matched, but offsets vector is too small to show all matches",
+            " 0: aaa",
+            " 1: aa"
+        ]
+    );
+    assert_eq!(
+        results("/a*/no_auto_possess", &["aaa\\=dfa,dfa_shortest"]),
+        [" 0: "]
+    );
+    // The modifiers for captures have no meaning for a DFA match.
+    assert_eq!(
+        results("/(a)|b/", &["b\\=dfa,allcaptures", "b\\=dfa,get=1"]),
+        [
+            "** Ignored for DFA matching: allcaptures",
+            " 0: b",
+            " 0: b",
+            "Get substring 1 failed (-55): requested value is not set"
+        ]
+    );
+}
+
+#[test]
+fn dfa_restart_goes_on_after_a_partial_match() {
+    // The first DFA match of a pattern leaves no states for a restart.
+    assert_eq!(
+        results(
+            "/abc\\d/",
+            &[
+                "xabc\\=dfa,dfa_restart",
+                "xabc\\=dfa,ps",
+                "4x\\=dfa,dfa_restart"
+            ]
+        ),
+        [
+            "Failed: error -38: invalid data in workspace for DFA restart",
+            "Partial match: abc",
+            " 0: 4"
+        ]
+    );
+}
+
+#[test]
+fn dfa_limits_are_found_like_in_the_original() {
+    // The values are the ones of the test output of the original.
+    assert_eq!(
+        results("/^(a(?2))(b)(?1)/", &["abbab\\=dfa,find_limits"]),
+        [
+            "Minimum heap limit = 0",
+            "Minimum match limit = 4",
+            "Minimum depth limit = 2",
+            " 0: abbab"
+        ]
+    );
+}

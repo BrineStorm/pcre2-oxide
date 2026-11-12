@@ -4,7 +4,7 @@
 
 use pcre2_rs::internal::ERROR_MATCH_NOT_IMPLEMENTED;
 use pcre2_rs::{
-    match_pattern, next_match, substring_copy_byname, substring_copy_bynumber,
+    dfa_match, match_pattern, next_match, substring_copy_byname, substring_copy_bynumber,
     substring_get_byname, substring_get_bynumber, substring_length_byname,
     substring_length_bynumber, substring_list_get, substring_number_from_name, Code, MatchData,
     PCRE2_ERROR_BADUTFOFFSET, PCRE2_ERROR_DEPTHLIMIT, PCRE2_ERROR_HEAPLIMIT,
@@ -22,6 +22,14 @@ use std::sync::Arc;
 /// The value that an offset keeps when a match does not set it,
 /// `JUNK_OFFSET`.
 pub(crate) const JUNK_OFFSET: usize = 0xdead_beef;
+
+/// The size of the workspace of a DFA match, `DFA_WS_DIMENSION`.
+pub(crate) const DFA_WS_DIMENSION: usize = 1000;
+
+/// The size of the first workspace for nested calls of a DFA match, in
+/// kibibytes, `DFA_START_RWS_SIZE`. A DFA match that fits into it takes
+/// no heap memory.
+const DFA_START_RWS_KIB: u32 = 30;
 
 /// The size of the buffer for the copy modifiers, in code units.
 const COPY_BUFFER: usize = 256;
@@ -72,10 +80,6 @@ impl Session<'_> {
         {
             self.print("** Ignored for DFA matching: replace\n");
             self.dat_datctl.shared.replacement = None;
-        }
-        if control & CTL_DFA != 0 {
-            self.not_implemented("DFA matching");
-            return Outcome::Ok;
         }
         // Each callout is shown, unless callout_none asks for no function.
         if control & CTL_CALLOUT_NONE == 0 {
@@ -144,6 +148,9 @@ impl Session<'_> {
                     capcount = oveccount as i32;
                 }
             } else {
+                if control & CTL_DFA != 0 {
+                    self.prepare_dfa();
+                }
                 let context = (control & CTL_NULLCONTEXT == 0).then_some(&self.dat_context);
                 capcount = if control2 & CTL2_NULL_SUBJECT != 0 && !matched_text.is_empty() {
                     // A missing subject is an empty one only with a length
@@ -151,20 +158,36 @@ impl Session<'_> {
                     PCRE2_ERROR_NULL
                 } else {
                     self.callouts().reset();
-                    let rc = match_pattern(
-                        &code,
-                        matched_text,
-                        offset,
-                        options | g_notempty,
-                        &mut self.match_data,
-                        context,
-                    );
+                    let rc = if control & CTL_DFA != 0 {
+                        dfa_match(
+                            &code,
+                            matched_text,
+                            offset,
+                            options | g_notempty,
+                            &mut self.match_data,
+                            context,
+                            &mut self.dfa_workspace,
+                        )
+                    } else {
+                        match_pattern(
+                            &code,
+                            matched_text,
+                            offset,
+                            options | g_notempty,
+                            &mut self.match_data,
+                            context,
+                        )
+                    };
                     let shown = std::mem::take(&mut self.callouts().out);
                     self.out.extend_from_slice(&shown);
                     rc
                 };
                 if capcount == 0 {
-                    self.print("Matched, but too many substrings\n");
+                    self.print(if control & CTL_DFA != 0 {
+                        "Matched, but offsets vector is too small to show all matches\n"
+                    } else {
+                        "Matched, but too many substrings\n"
+                    });
                     capcount = oveccount as i32;
                 }
             }
@@ -241,11 +264,21 @@ impl Session<'_> {
             }
         }
 
-        if control2 & CTL2_HEAPFRAMES_SIZE != 0 {
+        if control2 & CTL2_HEAPFRAMES_SIZE != 0 && control & CTL_DFA == 0 {
             let size = self.match_data.heapframes_size();
             self.print(&format!("Heapframes size in match_data: {size}\n"));
         }
         Outcome::Ok
+    }
+
+    /// Counts a DFA match. The first one of a pattern makes the workspace
+    /// useless for a restart, so that a restart without a partial match
+    /// before it is caught.
+    fn prepare_dfa(&mut self) {
+        if self.dfa_matched == 0 {
+            self.dfa_workspace[0] = -1;
+        }
+        self.dfa_matched += 1;
     }
 
     /// Finds the least limit of one kind with which the match gives the
@@ -266,6 +299,8 @@ impl Session<'_> {
         self.dat_context.set_heap_limit(max);
         // The repeated matches show no callouts.
         self.callouts().silent = true;
+        let dfa = self.dat_datctl.shared.control & CTL_DFA != 0;
+        let stack_start = if dfa { DFA_START_RWS_KIB } else { 0 };
         let capcount = loop {
             match error {
                 PCRE2_ERROR_HEAPLIMIT => {
@@ -281,14 +316,27 @@ impl Session<'_> {
                 }
             }
             self.callouts().reset();
-            let capcount = match_pattern(
-                code,
-                subject,
-                offset,
-                options,
-                &mut self.match_data,
-                Some(&self.dat_context),
-            );
+            let capcount = if dfa {
+                self.prepare_dfa();
+                dfa_match(
+                    code,
+                    subject,
+                    offset,
+                    options,
+                    &mut self.match_data,
+                    Some(&self.dat_context),
+                    &mut self.dfa_workspace,
+                )
+            } else {
+                match_pattern(
+                    code,
+                    subject,
+                    offset,
+                    options,
+                    &mut self.match_data,
+                    Some(&self.dat_context),
+                )
+            };
             if capcount == error {
                 if mid & 0x8000_0000 != 0 {
                     self.print(&format!(
@@ -308,6 +356,13 @@ impl Session<'_> {
                 || capcount == PCRE2_ERROR_NOMATCH
                 || capcount == PCRE2_ERROR_PARTIAL
             {
+                // A match that did not reach the heap limit with a limit
+                // below the memory that it has without the heap takes no
+                // heap memory at all.
+                if error == PCRE2_ERROR_HEAPLIMIT && mid < stack_start {
+                    self.print(&format!("Minimum {what} limit = 0\n"));
+                    break capcount;
+                }
                 if mid == min + 1 {
                     self.print(&format!("Minimum {what} limit = {mid}\n"));
                     break capcount;
@@ -345,8 +400,9 @@ impl Session<'_> {
         let control = self.dat_datctl.shared.control;
         let control2 = self.dat_datctl.shared.control2;
         let oveccount = ovector.len() / 2;
+        let dfa = control & CTL_DFA != 0;
         let mut count = capcount as usize;
-        if control & CTL_ALLCAPTURES != 0 {
+        if control & CTL_ALLCAPTURES != 0 && !dfa {
             count = (maxcapcount + 1).min(oveccount);
         }
         if control2 & CTL2_ALLVECTOR != 0 {
@@ -369,7 +425,8 @@ impl Session<'_> {
                 continue;
             }
             if start > text.len() || end > text.len() {
-                if i >= 2 * maxcapcount + 2 && start == JUNK_OFFSET && end == JUNK_OFFSET {
+                let beyond = dfa || i >= 2 * maxcapcount + 2;
+                if beyond && start == JUNK_OFFSET && end == JUNK_OFFSET {
                     self.print("<unchanged>\n");
                 } else {
                     self.print(&format!(

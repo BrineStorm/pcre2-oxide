@@ -126,6 +126,11 @@ struct Session<'a> {
     /// the count of pairs that it has room for.
     match_data: MatchData,
     max_oveccount: u32,
+    /// The workspace of the DFA matches, which a restart after a partial
+    /// match goes on from, and the count of the DFA matches of the
+    /// current pattern.
+    dfa_workspace: Vec<i32>,
+    dfa_matched: u32,
     /// The state of the callouts of the current match.
     callout_state: Arc<Mutex<callout::CalloutState>>,
 }
@@ -158,6 +163,8 @@ impl<'a> Session<'a> {
             compiled_code: None,
             match_data: MatchData::new(DEFAULT_OVECCOUNT),
             max_oveccount: DEFAULT_OVECCOUNT,
+            dfa_workspace: vec![0; matching::DFA_WS_DIMENSION],
+            dfa_matched: 0,
             callout_state: Arc::default(),
         }
     }
@@ -248,6 +255,7 @@ impl<'a> Session<'a> {
                 outcome = self.process_command(line);
             } else if PATTERN_DELIMITERS.contains(&line[0]) {
                 self.test_starts.push(self.reader.line_number());
+                self.dfa_matched = 0;
                 outcome = match self.process_pattern() {
                     Ok(outcome) => outcome,
                     Err(exit_code) => return exit_code,
