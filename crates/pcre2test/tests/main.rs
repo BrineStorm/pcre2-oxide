@@ -10,6 +10,7 @@ mod internals;
 mod matching;
 mod oracle;
 mod printint;
+mod regressions;
 mod study;
 mod substitute;
 mod tables;

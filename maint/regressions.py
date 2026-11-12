@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Writes tests/regressions.txt, the cases that the reviews and the fuzzing
+found, with the answers of the original.
+
+Usage: regressions.py <libpcre2-8 shared library>
+
+A case is a pattern with compile options and a subject with match options,
+or a pattern conversion, as in maint/fuzz.py. The original answers through
+its shared library. The test `regressions` of the driver runs the cases on
+the port and compares the answers. A case from target/fuzz/findings.txt can
+be added to RAW as it is printed there.
+"""
+
+import pathlib
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import fuzz  # noqa: E402
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+OUTPUT = ROOT / "tests" / "regressions.txt"
+
+UTF, UCP, CASELESS, MULTILINE, FIRSTLINE = 0x80000, 0x20000, 0x8, 0x400, 0x100
+PARTIAL_HARD, PARTIAL_SOFT = 0x20, 0x10
+GLOB, GLOB_NO_WILD_SEPARATOR, POSIX_BASIC = 0x10, 0x30, 0x04
+
+CASES = [
+    # Repeats of \R, \h and the lazy dot near the end of the subject.
+    (0, rb"x\r\R{0,2}\nz", 0, b"x\r\nz"),
+    (0, rb"a.+?b", 0, b"ax\nb"),
+    (0, rb"(*CRLF)a.+?(?<=\r)", PARTIAL_HARD, b"ax\r"),
+    (0, rb"a\R*", PARTIAL_HARD, b"a\r"),
+    (0, rb"a\h{2}|a", 0, b"a x"),
+    (0, rb"a\R{2}|a", 0, b"a\nx"),
+    # Caseless negative classes with and without UTF.
+    (UTF | CASELESS, rb"a[^\x{e9}]+", 0, "abÉ".encode()),
+    (UCP | CASELESS, rb"a[^\xe9]+", 0, b"ab\xc9"),
+    # \C, (*ACCEPT) and nested lookbehinds.
+    (UTF, rb"[^a]+\C", 0, "ĀĀ".encode()),
+    (0, rb"(a(*ACCEPT)|)*+b", 0, b"ab"),
+    (0, rb"a(?!b(*ACCEPT)c)", 0, b"ab"),
+    (UTF, rb"(?<=(?<=ab)c)d", 0, b"abcd"),
+    (0, rb"(?<=(?<=ab)c)d", 0, b"abcd"),
+    (UTF, rb"(?<=[^\x{100}]b?)c", 0, "Āxc".encode()),
+    # A group that ends before it starts, after \C in UTF mode.
+    (UTF, rb"\C([^a]+)(?=\x{2028})\1", 0, " ".encode()),
+    (UTF | CASELESS, rb"a\C([^a]+)(?=\x{2028})\1*", 0, "a ".encode()),
+    (UTF, rb"\C(*sr:[^a]+)(?=\x{2028})", 0, " ".encode()),
+    (UTF, rb"a\C\x{100}", 0, "aĀ".encode()),
+    (UTF, rb"a\C\x{100}", 0, "abĀ".encode()),
+    # Deep nesting for the study.
+    (0, rb"(?:a?){0,400}b", 0, b"aab"),
+    (0, rb"(?:a|b)" * 1000 + rb"c", 0, b"a" * 1000 + b"c"),
+    (0, rb"(?:a|b)" * 1001 + rb"c", 0, b"a" * 1001 + b"c"),
+    (0, rb"a*" + rb"(?:b|c)" * 500 + rb"d", 0, b"a" + b"b" * 500 + b"d"),
+    # The optimizations of the start.
+    (0, rb"^(*MARK:A)\d+C", 0, b"1" * 4999 + b"C"),
+    (0, rb"^(*MARK:A)\d+C", 0, b"1" * 5000 + b"C"),
+    (0, rb"^(*MARK:A)\d+C", 0, b"1" * 5000),
+    (MULTILINE, rb"(*CRLF)^a", 0, b"x\r\na"),
+    (MULTILINE, rb"(*CRLF)^a", 0, b"x\ra\r\na"),
+    (MULTILINE, rb"(*ANYCRLF)^b", 0, b"a\r\nb"),
+    (FIRSTLINE, rb"b", 0, b"a\nb"),
+    (FIRSTLINE, rb"a\nb|c", 0, b"x\nc"),
+    (0, rb"abcd", PARTIAL_HARD, b"xab"),
+    (0, rb"[xy]abc", PARTIAL_SOFT, b"zzya"),
+    (0, rb"(?=x)\R", 0, b"x\n"),
+    (UCP, rb"[kK]x", 0, "Kx".encode()),
+    (UCP | UTF, rb"[kK]x", 0, "Kx".encode()),
+    (CASELESS, rb"(?=(*sr:a))\w", 0, b"A"),
+    (CASELESS, rb"(?-i:a)b|A", 0, b"aB"),
+    # The automatic possessification with UCP.
+    (UCP, rb"_+\w", 0, b"___"),
+    (UCP, rb"\t+\s", 0, b"\t\t\t"),
+    (0, rb"\x85+$", 0, b"\x85\x85"),
+    (UCP | UTF, rb"[a-z]+[\p{L}\d]", 0, b"abc"),
+    # Pattern conversion, with the extra unit of a negative class.
+    ("V", GLOB_NO_WILD_SEPARATOR, b"[!a]", ord("/"), ord("\\")),
+    ("V", GLOB, b"**/a[.-0]*", ord("/"), ord("\\")),
+    ("V", POSIX_BASIC, rb"^a\(b\)*\1+", ord("/"), ord("\\")),
+]
+
+RAW = []
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    library = fuzz.Library(sys.argv[1])
+    lines = [
+        "# Cases that the reviews and the fuzzing found, with the answers of the original.",
+        "# Written by maint/regressions.py. The format is in the module fuzz of the driver.",
+    ]
+    for case in CASES:
+        lines.append(f"# {fuzz.describe(case)}"[:100])
+        lines.append(f"{fuzz.line_of(case)}\t{library.answer(case)}")
+    for line in RAW:
+        lines.append(f"{line}\t{library.answer(parse(line))}")
+    OUTPUT.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    print(f"{len(CASES) + len(RAW)} cases written to {OUTPUT}")
+
+
+def parse(line):
+    """A case from its line in the input format of pcre2fuzz."""
+    fields = line.split(" ")
+    unhex = lambda field: b"" if field == "-" else bytes.fromhex(field)  # noqa: E731
+    if fields[0] == "V":
+        return ("V", int(fields[1], 16), unhex(fields[2]), int(fields[3], 16),
+                int(fields[4], 16))
+    return (int(fields[0], 16), unhex(fields[1]), int(fields[2], 16), unhex(fields[3]))
+
+
+if __name__ == "__main__":
+    main()

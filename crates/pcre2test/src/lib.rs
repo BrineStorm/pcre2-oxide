@@ -15,6 +15,7 @@ mod command;
 mod data;
 mod display;
 mod errors;
+pub mod fuzz;
 mod info;
 mod input;
 mod matching;
