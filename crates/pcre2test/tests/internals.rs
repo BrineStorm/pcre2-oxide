@@ -205,7 +205,7 @@ const EXPRESSIONS: &[(&str, u64)] = &[
 const PER_WIDTH: &[(&str, u64)] = &[("IMM2_SIZE", 2), ("XCL_LIST", 0x10)];
 
 /// The constants that the port has and the original lacks.
-const PORT_ONLY: &[&str] = &["ERROR_NOT_IMPLEMENTED", "ERROR_MATCH_NOT_IMPLEMENTED"];
+const PORT_ONLY: &[&str] = &[];
 
 #[test]
 fn internal_constants_match_the_original() {

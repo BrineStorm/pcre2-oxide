@@ -8,7 +8,6 @@
 
 use std::path::Path;
 
-use pcre2_rs::internal::ERROR_NOT_IMPLEMENTED;
 use pcre2_rs::{compile, PCRE2_NO_AUTO_POSSESS, PCRE2_NO_DOTSTAR_ANCHOR, PCRE2_NO_START_OPTIMIZE};
 
 /// The optimizations that run after the code generator. The first file was
@@ -26,10 +25,9 @@ fn bytes(hex: &str) -> Vec<u8> {
 }
 
 /// What the port gives for a line of a file, in the form of the file.
-fn result_of(options: u32, pattern: &[u8]) -> Option<String> {
+fn result_of(options: u32, pattern: &[u8]) -> String {
     match compile(pattern, options, None) {
-        Err(error) if error.code == ERROR_NOT_IMPLEMENTED => None,
-        Err(error) => Some(format!("E {} {}", error.code, error.offset)),
+        Err(error) => format!("E {} {}", error.code, error.offset),
         Ok(code) => {
             let re = code.real_code();
             let hex = |data: &[u8]| {
@@ -39,7 +37,7 @@ fn result_of(options: u32, pattern: &[u8]) -> Option<String> {
                     data.iter().map(|byte| format!("{byte:02x}")).collect()
                 }
             };
-            Some(format!(
+            format!(
                 "C {:08x} {:08x} {} {} {} {} {} {} {}",
                 re.flags,
                 re.overall_options,
@@ -50,7 +48,7 @@ fn result_of(options: u32, pattern: &[u8]) -> Option<String> {
                 re.name_count,
                 hex(&re.name_table),
                 hex(&re.code)
-            ))
+            )
         }
     }
 }
@@ -62,7 +60,6 @@ fn compare_with(file: &str, extra: u32) {
     let text = std::fs::read_to_string(root.join(file)).expect("a file of the original");
 
     let mut same = 0;
-    let mut absent = 0;
     let mut different = Vec::new();
     for line in text.lines() {
         let (options, rest) = line.split_once(' ').expect("options");
@@ -71,9 +68,8 @@ fn compare_with(file: &str, extra: u32) {
         let pattern = bytes(pattern);
 
         match result_of(options | extra, &pattern) {
-            None => absent += 1,
-            Some(ours) if ours == result => same += 1,
-            Some(ours) => different.push(format!(
+            ours if ours == result => same += 1,
+            ours => different.push(format!(
                 "{:?} with options {options:#x}\n  ours:   {ours}\n  theirs: {}",
                 String::from_utf8_lossy(&pattern),
                 result
@@ -82,8 +78,8 @@ fn compare_with(file: &str, extra: u32) {
     }
 
     println!(
-        "{file}: {same} of {} patterns are the same, {absent} need absent parts",
-        same + absent + different.len()
+        "{file}: {same} of {} patterns are the same",
+        same + different.len()
     );
     assert!(
         different.is_empty(),
@@ -91,8 +87,6 @@ fn compare_with(file: &str, extra: u32) {
         different.len(),
         different[..different.len().min(5)].join("\n")
     );
-    // A part that the generator had and lost would only count as absent.
-    assert_eq!(absent, 0, "patterns need absent parts");
 }
 
 #[test]

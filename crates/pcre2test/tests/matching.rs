@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use pcre2_rs::internal::{RealCode, DEFAULT_TABLES, ERROR_MATCH_NOT_IMPLEMENTED};
+use pcre2_rs::internal::{RealCode, DEFAULT_TABLES};
 use pcre2_rs::Tables;
 use pcre2_rs::{
     match_pattern, Code, MatchContext, MatchData, PCRE2_ERROR_DEPTHLIMIT, PCRE2_ERROR_MATCHLIMIT,
@@ -114,7 +114,6 @@ fn matches_are_the_matches_of_the_original() {
         .expect("tests/original_match.txt is missing");
 
     let mut same = 0;
-    let mut absent = 0;
     let mut different = Vec::new();
     let mut pattern = String::new();
     let mut code = None;
@@ -132,11 +131,7 @@ fn matches_are_the_matches_of_the_original() {
                 let expected = lines.next().expect("an R line after an S line");
                 let limits = lines.next_if(|next| next.starts_with('K'));
 
-                let (rc, ours) = run(code, &subject, options, offset, None);
-                if rc == ERROR_MATCH_NOT_IMPLEMENTED {
-                    absent += 1;
-                    continue;
-                }
+                let (_, ours) = run(code, &subject, options, offset, None);
                 let mut problem = (ours != expected).then(|| format!("ours: {ours}"));
 
                 // The least limits of the original give the same result,
@@ -188,8 +183,8 @@ fn matches_are_the_matches_of_the_original() {
     }
 
     println!(
-        "original matches: {same} of {} are the same, {absent} need absent parts",
-        same + absent + different.len()
+        "original matches: {same} of {} are the same",
+        same + different.len()
     );
     assert!(
         different.is_empty(),
@@ -197,7 +192,4 @@ fn matches_are_the_matches_of_the_original() {
         different.len(),
         different[..different.len().min(5)].join("\n")
     );
-    // The engine has all parts that these matches need. A part that it lost
-    // would only count as absent.
-    assert_eq!(absent, 0, "matches need absent parts");
 }
