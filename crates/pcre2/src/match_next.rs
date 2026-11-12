@@ -4,15 +4,17 @@
 //! The match data of the original points to its pattern and subject. Here
 //! the caller passes both, and they must be the ones of the last match.
 
+use crate::code_unit::skip_continuation;
+use crate::code_unit::CodeUnit;
 use crate::compile::Code;
 use crate::consts::*;
 use crate::match_data::MatchData;
-use crate::utf::skip_continuation;
 
 /// Moves an offset on by one character, and past a CRLF when CRLF can be a
 /// newline. The offset is before the end of the subject.
-fn bumpalong(code: &Code, subject: &[u8], offset: usize) -> usize {
-    if subject[offset] == b'\r' && subject.get(offset + 1) == Some(&b'\n') {
+fn bumpalong<U: CodeUnit>(code: &Code<U>, subject: &[U], offset: usize) -> usize {
+    let unit = |at: usize| subject.get(at).map(|unit| unit.to_u32());
+    if unit(offset) == Some(0x0d) && unit(offset + 1) == Some(0x0a) {
         let newline = u32::from(code.re.newline_convention);
         if matches!(
             newline,
@@ -33,7 +35,11 @@ fn bumpalong(code: &Code, subject: &[u8], offset: usize) -> usize {
 /// one, `pcre2_next_match()`. Gives nothing after a failed match or at the
 /// end of the subject. After an empty match the next one starts at the
 /// same place and must not be empty there.
-pub fn next_match(match_data: &MatchData, code: &Code, subject: &[u8]) -> Option<(usize, u32)> {
+pub fn next_match<U: CodeUnit>(
+    match_data: &MatchData<U>,
+    code: &Code<U>,
+    subject: &[U],
+) -> Option<(usize, u32)> {
     if match_data.rc < 0 {
         return None;
     }

@@ -185,15 +185,6 @@ pub(crate) fn not_first_cu(unit: u8) -> bool {
     unit & 0xc0 == 0x80
 }
 
-/// Moves a position over the code units that continue a character, but not
-/// to `end` or beyond.
-pub(crate) fn skip_continuation(text: &[u8], mut ptr: usize, end: usize) -> usize {
-    while ptr < end && not_first_cu(text[ptr]) {
-        ptr += 1;
-    }
-    ptr
-}
-
 /// Moves a position to the start of the next character in UTF mode.
 pub(crate) fn forward_char(text: &[u8], mut ptr: usize, utf: bool) -> usize {
     if utf {
