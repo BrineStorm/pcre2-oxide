@@ -111,6 +111,13 @@ def options_of(modifiers):
 
 def patterns_of(data):
     """The patterns of a test file with their options."""
+    for options, pattern, _ in blocks_of(data):
+        yield options, pattern
+
+
+def blocks_of(data):
+    """The patterns of a test file with their options and the subject lines
+    that follow each, up to the next empty line."""
     lines = data.split(b"\n")
     index = 0
     while index < len(lines):
@@ -147,8 +154,12 @@ def patterns_of(data):
             options = options_of(modifiers.decode("ascii"))
         except UnicodeDecodeError:
             options = None
+        subjects = []
+        while index < len(lines) and lines[index].strip():
+            subjects.append(lines[index])
+            index += 1
         if options is not None:
-            yield options, pattern
+            yield options, pattern, subjects
 
 
 def main():

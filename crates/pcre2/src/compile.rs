@@ -177,6 +177,13 @@ impl Code {
     pub fn real_code(&self) -> &RealCode {
         &self.re
     }
+
+    /// A compiled pattern made of its contents, for the tests that run the
+    /// code of the original.
+    #[doc(hidden)]
+    pub fn from_real_code(re: RealCode) -> Self {
+        Code { re }
+    }
 }
 
 /// The contents of a compiled pattern. `pcre2_real_code` of the original,

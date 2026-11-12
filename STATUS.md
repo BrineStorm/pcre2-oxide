@@ -67,6 +67,10 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
 - Stage 1, `pcre2_match`, first part. The frames of the engine with the limits of the
   original, single characters, character types, classes without repeats, anchors, word
   boundaries, groups with their closings, and the outer loop over start positions.
+  A test runs the engine on the code of the original for the subjects of `testinput1`
+  and compares the results, the used part of the subject and the least limits with the
+  ones of the original, which `maint/original_match.py` records in
+  `tests/original_match.txt`.
 
 The driver echoes input, handles comments, `#if`, `#endif`, `#forbid_utf`, `#perltest`,
 `#newline_default`, `#pattern` and `#subject`, and passes a prepared pattern to the compiler.
@@ -79,24 +83,22 @@ comparison.
 
 The order of the steps for `pcre2_match`. Steps marked hard are larger or more intricate.
 
-1. A record of what the library of the original finds for the subjects of its tests, with
-   its compiled code, and a test of the engine against it.
-2. The driver shows matches, with the modifiers that `testinput1` needs.
-3. Repeats of characters and classes.
-4. Repeats of character types.
-5. Repeats of groups.
-6. Assertions, conditions and lookbehinds.
-7. Back references.
-8. Calls of groups and (*ACCEPT). Hard.
-9. Backtracking verbs, marks and `\K`.
-10. The rest of the outer match function, with the optimizations of the start, partial
-    matches, the offset limit and the first line.
-11. The passes after the code generator for the anchors and the first and the required
-    code unit.
-12. The study of the least length of a match. Hard.
-13. The study of the code units that can start a match. Hard.
-14. The automatic possessification. Hard.
-15. Callouts in the engine and in the driver.
+1. The driver shows matches, with the modifiers that `testinput1` needs.
+2. Repeats of characters and classes.
+3. Repeats of character types.
+4. Repeats of groups.
+5. Assertions, conditions and lookbehinds.
+6. Back references.
+7. Calls of groups and (*ACCEPT). Hard.
+8. Backtracking verbs, marks and `\K`.
+9. The rest of the outer match function, with the optimizations of the start, partial
+   matches, the offset limit and the first line.
+10. The passes after the code generator for the anchors and the first and the required
+   code unit.
+11. The study of the least length of a match. Hard.
+12. The study of the code units that can start a match. Hard.
+13. The automatic possessification. Hard.
+14. Callouts in the engine and in the driver.
 
 Later, the code generator for classes in UTF mode, classes with set operators, the list of
 groups that a call gives back and the scan of a substring.

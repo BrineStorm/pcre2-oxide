@@ -129,6 +129,15 @@ fn run_match(
         }
     }
 
+    // The optimizations of the start are not ported yet. Only code of the
+    // original asks for them so far.
+    if re.optimization_flags & PCRE2_OPTIM_START_OPTIMIZE != 0
+        && (re.flags & (PCRE2_FIRSTSET | PCRE2_LASTSET | PCRE2_FIRSTMAPSET | PCRE2_STARTLINE) != 0
+            || re.minlength != 0)
+    {
+        return ERROR_MATCH_NOT_IMPLEMENTED;
+    }
+
     let anchored = (re.overall_options | options) & PCRE2_ANCHORED != 0;
     let firstline = !anchored && re.overall_options & PCRE2_FIRSTLINE != 0;
     let bumpalong_limit = match mcontext.offset_limit() {

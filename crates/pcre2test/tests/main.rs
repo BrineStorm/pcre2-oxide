@@ -6,6 +6,7 @@ mod driver;
 mod header;
 mod info;
 mod internals;
+mod matching;
 mod oracle;
 mod printint;
 mod tables;
