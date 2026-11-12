@@ -8,7 +8,9 @@ subject with match options. The original compiles and matches it through
 its shared library, with pcre2_match() and with pcre2_dfa_match(). A share
 of the cases are glob and POSIX patterns, which go through
 pcre2_pattern_convert() instead, and another share goes through the POSIX
-interface of libpcre2-posix, which lies next to libpcre2-8. The port
+interface of libpcre2-posix, which lies next to libpcre2-8. When
+libpcre2-16 and libpcre2-32 lie there too, a share of the cases goes through
+them, with code units above 255 in the subjects. The port
 does the same in the program pcre2fuzz, which the script copies from
 target/debug to target/fuzz first, so that a new build can replace the
 original file while the script runs.
@@ -95,6 +97,7 @@ SUBJECT_UNITS = ["a", "b", "c", "x", "\n", "\r", " ", "1", "_", "é", "Ā", "α"
 # The share of pattern conversions and of POSIX cases among the cases.
 CONVERT_SHARE = 0.1
 POSIX_SHARE = 0.05
+WIDE_SHARE = 0.1
 POSIX_PAIRS = 10
 REG_STARTEND = 0x80
 REG_FLAGS = [0x1, 0x2, 0x10, 0x20, 0x200, 0x1000]  # icase newline dotall nosub ungreedy nospec
@@ -178,11 +181,37 @@ def random_posix(rng):
     return ("X", cflags, pattern, eflags, subject, so, eo)
 
 
-def random_case(rng):
+def encode_wide(text, width, utf):
+    """The code units of a text in a library of 16 or 32 bits."""
+    if width == 16 and utf:
+        data = text.encode("utf-16-le", "surrogatepass")
+        return [int.from_bytes(data[i:i + 2], "little") for i in range(0, len(data), 2)]
+    return [ord(c) for c in text]
+
+
+def random_wide(rng, width):
+    copts, pattern, mopts, subject = random_match(rng)
+    utf = copts & UTF != 0
+    pattern = encode_wide(pattern.decode("utf-8"), width, utf)
+    subject = encode_wide(subject.decode("utf-8", "replace"), width, utf)
+    if not utf and rng.random() < 0.3:
+        # A code unit above 255, which only these widths have.
+        top = 0xffff if width == 16 else 0x10ffff
+        subject.insert(rng.randrange(len(subject) + 1), rng.randrange(256, top))
+    return ("W", width, copts, pattern, mopts, subject)
+
+
+def random_case(rng, wide=False):
     if rng.random() < CONVERT_SHARE:
         return random_conversion(rng)
     if rng.random() < POSIX_SHARE:
         return random_posix(rng)
+    if wide and rng.random() < WIDE_SHARE:
+        return random_wide(rng, rng.choice([16, 32]))
+    return random_match(rng)
+
+
+def random_match(rng):
     utf = rng.random() < 0.4
     copts = UTF | (UCP if rng.random() < 0.5 else 0) if utf else 0
     for option in COMPILE_OPTIONS:
@@ -213,6 +242,63 @@ class RegexT(ctypes.Structure):
 class RegMatch(ctypes.Structure):
     """regmatch_t of pcre2posix.h."""
     _fields_ = [("rm_so", ctypes.c_int), ("rm_eo", ctypes.c_int)]
+
+
+class Wide:
+    """libpcre2-16 or libpcre2-32 of the original."""
+
+    def __init__(self, path, width):
+        lib = ctypes.CDLL(path)
+        vp, sz, u32 = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32
+        self.unit = ctypes.c_uint16 if width == 16 else ctypes.c_uint32
+
+        def function(name, restype, *argtypes):
+            f = getattr(lib, f"{name}_{width}")
+            f.restype = restype
+            f.argtypes = list(argtypes)
+            return f
+
+        self.compile = function("pcre2_compile", vp, vp, sz, u32, ctypes.POINTER(ctypes.c_int),
+                                ctypes.POINTER(sz), vp)
+        self.code_free = function("pcre2_code_free", None, vp)
+        self.data_create = function("pcre2_match_data_create_from_pattern", vp, vp, vp)
+        self.data_free = function("pcre2_match_data_free", None, vp)
+        self.match = function("pcre2_match", ctypes.c_int, vp, vp, sz, sz, u32, vp, vp)
+        self.dfa = function("pcre2_dfa_match", ctypes.c_int, vp, vp, sz, sz, u32, vp, vp,
+                            ctypes.POINTER(ctypes.c_int), sz)
+        self.ovector = function("pcre2_get_ovector_pointer", ctypes.POINTER(sz), vp)
+        self.ovector_count = function("pcre2_get_ovector_count", u32, vp)
+        self.context = function("pcre2_match_context_create", vp, vp)(None)
+        function("pcre2_set_match_limit", ctypes.c_int, vp, u32)(self.context, LIMIT)
+        function("pcre2_set_depth_limit", ctypes.c_int, vp, u32)(self.context, LIMIT)
+        self.workspace = (ctypes.c_int * DFA_WORKSPACE)()
+
+    def result(self, rc, data):
+        count = self.ovector_count(data)
+        pairs = 1 if rc == -2 else count if rc == 0 else max(rc, 0)
+        ovector = self.ovector(data)
+        offsets = ["-" if ovector[i] == 2**64 - 1 else str(ovector[i]) for i in range(2 * pairs)]
+        return " ".join([str(rc)] + offsets)
+
+    def run(self, copts, pattern, mopts, subject):
+        units = (self.unit * max(len(pattern), 1))(*pattern)
+        text = (self.unit * max(len(subject), 1))(*subject)
+        error, offset = ctypes.c_int(), ctypes.c_size_t()
+        code = self.compile(units, len(pattern), copts, ctypes.byref(error),
+                            ctypes.byref(offset), None)
+        if not code:
+            return f"C {error.value} {offset.value}"
+        data = self.data_create(code, None)
+        rc = self.match(code, text, len(subject), 0, mopts, data, self.context)
+        matched = self.result(rc, data)
+        self.data_free(data)
+        data = self.data_create(code, None)
+        rc = self.dfa(code, text, len(subject), 0, mopts, data, self.context, self.workspace,
+                      DFA_WORKSPACE)
+        dfa = self.result(rc, data)
+        self.data_free(data)
+        self.code_free(code)
+        return f"M {matched} ; D {dfa}"
 
 
 class Library:
@@ -256,6 +342,11 @@ class Library:
         ]
         posix.pcre2_regfree.argtypes = [ctypes.POINTER(RegexT)]
         self.posix = posix
+        self.wide = {}
+        for width in [16, 32]:
+            wide = pathlib.Path(path).with_name(f"libpcre2-{width}-0.dll")
+            if wide.exists():
+                self.wide[width] = Wide(str(wide), width)
         self.context = lib.pcre2_match_context_create_8(None)
         lib.pcre2_set_match_limit_8(self.context, LIMIT)
         lib.pcre2_set_depth_limit_8(self.context, LIMIT)
@@ -303,6 +394,8 @@ class Library:
             return self.convert(*case[1:])
         if case[0] == "X":
             return self.posix_run(*case[1:])
+        if case[0] == "W":
+            return self.wide[case[1]].run(*case[2:])
         return self.run(*case)
 
     def run(self, copts, pattern, mopts, subject):
@@ -332,6 +425,14 @@ def line_of(case):
     if case[0] == "X":
         _, cflags, pattern, eflags, subject, so, eo = case
         return f"X {cflags:x} {pattern.hex() or '-'} {eflags:x} {subject.hex() or '-'} {so} {eo}"
+    if case[0] == "W":
+        _, width, copts, pattern, mopts, subject = case
+        digits = width // 4
+
+        def units(values):
+            return "".join(f"{u:0{digits}x}" for u in values) or "-"
+
+        return f"W{width} {copts:x} {units(pattern)} {mopts:x} {units(subject)}"
     copts, pattern, mopts, subject = case
     return f"{copts:x} {pattern.hex() or '-'} {mopts:x} {subject.hex() or '-'}"
 
@@ -342,6 +443,11 @@ def describe(case):
         return f"conversion {case[2]!r} with options {case[1]:x}"
     if case[0] == "X":
         return f"POSIX {case[2]!r} on {case[4]!r}"
+    if case[0] == "W":
+        def text(units):
+            return ascii("".join(chr(u) if u < 0xd800 else f"\\u{u:x}" for u in units))
+
+        return f"{case[1]}-bit {text(case[3])} on {text(case[5])}"
     return f"{case[1]!r} on {case[3]!r}"
 
 
@@ -407,7 +513,7 @@ def main():
         wait_for_working_hours(log)
         refresh_program()
         number += 1
-        cases = [random_case(rng) for _ in range(BATCH)]
+        cases = [random_case(rng, bool(library.wide)) for _ in range(BATCH)]
         expected = [library.answer(case) for case in cases]
         answers = run_port(cases)
         found = 0
