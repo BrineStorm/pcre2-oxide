@@ -20,6 +20,7 @@ pub mod internal;
 mod r#match;
 mod match_data;
 mod match_next;
+mod name_table;
 mod newline;
 mod opcodes;
 mod pattern_info;

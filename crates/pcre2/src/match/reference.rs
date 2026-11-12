@@ -160,21 +160,17 @@ impl Matcher<'_> {
             } else {
                 0
             };
-            let entry_size = usize::from(self.re.name_entry_size);
-            let mut slot = self.imm2(ecode + 1) as usize * entry_size;
-            let count = self.imm2(ecode + 1 + IMM2_SIZE);
+            let first = self.imm2(ecode + 1) as usize;
+            let count = self.imm2(ecode + 1 + IMM2_SIZE) as usize;
             ecode += 1 + 2 * IMM2_SIZE + usize::from(caseless);
             let mut found = 0;
-            for _ in 0..count {
-                let table = &self.re.name_table;
-                let number = usize::from(table[slot]) << 8 | usize::from(table[slot + 1]);
-                found = (2 * number).wrapping_sub(2);
+            for number in NameTable::of(self.re).numbers(first, count) {
+                found = (2 * number as usize).wrapping_sub(2);
                 if found < self.fr().offset_top
                     && self.ovectors[self.ovec(self.f).start + found] != PCRE2_UNSET
                 {
                     break;
                 }
-                slot += entry_size;
             }
             offset = found;
         } else {

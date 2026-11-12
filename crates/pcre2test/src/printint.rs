@@ -152,9 +152,8 @@ impl Printer<'_> {
 
     /// Prints the name of an entry of the table of names.
     fn print_name(&mut self, index: usize) {
-        let start = index * self.listing.name_entry_size + IMM2_SIZE;
-        let name = self.listing.name_table.get(start..).unwrap_or(&[]);
-        let name: Vec<u8> = name.iter().copied().take_while(|&c| c != 0).collect();
+        let table = NameTable::new(self.listing.name_table, self.listing.name_entry_size);
+        let name = table.name(index).to_vec();
         self.print_custring(name.into_iter());
     }
 

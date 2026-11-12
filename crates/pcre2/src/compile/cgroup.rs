@@ -8,6 +8,7 @@ use super::meta::{
     meta_code, meta_data, META_CAPTURE_NAME, META_CAPTURE_NUMBER, META_OFFSET, SIZEOFFSET,
 };
 use crate::internal::IMM2_SIZE;
+use crate::name_table::NameTable;
 
 /// The groups of a list after a call, `recurse_arguments` of the original.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,20 +76,12 @@ pub(crate) fn find_dupname_details(
     table: &[u8],
     entry_size: usize,
 ) -> Option<(usize, Vec<u32>)> {
-    let is_name = |entry: &[u8]| {
-        entry.get(IMM2_SIZE..IMM2_SIZE + name.len()) == Some(name)
-            && entry.get(IMM2_SIZE + name.len()) == Some(&0)
-    };
-    let mut entries = table.chunks(entry_size.max(1)).enumerate();
-    let (index, first) = entries.find(|(_, entry)| is_name(entry))?;
-    let number = |entry: &[u8]| (u32::from(entry[0]) << 8) | u32::from(entry[1]);
-    let mut numbers = vec![number(first)];
-    numbers.extend(
-        entries
-            .map(|(_, entry)| entry)
-            .take_while(|entry| is_name(entry))
-            .map(number),
-    );
+    let table = NameTable::new(table, entry_size);
+    let index = (0..table.len()).find(|&index| table.name(index) == name)?;
+    let numbers = (index..table.len())
+        .take_while(|&index| table.name(index) == name)
+        .map(|index| table.number(index))
+        .collect();
     Some((index, numbers))
 }
 

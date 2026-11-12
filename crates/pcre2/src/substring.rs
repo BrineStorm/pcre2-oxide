@@ -6,52 +6,26 @@
 
 use crate::compile::Code;
 use crate::consts::*;
-use crate::internal::IMM2_SIZE;
 use crate::match_data::MatchData;
-
-/// The name of an entry of the name table, up to its zero.
-fn entry_name(entry: &[u8]) -> &[u8] {
-    let name = entry.get(IMM2_SIZE..).unwrap_or_default();
-    &name[..name.iter().position(|&c| c == 0).unwrap_or(name.len())]
-}
-
-/// The group number of an entry of the name table.
-fn entry_number(entry: &[u8]) -> u32 {
-    u32::from(entry[0]) << 8 | u32::from(entry[1])
-}
-
-/// The group number of the entry of the name table with an index.
-pub(crate) fn nametable_number(code: &Code, index: usize) -> u32 {
-    let size = usize::from(code.re.name_entry_size);
-    match code.re.name_table.get(index * size..) {
-        Some(entry) if entry.len() >= IMM2_SIZE => entry_number(entry),
-        _ => 0,
-    }
-}
+use crate::name_table::NameTable;
 
 /// The entries of the name table with a name, as the indexes of the first
 /// and the last one, `pcre2_substring_nametable_scan()`. Gives
 /// `PCRE2_ERROR_NOSUBSTRING` for a name that is absent.
 pub fn substring_nametable_scan(code: &Code, name: &[u8]) -> Result<(usize, usize), i32> {
-    let re = &code.re;
-    let size = usize::from(re.name_entry_size);
-    let count = usize::from(re.name_count);
-    let entry = |index: usize| {
-        re.name_table
-            .get(index * size..(index + 1) * size)
-            .unwrap_or(&[0, 0])
-    };
+    let table = NameTable::of(&code.re);
+    let count = usize::from(code.re.name_count);
     let (mut bot, mut top) = (0, count);
     while top > bot {
         let mid = (top + bot) / 2;
-        match name.cmp(entry_name(entry(mid))) {
+        match name.cmp(table.name(mid)) {
             std::cmp::Ordering::Equal => {
                 let mut first = mid;
-                while first > 0 && name == entry_name(entry(first - 1)) {
+                while first > 0 && name == table.name(first - 1) {
                     first -= 1;
                 }
                 let mut last = mid;
-                while last + 1 < count && name == entry_name(entry(last + 1)) {
+                while last + 1 < count && name == table.name(last + 1) {
                     last += 1;
                 }
                 return Ok((first, last));
@@ -70,8 +44,7 @@ pub fn substring_number_from_name(code: &Code, name: &[u8]) -> Result<u32, i32> 
     if first != last {
         return Err(PCRE2_ERROR_NOUNIQUESUBSTRING);
     }
-    let size = usize::from(code.re.name_entry_size);
-    Ok(entry_number(&code.re.name_table[first * size..]))
+    Ok(NameTable::of(&code.re).number(first))
 }
 
 /// The length of a captured string, `pcre2_substring_length_bynumber()`.
@@ -164,10 +137,8 @@ fn first_set_number(match_data: &MatchData, code: &Code, name: &[u8]) -> Result<
         return Err(PCRE2_ERROR_DFA_UFUNC);
     }
     let (first, last) = substring_nametable_scan(code, name)?;
-    let size = usize::from(code.re.name_entry_size);
     let mut failure = PCRE2_ERROR_UNAVAILABLE;
-    for index in first..=last {
-        let number = entry_number(&code.re.name_table[index * size..]);
+    for number in NameTable::of(&code.re).numbers(first, last - first + 1) {
         if number < u32::from(match_data.oveccount) {
             if match_data.ovector[2 * number as usize] != PCRE2_UNSET {
                 return Ok(number);

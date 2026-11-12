@@ -435,18 +435,17 @@ impl MinLength<'_> {
                 OP_DNREF | OP_DNREFI => {
                     let mut d = 0;
                     if !dupcapused && re.overall_options & PCRE2_MATCH_UNSET_BACKREF == 0 {
-                        let entry = usize::from(re.name_entry_size);
-                        let mut slot = get2(units, cc + 1) * entry;
+                        let first = get2(units, cc + 1);
+                        let count = get2(units, cc + 1 + IMM2_SIZE);
                         d = i32::MAX;
-                        for _ in 0..get2(units, cc + 1 + IMM2_SIZE) {
-                            let recno = get2(&re.name_table, slot);
+                        for recno in NameTable::of(re).numbers(first, count) {
+                            let recno = recno as usize;
                             let dd =
                                 self.reference_length(cc, recno, recurses, &mut had_recurse)?;
                             d = d.min(dd);
                             if d <= 0 {
                                 break;
                             }
-                            slot += entry;
                         }
                     }
                     cc += OP_LENGTHS[usize::from(op)];

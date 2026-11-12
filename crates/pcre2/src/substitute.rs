@@ -20,8 +20,9 @@ use crate::internal::{
 };
 use crate::match_data::MatchData;
 use crate::match_next::next_match;
+use crate::name_table::NameTable;
 use crate::r#match::match_pattern;
-use crate::substring::{nametable_number, substring_length_bynumber, substring_nametable_scan};
+use crate::substring::{substring_length_bynumber, substring_nametable_scan};
 use crate::ucd::{ucd_chartype, ucd_othercase, UCP_GENTYPE, UCP_L, UCP_LL, UCP_LU, UCP_ND};
 use crate::utf::{forward_char, get_char_inc, get_char_len, ord2utf, valid_utf};
 use std::sync::Arc;
@@ -622,9 +623,9 @@ impl<'a> Substitution<'a> {
                 Err(PCRE2_ERROR_NOSUBSTRING) if unknown_unset => u32::from(code.re.top_bracket) + 1,
                 Err(rc) => return Err(at(rc, ptr)),
                 Ok((first, last)) => {
+                    let table = NameTable::of(&code.re);
                     let mut found = None;
-                    for index in first..=last {
-                        let number = nametable_number(code, index);
+                    for number in table.numbers(first, last - first + 1) {
                         if number < u32::from(match_data.oveccount) {
                             if found.is_none() {
                                 found = Some(number);
@@ -635,7 +636,7 @@ impl<'a> Substitution<'a> {
                             }
                         }
                     }
-                    found.unwrap_or_else(|| nametable_number(code, first))
+                    found.unwrap_or_else(|| table.number(first))
                 }
             },
         };

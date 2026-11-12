@@ -205,14 +205,9 @@ impl Matcher<'_> {
     /// The numbers of the groups of a duplicated name, from the entry of
     /// the name table at the code position.
     fn named_numbers(&self, ecode: usize) -> impl Iterator<Item = u32> + '_ {
-        let entry_size = usize::from(self.re.name_entry_size);
-        let first = self.imm2(ecode + 1) as usize * entry_size;
+        let first = self.imm2(ecode + 1) as usize;
         let count = self.imm2(ecode + 1 + IMM2_SIZE) as usize;
-        let table = &self.re.name_table;
-        (0..count)
-            .map(move |i| first + i * entry_size)
-            .filter(move |&slot| slot + 1 < table.len())
-            .map(move |slot| u32::from(table[slot]) << 8 | u32::from(table[slot + 1]))
+        NameTable::of(self.re).numbers(first, count)
     }
 
     /// `OP_COND` and `OP_SCOND`. The condition picks the first branch or
