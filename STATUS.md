@@ -110,6 +110,10 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   has the subjects of `testinput10`.
 - The captured strings by number and by name, and the driver modifiers that copy them,
   get them and find the least limits of a match.
+- Stage 2, code generator, classes in UTF mode. The characters of a class are sorted into
+  ranges with their other cases, and a class with many ranges from 256 on gets the lists
+  of characters of the original, which stand between the names and the code. The automatic
+  possessification and the start map read the lists.
 
 The driver echoes input, handles comments, `#if`, `#endif`, `#forbid_utf`, `#perltest`,
 `#newline_default`, `#pattern` and `#subject`, and passes a prepared pattern to the compiler.
@@ -123,16 +127,14 @@ comparison.
 Stage 2 first, then substitution and stage 3. Steps marked hard are larger or more intricate.
 Line numbers are those of the original files.
 
-3. hard. Code generator, classes in UTF mode, with the sorted lists of characters and
-   `OP_XCLASS` (`pcre2_compile_class.c` 127-1888, the UTF parts left out of `class.rs`).
 4. Code generator, classes with set operators and the extended classes of Perl, `OP_ECLASS`
    (`pcre2_compile_class.c` 1889-2779).
 5. hard. `pcre2_match`, repeats of properties and of `\X` (`pcre2_match.c` 2993-3259,
    3778-4082, 4373-4718).
 6. hard. `pcre2_match`, repeats of character types in UTF mode (`pcre2_match.c` 3260-3500,
    4083-4215, 4719-4971).
-7. Study, the start map and the least length for `OP_XCLASS` and `OP_ECLASS`
-   (`pcre2_study.c`, `study_char_list` and the XCLASS cases).
+7. Study, a check of the start map and the least length for `OP_ECLASS` against the
+   original, once step 4 compiles such classes. `OP_XCLASS` is done.
 11. hard. `pcre2_substitute` (`pcre2_substitute.c`), first part without the case changes.
 12. `pcre2_substitute`, case changes and callouts, and the substitution modifiers of the
     driver.
@@ -155,3 +157,5 @@ Line numbers are those of the original files.
   nested too deeply.
 - The `-E` mode and the version banner of the driver are absent. The test suite runs
   without them.
+- The bytes of padding between the names and the lists of characters are zero. The
+  original leaves them as the memory had them.

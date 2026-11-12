@@ -131,7 +131,7 @@ pub(crate) fn has_property(c: u32, prop: &UcdRecord, ptype: u8, value: u8) -> Op
 
 /// An item of a list of characters. A list has items of 16 or of 32 bits
 /// in the byte order of the machine, like the original writes them.
-fn item(lists: &[u8], start: usize, index: u32, width: usize) -> Option<u32> {
+pub(crate) fn item(lists: &[u8], start: usize, index: u32, width: usize) -> Option<u32> {
     let pos = start.checked_add((index as usize).checked_mul(width)?)?;
     let bytes = lists.get(pos..pos.checked_add(width)?)?;
     Some(match *bytes {

@@ -3,6 +3,7 @@
 mod anchor;
 mod cgroup;
 mod class;
+mod class_ranges;
 mod errors;
 mod escape;
 mod generate;
@@ -222,8 +223,11 @@ pub struct RealCode {
     pub name_entry_size: u16,
     pub name_count: u16,
     pub optimization_flags: u32,
-    /// The table of names. An entry has the number of a group and its
-    /// name.
+    /// Everything between the header and the code of the original. First
+    /// the table of names, in which an entry has the number of a group and
+    /// its name. Then the lists of characters of the extended classes,
+    /// which start at a multiple of four bytes and end where the code
+    /// starts. The code refers to them by their distance from its start.
     pub name_table: Vec<u8>,
     pub code: Vec<u8>,
 }
@@ -297,6 +301,15 @@ pub(crate) struct CompileBlock<'a> {
     /// The lists of groups after calls, which the first run of the code
     /// generator works out and the second run takes in the same order.
     pub recurse_args: std::collections::VecDeque<cgroup::RecurseArguments>,
+    /// The ranges of the classes in UTF mode, which the first run of the
+    /// code generator makes and the second run uses up in the same order.
+    /// `first_data` of the original.
+    pub class_ranges: std::collections::VecDeque<class_ranges::ClassRanges>,
+    /// The size in bytes of the lists of characters of the classes so
+    /// far, a multiple of four.
+    pub char_lists_size: usize,
+    /// The lists of characters, which are filled from the end.
+    pub char_lists: Vec<u8>,
 }
 
 /// What the start of `pcre2_compile()` finds out before the pattern itself
@@ -618,6 +631,9 @@ pub fn compile(
         dupnames: false,
         parsed_pattern: Vec::new(),
         recurse_args: Default::default(),
+        class_ranges: std::collections::VecDeque::new(),
+        char_lists_size: 0,
+        char_lists: Vec::new(),
     };
 
     // The first pass turns the pattern into its parsed form, with escapes
@@ -725,15 +741,25 @@ fn finish_compile(
     ) {
         return Err(CompileError::new(code, generator.cb.erroroffset));
     }
-    if length > MAX_PATTERN_SIZE {
+    let lists_size = generator.cb.char_lists_size;
+    if length > MAX_PATTERN_SIZE
+        || lists_size > MAX_PATTERN_SIZE
+        || MAX_PATTERN_SIZE - length < lists_size
+    {
         return Err(CompileError::new(ERR20, 0));
     }
 
-    // The table of names stands before the code. Both count for the limit
-    // on the size of a compiled pattern.
+    // The table of names stands before the code, and after the table the
+    // lists of characters of the classes, which start at a multiple of
+    // four bytes. All count for the limit on the size of a compiled
+    // pattern.
     let entry_size = usize::from(generator.cb.name_entry_size);
     let names = generator.cb.named_groups.len();
-    if names * entry_size + length > ccontext.max_pattern_compiled_length() {
+    let mut before_code = names * entry_size;
+    if lists_size != 0 {
+        before_code = before_code.next_multiple_of(4) + lists_size;
+    }
+    if before_code + length > ccontext.max_pattern_compiled_length() {
         return Err(CompileError::new(ERR101, 0));
     }
     let mut name_table = vec![0; names * entry_size];
@@ -759,6 +785,8 @@ fn finish_compile(
     generator.cb.req_varyopt = 0;
     generator.cb.had_accept = false;
     generator.cb.had_pruneorskip = false;
+    generator.cb.char_lists_size = 0;
+    generator.cb.char_lists = vec![0; lists_size];
     generator.open_caps.clear();
     generator.code = vec![0; length];
     generator.lengthrun = false;
@@ -782,6 +810,13 @@ fn finish_compile(
     }
     generator.code.truncate(usedlength);
     let mut code = std::mem::take(&mut generator.code);
+
+    // The lists of characters follow the table of names. The original
+    // leaves the bytes of the padding between them as they are.
+    if lists_size != 0 {
+        cb.name_table.resize(before_code - lists_size, 0);
+        cb.name_table.append(&mut cb.char_lists);
+    }
 
     // The calls of groups have the numbers of their groups. Now that the
     // code is in place they get the offsets of the groups instead.
@@ -809,7 +844,7 @@ fn finish_compile(
             fcc: cb.fcc,
             cbits: cb.cbits,
             ctypes: cb.ctypes,
-            char_lists: &[],
+            char_lists: &cb.name_table,
         };
         if crate::auto_possess::auto_possessify(&mut code, &possess) != 0 {
             return Err(CompileError::new(ERR80, 0));

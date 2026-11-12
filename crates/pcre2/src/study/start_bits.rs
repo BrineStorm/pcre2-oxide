@@ -8,7 +8,8 @@
 
 use crate::config::LINK_SIZE;
 use crate::internal::*;
-use crate::utf::get_char_inc;
+use crate::utf::{get_char_inc, ord2utf};
+use crate::xclass::item as list_item;
 
 /// What the scan of a group finds, the `SSB_` values of the original.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +29,9 @@ pub(super) enum Found {
 /// The scan of the code for the map.
 pub(super) struct StartBits<'a> {
     pub code: &'a [u8],
+    /// The data before the code, which ends with the lists of characters
+    /// of the extended classes.
+    pub char_lists: &'a [u8],
     pub tables: &'a [u8],
     pub utf: bool,
     pub ucp: bool,
@@ -227,6 +231,95 @@ impl StartBits<'_> {
                 _ => return false,
             }
         }
+    }
+
+    /// Sets the bits from the first byte of one character to the first
+    /// byte of another.
+    fn set_first_bytes(&mut self, start: u32, end: u32) {
+        let mut buffer = [0; 6];
+        ord2utf(start, &mut buffer);
+        let first = buffer[0];
+        ord2utf(end, &mut buffer);
+        for b in first..=buffer[0] {
+            self.set_bit(u32::from(b));
+        }
+    }
+
+    /// The first bytes of the characters in the lists of characters of an
+    /// XCLASS, `study_char_list()`. `p` is at the item that refers to the
+    /// lists. Gives false for lists that end outside the data.
+    ///
+    /// A list has the ends of its ranges, each marked with `XCL_CHAR_END`,
+    /// and the starts of the ranges of more than one character. A range
+    /// can run from one list into the next.
+    fn add_char_lists(&mut self, p: usize) -> bool {
+        let mut kind = ((u32::from(self.op(p)) << 8) | u32::from(self.op(p + 1))) & XCL_TYPE_MASK;
+        let offset = self.link(p + 2) << 1;
+        let Some(mut next_char) = self.char_lists.len().checked_sub(offset) else {
+            return false;
+        };
+        let lists = self.char_lists;
+        let mut list_ind = 0;
+        let mut char_list_add = XCL_CHAR_LIST_LOW_16_ADD;
+        let mut range_start = NOTACHAR;
+        if kind & XCL_BEGIN_WITH_RANGE != 0 {
+            range_start = XCL_CHAR_LIST_LOW_16_START;
+        }
+
+        while kind > 0 {
+            let width = if list_ind <= 1 { 2 } else { 4 };
+            let mut item_count = kind & XCL_ITEM_COUNT_MASK;
+            if item_count == XCL_ITEM_COUNT_MASK {
+                let Some(count) = list_item(lists, next_char, 0, width) else {
+                    return false;
+                };
+                item_count = count;
+                next_char += width;
+            }
+
+            for _ in 0..item_count {
+                let Some(value) = list_item(lists, next_char, 0, width) else {
+                    return false;
+                };
+                next_char += width;
+                let c = char_list_add.wrapping_add(value >> XCL_CHAR_SHIFT);
+                if value & XCL_CHAR_END != 0 {
+                    self.set_first_bytes(range_start.min(c), c);
+                    range_start = NOTACHAR;
+                } else {
+                    range_start = c;
+                }
+            }
+
+            list_ind += 1;
+            kind >>= XCL_TYPE_BIT_LEN;
+
+            if range_start == NOTACHAR {
+                if kind & XCL_BEGIN_WITH_RANGE != 0 {
+                    range_start = if list_ind == 1 {
+                        XCL_CHAR_LIST_HIGH_16_START
+                    } else {
+                        XCL_CHAR_LIST_LOW_32_START
+                    };
+                }
+            } else if kind & XCL_BEGIN_WITH_RANGE == 0 {
+                // A range that is open at the end of a list ends there.
+                let range_end = if list_ind == 1 {
+                    XCL_CHAR_LIST_LOW_16_END
+                } else {
+                    XCL_CHAR_LIST_HIGH_16_END
+                };
+                self.set_first_bytes(range_start, range_end);
+                range_start = NOTACHAR;
+            }
+
+            char_list_add = if list_ind == 1 {
+                XCL_CHAR_LIST_HIGH_16_ADD
+            } else {
+                XCL_CHAR_LIST_LOW_32_ADD
+            };
+        }
+        true
     }
 
     /// Scans the branches of the group at `code` and sets the bits of the
@@ -432,13 +525,12 @@ impl StartBits<'_> {
                                     + 1
                                     + if classmap.is_some() { 32 } else { 0 };
                                 tcode += self.link(tcode + 1);
-                                // The lists of characters of the original
-                                // are not made by the code generator yet.
-                                // Without them the pattern has no map.
-                                if self.op(list) >= XCL_LIST {
-                                    return Found::Fail;
-                                }
-                                if !self.add_xclass_list(list) {
+                                let known = if self.op(list) >= XCL_LIST {
+                                    self.add_char_lists(list)
+                                } else {
+                                    self.add_xclass_list(list)
+                                };
+                                if !known {
                                     return Found::Unknown;
                                 }
                                 if let Some(map) = classmap {

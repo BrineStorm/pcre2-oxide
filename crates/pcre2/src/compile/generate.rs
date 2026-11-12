@@ -1408,15 +1408,15 @@ impl Generator<'_, '_> {
     /// case, as an offset into the table of such sets, or zero. A
     /// restriction of caseless matching ignores a set that starts with an
     /// ASCII character. The Turkish rules have fixed sets for the letter i.
-    fn caseset_of(b: &Branch, c: u32) -> u32 {
+    pub(super) fn caseset_of(xoptions: u32, c: u32) -> u32 {
         let turkish = PCRE2_EXTRA_TURKISH_CASING;
         let restrict = PCRE2_EXTRA_CASELESS_RESTRICT;
-        if b.xoptions & (turkish | restrict) == turkish && ucd_any_i(c) {
+        if xoptions & (turkish | restrict) == turkish && ucd_any_i(c) {
             return UCD_TURKISH_DOTTED_I_CASESET + if ucd_dotted_i(c) { 0 } else { 3 };
         }
         let caseset = u32::from(ucd_caseset(c));
         if caseset != 0
-            && b.xoptions & restrict != 0
+            && xoptions & restrict != 0
             && UCD_CASELESS_SETS
                 .get(caseset as usize)
                 .is_some_and(|&first| first < 128)
@@ -1470,7 +1470,7 @@ impl Generator<'_, '_> {
             // A character with more than one other case is refused by the
             // set of its cases.
             if (utf || ucp) && caseless {
-                let caseset = Self::caseset_of(b, c);
+                let caseset = Self::caseset_of(b.xoptions, c);
                 if caseset != 0 {
                     self.emit(b, OP_NOTPROP);
                     self.emit(b, PT_CLIST);
@@ -1649,23 +1649,7 @@ impl Generator<'_, '_> {
         // caseless matching ignores a set that starts with an ASCII
         // character. The Turkish rules have fixed sets for the letter i.
         if (utf || ucp) && b.options & PCRE2_CASELESS != 0 {
-            let turkish = PCRE2_EXTRA_TURKISH_CASING;
-            let restrict = PCRE2_EXTRA_CASELESS_RESTRICT;
-            let mut caseset;
-            if b.xoptions & (turkish | restrict) == turkish && ucd_any_i(c) {
-                caseset = UCD_TURKISH_DOTTED_I_CASESET + if ucd_dotted_i(c) { 0 } else { 3 };
-            } else {
-                caseset = u32::from(ucd_caseset(c));
-                if caseset != 0
-                    && b.xoptions & restrict != 0
-                    && UCD_CASELESS_SETS
-                        .get(caseset as usize)
-                        .is_some_and(|&first| first < 128)
-                {
-                    caseset = 0;
-                }
-            }
-
+            let caseset = Self::caseset_of(b.xoptions, c);
             if caseset != 0 {
                 self.emit(b, OP_PROP);
                 self.emit(b, PT_CLIST);

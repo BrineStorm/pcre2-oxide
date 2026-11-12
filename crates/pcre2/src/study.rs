@@ -525,6 +525,7 @@ pub(crate) fn study(re: &mut RealCode) -> Result<(), i32> {
     if re.flags & (PCRE2_FIRSTSET | PCRE2_STARTLINE) == 0 {
         let mut scan = start_bits::StartBits {
             code: &re.code,
+            char_lists: &re.name_table,
             tables: re.tables,
             utf,
             ucp,

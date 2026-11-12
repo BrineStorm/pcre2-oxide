@@ -2,23 +2,25 @@
 //!
 //! A class becomes a map of the characters below 256, or an extended class
 //! with a map and a list of items for properties and for characters from
-//! 256 on. The ranges of characters from 256 on, which need UTF mode in
-//! this library, are absent so far, and so are the classes with set
-//! operators.
+//! 256 on. Those characters need UTF mode in this library. A class with
+//! many of them has lists of characters, which stand before the code. The
+//! classes with set operators are absent so far.
 
 // The escapes have the names of the original, in which the case of the last
 // letter is the case of the escape.
 #![allow(non_upper_case_globals)]
 
+use super::class_ranges::{compile_optimize_class, ClassRanges};
 use super::errors::*;
 use super::escape::{
     ESC_d, ESC_h, ESC_p, ESC_s, ESC_v, ESC_w, ESC_D, ESC_H, ESC_P, ESC_S, ESC_V, ESC_W,
 };
-use super::generate::Generator;
+use super::generate::{Generator, MAX_PATTERN_SIZE};
 use super::meta::*;
 use crate::config::LINK_SIZE;
 use crate::consts::*;
 use crate::internal::*;
+use crate::utf::ord2utf;
 
 /// An extended class is needed.
 const XCLASS_REQUIRED: u32 = 0x1;
@@ -26,6 +28,8 @@ const XCLASS_REQUIRED: u32 = 0x1;
 const XCLASS_HAS_8BIT_CHARS: u32 = 0x2;
 /// The class has properties.
 const XCLASS_HAS_PROPS: u32 = 0x4;
+/// The class has lists of characters.
+const XCLASS_HAS_CHAR_LISTS: u32 = 0x8;
 /// The class matches every character from 256 on.
 const XCLASS_HIGH_ANY: u32 = 0x10;
 
@@ -227,14 +231,105 @@ impl Generator<'_, '_> {
         negate_class: bool,
         lengthptr: &mut usize,
     ) -> Result<usize, i32> {
-        let utf = options & PCRE2_UTF != 0;
-
-        // In UTF mode the characters of the class are sorted into ranges
-        // first. That part is absent so far.
-        if utf {
-            return Err(ERROR_NOT_IMPLEMENTED);
+        // Only UTF mode has characters from 256 on in this library.
+        if options & PCRE2_UTF == 0 {
+            return self.class_item(
+                options,
+                xoptions,
+                start_ptr,
+                pcode,
+                negate_class,
+                lengthptr,
+                None,
+            );
         }
 
+        // The characters of the class are put into ranges in order. The
+        // first run makes the ranges and keeps them for the second run,
+        // which meets the classes in the same order.
+        let cranges = if self.lengthrun {
+            compile_optimize_class(&self.cb.parsed_pattern, start_ptr, options, xoptions)
+        } else {
+            self.cb.class_ranges.pop_front().ok_or(ERR89)?
+        };
+        let result = self.class_item(
+            options,
+            xoptions,
+            start_ptr,
+            pcode,
+            negate_class,
+            lengthptr,
+            Some(&cranges),
+        );
+        if self.lengthrun {
+            self.cb.class_ranges.push_back(cranges);
+        }
+        result
+    }
+
+    /// Adds the lists of characters of a class to the ones before the
+    /// code and writes the item that refers to them at `code`. Returns the
+    /// index after the item. The first run only counts.
+    ///
+    /// The lists go down from the start of the code, the ones of the first
+    /// class last. The lists of a class start at a multiple of four bytes
+    /// before the code or two bytes after one. The item has the count of
+    /// units of two bytes from the start of the lists to the code.
+    fn add_char_lists(
+        &mut self,
+        cranges: &ClassRanges,
+        mut code: usize,
+        lengthptr: &mut usize,
+    ) -> Result<usize, i32> {
+        let size = cranges.char_lists.len();
+        if self.lengthrun {
+            let size = size.next_multiple_of(4);
+            *lengthptr += 2 + LINK_SIZE;
+            if size > MAX_PATTERN_SIZE || self.cb.char_lists_size > MAX_PATTERN_SIZE - size {
+                return Err(ERR20);
+            }
+            self.cb.char_lists_size += size;
+            return Ok(code);
+        }
+
+        let types = cranges.char_lists_types;
+        self.put(code, XCL_LIST | (types >> 8) as u8);
+        self.put(code + 1, types as u8);
+        code += 2;
+
+        // The first run found the room for all lists. More than that is
+        // an internal error.
+        let total = self.cb.char_lists_size + size;
+        let aligned = total.next_multiple_of(4);
+        let lists = &mut self.cb.char_lists;
+        let Some(start) = lists.len().checked_sub(aligned) else {
+            return Err(ERR23);
+        };
+        // The two bytes of padding get a value, like in the original.
+        let data = start + (aligned - total);
+        lists[start..data].copy_from_slice(&0xdead_u16.to_ne_bytes()[..data - start]);
+        lists[data..data + size].copy_from_slice(&cranges.char_lists);
+        self.cb.char_lists_size = aligned;
+
+        self.put2(code, (total >> 1) as u32);
+        Ok(code + LINK_SIZE)
+    }
+
+    /// The work of `compile_class_not_nested()`. `cranges` has the ranges
+    /// of the characters of the class in UTF mode. They take the place of
+    /// the literals, the ranges and the lists of white space in the class.
+    #[allow(clippy::too_many_arguments)]
+    fn class_item(
+        &mut self,
+        options: u32,
+        xoptions: u32,
+        start_ptr: usize,
+        pcode: &mut usize,
+        negate_class: bool,
+        lengthptr: &mut usize,
+        cranges: Option<&ClassRanges>,
+    ) -> Result<usize, i32> {
+        let utf = options & PCRE2_UTF != 0;
         let mut pptr = start_ptr;
         let mut code = *pcode;
         let cbits = self.cb.cbits;
@@ -244,6 +339,16 @@ impl Generator<'_, '_> {
         // right.
         let mut should_flip_negation = false;
         let mut xclass_props = 0;
+        if let Some(cranges) = cranges {
+            if let (Some(first), Some(last)) = (cranges.ranges.first(), cranges.ranges.last()) {
+                if first.0 <= 255 {
+                    xclass_props |= XCLASS_HAS_8BIT_CHARS;
+                }
+                if last.1 == MAX_UTF_CODE_POINT && last.0 <= 256 {
+                    xclass_props |= XCLASS_HIGH_ANY;
+                }
+            }
+        }
         // Where the items of an extended class go.
         let mut class_uchardata = code + LINK_SIZE + 2;
 
@@ -363,6 +468,8 @@ impl Generator<'_, '_> {
 
                         // The lists of white space are added without
                         // caseless matching, which would only waste time.
+                        // In UTF mode they are among the ranges.
+                        ESC_h | ESC_H | ESC_v | ESC_V if cranges.is_some() => {}
                         ESC_h => self.add_list_to_class(
                             options & !PCRE2_CASELESS,
                             xoptions,
@@ -393,8 +500,10 @@ impl Generator<'_, '_> {
                             let ptype = data >> 16;
                             let pdata = data & 0xffff;
 
+                            // In UTF mode the property for any
+                            // character is among the ranges.
                             if ptype == u32::from(PT_ANY) {
-                                if escape == ESC_p {
+                                if !utf && escape == ESC_p {
                                     self.classbits = [0xff; 32];
                                 }
                                 continue;
@@ -455,17 +564,76 @@ impl Generator<'_, '_> {
                     self.cb.external_flags |= PCRE2_HASCRORLF;
                 }
             }
+            // In UTF mode the characters are among the ranges.
+            if cranges.is_some() {
+                continue;
+            }
             xclass_props |= XCLASS_HAS_8BIT_CHARS;
             self.add_to_class(options, xoptions, c, d);
         }
 
-        // With properties the class is an extended one. It has its length,
-        // its flags, the map when the class has characters below 256, and
-        // the list of its items.
+        if let Some(cranges) = cranges {
+            // The ranges that start below 256 go into the map. They have
+            // the other cases already, so the map adds none.
+            let ranges = &cranges.ranges;
+            let mut range = 0;
+            while let Some(&(start, end)) = ranges.get(range).filter(|pair| pair.0 < 256) {
+                self.add_to_class(options & !PCRE2_CASELESS, xoptions, start, end);
+                if end > 255 {
+                    break;
+                }
+                range += 1;
+            }
+
+            if !cranges.char_lists.is_empty() {
+                xclass_props |= XCLASS_REQUIRED | XCLASS_HAS_CHAR_LISTS;
+            } else {
+                // A class with every character from 256 on is a class of
+                // the kind that matches them without a list.
+                if xclass_props & XCLASS_HIGH_ANY != 0 {
+                    should_flip_negation = true;
+                    range = ranges.len();
+                }
+
+                // The other ranges from 256 on are items of an extended
+                // class.
+                for &(start, end) in ranges.get(range..).unwrap_or(&[]) {
+                    xclass_props |= XCLASS_REQUIRED;
+                    let start = start.max(256);
+                    let mut first = [0; 6];
+                    let mut last = [0; 6];
+                    let first_length = if start < end {
+                        ord2utf(start, &mut first)
+                    } else {
+                        0
+                    };
+                    let last_length = ord2utf(end, &mut last);
+
+                    if self.lengthrun {
+                        *lengthptr += 1 + first_length + last_length;
+                        continue;
+                    }
+                    let item = if start < end { XCL_RANGE } else { XCL_SINGLE };
+                    self.put(class_uchardata, item);
+                    class_uchardata += 1;
+                    for &unit in first[..first_length].iter().chain(&last[..last_length]) {
+                        self.put(class_uchardata, unit);
+                        class_uchardata += 1;
+                    }
+                }
+            }
+        }
+
+        // With properties or characters from 256 on the class is an
+        // extended one. It has its length, its flags, the map when the
+        // class has characters below 256, and the list of its items or the
+        // place of its lists of characters.
         if xclass_props & XCLASS_REQUIRED != 0 {
             let previous = code;
-            self.put(class_uchardata, XCL_END);
-            class_uchardata += 1;
+            if xclass_props & XCLASS_HAS_CHAR_LISTS == 0 {
+                self.put(class_uchardata, XCL_END);
+                class_uchardata += 1;
+            }
             self.put(code, OP_XCLASS);
             code += 1 + LINK_SIZE;
             let mut flags = if negate_class { XCL_NOT } else { 0 };
@@ -492,6 +660,10 @@ impl Generator<'_, '_> {
                 code = class_uchardata;
             }
 
+            if let Some(cranges) = cranges.filter(|cranges| !cranges.char_lists.is_empty()) {
+                code = self.add_char_lists(cranges, code, lengthptr)?;
+            }
+
             self.put2(previous + 1, (code - previous) as u32);
             *pcode = code;
             return Ok(pptr - 1);
@@ -506,7 +678,10 @@ impl Generator<'_, '_> {
         }
 
         // A class with every character is the opcode for any character.
-        if self.classbits.iter().all(|&bits| bits == 0xff) {
+        // In UTF mode that needs the characters from 256 on as well.
+        if (!utf || negate_class != should_flip_negation)
+            && self.classbits.iter().all(|&bits| bits == 0xff)
+        {
             self.put(code, OP_ALLANY);
             *pcode = code + 1;
             return Ok(pptr - 1);
@@ -523,5 +698,112 @@ impl Generator<'_, '_> {
         }
         *pcode = code + 33;
         Ok(pptr - 1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::config::LINK_SIZE;
+    use crate::consts::PCRE2_UTF;
+    use crate::internal::*;
+
+    #[test]
+    fn lists_of_characters_stand_between_the_names_and_the_code() {
+        let pattern = "(?<ab>[\\x{100}\\x{102}\\x{104}\\x{106}\\x{108}\\x{10a}])\
+                       [\\x{200}\\x{202}\\x{204}\\x{206}\\x{208}\\x{20a}\\x{20c}]";
+        let code = crate::compile(pattern.as_bytes(), PCRE2_UTF, None).expect("a valid pattern");
+        let re = &code.re;
+        let u16s = |values: &[u16]| -> Vec<u8> {
+            values
+                .iter()
+                .flat_map(|value| value.to_ne_bytes())
+                .collect()
+        };
+
+        // The entry of the name, with padding up to a multiple of four.
+        // Then the lists of the second class, which start with the count
+        // of their items. The lists of the first class come last, after
+        // two bytes of padding.
+        let mut expected = vec![0, 1, b'a', b'b', 0, 0, 0, 0];
+        expected.extend(u16s(&[7, 0x401, 0x405, 0x409, 0x40d, 0x411, 0x415, 0x419]));
+        expected.extend(u16s(&[0xdead, 6, 0x201, 0x205, 0x209, 0x20d, 0x211, 0x215]));
+        assert_eq!(re.name_table, expected);
+
+        // A class has the distance from its lists to the code in units of
+        // two bytes.
+        let count = XCL_ITEM_COUNT_MASK as u8;
+        let first = 1 + LINK_SIZE + 1 + LINK_SIZE + IMM2_SIZE;
+        assert_eq!(
+            re.code[first..first + 8],
+            [OP_XCLASS, 0, 8, 0, XCL_LIST, count, 0, 7]
+        );
+        let second = first + 8 + 1 + LINK_SIZE;
+        assert_eq!(
+            re.code[second..second + 8],
+            [OP_XCLASS, 0, 8, 0, XCL_LIST, count, 0, 16]
+        );
+
+        // The function that matches a class finds the lists there.
+        let data = |class: usize| &re.code[class + 1 + LINK_SIZE..];
+        assert!(xclass(0x104, data(first), &re.name_table));
+        assert!(!xclass(0x103, data(first), &re.name_table));
+        assert!(!xclass(0x20c, data(first), &re.name_table));
+        assert!(xclass(0x20c, data(second), &re.name_table));
+        assert!(!xclass(0x10a, data(second), &re.name_table));
+    }
+
+    #[test]
+    fn lists_of_characters_count_for_the_limit_on_the_compiled_length() {
+        // The least limits are the ones of the original. The lists take
+        // 16 bytes, and with a name they start at a multiple of four.
+        let class = "[\\x{100}\\x{102}\\x{104}\\x{106}\\x{108}\\x{10a}]";
+        for (pattern, least) in [(class.to_string(), 31), (format!("(?<ab>{class})"), 47)] {
+            let mut context = crate::context::CompileContext::new();
+            context.set_max_pattern_compiled_length(least - 1);
+            let Err(error) = crate::compile(pattern.as_bytes(), PCRE2_UTF, Some(&context)) else {
+                panic!("a pattern over the limit");
+            };
+            assert_eq!((error.code, error.offset), (super::ERR101, 0));
+            context.set_max_pattern_compiled_length(least);
+            assert!(crate::compile(pattern.as_bytes(), PCRE2_UTF, Some(&context)).is_ok());
+        }
+    }
+
+    #[test]
+    fn class_in_utf_mode_is_a_map_an_extended_class_or_any_character() {
+        let code_of = |pattern: &str| {
+            let code = crate::compile(pattern.as_bytes(), PCRE2_UTF, None).expect("a pattern");
+            code.re.code[1 + LINK_SIZE..code.re.code.len() - 2 - LINK_SIZE].to_vec()
+        };
+
+        // Characters from 256 on are items after the map.
+        let mut expected = vec![OP_XCLASS, 0, 45, XCL_MAP];
+        let mut map = [0; 32];
+        map[usize::from(b'a') / 8] |= 1 << (b'a' & 7);
+        expected.extend(map);
+        expected.extend([XCL_RANGE, 0xc4, 0x80, 0xc4, 0x82, XCL_SINGLE, 0xc8, 0x80]);
+        expected.push(XCL_END);
+        assert_eq!(code_of("[a\\x{100}-\\x{102}\\x{200}]"), expected);
+
+        // Without characters below 256 there is no map.
+        assert_eq!(
+            code_of("[^\\x{100}\\x{102}]"),
+            [OP_XCLASS, 0, 11, XCL_NOT, XCL_SINGLE, 0xc4, 0x80, XCL_SINGLE, 0xc4, 0x82, XCL_END]
+        );
+
+        // Every character from 256 on makes the kind of class that
+        // matches them, or the opcode for any character.
+        let mut expected = vec![OP_NCLASS];
+        expected.extend([0xff; 12]);
+        expected.extend([0xfd, 0xff, 0xff, 0xff]);
+        expected.extend([0xff; 16]);
+        assert_eq!(code_of("[\\x{0}-\\x{60}b-\\x{10ffff}]"), expected);
+        assert_eq!(code_of("[\\x{0}-\\x{10ffff}]"), [OP_ALLANY]);
+        assert_eq!(code_of("[\\D\\d]"), [OP_ALLANY]);
+        // Every character below 256 alone is a map, because the opcode for
+        // any character would match the ones from 256 on as well.
+        let mut expected = vec![OP_CLASS];
+        expected.extend([0xff; 32]);
+        assert_eq!(code_of("[\\x{0}-\\x{ff}]"), expected);
     }
 }

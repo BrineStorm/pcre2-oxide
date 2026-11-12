@@ -51,6 +51,9 @@ pub(super) fn block(pattern: &[u8], newline: Newline) -> CompileBlock<'_> {
         dupnames: false,
         parsed_pattern: Vec::new(),
         recurse_args: Default::default(),
+        class_ranges: std::collections::VecDeque::new(),
+        char_lists_size: 0,
+        char_lists: Vec::new(),
     }
 }
 

@@ -19,7 +19,7 @@ const FIRSTMAPSET: u32 = 0x0000_0040;
 
 /// The count of patterns that need parts of the compiler that are absent.
 /// It may only go down.
-const MOST_ABSENT: usize = 504;
+const MOST_ABSENT: usize = 199;
 
 /// What the port finds for a pattern, in the form of the file, or nothing
 /// for a pattern that needs a part of the port that is absent.

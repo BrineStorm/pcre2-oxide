@@ -330,7 +330,7 @@ impl Session<'_> {
                         code: &re.code,
                         name_table: &re.name_table,
                         name_entry_size: usize::from(re.name_entry_size),
-                        char_lists: &[],
+                        char_lists: &re.name_table,
                         utf: re.overall_options & PCRE2_UTF != 0,
                     };
                     self.print(FRAME);
