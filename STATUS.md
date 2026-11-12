@@ -112,11 +112,33 @@ comparison.
 
 ## Next
 
-The order of the steps for `pcre2_match`. Steps marked hard are larger or more intricate.
+Stage 2 first, then substitution and stage 3. Steps marked hard are larger or more intricate.
+Line numbers are those of the original files.
 
-
-Later, the code generator for classes in UTF mode, classes with set operators, the list of
-groups that a call gives back and the scan of a substring.
+1. `pcre2_match`, single `OP_PROP`, `OP_NOTPROP` and `OP_EXTUNI` (`pcre2_match.c`
+   2748-2907). Opens testinput26 and testinput27.
+2. `pcre2_match`, `OP_XCLASS` and `OP_ECLASS`, single and repeated (`pcre2_match.c`
+   2288-2747).
+3. hard. Code generator, classes in UTF mode, with the sorted lists of characters and
+   `OP_XCLASS` (`pcre2_compile_class.c` 127-1888, the UTF parts left out of `class.rs`).
+4. Code generator, classes with set operators and the extended classes of Perl, `OP_ECLASS`
+   (`pcre2_compile_class.c` 1889-2779).
+5. hard. `pcre2_match`, repeats of properties and of `\X` (`pcre2_match.c` 2993-3259,
+   3778-4082, 4373-4718).
+6. hard. `pcre2_match`, repeats of character types in UTF mode (`pcre2_match.c` 3260-3500,
+   4083-4215, 4719-4971).
+7. Study, the start map and the least length for `OP_XCLASS` and `OP_ECLASS`
+   (`pcre2_study.c`, `study_char_list` and the XCLASS cases).
+8. `PCRE2_MATCH_INVALID_UTF` in the compiler and in `pcre2_match` (`pcre2_match.c` 7083 and
+   the code that follows, `pcre2_compile.c` for the flag).
+9. The list of groups that a call gives back, in the code generator and in `pcre2_match`
+   (`pcre2_match.c` 6067 and `OP_RECURSE`).
+10. The scan of a substring, `(*scs:...)`, in the code generator and in `pcre2_match`
+    (`pcre2_match.c` 5867, 6463).
+11. hard. `pcre2_substitute` (`pcre2_substitute.c`), first part without the case changes.
+12. `pcre2_substitute`, case changes and callouts, and the substitution modifiers of the
+    driver.
+13. hard. `pcre2_dfa_match` (`pcre2_dfa_match.c`), first part. Opens testinput6.
 
 ## Known gaps
 
