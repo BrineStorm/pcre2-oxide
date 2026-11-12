@@ -30,19 +30,15 @@ impl Matcher<'_> {
         // these loops are caught when the pattern is compiled. Without the
         // check the limits of the match stop them.
         if frame.current_recurse != RECURSE_UNSET {
-            let mut offset = frame.last_group_offset;
-            while offset != PCRE2_UNSET {
-                let p = Self::group_start(offset)?;
-                if self.frames[offset].group_frame_type == GF_RECURSE | number {
-                    if frame.eptr == self.frames[p].eptr
-                        && self.mb.last_used_ptr == self.frames[p].recurse_last_used
-                        && self.mb.moptions & PCRE2_DISABLE_RECURSELOOP_CHECK == 0
-                    {
-                        return Err(PCRE2_ERROR_RECURSELOOP);
-                    }
-                    break;
+            let call =
+                self.open_group(frame.last_group_offset, |kind| kind == GF_RECURSE | number)?;
+            if let Some(p) = call {
+                if frame.eptr == self.frames[p].eptr
+                    && self.mb.last_used_ptr == self.frames[p].recurse_last_used
+                    && self.mb.moptions & PCRE2_DISABLE_RECURSELOOP_CHECK == 0
+                {
+                    return Err(PCRE2_ERROR_RECURSELOOP);
                 }
-                offset = self.frames[p].last_group_offset;
             }
         }
 
@@ -100,14 +96,11 @@ impl Matcher<'_> {
     /// return.
     pub(super) fn accept_in_recursion(&mut self) -> Outcome {
         let frame = *self.fr();
-        let mut offset = frame.last_group_offset;
-        let p = loop {
-            let p = Self::group_start(offset)?;
-            if self.frames[offset].group_frame_type & GF_IDMASK == GF_RECURSE {
-                break p;
-            }
-            offset = self.frames[p].last_group_offset;
-        };
+        let p = self
+            .open_group(frame.last_group_offset, |kind| {
+                kind & GF_IDMASK == GF_RECURSE
+            })?
+            .ok_or(PCRE2_ERROR_INTERNAL)?;
         let previous = &mut self.frames[p];
         previous.eptr = frame.eptr;
         previous.mark = frame.mark;

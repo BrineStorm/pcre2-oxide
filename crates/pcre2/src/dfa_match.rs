@@ -19,7 +19,7 @@ use crate::match_data::MatchData;
 use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF, NLTYPE_FIXED};
 use crate::r#match::callout::CalloutBlock;
 use crate::r#match::{StartSubject, StartUnits};
-use crate::utf::valid_utf;
+use crate::utf::{back_char, not_first_cu, skip_continuation, valid_utf};
 use frame::Frame;
 use groups::{RecursionInfo, RwsBlock};
 
@@ -210,17 +210,14 @@ fn run_dfa_match(
     if utf && options & PCRE2_NO_UTF_CHECK == 0 {
         let mut check_subject = start_match;
         if start_offset > 0 {
-            if start_match < end_subject && subject[start_match] & 0xc0 == 0x80 {
+            if start_match < end_subject && not_first_cu(subject[start_match]) {
                 return PCRE2_ERROR_BADUTFOFFSET;
             }
             for _ in 0..re.max_lookbehind {
                 if check_subject == 0 {
                     break;
                 }
-                check_subject -= 1;
-                while check_subject > 0 && subject[check_subject] & 0xc0 == 0x80 {
-                    check_subject -= 1;
-                }
+                check_subject = back_char(subject, check_subject - 1);
             }
         }
         if let Err(error) = valid_utf(&subject[check_subject..]) {
@@ -328,9 +325,7 @@ fn run_dfa_match(
         }
         start_match += 1;
         if utf {
-            while start_match < end_subject && subject[start_match] & 0xc0 == 0x80 {
-                start_match += 1;
-            }
+            start_match = skip_continuation(subject, start_match, end_subject);
         }
         if start_match > end_subject {
             break;

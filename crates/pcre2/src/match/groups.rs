@@ -17,6 +17,25 @@ impl Matcher<'_> {
         n.checked_sub(1).ok_or(PCRE2_ERROR_INTERNAL)
     }
 
+    /// Walks the open groups from the innermost one, whose frame is at
+    /// `offset`, the `last_group_offset` of a frame. Gives the frame before
+    /// the start of the first group whose type passes the test, or `None`
+    /// when no open group passes.
+    pub(super) fn open_group(
+        &self,
+        mut offset: usize,
+        test: impl Fn(u32) -> bool,
+    ) -> Result<Option<usize>, i32> {
+        while offset != PCRE2_UNSET {
+            let p = Self::group_start(offset)?;
+            if test(self.frames[offset].group_frame_type) {
+                return Ok(Some(p));
+            }
+            offset = self.frames[p].last_group_offset;
+        }
+        Ok(None)
+    }
+
     /// Sets a captured string of the current frame.
     fn capture(&mut self, number: u32, start: usize) {
         let offset = 2 * number as usize - 2;
@@ -38,14 +57,9 @@ impl Matcher<'_> {
         let frame = *self.fr();
         if frame.current_recurse == RECURSE_UNSET {
             let number = self.imm2(frame.ecode + 1);
-            let mut offset = frame.last_group_offset;
-            let p = loop {
-                let p = Self::group_start(offset)?;
-                if self.frames[offset].group_frame_type == GF_CAPTURE | number {
-                    break p;
-                }
-                offset = self.frames[p].last_group_offset;
-            };
+            let p = self
+                .open_group(frame.last_group_offset, |kind| kind == GF_CAPTURE | number)?
+                .ok_or(PCRE2_ERROR_INTERNAL)?;
             self.capture(number, self.frames[p].eptr);
         }
         self.fm().ecode += OP_LENGTHS[usize::from(OP_CLOSE)];

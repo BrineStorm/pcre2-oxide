@@ -122,11 +122,17 @@ impl Matcher<'_> {
         Reference::Match(eptr - start)
     }
 
+    /// `match_ref()` for the reference of the current frame, whose group,
+    /// caseless flag and case options are in its locals.
+    fn frame_ref(&self) -> Reference {
+        let locals = self.fr().locals;
+        self.match_ref(locals.ptr, locals.byte1 != 0, locals.byte2)
+    }
+
     /// One more match of the reference of the current frame. Gives the
     /// outcome of a failure, after the check for a partial match.
     fn ref_step(&mut self) -> Option<Outcome> {
-        let locals = self.fr().locals;
-        match self.match_ref(locals.ptr, locals.byte1 != 0, locals.byte2) {
+        match self.frame_ref() {
             Reference::Match(length) => {
                 self.fm().eptr += length;
                 None
@@ -260,8 +266,7 @@ impl Matcher<'_> {
         let mut samelengths = true;
         let mut count = min;
         while count < max {
-            let locals = self.fr().locals;
-            match self.match_ref(locals.ptr, locals.byte1 != 0, locals.byte2) {
+            match self.frame_ref() {
                 Reference::Match(slength) => {
                     if slength != length {
                         samelengths = false;
@@ -334,9 +339,7 @@ impl Matcher<'_> {
         frame.eptr = locals.start_eptr;
         frame.locals.max -= 1;
         for _ in locals.min..locals.max - 1 {
-            if let Reference::Match(slength) =
-                self.match_ref(locals.ptr, locals.byte1 != 0, locals.byte2)
-            {
+            if let Reference::Match(slength) = self.frame_ref() {
                 self.fm().eptr += slength;
             }
         }

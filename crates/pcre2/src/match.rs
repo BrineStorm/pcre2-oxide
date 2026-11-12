@@ -22,7 +22,7 @@ use crate::context::MatchContext;
 use crate::internal::*;
 use crate::match_data::MatchData;
 use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF, NLTYPE_FIXED};
-use crate::utf::valid_utf;
+use crate::utf::{back_char, not_first_cu, skip_continuation, valid_utf};
 use engine::*;
 
 /// The options that a match accepts, `PUBLIC_MATCH_OPTIONS`.
@@ -119,11 +119,10 @@ fn run_match(
     if utf && (options & PCRE2_NO_UTF_CHECK == 0 || allow_invalid) {
         let mut skipped_bad_start = false;
         if allow_invalid {
-            while start_match < end_subject && subject[start_match] & 0xc0 == 0x80 {
-                start_match += 1;
-                skipped_bad_start = true;
-            }
-        } else if start_match < end_subject && subject[start_match] & 0xc0 == 0x80 {
+            let next = skip_continuation(subject, start_match, end_subject);
+            skipped_bad_start = next != start_match;
+            start_match = next;
+        } else if start_match < end_subject && not_first_cu(subject[start_match]) {
             if start_offset > 0 {
                 return PCRE2_ERROR_BADUTFOFFSET;
             }
@@ -135,10 +134,7 @@ fn run_match(
                 if check_subject == 0 {
                     break;
                 }
-                check_subject -= 1;
-                while check_subject > 0 && subject[check_subject] & 0xc0 == 0x80 {
-                    check_subject -= 1;
-                }
+                check_subject = back_char(subject, check_subject - 1);
             }
         }
         while let Err(error) = valid_utf(&subject[check_subject..]) {
@@ -153,10 +149,7 @@ fn run_match(
             }
             // The invalid code unit is in the part before the start that a
             // lookbehind may look at. The check starts again after it.
-            check_subject = end_subject + 1;
-            while check_subject < start_match && subject[check_subject] & 0xc0 == 0x80 {
-                check_subject += 1;
-            }
+            check_subject = skip_continuation(subject, end_subject + 1, start_match);
             end_subject = true_end_subject;
         }
     }
@@ -330,11 +323,7 @@ fn run_match(
                     mb.ignore_skip_arg = 0;
                     let next = start_match + 1;
                     if utf {
-                        let mut next = next;
-                        while next < end_subject && subject[next] & 0xc0 == 0x80 {
-                            next += 1;
-                        }
-                        next
+                        skip_continuation(subject, next, end_subject)
                     } else {
                         next
                     }
@@ -379,10 +368,7 @@ fn run_match(
             && (rc == MATCH_NOMATCH || rc == PCRE2_ERROR_PARTIAL)
         {
             loop {
-                start_match = end_subject + 1;
-                while start_match < true_end_subject && subject[start_match] & 0xc0 == 0x80 {
-                    start_match += 1;
-                }
+                start_match = skip_continuation(subject, end_subject + 1, true_end_subject);
                 if start_match >= true_end_subject {
                     rc = MATCH_NOMATCH;
                     match_partial = None;
@@ -546,9 +532,7 @@ impl StartUnits {
             while t < end && !matcher.is_newline(t) {
                 t += 1;
                 if matcher.utf {
-                    while t < end && subject[t] & 0xc0 == 0x80 {
-                        t += 1;
-                    }
+                    t = skip_continuation(subject, t, end);
                 }
             }
             end = t;
@@ -581,9 +565,7 @@ impl StartUnits {
                 while start_match < end && !matcher.was_newline(start_match) {
                     start_match += 1;
                     if matcher.utf {
-                        while start_match < end && subject[start_match] & 0xc0 == 0x80 {
-                            start_match += 1;
-                        }
+                        start_match = skip_continuation(subject, start_match, end);
                     }
                 }
                 // After a CR the start goes past an LF when CRLF counts as
