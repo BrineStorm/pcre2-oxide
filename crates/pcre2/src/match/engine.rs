@@ -77,6 +77,8 @@ pub(crate) const RM34: u8 = 34;
 pub(crate) const RM35: u8 = 35;
 pub(crate) const RM36: u8 = 36;
 pub(crate) const RM37: u8 = 37;
+pub(crate) const RM38: u8 = 38;
+pub(crate) const RM39: u8 = 39;
 pub(crate) const RM100: u8 = 100;
 pub(crate) const RM101: u8 = 101;
 pub(crate) const RM102: u8 = 102;
@@ -126,6 +128,12 @@ pub(crate) struct Locals {
     /// case, `byte1` and `byte2` of the original.
     pub byte1: u8,
     pub byte2: u8,
+    /// The end of the subject, the distance from it to the true end and
+    /// the options of the match outside a scan of a substring, which works
+    /// on a captured part of the subject.
+    pub saved_end_subject: usize,
+    pub true_end_extra: usize,
+    pub saved_moptions: u32,
 }
 
 /// A backtracking frame, `heapframe` of the original.
@@ -579,6 +587,7 @@ impl Matcher<'_> {
             OP_CREF => Err(PCRE2_ERROR_INTERNAL),
             OP_ASSERT | OP_ASSERTBACK | OP_ASSERT_NA | OP_ASSERTBACK_NA => Ok(self.assert()),
             OP_ASSERT_NOT | OP_ASSERTBACK_NOT => Ok(self.assert_not()),
+            OP_ASSERT_SCS => Ok(self.assert_scs()),
             OP_COND | OP_SCOND => self.cond(),
             OP_REVERSE => Ok(self.reverse()),
             OP_VREVERSE => Ok(self.vreverse()),
@@ -641,6 +650,8 @@ impl Matcher<'_> {
             RM34 => Ok(self.type_max_resume(rrc)),
             RM35 => Ok(self.scond_resume(rrc)),
             RM37 => Ok(self.vreverse_resume(rrc)),
+            RM38 => self.assert_scs_resume(rrc),
+            RM39 => Ok(self.scs_ket_resume(rrc)),
             RM202 => self.wide_char_min_resume(rrc),
             RM203 => Ok(self.wide_char_max_resume(rrc)),
             _ => Err(PCRE2_ERROR_INTERNAL),

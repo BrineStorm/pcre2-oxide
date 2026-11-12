@@ -454,7 +454,21 @@ impl Matcher<'_> {
                 }
                 return Ok(Step::Return(MATCH_MATCH));
             }
-            OP_ASSERT_SCS => return Err(ERROR_MATCH_NOT_IMPLEMENTED),
+            // A scan of a substring that matches goes on after it with the
+            // whole subject. Backtracking into it works on the substring
+            // again.
+            OP_ASSERT_SCS => {
+                let outside = self.frames[p.ok_or(PCRE2_ERROR_INTERNAL)?].locals;
+                self.fm().locals.saved_end_subject = self.mb.end_subject;
+                self.mb.end_subject = outside.saved_end_subject;
+                self.mb.true_end_subject = outside.saved_end_subject + outside.true_end_extra;
+                self.fm().eptr = outside.start_eptr;
+                return Ok(Step::Recurse {
+                    ecode: ecode + 1 + LINK_SIZE,
+                    rm: RM39,
+                    group: 0,
+                });
+            }
             OP_SCRIPT_RUN => {
                 let start = self.frames[p.ok_or(PCRE2_ERROR_INTERNAL)?].eptr;
                 if !script_run(&self.subject[start..eptr], self.utf) {

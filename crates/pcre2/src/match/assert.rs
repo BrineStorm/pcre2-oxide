@@ -94,6 +94,109 @@ impl Matcher<'_> {
         }
     }
 
+    /// `OP_ASSERT_SCS`, a scan of a substring. The branches match inside
+    /// the part of the subject that the first set group of the list at the
+    /// start has captured, as if that part were the whole subject. The
+    /// frame keeps the end of the subject, its true end, the options and
+    /// the position from outside in `saved_end_subject`, `true_end_extra`,
+    /// `saved_moptions` and `start_eptr`.
+    pub(super) fn assert_scs(&mut self) -> Step {
+        let mut ecode = self.fr().ecode + 1 + LINK_SIZE;
+        let mut found = None;
+        loop {
+            let numbers = match self.op_at(ecode) {
+                OP_CREF => vec![self.imm2(ecode + 1)],
+                OP_DNCREF => self.named_numbers(ecode),
+                _ => break,
+            };
+            if found.is_none() {
+                found = numbers.into_iter().find(|&number| self.is_set(number));
+            }
+            ecode += if self.op_at(ecode) == OP_CREF {
+                1 + IMM2_SIZE
+            } else {
+                1 + 2 * IMM2_SIZE
+            };
+        }
+        let Some(number) = found else {
+            return Step::Return(MATCH_NOMATCH);
+        };
+
+        let at = self.ovec(self.f).start + 2 * number as usize - 2;
+        let (start, end) = (self.ovectors[at], self.ovectors[at + 1]);
+        let outside = Locals {
+            saved_end_subject: self.mb.end_subject,
+            true_end_extra: self.mb.true_end_subject.saturating_sub(self.mb.end_subject),
+            saved_moptions: self.mb.moptions,
+            start_eptr: self.fr().eptr,
+            ..Locals::default()
+        };
+        let frame = self.fm();
+        frame.locals = outside;
+        frame.eptr = start;
+        self.mb.end_subject = end;
+        self.mb.true_end_subject = end;
+        self.mb.moptions &= !PCRE2_NOTEOL;
+        Step::Recurse {
+            ecode,
+            rm: RM38,
+            group: GF_NOCAPTURE,
+        }
+    }
+
+    /// Puts back the end of the subject and the options from outside a
+    /// scan of a substring.
+    fn leave_scs(&mut self) {
+        let outside = self.fr().locals;
+        self.mb.end_subject = outside.saved_end_subject;
+        self.mb.true_end_subject = outside.saved_end_subject + outside.true_end_extra;
+        self.mb.moptions = outside.saved_moptions;
+    }
+
+    /// `RM38`, after a branch of a scan of a substring failed or accepted.
+    /// A match that goes through the closing of the scan comes back here
+    /// as well, after it left the scan.
+    pub(super) fn assert_scs_resume(&mut self, rrc: i32) -> Outcome {
+        if rrc == MATCH_ACCEPT {
+            self.take_accepted_captures()?;
+            let accepted = self.assert_accept_frame.ok_or(PCRE2_ERROR_INTERNAL)?;
+            self.fm().mark = self.frames[accepted].mark;
+            self.leave_scs();
+            let frame = *self.fr();
+            let after = self.after_group(frame.ecode);
+            let current = self.fm();
+            current.ecode = after;
+            current.eptr = frame.locals.start_eptr;
+            return Ok(Step::Next);
+        }
+        if rrc != MATCH_NOMATCH && rrc != MATCH_THEN {
+            self.leave_scs();
+            return Ok(Step::Return(rrc));
+        }
+        let next = self.fr().ecode + self.link(self.fr().ecode + 1);
+        self.fm().ecode = next;
+        if self.op_at(next) != OP_ALT {
+            self.leave_scs();
+            return Ok(Step::Return(MATCH_NOMATCH));
+        }
+        Ok(Step::Recurse {
+            ecode: next + 1 + LINK_SIZE,
+            rm: RM38,
+            group: GF_NOCAPTURE,
+        })
+    }
+
+    /// `RM39`, after the rest of the pattern behind a scan of a substring.
+    /// Backtracking goes into the scan, which works on the substring
+    /// again. The original sets the true end of the subject to the end of
+    /// the substring here.
+    pub(super) fn scs_ket_resume(&mut self, rrc: i32) -> Step {
+        let inside = self.fr().locals.saved_end_subject;
+        self.mb.end_subject = inside;
+        self.mb.true_end_subject = inside;
+        Step::Return(rrc)
+    }
+
     /// Tells whether a capture group is set in the current frame.
     fn is_set(&self, number: u32) -> bool {
         let offset = (2 * number as usize).wrapping_sub(2);

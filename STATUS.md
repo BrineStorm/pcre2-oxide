@@ -105,6 +105,7 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
 - Stage 2, `pcre2_match`, extended classes and classes with set operators, single and
   repeated. The match corpus has the simple subjects of `testinput2` too.
 - The code generator writes the list of groups that a call gives back.
+- The scan of a substring, `(*scs:...)`, in the code generator and in `pcre2_match`.
 - The captured strings by number and by name, and the driver modifiers that copy them,
   get them and find the least limits of a match.
 
@@ -132,8 +133,6 @@ Line numbers are those of the original files.
    (`pcre2_study.c`, `study_char_list` and the XCLASS cases).
 8. `PCRE2_MATCH_INVALID_UTF` in the compiler and in `pcre2_match` (`pcre2_match.c` 7083 and
    the code that follows, `pcre2_compile.c` for the flag).
-10. The scan of a substring, `(*scs:...)`, in the code generator and in `pcre2_match`
-    (`pcre2_match.c` 5867, 6463).
 11. hard. `pcre2_substitute` (`pcre2_substitute.c`), first part without the case changes.
 12. `pcre2_substitute`, case changes and callouts, and the substitution modifiers of the
     driver.

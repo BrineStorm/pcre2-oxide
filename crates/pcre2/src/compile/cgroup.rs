@@ -226,6 +226,61 @@ impl Generator<'_, '_> {
         }
     }
 
+    /// Checks the list of groups at the start of a scan of a substring in
+    /// the first run, which starts at `pptr`, and counts the length of its
+    /// code. A group that is in the list already gets the number zero, so
+    /// that the second run leaves it out, and so does a name with
+    /// duplicates whose groups are all in the list already. Returns the
+    /// index of the last element of the list.
+    /// `_pcre2_compile_parse_scan_substr_args()` of the original.
+    pub(super) fn parse_scan_substr_args(
+        &mut self,
+        mut pptr: usize,
+        lengthptr: &mut usize,
+    ) -> Result<usize, i32> {
+        self.process_capture_list(pptr - 1, 0)?;
+        // The highest group in the list can be the highest group.
+        let mut captures = vec![false; self.cb.bracount as usize + 1];
+        loop {
+            match meta_code(self.at(pptr)) {
+                META_OFFSET => pptr += 1 + SIZEOFFSET,
+                META_CAPTURE_NAME => {
+                    let index = self.at(pptr + 1) as usize;
+                    pptr += 2;
+                    let groups = &self.cb.named_groups;
+                    let ng = *groups.get(index).ok_or(ERR53)?;
+                    let mut all_found = true;
+                    for group in groups[index..].iter().filter(|later| later.name == ng.name) {
+                        let found = captures.get_mut(group.number as usize).ok_or(ERR53)?;
+                        if !*found {
+                            *found = true;
+                            all_found = false;
+                        }
+                    }
+                    if !all_found {
+                        *lengthptr += 1 + 2 * IMM2_SIZE;
+                        continue;
+                    }
+                    self.set_parsed(pptr - 2, META_CAPTURE_NUMBER);
+                    self.set_parsed(pptr - 1, 0);
+                }
+                META_CAPTURE_NUMBER => {
+                    let number = self.at(pptr + 1) as usize;
+                    pptr += 2;
+                    let found = captures.get_mut(number).ok_or(ERR53)?;
+                    if *found {
+                        self.set_parsed(pptr - 1, 0);
+                        continue;
+                    }
+                    *found = true;
+                    *lengthptr += 1 + IMM2_SIZE;
+                }
+                _ => break,
+            }
+        }
+        Ok(pptr - 1)
+    }
+
     /// Works out the groups of the list after a call, which follows the
     /// element at `pptr_start`. `_pcre2_compile_parse_recurse_args()` of the
     /// original, which sorts them by a heap sort of its own.

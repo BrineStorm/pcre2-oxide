@@ -814,6 +814,15 @@ impl Generator<'_, '_> {
                     self.repeat(&mut b, meta, 0, 1, utf, lengthptr)?;
                 }
 
+                // The list of groups at the start of a scan of a substring.
+                META_OFFSET => {
+                    if self.lengthrun {
+                        b.pptr = self.parse_scan_substr_args(b.pptr, lengthptr)?;
+                    } else {
+                        self.scan_substr_list(&mut b)?;
+                    }
+                }
+
                 // The other items are absent so far.
                 _ if meta >= META_END => return Err(ERROR_NOT_IMPLEMENTED),
 
@@ -891,6 +900,55 @@ impl Generator<'_, '_> {
     fn note_backref(&mut self, number: u32) {
         self.cb.backref_map |= if number < 32 { 1 << number } else { 1 };
         self.cb.top_backref = self.cb.top_backref.max(number);
+    }
+
+    /// Writes the list of groups at the start of a scan of a substring in
+    /// the second run, as `OP_CREF` for a group and `OP_DNCREF` for a name
+    /// with duplicates. The first run left a zero for a group that is in
+    /// the list already. The index in the parsed pattern is left at the
+    /// last element of the list. The case `META_OFFSET` of
+    /// `compile_branch()` in the original.
+    fn scan_substr_list(&mut self, b: &mut Branch) -> Result<(), i32> {
+        loop {
+            match meta_code(self.at(b.pptr)) {
+                META_OFFSET => b.pptr += 1 + SIZEOFFSET,
+                META_CAPTURE_NAME => {
+                    let pattern = self.cb.pattern;
+                    let entry_size = usize::from(self.cb.name_entry_size);
+                    let found = self
+                        .cb
+                        .named_groups
+                        .get(self.at(b.pptr + 1) as usize)
+                        .and_then(|ng| {
+                            let name = pattern.get(ng.name..ng.name + usize::from(ng.length))?;
+                            find_dupname_details(name, &self.cb.name_table, entry_size)
+                        });
+                    let Some((index, numbers)) = found else {
+                        return Err(ERR53);
+                    };
+                    b.pptr += 2;
+                    for &number in &numbers {
+                        self.note_backref(number);
+                    }
+                    self.put(b.code, OP_DNCREF);
+                    self.put2(b.code + 1, index as u32);
+                    self.put2(b.code + 1 + IMM2_SIZE, numbers.len() as u32);
+                    b.code += 1 + 2 * IMM2_SIZE;
+                }
+                META_CAPTURE_NUMBER => {
+                    let number = self.at(b.pptr + 1);
+                    b.pptr += 2;
+                    if number != 0 {
+                        self.put(b.code, OP_CREF);
+                        self.put2(b.code + 1, number);
+                        b.code += 1 + IMM2_SIZE;
+                    }
+                }
+                _ => break,
+            }
+        }
+        b.pptr -= 1;
+        Ok(())
     }
 
     /// Writes a back reference to one group, `HANDLE_SINGLE_REFERENCE` of
