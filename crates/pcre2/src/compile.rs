@@ -684,6 +684,11 @@ const STACK_PER_LEVEL: usize = 8 * 1024;
 /// of the caller.
 const INLINE_NESTING: usize = 32;
 
+/// The deepest that the study can go. Its scans stop after 1000 calls or
+/// levels, and the groups inside each level add the nesting of the
+/// pattern.
+const STUDY_DEPTH_LIMIT: usize = 4096;
+
 /// Runs a piece of work that calls itself up to `depth` times inside
 /// itself. A shallow one runs in place. A deep one runs in a thread of its
 /// own with a stack for its depth, so that the stack of the caller is no
@@ -965,9 +970,16 @@ fn finish_compile(
 
     if start.optim_flags & PCRE2_OPTIM_START_OPTIMIZE != 0 {
         // The study finds the least length of a match. It fails only on
-        // code that is broken.
-        if crate::study::study(&mut re).is_err() {
-            return Err(CompileError::new(ERR31, 0));
+        // code that is broken. It calls itself for each group that it
+        // enters and for each call of a group that it follows, which can go
+        // deeper than the nesting of the pattern, as for a chain of calls
+        // or a group that a repeat copies into itself. Each level stands on
+        // an opcode with a link, so the code limits the depth.
+        let depth = (re.code.len() / (1 + LINK_SIZE)).min(STUDY_DEPTH_LIMIT);
+        match with_stack(depth, || crate::study::study(&mut re)) {
+            Some(Ok(())) => {}
+            Some(Err(_)) => return Err(CompileError::new(ERR31, 0)),
+            None => return Err(CompileError::new(ERR21, 0)),
         }
         // A map of starting code units implies a length of one or more.
         if re.flags & PCRE2_FIRSTMAPSET != 0 && minminlength == 0 {
@@ -1367,6 +1379,30 @@ mod tests {
         assert_eq!(run(b"(?>", 1966, 100_000), Err(ERR86));
         assert_eq!(run(b"(", 1179, 100_000), Ok(()));
         assert_eq!(run(b"(", 1180, 100_000), Err(ERR86));
+    }
+
+    #[test]
+    fn deep_study_fits_a_small_stack() {
+        // A chain of calls and nested copies of a repeated group take the
+        // study deeper than the nesting of the pattern.
+        let run = |pattern: Vec<u8>| {
+            std::thread::Builder::new()
+                .stack_size(256 << 10)
+                .spawn(move || compile(&pattern, 0, None).map(|code| code.re.minlength))
+                .unwrap()
+                .join()
+                .unwrap()
+                .map_err(|e| e.code)
+        };
+        let mut chain = b"(?1)".to_vec();
+        for i in 2..=600 {
+            chain.extend_from_slice(format!("(a(?{i}))").as_bytes());
+        }
+        chain.extend_from_slice(b"(a)");
+        let wrapped = [b"(?:".repeat(40), chain.clone(), b")".repeat(40)].concat();
+        assert!(run(chain).is_ok());
+        assert!(run(wrapped).is_ok());
+        assert_eq!(run(b"(?:a?){0,999}b".to_vec()), Ok(1));
     }
 
     #[test]
