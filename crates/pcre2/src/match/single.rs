@@ -34,7 +34,7 @@ impl Matcher<'_> {
 
     /// Gives `Err` with a failure when the subject has no character left,
     /// after a check for a partial match.
-    fn need_char(&mut self) -> Result<(), Outcome> {
+    pub(super) fn need_char(&mut self) -> Result<(), Outcome> {
         if self.fr().eptr >= self.mb.end_subject {
             return Err(self.scheck_partial().map(|()| Step::Return(MATCH_NOMATCH)));
         }

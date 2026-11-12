@@ -100,6 +100,8 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   start a match, which can become a first code unit. `tests/original_study.txt` checks the
   least length, the first and the required code unit, the anchoring and the map.
 - The driver selects the character tables of the original with `tables=1` and `tables=2`.
+- Stage 2, `pcre2_match`, single Unicode properties and `\X`. The match corpus has the
+  subjects of `testinput4` and `testinput5` in UTF mode.
 - The captured strings by number and by name, and the driver modifiers that copy them,
   get them and find the least limits of a match.
 
@@ -115,8 +117,6 @@ comparison.
 Stage 2 first, then substitution and stage 3. Steps marked hard are larger or more intricate.
 Line numbers are those of the original files.
 
-1. `pcre2_match`, single `OP_PROP`, `OP_NOTPROP` and `OP_EXTUNI` (`pcre2_match.c`
-   2748-2907). Opens testinput26 and testinput27.
 2. `pcre2_match`, `OP_XCLASS` and `OP_ECLASS`, single and repeated (`pcre2_match.c`
    2288-2747).
 3. hard. Code generator, classes in UTF mode, with the sorted lists of characters and

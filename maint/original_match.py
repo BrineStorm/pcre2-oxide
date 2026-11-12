@@ -4,7 +4,7 @@
 Usage: original_match.py <libpcre2-8 shared library> [output file]
 
 The patterns and subjects are the ones of the test files of the original
-without UTF. Each pattern is compiled by a shared library of the original
+for Perl compatibility, without and with UTF. Each pattern is compiled by a shared library of the original
 twice, with the default optimizations and without the ones that run after
 the code generator. The record keeps the compiled pattern, so that a test
 runs the matching engine of the port on the code of the original. The
@@ -46,15 +46,16 @@ import original_code  # noqa: E402
 
 ROOT = original_code.ROOT
 TESTDATA = original_code.TESTDATA
-INPUTS = ["testinput1"]
+INPUTS = ["testinput1", "testinput4", "testinput5"]
 
 PCRE2_PARTIAL_SOFT = 0x10
 PCRE2_PARTIAL_HARD = 0x20
 PCRE2_ERROR_MATCHLIMIT = -47
 PCRE2_ERROR_DEPTHLIMIT = -53
 UNSET = 2**64 - 1
-# The offsets of the leftmost and the rightmost code unit in a match data
-# block of a 64-bit build, which has no function for them.
+# The offsets of the mark and of the leftmost and the rightmost code unit in
+# a match data block of a 64-bit build, which has no function for them.
+MARK = 40
 LEFTCHAR = 80
 RIGHTCHAR = 88
 STARTCHAR = 96
@@ -66,10 +67,19 @@ ESCAPES = {
 HEX = b"0123456789abcdefABCDEF"
 
 
-def subject_of(line):
+def encode(value, utf):
+    """A character of a subject, in UTF-8 in UTF mode and as a byte
+    otherwise, or None for one that this script does not handle."""
+    if utf:
+        return chr(value).encode("utf-8", "surrogatepass") if value <= 0x10FFFF else None
+    return bytes([value]) if value <= 255 else None
+
+
+def subject_of(line, utf=False):
     """The subject of a data line, decoded like the test program of the
-    original does without UTF, or None for a line that this script does
-    not handle."""
+    original does, or None for a line that this script does not handle.
+    In UTF mode an octal escape above 255 and a hexadecimal escape in
+    braces give a character in UTF-8, other escapes give a byte."""
     text = line.strip()
     out = bytearray()
     i = 0
@@ -93,16 +103,20 @@ def subject_of(line):
                 if i < len(text) and ord("0") <= text[i] <= ord("7"):
                     value = value * 8 + text[i] - ord("0")
                     i += 1
-            if value > 255:
+            char = encode(value, utf) if value > 255 else bytes([value])
+            if char is None:
                 return None
-            out.append(value)
+            out += char
         elif c == ord("x"):
             if i < len(text) and text[i] == ord("{"):
                 end = text.find(b"}", i)
                 digits = text[i + 1 : end] if end > 0 else b""
-                if not digits or any(d not in HEX for d in digits) or int(digits, 16) > 255:
+                if not digits or len(digits) > 8 or any(d not in HEX for d in digits):
                     return None
-                out.append(int(digits, 16))
+                char = encode(int(digits, 16), utf)
+                if char is None:
+                    return None
+                out += char
                 i = end + 1
             else:
                 value = 0
@@ -176,6 +190,10 @@ class Library:
         lib.pcre2_set_match_limit_8(self.context, 10_000_000 if match_limit is None else match_limit)
         lib.pcre2_set_depth_limit_8(self.context, 10_000_000 if depth_limit is None else depth_limit)
         data = lib.pcre2_match_data_create_from_pattern_8(code, None)
+        # A match that fails before it starts, as for a subject that is not
+        # valid UTF-8, leaves the mark of a new block as it is, which is
+        # whatever the memory had.
+        ctypes.c_void_p.from_address(data + MARK).value = None
         rc = lib.pcre2_match_8(code, subject, len(subject), 0, options, data, self.context)
         ovector = lib.pcre2_get_ovector_pointer_8(data)
         startchar = lib.pcre2_get_startchar_8(data)
@@ -218,7 +236,8 @@ def main():
     counts = [0, 0]
     for name in INPUTS:
         for options, pattern, data in original_code.blocks_of((TESTDATA / name).read_bytes()):
-            subjects = [s for s in (subject_of(line) for line in data) if s is not None]
+            utf = options & original_code.OPTIONS["utf"] != 0
+            subjects = [s for s in (subject_of(line, utf) for line in data) if s is not None]
             if not subjects or (options, pattern) in seen:
                 continue
             seen.add((options, pattern))

@@ -56,7 +56,7 @@ fn in_map(data: &[u8], pos: usize, c: u32) -> Option<bool> {
 /// Tells whether a character has a property. The type is one of the `PT_`
 /// values and the value belongs to it. A type that an extended class
 /// cannot have gives nothing.
-fn has_property(c: u32, prop: &UcdRecord, ptype: u8, value: u8) -> Option<bool> {
+pub(crate) fn has_property(c: u32, prop: &UcdRecord, ptype: u8, value: u8) -> Option<bool> {
     let chartype = prop.chartype;
     let general = UCP_GENTYPE[usize::from(chartype)];
     Some(match ptype {

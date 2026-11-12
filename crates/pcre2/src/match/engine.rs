@@ -556,6 +556,8 @@ impl Matcher<'_> {
             OP_NOTSTAR..=OP_NOTPOSUPTOI => self.not_repeat(op),
             OP_TYPESTAR..=OP_TYPEPOSUPTO => self.type_repeat(op),
             OP_CLASS | OP_NCLASS => self.class(),
+            OP_PROP | OP_NOTPROP => self.prop(op),
+            OP_EXTUNI => self.extuni(),
             OP_NOT_DIGIT..=OP_WORDCHAR => self.char_type(op),
             OP_ANYNL => self.anynl(),
             OP_NOT_HSPACE..=OP_VSPACE => self.space(op),
