@@ -25,7 +25,7 @@ use crate::utf::get_char_inc;
 const MAP_SIZE: usize = 32;
 
 /// Tells whether a character is a horizontal space, `HSPACE_CASES`.
-fn is_hspace(c: u32) -> bool {
+pub(crate) fn is_hspace(c: u32) -> bool {
     matches!(
         c,
         0x09 | 0x20 | 0xa0 | 0x1680 | 0x180e | 0x2000..=0x200a | 0x202f | 0x205f | 0x3000
@@ -33,7 +33,7 @@ fn is_hspace(c: u32) -> bool {
 }
 
 /// Tells whether a character is a vertical space, `VSPACE_CASES`.
-fn is_vspace(c: u32) -> bool {
+pub(crate) fn is_vspace(c: u32) -> bool {
     matches!(c, 0x0a..=0x0d | 0x85 | 0x2028 | 0x2029)
 }
 

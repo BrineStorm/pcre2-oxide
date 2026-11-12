@@ -1,0 +1,374 @@
+//! Groups and the end of the pattern. After the cases of `match()` in
+//! pcre2_match.c for `OP_CLOSE`, `OP_END`, `OP_BRA` to `OP_SBRA`, `OP_ALT`
+//! and the closings from `OP_KET` to `OP_KETRPOS`.
+
+use super::engine::*;
+use crate::config::LINK_SIZE;
+use crate::consts::*;
+use crate::internal::*;
+
+impl Matcher<'_> {
+    /// The frame before the frame that started the innermost open group.
+    /// `n` is the index of that frame, from `last_group_offset`.
+    fn group_start(n: usize) -> Result<usize, i32> {
+        if n == PCRE2_UNSET {
+            return Err(PCRE2_ERROR_INTERNAL);
+        }
+        n.checked_sub(1).ok_or(PCRE2_ERROR_INTERNAL)
+    }
+
+    /// Sets a captured string of the current frame.
+    fn capture(&mut self, number: u32, start: usize) {
+        let offset = 2 * number as usize - 2;
+        let base = self.ovec(self.f).start;
+        let eptr = self.fr().eptr;
+        self.ovectors[base + offset] = start;
+        self.ovectors[base + offset + 1] = eptr;
+        let frame = self.fm();
+        frame.capture_last = number;
+        if offset >= frame.offset_top {
+            frame.offset_top = offset + 2;
+        }
+    }
+
+    /// `OP_CLOSE` before an (*ACCEPT) closes a capture group that is open.
+    /// Its start is in the frame before the one that started the group.
+    /// Captures are not passed out of a recursion.
+    pub(super) fn close(&mut self) -> Outcome {
+        let frame = *self.fr();
+        if frame.current_recurse == RECURSE_UNSET {
+            let number = self.imm2(frame.ecode + 1);
+            let mut offset = frame.last_group_offset;
+            let p = loop {
+                let p = Self::group_start(offset)?;
+                if self.frames[offset].group_frame_type == GF_CAPTURE | number {
+                    break p;
+                }
+                offset = self.frames[p].last_group_offset;
+            };
+            self.capture(number, self.frames[p].eptr);
+        }
+        self.fm().ecode += OP_LENGTHS[usize::from(OP_CLOSE)];
+        Ok(Step::Next)
+    }
+
+    /// `OP_END`, `OP_ACCEPT` and `OP_ASSERT_ACCEPT`. At the end of the
+    /// pattern the match is recorded and `match()` returns at once.
+    pub(super) fn end(&mut self, op: u8) -> Outcome {
+        let frame = *self.fr();
+        if op == OP_ASSERT_ACCEPT {
+            if frame.eptr > self.mb.last_used_ptr {
+                self.mb.last_used_ptr = frame.eptr;
+            }
+            self.assert_accept_frame = Some(self.f);
+            return Ok(Step::Return(MATCH_ACCEPT));
+        }
+        if op == OP_ACCEPT && frame.current_recurse != RECURSE_UNSET {
+            return Err(ERROR_MATCH_NOT_IMPLEMENTED);
+        }
+
+        // An empty match may be refused, everywhere or at the start.
+        let moptions = self.mb.moptions;
+        if frame.eptr == frame.start_match
+            && (moptions & PCRE2_NOTEMPTY != 0
+                || (moptions & PCRE2_NOTEMPTY_ATSTART != 0
+                    && frame.start_match == self.mb.start_offset))
+        {
+            return Ok(Step::Return(MATCH_NOMATCH));
+        }
+
+        // A match that must end at the end of the subject backtracks at the
+        // end of the pattern. After (*ACCEPT) it fails at this position.
+        if frame.eptr < self.mb.end_subject
+            && (moptions | self.mb.poptions) & PCRE2_ENDANCHORED != 0
+        {
+            if op == OP_END {
+                return Ok(Step::Return(MATCH_NOMATCH));
+            }
+            return Err(MATCH_NOMATCH);
+        }
+
+        // `\K` in a lookaround that a recursion reaches can move the start
+        // after the end or before the start offset.
+        if (frame.start_match < self.mb.start_offset || frame.start_match > frame.eptr)
+            && !self.mb.allowlookaroundbsk
+        {
+            return Err(PCRE2_ERROR_BAD_BACKSLASH_K);
+        }
+
+        self.mb.end_match_ptr = frame.eptr;
+        self.mb.end_offset_top = frame.offset_top;
+        self.mb.mark = frame.mark;
+        if frame.eptr > self.mb.last_used_ptr {
+            self.mb.last_used_ptr = frame.eptr;
+        }
+        self.ovector[0] = frame.start_match;
+        self.ovector[1] = frame.eptr;
+
+        // The pairs after the highest capture are unset, as far as both
+        // vectors reach.
+        let count = 2 * (usize::from(self.re.top_bracket) + 1).min(self.ovector.len() / 2);
+        let from = self.ovec(self.f).start;
+        self.ovector[2..count].copy_from_slice(&self.ovectors[from..from + count - 2]);
+        for slot in self.ovector[..count].iter_mut().skip(frame.offset_top + 2) {
+            *slot = PCRE2_UNSET;
+        }
+        Err(MATCH_MATCH)
+    }
+
+    /// `OP_BRA`, a group without capture that cannot match an empty
+    /// string. Without (*THEN) in the pattern its last branch needs no
+    /// backtracking point, except at the top level, where assertions and
+    /// atomic groups need something to go back to.
+    pub(super) fn bra(&mut self) -> Step {
+        if self.mb.hasthen || self.fr().rdepth == 0 {
+            return self.group_loop(0);
+        }
+        self.bra_branches()
+    }
+
+    /// Tries the branches of `OP_BRA` before its last one.
+    fn bra_branches(&mut self) -> Step {
+        let current = self.fr().ecode;
+        let next = current + self.link(current + 1);
+        if self.op_at(next) != OP_ALT {
+            self.fm().ecode = current + 1 + LINK_SIZE;
+            return Step::Next;
+        }
+        self.fm().ecode = next;
+        Step::Recurse {
+            ecode: current + 1 + LINK_SIZE,
+            rm: RM1,
+            group: 0,
+        }
+    }
+
+    /// `RM1`, after a branch of `OP_BRA`.
+    pub(super) fn bra_resume(&mut self, rrc: i32) -> Step {
+        if rrc != MATCH_NOMATCH {
+            return Step::Return(rrc);
+        }
+        self.bra_branches()
+    }
+
+    /// `GROUPLOOP` of the original. Each branch runs in a frame of its own,
+    /// which starts the group with a frame type.
+    pub(super) fn group_loop(&mut self, frame_type: u32) -> Step {
+        self.fm().locals.frame_type = frame_type;
+        let ecode = self.fr().ecode;
+        Step::Recurse {
+            ecode: ecode + OP_LENGTHS[usize::from(self.op_at(ecode))],
+            rm: RM2,
+            group: frame_type,
+        }
+    }
+
+    /// `RM2`, after a branch of a group loop. (*THEN) in the branch moves
+    /// to the next branch, unless it came from a group inside.
+    pub(super) fn group_loop_resume(&mut self, mut rrc: i32) -> Step {
+        let ecode = self.fr().ecode;
+        let next = ecode + self.link(ecode + 1);
+        if rrc == MATCH_THEN
+            && self.mb.verb_ecode_ptr < next
+            && (self.op_at(ecode) == OP_ALT || self.op_at(next) == OP_ALT)
+        {
+            rrc = MATCH_NOMATCH;
+        }
+        if rrc != MATCH_NOMATCH {
+            return Step::Return(rrc);
+        }
+        self.fm().ecode = next;
+        if self.op_at(next) != OP_ALT {
+            return Step::Return(MATCH_NOMATCH);
+        }
+        Step::Recurse {
+            ecode: next + OP_LENGTHS[usize::from(OP_ALT)],
+            rm: RM2,
+            group: self.fr().locals.frame_type,
+        }
+    }
+
+    /// `OP_ALT` ends a branch. The match goes on at the closing of the
+    /// group.
+    pub(super) fn alt(&mut self) -> Step {
+        let mut ecode = self.fr().ecode;
+        self.branch_end = Some(ecode);
+        loop {
+            ecode += self.link(ecode + 1);
+            if self.op_at(ecode) != OP_ALT {
+                break;
+            }
+        }
+        self.fm().ecode = ecode;
+        Step::Next
+    }
+
+    /// The closings `OP_KET`, `OP_KETRMIN`, `OP_KETRMAX` and `OP_KETRPOS`.
+    /// Groups other than `OP_BRA` and `OP_COND` have a frame that started
+    /// them, and the frame before it has the position at their start.
+    pub(super) fn ket(&mut self, op: u8) -> Outcome {
+        let ecode = self.fr().ecode;
+        let eptr = self.fr().eptr;
+        let bracode = ecode - self.link(ecode + 1);
+        let bra = self.op_at(bracode);
+
+        // The start of the branch that ends here.
+        let branch_end = self.branch_end.take().unwrap_or(ecode);
+        let mut branch_start = bracode;
+        loop {
+            let next = branch_start + self.link(branch_start + 1);
+            if next == branch_end {
+                break;
+            }
+            if next <= branch_start || next > branch_end {
+                return Err(PCRE2_ERROR_INTERNAL);
+            }
+            branch_start = next;
+        }
+        let variable_lookbehind = self.op_at(branch_start + 1 + LINK_SIZE) == OP_VREVERSE;
+
+        let mut p = None;
+        if bra != OP_BRA && bra != OP_COND {
+            let n = self.fr().last_group_offset;
+            let start = Self::group_start(n)?;
+            self.fm().last_group_offset = self.frames[start].last_group_offset;
+
+            // An assertion that is a condition returns a match at once,
+            // with its captures and mark copied back. A variable
+            // lookbehind must end at the current position.
+            if self.frames[n].group_frame_type == GF_CONDASSERT {
+                if (bra == OP_ASSERTBACK || bra == OP_ASSERTBACK_NOT)
+                    && variable_lookbehind
+                    && eptr != self.frames[start].eptr
+                {
+                    return Ok(Step::Return(MATCH_NOMATCH));
+                }
+                let offset_top = self.fr().offset_top;
+                let from = self.ovec(self.f).start;
+                let to = self.ovec(start).start;
+                self.ovectors.copy_within(from..from + offset_top, to);
+                let mark = self.fr().mark;
+                let previous = &mut self.frames[start];
+                previous.offset_top = offset_top;
+                previous.mark = mark;
+                let back = self.f - start;
+                self.fm().back_frame = back;
+                return Ok(Step::Return(MATCH_MATCH));
+            }
+            p = Some(start);
+        }
+
+        match bra {
+            // The end of a recursion of the whole pattern.
+            OP_BRA => {
+                if self.fr().current_recurse == 0 && self.op_at(ecode + 1 + LINK_SIZE) == OP_END {
+                    return Err(ERROR_MATCH_NOT_IMPLEMENTED);
+                }
+            }
+            OP_ASSERT_NA | OP_ASSERTBACK_NA | OP_ASSERT | OP_ASSERTBACK | OP_ONCE => {
+                let start = p.ok_or(PCRE2_ERROR_INTERNAL)?;
+                if (bra == OP_ASSERTBACK_NA || bra == OP_ASSERTBACK)
+                    && variable_lookbehind
+                    && eptr != self.frames[start].eptr
+                {
+                    return Ok(Step::Return(MATCH_NOMATCH));
+                }
+                // An assertion puts the position back to its start.
+                if bra != OP_ONCE {
+                    if eptr > self.mb.last_used_ptr {
+                        self.mb.last_used_ptr = eptr;
+                    }
+                    self.fm().eptr = self.frames[start].eptr;
+                }
+                // An atomic group drops the backtracking points inside and
+                // the branches after this one.
+                if bra != OP_ASSERT_NA && bra != OP_ASSERTBACK_NA {
+                    let back = self.f - start;
+                    self.fm().back_frame = back;
+                    loop {
+                        let pecode = self.frames[start].ecode;
+                        let y = self.link(pecode + 1);
+                        if self.op_at(pecode + y) != OP_ALT {
+                            break;
+                        }
+                        self.frames[start].ecode = pecode + y;
+                    }
+                }
+            }
+            // A negative assertion that matches fails at its level.
+            OP_ASSERT_NOT | OP_ASSERTBACK_NOT => {
+                let start = p.ok_or(PCRE2_ERROR_INTERNAL)?;
+                if bra == OP_ASSERTBACK_NOT
+                    && variable_lookbehind
+                    && eptr != self.frames[start].eptr
+                {
+                    return Ok(Step::Return(MATCH_NOMATCH));
+                }
+                return Ok(Step::Return(MATCH_MATCH));
+            }
+            OP_ASSERT_SCS => return Err(ERROR_MATCH_NOT_IMPLEMENTED),
+            OP_SCRIPT_RUN => {
+                let start = self.frames[p.ok_or(PCRE2_ERROR_INTERNAL)?].eptr;
+                if !script_run(&self.subject[start..eptr], self.utf) {
+                    return Ok(Step::Return(MATCH_NOMATCH));
+                }
+            }
+            OP_CBRA | OP_CBRAPOS | OP_SCBRA | OP_SCBRAPOS => {
+                let number = self.imm2(bracode + 1 + LINK_SIZE);
+                if self.fr().current_recurse == number {
+                    return Err(ERROR_MATCH_NOT_IMPLEMENTED);
+                }
+                let start = self.frames[p.ok_or(PCRE2_ERROR_INTERNAL)?].eptr;
+                self.capture(number, start);
+            }
+            _ => {}
+        }
+
+        // A possessive repeat passes each repetition back to the level of
+        // the group, with the state of this frame.
+        if op == OP_KETRPOS {
+            let start = p.ok_or(PCRE2_ERROR_INTERNAL)?;
+            let current = *self.fr();
+            self.frames[start].copy_tail(&current);
+            let from = self.ovec(self.f);
+            self.ovectors.copy_within(from, start * self.ovec_len);
+            return Ok(Step::Return(MATCH_KETRPOS));
+        }
+
+        // A repeated group that matched an empty string does not repeat,
+        // which breaks endless loops.
+        let empty = p.is_some_and(|start| eptr == self.frames[start].eptr);
+        if op != OP_KET && !empty {
+            if op == OP_KETRMIN {
+                return Ok(Step::Recurse {
+                    ecode: ecode + 1 + LINK_SIZE,
+                    rm: RM6,
+                    group: 0,
+                });
+            }
+            return Ok(Step::Recurse {
+                ecode: bracode,
+                rm: RM7,
+                group: 0,
+            });
+        }
+        self.fm().ecode = ecode + 1 + LINK_SIZE;
+        Ok(Step::Next)
+    }
+
+    /// `RM6` and `RM7`, after the rest of the pattern or another repetition
+    /// of a repeated group.
+    pub(super) fn ket_resume(&mut self, rm: u8, rrc: i32) -> Step {
+        if rrc != MATCH_NOMATCH {
+            return Step::Return(rrc);
+        }
+        let ecode = self.fr().ecode;
+        self.fm().ecode = if rm == RM6 {
+            // A lazy repeat tries the group once more.
+            ecode - self.link(ecode + 1)
+        } else {
+            ecode + 1 + LINK_SIZE
+        };
+        Step::Next
+    }
+}

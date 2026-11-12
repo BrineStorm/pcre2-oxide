@@ -1,0 +1,522 @@
+//! One match attempt at one start position, `match()` of pcre2_match.c.
+//!
+//! The original keeps its backtracking points in a vector of frames on the
+//! heap instead of the stack. `RMATCH` adds a frame and goes on with the
+//! code of a group or with the rest of the pattern. `RRETURN` drops back
+//! to an earlier frame and jumps to the place after the `RMATCH` that made
+//! the frame after it. Here an opcode returns a `Step`. `Step::Recurse`
+//! makes the new frame and notes in the current one where it resumes, and
+//! `resume()` takes the work up there when the new frame returns.
+
+use crate::compile::RealCode;
+use crate::config::LINK_SIZE;
+use crate::consts::*;
+use crate::internal::*;
+use crate::newline::{Newline, NLTYPE_FIXED};
+
+/// The results of `match()` and of its inner steps. The negative ones pass
+/// a backtracking verb up to the level that handles it.
+pub(crate) const MATCH_MATCH: i32 = 1;
+pub(crate) const MATCH_NOMATCH: i32 = 0;
+pub(crate) const MATCH_ACCEPT: i32 = -999;
+pub(crate) const MATCH_KETRPOS: i32 = -998;
+pub(crate) const MATCH_COMMIT: i32 = -997;
+pub(crate) const MATCH_PRUNE: i32 = -996;
+pub(crate) const MATCH_SKIP: i32 = -995;
+pub(crate) const MATCH_SKIP_ARG: i32 = -994;
+pub(crate) const MATCH_THEN: i32 = -993;
+
+/// The kinds of frames that start a group. The low 16 bits have the number
+/// of a capture group or of a called group.
+pub(crate) const GF_CAPTURE: u32 = 0x0001_0000;
+pub(crate) const GF_NOCAPTURE: u32 = 0x0002_0000;
+pub(crate) const GF_CONDASSERT: u32 = 0x0003_0000;
+pub(crate) const GF_RECURSE: u32 = 0x0004_0000;
+pub(crate) const GF_IDMASK: u32 = 0xffff_0000;
+pub(crate) const GF_DATAMASK: u32 = 0x0000_ffff;
+
+/// The current recursion when the match is in none.
+pub(crate) const RECURSE_UNSET: u32 = u32::MAX;
+
+/// The places where a frame resumes after `RMATCH`, with the numbers of
+/// the original.
+pub(crate) const RM1: u8 = 1;
+pub(crate) const RM2: u8 = 2;
+pub(crate) const RM6: u8 = 6;
+pub(crate) const RM7: u8 = 7;
+
+/// The size of a frame in the 64-bit build of the original before its
+/// vector of offsets, `offsetof(heapframe, ovector)`, as the library of the
+/// original for Windows reports it. The heap limit counts frames with the
+/// sizes of the original. The output of the heap test, which depends on
+/// the environment, has 128.
+pub(crate) const FRAME_HEADER_SIZE: usize = 120;
+/// The least size of the vector of frames, `START_FRAMES_SIZE`.
+pub(crate) const START_FRAMES_SIZE: usize = 20480;
+
+/// The fields in which an opcode keeps its state over `RMATCH`, the union
+/// `fields` of `heapframe`. A new frame does not take them over.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Locals {
+    /// The kind of frame that a group loop gives to the frames of its
+    /// branches.
+    pub frame_type: u32,
+}
+
+/// A backtracking frame, `heapframe` of the original.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Frame {
+    /// The position in the code.
+    pub ecode: usize,
+    /// The number of frames to go back on `RRETURN`.
+    pub back_frame: usize,
+    /// The index of this frame in the vector.
+    pub rdepth: u32,
+    /// The kind of group that this frame starts, or 0.
+    pub group_frame_type: u32,
+    /// Where this frame resumes after `RMATCH`.
+    pub return_id: u8,
+    /// The opcode that this frame works on.
+    pub op: u8,
+    pub locals: Locals,
+
+    // A new frame starts with a copy of the fields from here on and of the
+    // vector of offsets.
+    /// The position in the subject.
+    pub eptr: usize,
+    /// The start of the match, which `\K` can move.
+    pub start_match: usize,
+    /// The position of the name of the most recent mark in the code.
+    pub mark: Option<usize>,
+    /// The last character used when a recursion started.
+    pub recurse_last_used: usize,
+    /// The number of the group of the innermost recursion.
+    pub current_recurse: u32,
+    /// The number of the most recent capture.
+    pub capture_last: u32,
+    /// The index of the frame that started the innermost open group, or
+    /// `PCRE2_UNSET`.
+    pub last_group_offset: usize,
+    /// The count of offsets in the vector of this frame that are in use.
+    pub offset_top: usize,
+}
+
+impl Frame {
+    /// Takes over the fields that the original copies into a new frame.
+    pub(crate) fn copy_tail(&mut self, from: &Frame) {
+        self.eptr = from.eptr;
+        self.start_match = from.start_match;
+        self.mark = from.mark;
+        self.recurse_last_used = from.recurse_last_used;
+        self.current_recurse = from.current_recurse;
+        self.capture_last = from.capture_last;
+        self.last_group_offset = from.last_group_offset;
+        self.offset_top = from.offset_top;
+    }
+}
+
+/// What an opcode leaves for the engine to do. `Err` returns from the
+/// match at once with its code, which is a result or an error, as a direct
+/// return from `match()` of the original does.
+pub(crate) enum Step {
+    /// Go on with the opcode at the code position of the current frame.
+    Next,
+    /// `RMATCH`. A new frame goes on at `ecode`, with a group frame type
+    /// or 0, and the current frame resumes at `rm` when it returns.
+    Recurse { ecode: usize, rm: u8, group: u32 },
+    /// `RRETURN`. The frame gives its result back to the frame before.
+    Return(i32),
+}
+
+pub(crate) type Outcome = Result<Step, i32>;
+
+/// The data that does not change between the frames of a match,
+/// `match_block` of the original.
+#[derive(Debug, Clone)]
+pub(crate) struct MatchBlock {
+    pub heap_limit: u32,
+    pub match_limit: u32,
+    pub match_limit_depth: u32,
+    /// The count of frames made so far.
+    pub match_call_count: u32,
+    /// The match reached the end of the subject, for partial matching.
+    pub hitend: bool,
+    /// The pattern has (*THEN).
+    pub hasthen: bool,
+    /// An empty string may give a hard partial match.
+    pub allowemptypartial: bool,
+    /// `\K` may stand in a lookaround.
+    pub allowlookaroundbsk: bool,
+    pub start_offset: usize,
+    /// The count of offsets in use at the end of a match.
+    pub end_offset_top: usize,
+    /// 0 for no partial matching, 1 for soft, 2 for hard.
+    pub partial: u16,
+    pub bsr_convention: u16,
+    /// The start of the part of the subject that was checked for UTF. A
+    /// lookbehind cannot go back further.
+    pub check_subject: usize,
+    /// The end of the subject that the match may use.
+    pub end_subject: usize,
+    /// The real end of the subject.
+    pub true_end_subject: usize,
+    /// The position at the end of a match.
+    pub end_match_ptr: usize,
+    /// The earliest and the latest character that the match looked at.
+    pub start_used_ptr: usize,
+    pub last_used_ptr: usize,
+    /// The mark for a match and for a failed match.
+    pub mark: Option<usize>,
+    pub nomatch_mark: Option<usize>,
+    /// The code position of the verb that a backtrack passes back.
+    pub verb_ecode_ptr: usize,
+    /// The position in the subject that (*SKIP) passes back.
+    pub verb_skip_ptr: usize,
+    /// The options of the match and of the pattern.
+    pub moptions: u32,
+    pub poptions: u32,
+    pub skip_arg_count: u32,
+    pub ignore_skip_arg: u32,
+    pub newline: Newline,
+    /// The flags for the next callout.
+    pub callout_flags: u32,
+}
+
+/// One match of a pattern against a subject. It keeps the frames and the
+/// match block over the attempts at all start positions.
+pub(crate) struct Matcher<'a> {
+    pub re: &'a RealCode,
+    /// The compiled code. Positions in the code index it.
+    pub code: &'a [u8],
+    pub subject: &'a [u8],
+    pub mb: MatchBlock,
+    pub utf: bool,
+    pub ucp: bool,
+    /// The vector of frames and the vectors of offsets of the frames, of
+    /// `ovec_len` entries each.
+    pub frames: Vec<Frame>,
+    pub ovectors: Vec<usize>,
+    pub ovec_len: usize,
+    /// The index of the current frame.
+    pub f: usize,
+    /// The size of a frame in the original, in bytes.
+    pub frame_size: usize,
+    /// The size of the vector of frames in the original, in bytes.
+    pub heapframes_size: usize,
+    /// The offsets that a match passes back to the caller.
+    pub ovector: &'a mut [usize],
+    /// The frame of an (*ACCEPT) in an assertion, with its captures.
+    pub assert_accept_frame: Option<usize>,
+    /// The end of the branch before the closing of a group.
+    pub branch_end: Option<usize>,
+}
+
+impl Matcher<'_> {
+    /// The current frame.
+    pub fn fr(&self) -> &Frame {
+        &self.frames[self.f]
+    }
+
+    pub fn fm(&mut self) -> &mut Frame {
+        &mut self.frames[self.f]
+    }
+
+    /// The range of the vector of offsets of a frame.
+    pub fn ovec(&self, frame: usize) -> std::ops::Range<usize> {
+        frame * self.ovec_len..(frame + 1) * self.ovec_len
+    }
+
+    /// The code unit at a position of the code.
+    pub fn op_at(&self, pos: usize) -> u8 {
+        self.code[pos]
+    }
+
+    /// An offset of `LINK_SIZE` bytes in the code, `GET`.
+    pub fn link(&self, pos: usize) -> usize {
+        usize::from(self.code[pos]) << 8 | usize::from(self.code[pos + 1])
+    }
+
+    /// A number of `IMM2_SIZE` bytes in the code, `GET2`.
+    pub fn imm2(&self, pos: usize) -> u32 {
+        u32::from(self.code[pos]) << 8 | u32::from(self.code[pos + 1])
+    }
+
+    /// The tables of the pattern.
+    pub fn lcc(&self, c: u8) -> u8 {
+        self.re.tables[LCC_OFFSET + usize::from(c)]
+    }
+
+    pub fn fcc(&self, c: u8) -> u8 {
+        self.re.tables[FCC_OFFSET + usize::from(c)]
+    }
+
+    pub fn ctypes(&self, c: u32) -> u8 {
+        self.re.tables[CTYPES_OFFSET + c as usize]
+    }
+
+    /// Tests for a newline at a position, `IS_NEWLINE`. A newline of a
+    /// varying kind leaves its length in the match block, as in the
+    /// original.
+    pub fn is_newline(&mut self, ptr: usize) -> bool {
+        let end = self.mb.end_subject;
+        match self.mb.newline.at(&self.subject[..end], ptr, self.utf) {
+            Some(length) => {
+                if self.mb.newline.nltype != NLTYPE_FIXED {
+                    self.mb.newline.nllen = length;
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Tests for a newline before a position, `WAS_NEWLINE`.
+    pub fn was_newline(&mut self, ptr: usize) -> bool {
+        let nl = self.mb.newline;
+        if nl.nltype != NLTYPE_FIXED {
+            return match crate::newline::was_newline(self.subject, ptr, nl.nltype, self.utf) {
+                Some(length) => {
+                    self.mb.newline.nllen = length;
+                    true
+                }
+                None => false,
+            };
+        }
+        ptr >= nl.nllen
+            && self.subject[ptr - nl.nllen] == nl.nl[0]
+            && (nl.nllen == 1 || self.subject[ptr - nl.nllen + 1] == nl.nl[1])
+    }
+
+    /// Notes a partial match at the end of the subject, `SCHECK_PARTIAL`.
+    /// A hard partial match ends the match.
+    pub fn scheck_partial(&mut self) -> Result<(), i32> {
+        if self.mb.partial != 0
+            && (self.fr().eptr > self.mb.start_used_ptr || self.mb.allowemptypartial)
+        {
+            self.mb.hitend = true;
+            if self.mb.partial > 1 {
+                return Err(PCRE2_ERROR_PARTIAL);
+            }
+        }
+        Ok(())
+    }
+
+    /// `CHECK_PARTIAL`, for a position that may be before the end.
+    pub fn check_partial(&mut self) -> Result<(), i32> {
+        if self.fr().eptr >= self.mb.end_subject {
+            self.scheck_partial()?;
+        }
+        Ok(())
+    }
+
+    /// Notes the end of the subject for a partial match, which a hard
+    /// partial match returns at once.
+    pub fn hit_end(&mut self) -> Result<(), i32> {
+        if self.mb.partial != 0 {
+            self.mb.hitend = true;
+            if self.mb.partial > 1 {
+                return Err(PCRE2_ERROR_PARTIAL);
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs the pattern at one start position. Returns `MATCH_MATCH`,
+    /// `MATCH_NOMATCH`, a verb that reached the top or an error.
+    pub fn run(&mut self, start_eptr: usize) -> i32 {
+        if self.frames.is_empty() {
+            self.frames.push(Frame::default());
+        }
+        let first = &mut self.frames[0];
+        first.rdepth = 0;
+        first.capture_last = 0;
+        first.current_recurse = RECURSE_UNSET;
+        first.start_match = start_eptr;
+        first.eptr = start_eptr;
+        first.mark = None;
+        first.offset_top = 0;
+        first.last_group_offset = PCRE2_UNSET;
+        self.f = 0;
+        self.branch_end = None;
+        if let Err(rc) = self.new_frame(0, 0) {
+            return rc;
+        }
+
+        let mut step = Step::Next;
+        loop {
+            let next = match step {
+                Step::Next => self.execute(),
+                Step::Recurse { ecode, rm, group } => {
+                    self.recurse(ecode, rm, group).map(|()| Step::Next)
+                }
+                Step::Return(rrc) => {
+                    // RETURN_SWITCH of the original.
+                    let frame = *self.fr();
+                    if frame.eptr > self.mb.last_used_ptr {
+                        self.mb.last_used_ptr = frame.eptr;
+                    }
+                    if frame.rdepth == 0 {
+                        return rrc;
+                    }
+                    match self.f.checked_sub(frame.back_frame) {
+                        Some(f) => self.f = f,
+                        None => return PCRE2_ERROR_INTERNAL,
+                    }
+                    self.mb.callout_flags |= PCRE2_CALLOUT_BACKTRACK;
+                    self.resume(self.fr().return_id, rrc)
+                }
+            };
+            match next {
+                Ok(next) => step = next,
+                Err(rc) => return rc,
+            }
+        }
+    }
+
+    /// Makes a new frame after the current one, `MATCH_RECURSE` of the
+    /// original. The current frame resumes at `rm`.
+    fn recurse(&mut self, ecode: usize, rm: u8, group: u32) -> Result<(), i32> {
+        self.fm().return_id = rm;
+        let n = self.f + 1;
+        if (n + 1).saturating_mul(self.frame_size) >= self.heapframes_size {
+            self.grow(n)?;
+        }
+        if self.frames.len() <= n {
+            self.frames
+                .try_reserve(n + 1 - self.frames.len())
+                .map_err(|_| PCRE2_ERROR_NOMEMORY)?;
+            self.frames.resize(n + 1, Frame::default());
+        }
+        let needed = (n + 1) * self.ovec_len;
+        if self.ovectors.len() < needed {
+            self.ovectors
+                .try_reserve(needed - self.ovectors.len())
+                .map_err(|_| PCRE2_ERROR_NOMEMORY)?;
+            self.ovectors.resize(needed, PCRE2_UNSET);
+        }
+
+        let parent = *self.fr();
+        let frame = &mut self.frames[n];
+        frame.copy_tail(&parent);
+        frame.rdepth = parent.rdepth + 1;
+        let from = self.ovec(self.f);
+        self.ovectors.copy_within(from, n * self.ovec_len);
+        self.f = n;
+        self.new_frame(ecode, group)
+    }
+
+    /// Sets up the current frame to go on at `ecode`, `NEW_FRAME` of the
+    /// original, and checks the limits on the count and the depth of
+    /// frames.
+    fn new_frame(&mut self, ecode: usize, group: u32) -> Result<(), i32> {
+        let index = self.f;
+        let frame = &mut self.frames[index];
+        frame.group_frame_type = group;
+        frame.ecode = ecode;
+        frame.back_frame = 1;
+        if group != 0 {
+            frame.last_group_offset = index;
+            if group & GF_IDMASK == GF_RECURSE {
+                frame.current_recurse = group & GF_DATAMASK;
+            }
+        }
+        let rdepth = frame.rdepth;
+
+        if self.mb.match_call_count >= self.mb.match_limit {
+            return Err(PCRE2_ERROR_MATCHLIMIT);
+        }
+        self.mb.match_call_count += 1;
+        if rdepth >= self.mb.match_limit_depth {
+            return Err(PCRE2_ERROR_DEPTHLIMIT);
+        }
+        Ok(())
+    }
+
+    /// Doubles the size of the vector of frames as the original counts it,
+    /// within the heap limit, which is in KiB. `n` frames are in use.
+    fn grow(&mut self, n: usize) -> Result<(), i32> {
+        let size = self.heapframes_size;
+        let usedsize = n * self.frame_size;
+        let mut newsize = if size >= usize::MAX / 2 {
+            if size == usize::MAX - 1 {
+                return Err(PCRE2_ERROR_NOMEMORY);
+            }
+            usize::MAX - 1
+        } else {
+            size * 2
+        };
+
+        let heap_limit = self.mb.heap_limit as usize;
+        if newsize / 1024 >= heap_limit {
+            let old_size = size / 1024;
+            if heap_limit <= old_size {
+                return Err(PCRE2_ERROR_HEAPLIMIT);
+            }
+            let mut max_delta = 1024 * (heap_limit - old_size);
+            let over_bytes = size % 1024;
+            if over_bytes != 0 {
+                max_delta -= 1024 - over_bytes;
+            }
+            newsize = size + max_delta;
+        }
+
+        // With a heap limit the room may be too small for another frame.
+        if newsize.saturating_sub(usedsize) < self.frame_size {
+            return Err(PCRE2_ERROR_HEAPLIMIT);
+        }
+        self.heapframes_size = newsize;
+        Ok(())
+    }
+
+    /// Runs the opcode at the code position of the current frame.
+    fn execute(&mut self) -> Outcome {
+        let op = self.op_at(self.fr().ecode);
+        self.fm().op = op;
+        match op {
+            OP_CLOSE => self.close(),
+            OP_ASSERT_ACCEPT | OP_ACCEPT | OP_END => self.end(op),
+            OP_ANY | OP_ALLANY | OP_ANYBYTE => self.any(op),
+            OP_CHAR => self.char(),
+            OP_CHARI => self.chari(),
+            OP_NOT | OP_NOTI => self.not(op),
+            OP_CLASS | OP_NCLASS => self.class(op),
+            OP_NOT_DIGIT..=OP_WORDCHAR => self.char_type(op),
+            OP_ANYNL => self.anynl(),
+            OP_NOT_HSPACE..=OP_VSPACE => self.space(op),
+            OP_BRA => Ok(self.bra()),
+            OP_CBRA | OP_SCBRA => {
+                let number = self.imm2(self.fr().ecode + 1 + LINK_SIZE);
+                Ok(self.group_loop(GF_CAPTURE | number))
+            }
+            OP_ONCE | OP_SCRIPT_RUN | OP_SBRA => Ok(self.group_loop(GF_NOCAPTURE)),
+            OP_ALT => Ok(self.alt()),
+            OP_KET | OP_KETRMIN | OP_KETRMAX | OP_KETRPOS => self.ket(op),
+            OP_CIRC | OP_SOD | OP_DOLL | OP_EOD | OP_EODN | OP_CIRCM | OP_DOLLM | OP_SOM => {
+                self.anchor(op)
+            }
+            OP_SET_SOM => {
+                let frame = self.fm();
+                frame.start_match = frame.eptr;
+                frame.ecode += 1;
+                Ok(Step::Next)
+            }
+            OP_NOT_WORD_BOUNDARY
+            | OP_WORD_BOUNDARY
+            | OP_NOT_UCP_WORD_BOUNDARY
+            | OP_UCP_WORD_BOUNDARY => self.word_boundary(op),
+            _ => Err(ERROR_MATCH_NOT_IMPLEMENTED),
+        }
+    }
+
+    /// Takes the work of the current frame up again after `RMATCH`, with
+    /// the result of the frames after it. The `L_RM` labels of the
+    /// original.
+    fn resume(&mut self, rm: u8, rrc: i32) -> Outcome {
+        match rm {
+            RM1 => Ok(self.bra_resume(rrc)),
+            RM2 => Ok(self.group_loop_resume(rrc)),
+            RM6 | RM7 => Ok(self.ket_resume(rm, rrc)),
+            _ => Err(PCRE2_ERROR_INTERNAL),
+        }
+    }
+}

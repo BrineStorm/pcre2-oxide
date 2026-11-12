@@ -1,7 +1,7 @@
 //! Recognition of newlines. After pcre2_newline.c and the `IS_NEWLINE` macro
 //! of pcre2_internal.h.
 
-use crate::utf::get_char_inc;
+use crate::utf::{back_char, get_char_inc};
 
 /// A newline is a fixed string of one or two code units.
 pub(crate) const NLTYPE_FIXED: u32 = 0;
@@ -67,9 +67,58 @@ pub(crate) fn is_newline(text: &[u8], ptr: usize, nltype: u32, utf: bool) -> Opt
     }
 }
 
+/// Tests for a newline of the types `NLTYPE_ANY` and `NLTYPE_ANYCRLF` that
+/// ends before a position. Returns its length in code units.
+/// `PRIV(was_newline)`.
+pub(crate) fn was_newline(text: &[u8], ptr: usize, nltype: u32, utf: bool) -> Option<usize> {
+    if ptr == 0 {
+        return None;
+    }
+    let mut start = ptr - 1;
+    if utf {
+        start = back_char(text, start);
+    }
+    let mut after = start;
+    let c = get_char_inc(text, &mut after, utf);
+    let crlf = if start > 0 && text[start - 1] == b'\r' {
+        2
+    } else {
+        1
+    };
+
+    if nltype == NLTYPE_ANYCRLF {
+        return match c {
+            0x0a => Some(crlf),
+            0x0d => Some(1),
+            _ => None,
+        };
+    }
+
+    match c {
+        0x0a => Some(crlf),
+        0x0b..=0x0d => Some(1),
+        0x85 => Some(if utf { 2 } else { 1 }),
+        0x2028 | 0x2029 => Some(3),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn newline_before_a_position_has_its_length() {
+        assert_eq!(was_newline(b"a\r\nb", 3, NLTYPE_ANYCRLF, false), Some(2));
+        assert_eq!(was_newline(b"a\r\nb", 2, NLTYPE_ANYCRLF, false), Some(1));
+        assert_eq!(was_newline(b"\nb", 1, NLTYPE_ANY, false), Some(1));
+        assert_eq!(was_newline(b"a\x0cb", 2, NLTYPE_ANYCRLF, false), None);
+        assert_eq!(was_newline(b"a\x0cb", 2, NLTYPE_ANY, false), Some(1));
+        assert_eq!(was_newline(b"a\xe2\x80\xa8", 4, NLTYPE_ANY, true), Some(3));
+        assert_eq!(was_newline(b"a\xc2\x85", 3, NLTYPE_ANY, true), Some(2));
+        assert_eq!(was_newline(b"a\x85", 2, NLTYPE_ANY, false), Some(1));
+        assert_eq!(was_newline(b"ab", 0, NLTYPE_ANY, false), None);
+    }
 
     #[test]
     fn fixed_newline_is_one_or_two_code_units() {

@@ -14,6 +14,8 @@ mod extuni;
 mod find_bracket;
 #[doc(hidden)]
 pub mod internal;
+mod r#match;
+mod match_data;
 mod newline;
 mod opcodes;
 mod script_run;
@@ -26,6 +28,8 @@ pub use compile::{compile, Code, CompileError};
 pub use consts::*;
 pub use context::{CompileContext, MatchContext, StackGuard};
 pub use error::{error_message, get_error_message};
+pub use match_data::MatchData;
+pub use r#match::match_pattern;
 pub use tables::maketables;
 
 /// Major version of the PCRE2 release that the port follows.

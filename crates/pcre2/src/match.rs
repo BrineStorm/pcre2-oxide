@@ -1,0 +1,504 @@
+//! The match of a compiled pattern against a subject, `pcre2_match()` of
+//! pcre2_match.c. This part checks the arguments and tries the start
+//! positions one after another. `engine` runs the pattern at one of them.
+
+pub(crate) mod engine;
+mod groups;
+mod single;
+
+use crate::compile::Code;
+use crate::consts::*;
+use crate::context::MatchContext;
+use crate::internal::*;
+use crate::match_data::MatchData;
+use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF, NLTYPE_FIXED};
+use crate::utf::valid_utf;
+use engine::*;
+
+/// The options that a match accepts, `PUBLIC_MATCH_OPTIONS`.
+const PUBLIC_MATCH_OPTIONS: u32 = PCRE2_ANCHORED
+    | PCRE2_ENDANCHORED
+    | PCRE2_NOTBOL
+    | PCRE2_NOTEOL
+    | PCRE2_NOTEMPTY
+    | PCRE2_NOTEMPTY_ATSTART
+    | PCRE2_NO_UTF_CHECK
+    | PCRE2_PARTIAL_HARD
+    | PCRE2_PARTIAL_SOFT
+    | PCRE2_NO_JIT
+    | PCRE2_COPY_MATCHED_SUBJECT
+    | PCRE2_DISABLE_RECURSELOOP_CHECK;
+
+/// Matches a compiled pattern against a subject from a start offset,
+/// `pcre2_match()`. Returns the number of pairs set in the vector of
+/// offsets of `match_data`, 0 when they do not all fit, or a negative
+/// error code such as `PCRE2_ERROR_NOMATCH`.
+pub fn match_pattern(
+    code: &Code,
+    subject: &[u8],
+    start_offset: usize,
+    options: u32,
+    match_data: &mut MatchData,
+    mcontext: Option<&MatchContext>,
+) -> i32 {
+    let rc = run_match(code, subject, start_offset, options, match_data, mcontext);
+    match_data.rc = rc;
+    rc
+}
+
+/// The body of `pcre2_match()`. Every result goes into the match data as
+/// its return code.
+fn run_match(
+    code: &Code,
+    subject: &[u8],
+    start_offset: usize,
+    options: u32,
+    match_data: &mut MatchData,
+    mcontext: Option<&MatchContext>,
+) -> i32 {
+    let re = &code.re;
+    let original_options = options;
+    let mut options = options;
+    if options & !PUBLIC_MATCH_OPTIONS != 0 {
+        return PCRE2_ERROR_BADOPTION;
+    }
+    let length = subject.len();
+    if start_offset > length {
+        return PCRE2_ERROR_BADOFFSET;
+    }
+
+    // (*NOTEMPTY) and (*NOTEMPTY_ATSTART) in the pattern set the match
+    // options of the same names.
+    const SET: u32 = PCRE2_NOTEMPTY_SET | PCRE2_NE_ATST_SET;
+    const NOTEMPTY: u32 = PCRE2_NOTEMPTY | PCRE2_NOTEMPTY_ATSTART;
+    options |= (re.flags & SET) >> (SET.trailing_zeros() - NOTEMPTY.trailing_zeros());
+
+    let utf = re.overall_options & PCRE2_UTF != 0;
+    let allow_invalid = re.overall_options & PCRE2_MATCH_INVALID_UTF != 0;
+    let ucp = re.overall_options & PCRE2_UCP != 0;
+
+    let partial = if options & PCRE2_PARTIAL_HARD != 0 {
+        2
+    } else if options & PCRE2_PARTIAL_SOFT != 0 {
+        1
+    } else {
+        0
+    };
+    if partial != 0 && (re.overall_options | options) & PCRE2_ENDANCHORED != 0 {
+        return PCRE2_ERROR_BADOPTION;
+    }
+
+    let default_context = MatchContext::default();
+    let mcontext = mcontext.unwrap_or(&default_context);
+    if mcontext.offset_limit() != PCRE2_UNSET && re.overall_options & PCRE2_USE_OFFSET_LIMIT == 0 {
+        return PCRE2_ERROR_BADOFFSETLIMIT;
+    }
+    match_data.startchar = 0;
+
+    let mut start_match = start_offset;
+    let true_end_subject = length;
+    let end_subject = length;
+
+    // A UTF subject is checked from the start offset, less the longest
+    // lookbehind, to its end. A lookbehind cannot go back further than the
+    // check.
+    let mut check_subject = 0;
+    if utf && (options & PCRE2_NO_UTF_CHECK == 0 || allow_invalid) {
+        if allow_invalid {
+            return ERROR_MATCH_NOT_IMPLEMENTED;
+        }
+        if start_match < end_subject && subject[start_match] & 0xc0 == 0x80 {
+            if start_offset > 0 {
+                return PCRE2_ERROR_BADUTFOFFSET;
+            }
+            return PCRE2_ERROR_UTF8_ERR20;
+        }
+        check_subject = start_match;
+        for _ in 0..re.max_lookbehind {
+            if check_subject == 0 {
+                break;
+            }
+            check_subject -= 1;
+            while check_subject > 0 && subject[check_subject] & 0xc0 == 0x80 {
+                check_subject -= 1;
+            }
+        }
+        if let Err(error) = valid_utf(&subject[check_subject..]) {
+            match_data.startchar = check_subject + error.offset;
+            return error.code;
+        }
+    }
+
+    let anchored = (re.overall_options | options) & PCRE2_ANCHORED != 0;
+    let firstline = !anchored && re.overall_options & PCRE2_FIRSTLINE != 0;
+    let bumpalong_limit = match mcontext.offset_limit() {
+        PCRE2_UNSET => true_end_subject,
+        limit => limit,
+    };
+
+    let newline = match u32::from(re.newline_convention) {
+        PCRE2_NEWLINE_CR => fixed_newline(b"\r"),
+        PCRE2_NEWLINE_LF => fixed_newline(b"\n"),
+        PCRE2_NEWLINE_NUL => fixed_newline(b"\0"),
+        PCRE2_NEWLINE_CRLF => fixed_newline(b"\r\n"),
+        PCRE2_NEWLINE_ANY => varying_newline(NLTYPE_ANY),
+        PCRE2_NEWLINE_ANYCRLF => varying_newline(NLTYPE_ANYCRLF),
+        _ => return PCRE2_ERROR_INTERNAL,
+    };
+
+    // The frames have a fixed part and a vector of offsets, and the vector
+    // of frames has room for ten of them at least. The heap limit counts
+    // them with the sizes of the original.
+    let frame_size = FRAME_HEADER_SIZE + usize::from(re.top_bracket) * 16;
+    let heap_limit = mcontext.heap_limit().min(re.limit_heap);
+    let match_limit = mcontext.match_limit().min(re.limit_match);
+    let match_limit_depth = mcontext.depth_limit().min(re.limit_depth);
+    let mut heapframes_size = (frame_size * 10).max(START_FRAMES_SIZE);
+    let max_size = (heap_limit as usize).saturating_mul(1024);
+    if heapframes_size / 1024 > heap_limit as usize {
+        if max_size < frame_size {
+            return PCRE2_ERROR_HEAPLIMIT;
+        }
+        heapframes_size = max_size;
+    }
+    if match_data.heapframes_size < heapframes_size {
+        match_data.heapframes_size = heapframes_size;
+    }
+
+    // The captures of the first frame are unset.
+    let ovec_len = 2 * usize::from(re.top_bracket);
+    let mut ovectors = std::mem::take(&mut match_data.frame_ovectors);
+    if ovectors.len() < ovec_len {
+        ovectors.resize(ovec_len, PCRE2_UNSET);
+    }
+    ovectors[..ovec_len].fill(PCRE2_UNSET);
+
+    let mut matcher = Matcher {
+        re,
+        code: &re.code,
+        subject,
+        mb: MatchBlock {
+            heap_limit,
+            match_limit,
+            match_limit_depth,
+            match_call_count: 0,
+            hitend: false,
+            hasthen: re.flags & PCRE2_HASTHEN != 0,
+            allowemptypartial: re.max_lookbehind > 0 || re.flags & PCRE2_MATCH_EMPTY != 0,
+            allowlookaroundbsk: re.extra_options & PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK != 0,
+            start_offset,
+            end_offset_top: 0,
+            partial,
+            bsr_convention: re.bsr_convention,
+            check_subject,
+            end_subject,
+            true_end_subject,
+            end_match_ptr: 0,
+            start_used_ptr: 0,
+            last_used_ptr: 0,
+            mark: None,
+            nomatch_mark: None,
+            verb_ecode_ptr: 0,
+            verb_skip_ptr: 0,
+            moptions: 0,
+            poptions: re.overall_options,
+            skip_arg_count: 0,
+            ignore_skip_arg: 0,
+            newline,
+            callout_flags: 0,
+        },
+        utf,
+        ucp,
+        frames: std::mem::take(&mut match_data.frames),
+        ovectors,
+        ovec_len,
+        f: 0,
+        frame_size,
+        heapframes_size: match_data.heapframes_size,
+        ovector: &mut match_data.ovector[..2 * usize::from(match_data.oveccount)],
+        assert_accept_frame: None,
+        branch_end: None,
+    };
+
+    // The start positions are tried one after another. The optimizations
+    // of the start, which use the first and the required code unit, come
+    // with the passes after the code generator.
+    let mut start_partial = None;
+    let mut match_partial = None;
+    let mut rc;
+    loop {
+        if start_match > bumpalong_limit {
+            rc = MATCH_NOMATCH;
+            break;
+        }
+
+        let mb = &mut matcher.mb;
+        mb.callout_flags |= PCRE2_CALLOUT_STARTMATCH;
+        mb.start_used_ptr = start_match;
+        mb.last_used_ptr = start_match;
+        mb.moptions = options;
+        mb.match_call_count = 0;
+        mb.end_offset_top = 0;
+        mb.skip_arg_count = 0;
+
+        rc = matcher.run(start_match);
+
+        let mb = &mut matcher.mb;
+        if mb.hitend && start_partial.is_none() {
+            start_partial = Some(mb.start_used_ptr);
+            match_partial = Some(start_match);
+        }
+
+        let new_start_match = match rc {
+            // A (*SKIP) with a name whose mark was not found is ignored,
+            // which takes a new try at the same position.
+            MATCH_SKIP_ARG => {
+                mb.ignore_skip_arg = mb.skip_arg_count;
+                start_match
+            }
+            MATCH_SKIP if mb.verb_skip_ptr > start_match => mb.verb_skip_ptr,
+            MATCH_SKIP | MATCH_NOMATCH | MATCH_PRUNE | MATCH_THEN => {
+                mb.ignore_skip_arg = 0;
+                let next = start_match + 1;
+                if utf {
+                    let mut next = next;
+                    while next < end_subject && subject[next] & 0xc0 == 0x80 {
+                        next += 1;
+                    }
+                    next
+                } else {
+                    next
+                }
+            }
+            // (*COMMIT) stops the advance of the start.
+            MATCH_COMMIT => {
+                rc = MATCH_NOMATCH;
+                break;
+            }
+            _ => break,
+        };
+        rc = MATCH_NOMATCH;
+
+        // With PCRE2_FIRSTLINE a match must start in the first line.
+        if firstline && matcher.is_newline(start_match) {
+            break;
+        }
+        start_match = new_start_match;
+        if anchored || start_match > end_subject {
+            break;
+        }
+
+        // A start after CR goes past the LF of a CRLF, unless the pattern
+        // has an explicit CR or LF.
+        let nl = matcher.mb.newline;
+        if start_match > start_offset
+            && subject[start_match - 1] == b'\r'
+            && start_match < end_subject
+            && subject[start_match] == b'\n'
+            && re.flags & PCRE2_HASCRORLF == 0
+            && (nl.nltype == NLTYPE_ANY || nl.nltype == NLTYPE_ANYCRLF || nl.nllen == 2)
+        {
+            start_match += 1;
+        }
+        matcher.mb.mark = None;
+    }
+
+    let mb = matcher.mb.clone();
+    match_data.frames = matcher.frames;
+    match_data.frame_ovectors = matcher.ovectors;
+    match_data.heapframes_size = matcher.heapframes_size;
+    match_data.options = original_options;
+    match_data.subject_length = length;
+    match_data.start_offset = start_offset;
+    let mark_name = |mark: Option<usize>| {
+        mark.map(|at| re.code[at..at + usize::from(re.code[at - 1])].to_vec())
+    };
+
+    if rc == MATCH_MATCH {
+        match_data.mark = mark_name(mb.mark);
+        match_data.startchar = start_match;
+        match_data.leftchar = mb.start_used_ptr;
+        match_data.rightchar = mb.last_used_ptr.max(mb.end_match_ptr);
+        return if mb.end_offset_top >= 2 * usize::from(match_data.oveccount) {
+            0
+        } else {
+            (mb.end_offset_top / 2 + 1) as i32
+        };
+    }
+
+    // A failed match passes back the mark of the failure.
+    match_data.mark = mark_name(mb.nomatch_mark);
+    if rc != MATCH_NOMATCH && rc != PCRE2_ERROR_PARTIAL {
+        return rc;
+    }
+    if let (Some(start), Some(left)) = (match_partial, start_partial) {
+        match_data.ovector[0] = start;
+        match_data.ovector[1] = end_subject;
+        match_data.startchar = start;
+        match_data.leftchar = left;
+        match_data.rightchar = end_subject;
+        return PCRE2_ERROR_PARTIAL;
+    }
+    PCRE2_ERROR_NOMATCH
+}
+
+/// A newline of one or two fixed code units.
+fn fixed_newline(units: &[u8]) -> Newline {
+    Newline {
+        nltype: NLTYPE_FIXED,
+        nllen: units.len(),
+        nl: [units[0], units.get(1).copied().unwrap_or(0)],
+    }
+}
+
+/// A newline of the kinds `NLTYPE_ANY` and `NLTYPE_ANYCRLF`, whose length
+/// is found at each newline.
+fn varying_newline(nltype: u32) -> Newline {
+    Newline {
+        nltype,
+        nllen: 0,
+        nl: [0, 0],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compile::compile;
+
+    const U: usize = PCRE2_UNSET;
+
+    /// The return code, the vector of offsets and the leftmost and the
+    /// rightmost code unit that a match looked at.
+    type Found = (i32, Vec<usize>, (usize, usize));
+
+    fn run_with(
+        pattern: &[u8],
+        subject: &[u8],
+        options: u32,
+        offset: usize,
+        data: &mut MatchData,
+        context: Option<&MatchContext>,
+    ) -> Found {
+        let code = compile(pattern, 0, None).unwrap();
+        let rc = match_pattern(&code, subject, offset, options, data, context);
+        (
+            rc,
+            data.ovector().to_vec(),
+            (data.leftchar(), data.rightchar()),
+        )
+    }
+
+    fn found_with(pattern: &[u8], subject: &[u8], options: u32, offset: usize) -> Found {
+        let code = compile(pattern, 0, None).unwrap();
+        let mut data = MatchData::from_pattern(&code);
+        run_with(pattern, subject, options, offset, &mut data, None)
+    }
+
+    fn found(pattern: &[u8], subject: &[u8]) -> Found {
+        found_with(pattern, subject, 0, 0)
+    }
+
+    fn rc(pattern: &[u8], subject: &[u8], options: u32) -> i32 {
+        found_with(pattern, subject, options, 0).0
+    }
+
+    // The expected values come from the library of the original.
+
+    #[test]
+    fn literals_branches_and_groups_match_like_the_original() {
+        assert_eq!(found(b"abc", b"xabcy"), (1, vec![1, 4], (1, 4)));
+        assert_eq!(found(b"a|bc|d", b"xbcd"), (1, vec![1, 3], (1, 3)));
+        assert_eq!(found(b"(a)|(b)", b"b"), (3, vec![0, 1, U, U, 0, 1], (0, 1)));
+        assert_eq!(
+            found(b"(a)(b)(c)", b"abc"),
+            (4, vec![0, 3, 0, 1, 1, 2, 2, 3], (0, 3))
+        );
+        assert_eq!(found(b"(?:ab)+c", b"ababc"), (1, vec![0, 5], (0, 5)));
+        assert_eq!(found(b"(?:ab)+?", b"abab"), (1, vec![0, 2], (0, 2)));
+        assert_eq!(found(b"(?i)AbC", b"xaBc"), (1, vec![1, 4], (1, 4)));
+        assert_eq!(rc(b"(?>ab|a)b", b"ab", 0), PCRE2_ERROR_NOMATCH);
+        // A failed branch counts the character that it looked at.
+        assert_eq!(found(b"ab|a", b"ac"), (1, vec![0, 1], (0, 2)));
+    }
+
+    #[test]
+    fn types_classes_and_assertions_match_like_the_original() {
+        assert_eq!(found(b"[a-c]x", b"zbx"), (1, vec![1, 3], (1, 3)));
+        assert_eq!(found(b"[^a]", b"aab"), (1, vec![2, 3], (2, 3)));
+        assert_eq!(found(b"\\d\\w\\s", b"x1a b"), (1, vec![1, 4], (1, 4)));
+        assert_eq!(found(b"x\\R", b"x\r\n"), (1, vec![0, 3], (0, 3)));
+        assert_eq!(found(b"\\h\\V", b"\tz"), (1, vec![0, 2], (0, 2)));
+        assert_eq!(rc(b"a.c", b"a\nc", 0), PCRE2_ERROR_NOMATCH);
+        assert_eq!(found(b"(?s)a.c", b"a\nc"), (1, vec![0, 3], (0, 3)));
+        assert_eq!(found(b"\\bfoo\\b", b"a foo."), (1, vec![2, 5], (1, 6)));
+        assert_eq!(found(b"\\Bb", b"ab"), (1, vec![1, 2], (0, 2)));
+        assert_eq!(found(b"^ab$", b"ab"), (1, vec![0, 2], (0, 2)));
+        assert_eq!(rc(b"^ab$", b"xab", 0), PCRE2_ERROR_NOMATCH);
+        assert_eq!(found(b"(?m)^b", b"a\nb"), (1, vec![2, 3], (2, 3)));
+        assert_eq!(found(b"\\Aab\\z", b"ab"), (1, vec![0, 2], (0, 2)));
+        assert_eq!(found(b"ab\\Z", b"ab\n"), (1, vec![0, 2], (0, 2)));
+        assert_eq!(found(b"a\\Kb", b"ab"), (1, vec![1, 2], (0, 2)));
+    }
+
+    #[test]
+    fn options_of_a_match_work_like_in_the_original() {
+        assert_eq!(rc(b"", b"abc", PCRE2_NOTEMPTY), PCRE2_ERROR_NOMATCH);
+        assert_eq!(
+            found_with(b"|b", b"ab", PCRE2_NOTEMPTY_ATSTART, 0),
+            (1, vec![1, 1], (1, 1))
+        );
+        assert_eq!(
+            found_with(b"a|ab", b"ab", PCRE2_ENDANCHORED, 0),
+            (1, vec![0, 2], (0, 2))
+        );
+        assert_eq!(found_with(b"abc", b"abcabc", 0, 2), (1, vec![3, 6], (3, 6)));
+        assert_eq!(found_with(b"abc", b"abc", 0, 4).0, PCRE2_ERROR_BADOFFSET);
+        assert_eq!(rc(b"b", b"ab", PCRE2_ANCHORED), PCRE2_ERROR_NOMATCH);
+        assert_eq!(rc(b"b", b"ab", PCRE2_DFA_RESTART), PCRE2_ERROR_BADOPTION);
+    }
+
+    #[test]
+    fn short_vector_of_offsets_gives_zero() {
+        let mut one = MatchData::new(1);
+        assert_eq!(
+            run_with(b"(a)(b)", b"ab", 0, 0, &mut one, None),
+            (0, vec![0, 2], (0, 2))
+        );
+        let mut two = MatchData::new(3);
+        two.set_ovector_count(2);
+        assert_eq!(
+            run_with(b"(a)(b)", b"ab", 0, 0, &mut two, None),
+            (0, vec![0, 2, 0, 1], (0, 2))
+        );
+    }
+
+    #[test]
+    fn limits_count_frames_like_the_original() {
+        let limited = |match_limit: u32, depth_limit: u32| {
+            let mut context = MatchContext::new();
+            context.set_match_limit(match_limit);
+            context.set_depth_limit(depth_limit);
+            let mut data = MatchData::new(4);
+            run_with(b"(a)(b)(c)", b"abc", 0, 0, &mut data, Some(&context)).0
+        };
+        assert_eq!(limited(4, 100), PCRE2_ERROR_MATCHLIMIT);
+        assert_eq!(limited(5, 100), 4);
+        assert_eq!(limited(100, 4), PCRE2_ERROR_DEPTHLIMIT);
+        assert_eq!(limited(100, 5), 4);
+
+        // The vector of frames starts with room for ten frames and doubles.
+        let heap = |pattern: &[u8], subject: &[u8]| {
+            let mut data = MatchData::new(1);
+            run_with(pattern, subject, 0, 0, &mut data, None);
+            data.heapframes_size()
+        };
+        assert_eq!(heap(b"abc", b"abc"), 20480);
+        assert_eq!(heap(&b"(a)".repeat(200), &b"a".repeat(200)), 1_062_400);
+    }
+
+    #[test]
+    fn opcodes_that_are_not_ported_are_reported() {
+        assert_eq!(rc(b"a*", b"aa", 0), ERROR_MATCH_NOT_IMPLEMENTED);
+    }
+}
