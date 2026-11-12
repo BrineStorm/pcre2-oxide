@@ -1352,6 +1352,36 @@ mod tests {
     }
 
     #[test]
+    fn groups_that_end_before_they_start_do_not_break_the_match() {
+        // \C in UTF mode lets [^a]+ back off into the middle of U+2028, so
+        // group 1 ends before it starts, as in the original.
+        let separator = b"\xe2\x80\xa8";
+        let found = found_as(b"\\C([^a]+)(?=\\x{2028})", PCRE2_UTF, separator, 0);
+        assert_eq!((found.0, &found.1[2..]), (2, &[1, 0][..]));
+
+        // References to such a group match nothing. The original reads past
+        // the subject for them.
+        let reference = |pattern: &[u8], subject: &[u8]| found_as(pattern, PCRE2_UTF, subject, 0).0;
+        assert_eq!(reference(b"\\C([^a]+)(?=\\x{2028})\\1", separator), -1);
+        assert_eq!(
+            reference(b"a\\C([^a]+)(?=\\x{2028})\\1*\\1", b"a\xe2\x80\xa8"),
+            -1
+        );
+        assert_eq!(
+            reference(b"a\\C([^a]+)(?=\\x{2028})\\1*(?=a)", b"a\xe2\x80\xa8"),
+            -1
+        );
+        let caseless = b"a\\C([^a]+)(?=\\x{2028})\\1*";
+        assert_eq!(
+            found_as(caseless, PCRE2_UTF | PCRE2_CASELESS, b"a\xe2\x80\xa8", 0).0,
+            2
+        );
+
+        // A script run over such a part checks nothing, as in the original.
+        assert_eq!(reference(b"\\C(*sr:[^a]+)(?=\\x{2028})", separator), 1);
+    }
+
+    #[test]
     fn repeats_of_properties_and_clusters_match_like_the_original() {
         assert_eq!(
             found_as(

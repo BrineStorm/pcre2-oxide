@@ -67,6 +67,13 @@ impl Matcher<'_> {
         let end_ref = ovector[offset + 1];
         let end = self.mb.end_subject;
 
+        // After \C in UTF mode a repeat can back off to before its start,
+        // and a group can end before it starts. The original reads past
+        // the subject for such a group. Here it matches nothing.
+        if end_ref < p {
+            return Reference::NoMatch;
+        }
+
         if caseless {
             if self.utf || self.mb.poptions & PCRE2_UCP != 0 {
                 // A character and its other case may have different lengths
@@ -216,6 +223,15 @@ impl Matcher<'_> {
             if ovector[offset] == ovector[offset + 1] {
                 return Ok(Step::Next);
             }
+            // A group that ends before it starts, after \C in UTF mode,
+            // matches nothing, so only a count of zero passes.
+            if ovector[offset + 1] < ovector[offset] {
+                return Ok(if min == 0 {
+                    Step::Next
+                } else {
+                    Step::Return(MATCH_NOMATCH)
+                });
+            }
         } else if min == 0 || self.mb.poptions & PCRE2_MATCH_UNSET_BACKREF != 0 {
             return Ok(Step::Next);
         }
@@ -236,7 +252,7 @@ impl Matcher<'_> {
         // match had other lengths than the group, it counts again for each
         // try. The group is set here, or the least count failed above.
         let ovector = &self.ovectors[self.ovec(self.f)];
-        let length = ovector[offset + 1] - ovector[offset];
+        let length = ovector[offset + 1].saturating_sub(ovector[offset]);
         let start = self.fr().eptr;
         let locals = &mut self.fm().locals;
         locals.start_eptr = start;
