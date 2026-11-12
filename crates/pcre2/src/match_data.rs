@@ -4,13 +4,15 @@
 //! between matches, so that a block used again needs no new memory unless
 //! the vector has to grow.
 
+use crate::code_unit::CodeUnit;
 use crate::compile::Code;
 use crate::consts::{PCRE2_COPY_MATCHED_SUBJECT, PCRE2_ERROR_NOMATCH, PCRE2_ERROR_PARTIAL};
 use crate::r#match::engine::Frame;
 
-/// The results of a match, `pcre2_match_data` of the original.
+/// The results of a match, `pcre2_match_data` of the original, for a
+/// subject of 8-bit code units unless `U` says otherwise.
 #[derive(Debug)]
-pub struct MatchData {
+pub struct MatchData<U: CodeUnit = u8> {
     /// The number of pairs in the vector of offsets that a match uses.
     pub(crate) oveccount: u16,
     /// The offsets of the match and of the captured strings, two for each.
@@ -20,7 +22,7 @@ pub struct MatchData {
     pub(crate) rc: i32,
     /// The mark that the last match passed back, as the name without its
     /// length.
-    pub(crate) mark: Option<Vec<u8>>,
+    pub(crate) mark: Option<Vec<U>>,
     pub(crate) subject_length: usize,
     pub(crate) start_offset: usize,
     /// The offsets of the leftmost and of the rightmost code unit that the
@@ -41,7 +43,7 @@ pub struct MatchData {
     pub(crate) subject_id: Option<usize>,
     /// The copy of the subject that `PCRE2_COPY_MATCHED_SUBJECT` asks for
     /// after a match.
-    pub(crate) copied_subject: Option<Vec<u8>>,
+    pub(crate) copied_subject: Option<Vec<U>>,
     /// The last match was made by the DFA interpreter, whose results a
     /// substitution cannot use.
     pub(crate) matched_by_dfa: bool,
@@ -54,7 +56,7 @@ pub struct MatchData {
     pub(crate) frame_ovectors: Vec<usize>,
 }
 
-impl Clone for MatchData {
+impl<U: CodeUnit> Clone for MatchData<U> {
     /// A copy of the results. The frames of the last match are working
     /// memory, which can be large, and the copy starts without them.
     fn clone(&self) -> Self {
@@ -70,7 +72,7 @@ impl Clone for MatchData {
     }
 }
 
-impl MatchData {
+impl<U: CodeUnit> MatchData<U> {
     /// A block with room for `oveccount` pairs of offsets,
     /// `pcre2_match_data_create()`. The count is at least 1 and at most
     /// 65535.
@@ -99,7 +101,7 @@ impl MatchData {
 
     /// A block with a pair for the whole match and for each capture group
     /// of a pattern, `pcre2_match_data_create_from_pattern()`.
-    pub fn from_pattern(code: &Code) -> Self {
+    pub fn from_pattern(code: &Code<U>) -> Self {
         Self::new(u32::from(code.re.top_bracket) + 1)
     }
 
@@ -108,7 +110,7 @@ impl MatchData {
     /// subject when the options ask for one. A match and a failure to
     /// match keep the address of the subject, any other result keeps
     /// nothing.
-    pub(crate) fn record_match(&mut self, code: &Code, subject: &[u8], options: u32) {
+    pub(crate) fn record_match(&mut self, code: &Code<U>, subject: &[U], options: u32) {
         self.code_id = code.id();
         self.matched_by_dfa = false;
         self.subject_id = None;
@@ -156,7 +158,7 @@ impl MatchData {
     }
 
     /// The last mark of the match, `pcre2_get_mark()`.
-    pub fn mark(&self) -> Option<&[u8]> {
+    pub fn mark(&self) -> Option<&[U]> {
         self.mark.as_deref()
     }
 
@@ -199,10 +201,10 @@ mod tests {
 
     #[test]
     fn count_of_pairs_is_kept_in_its_limits() {
-        assert_eq!(MatchData::new(0).ovector_count(), 1);
-        assert_eq!(MatchData::new(3).ovector().len(), 6);
-        assert_eq!(MatchData::new(70_000).ovector_count(), 65_535);
-        let mut data = MatchData::new(4);
+        assert_eq!(MatchData::<u8>::new(0).ovector_count(), 1);
+        assert_eq!(MatchData::<u8>::new(3).ovector().len(), 6);
+        assert_eq!(MatchData::<u8>::new(70_000).ovector_count(), 65_535);
+        let mut data = MatchData::<u8>::new(4);
         data.set_ovector_count(2);
         assert_eq!(data.ovector().len(), 4);
         data.set_ovector_count(9);

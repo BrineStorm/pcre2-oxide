@@ -16,13 +16,14 @@ mod repeat_type;
 mod single;
 mod verb;
 
+use crate::code_unit::CodeUnit;
+use crate::code_unit::{back_char, skip_continuation};
 use crate::compile::Code;
 use crate::consts::*;
 use crate::context::MatchContext;
 use crate::internal::*;
 use crate::match_data::MatchData;
 use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF};
-use crate::utf::{back_char, not_first_cu, skip_continuation, valid_utf};
 use engine::*;
 
 /// The options that a match accepts, `PUBLIC_MATCH_OPTIONS`.
@@ -43,13 +44,13 @@ const PUBLIC_MATCH_OPTIONS: u32 = PCRE2_ANCHORED
 /// `pcre2_match()`. Returns the number of pairs set in the vector of
 /// offsets of `match_data`, 0 when they do not all fit, or a negative
 /// error code such as `PCRE2_ERROR_NOMATCH`.
-pub fn match_pattern(
-    code: &Code,
-    subject: &[u8],
+pub fn match_pattern<U: CodeUnit>(
+    code: &Code<U>,
+    subject: &[U],
     start_offset: usize,
     options: u32,
-    match_data: &mut MatchData,
-    mcontext: Option<&MatchContext>,
+    match_data: &mut MatchData<U>,
+    mcontext: Option<&MatchContext<U>>,
 ) -> i32 {
     let rc = run_match(code, subject, start_offset, options, match_data, mcontext);
     match_data.rc = rc;
@@ -59,13 +60,13 @@ pub fn match_pattern(
 
 /// The body of `pcre2_match()`. Every result goes into the match data as
 /// its return code.
-fn run_match(
-    code: &Code,
-    subject: &[u8],
+fn run_match<U: CodeUnit>(
+    code: &Code<U>,
+    subject: &[U],
     start_offset: usize,
     options: u32,
-    match_data: &mut MatchData,
-    mcontext: Option<&MatchContext>,
+    match_data: &mut MatchData<U>,
+    mcontext: Option<&MatchContext<U>>,
 ) -> i32 {
     let re = &code.re;
     let original_options = options;
@@ -122,7 +123,7 @@ fn run_match(
             let next = skip_continuation(subject, start_match, end_subject);
             skipped_bad_start = next != start_match;
             start_match = next;
-        } else if start_match < end_subject && not_first_cu(subject[start_match]) {
+        } else if start_match < end_subject && U::not_first_cu(subject[start_match]) {
             if start_offset > 0 {
                 return PCRE2_ERROR_BADUTFOFFSET;
             }
@@ -137,7 +138,7 @@ fn run_match(
                 check_subject = back_char(subject, check_subject - 1);
             }
         }
-        while let Err(error) = valid_utf(&subject[check_subject..]) {
+        while let Err(error) = U::valid_utf(&subject[check_subject..]) {
             match_data.startchar = check_subject + error.offset;
             if !allow_invalid {
                 return error.code;
@@ -344,9 +345,9 @@ fn run_match(
             // has an explicit CR or LF.
             let nl = matcher.mb.newline;
             if start_match > start_offset
-                && subject[start_match - 1] == b'\r'
+                && subject[start_match - 1].to_u32() == 0x0d
                 && start_match < end_subject
-                && subject[start_match] == b'\n'
+                && subject[start_match].to_u32() == 0x0a
                 && re.flags & PCRE2_HASCRORLF == 0
                 && (nl.nltype == NLTYPE_ANY || nl.nltype == NLTYPE_ANYCRLF || nl.nllen == 2)
             {
@@ -369,7 +370,7 @@ fn run_match(
                     break 'fragments;
                 }
                 matcher.mb.check_subject = start_match;
-                match valid_utf(&subject[start_match..]) {
+                match U::valid_utf(&subject[start_match..]) {
                     Ok(()) => {
                         end_subject = true_end_subject;
                         fragment_options = PCRE2_NOTBOL;
@@ -399,7 +400,7 @@ fn run_match(
     match_data.subject_length = length;
     match_data.start_offset = start_offset;
     let mark_name = |mark: Option<usize>| {
-        mark.map(|at| re.code[at..at + usize::from(re.code[at - 1])].to_vec())
+        mark.map(|at| re.code[at..at + re.code[at - 1].to_u32() as usize].to_vec())
     };
 
     if rc == MATCH_MATCH {
@@ -432,9 +433,9 @@ fn run_match(
 
 /// What the optimizations of the start read from a match: the pattern, the
 /// subject with its end for this match, and the settings of the match.
-pub(crate) struct StartSubject<'a> {
-    pub re: &'a RealCode,
-    pub subject: &'a [u8],
+pub(crate) struct StartSubject<'a, U: CodeUnit = u8> {
+    pub re: &'a RealCode<U>,
+    pub subject: &'a [U],
     pub end_subject: usize,
     pub utf: bool,
     /// The match is a partial one, soft or hard.
@@ -442,7 +443,7 @@ pub(crate) struct StartSubject<'a> {
     pub newline: Newline,
 }
 
-impl StartSubject<'_> {
+impl<U: CodeUnit> StartSubject<'_, U> {
     /// Tests for a newline at a position, `IS_NEWLINE`.
     fn is_newline(&self, ptr: usize) -> bool {
         let text = &self.subject[..self.end_subject];
@@ -465,34 +466,45 @@ const REQ_CU_MAX: usize = 5000;
 /// that can start a match, the code unit that a match must have, and
 /// whether a match must start a line. Both matchers use them.
 pub(crate) struct StartUnits {
-    first: Option<(u8, u8)>,
+    first: Option<(u32, u32)>,
     start_bits: Option<[u8; 32]>,
-    required: Option<(u8, u8)>,
+    required: Option<(u32, u32)>,
     startline: bool,
 }
 
 impl StartUnits {
-    /// The units of a pattern, C 7531-7571. The other case of a code unit
-    /// above 127 in UCP mode is cut to a code unit, as in the original.
-    pub(crate) fn of(re: &RealCode, utf: bool, ucp: bool) -> Self {
-        let other_case = |unit: u8, caseless: bool| {
+    /// The units of a pattern, at the start of `pcre2_match()`. The code
+    /// units are `PCRE2_UCHAR` there, so that a value and the other case
+    /// of a character are cut to a code unit, as in the original. The other
+    /// case of a code unit above 127 comes from Unicode in UCP mode, and in
+    /// 16 and 32 bits also in UTF mode, where such a unit is a character.
+    pub(crate) fn of<U: CodeUnit>(re: &RealCode<U>, utf: bool, ucp: bool) -> Self {
+        let unit_of = |value: u32| U::from_u32(value).to_u32();
+        let unicode_case = if U::WIDTH == 8 {
+            ucp && !utf
+        } else {
+            utf || ucp
+        };
+        let other_case = |unit: u32, caseless: bool| {
             if !caseless {
                 unit
-            } else if unit > 127 && ucp && !utf {
-                ucd_othercase(u32::from(unit)) as u8
+            } else if unit > 127 && unicode_case {
+                unit_of(ucd_othercase(unit))
+            } else if unit < 256 {
+                u32::from(re.tables[FCC_OFFSET + unit as usize])
             } else {
-                re.tables[FCC_OFFSET + usize::from(unit)]
+                unit
             }
         };
         let first = (re.flags & PCRE2_FIRSTSET != 0).then(|| {
-            let unit = re.first_codeunit as u8;
+            let unit = unit_of(re.first_codeunit);
             (unit, other_case(unit, re.flags & PCRE2_FIRSTCASELESS != 0))
         });
         let startline = re.flags & PCRE2_STARTLINE != 0;
         let start_bits = (first.is_none() && !startline && re.flags & PCRE2_FIRSTMAPSET != 0)
             .then_some(re.start_bitmap);
         let required = (re.flags & PCRE2_LASTSET != 0).then(|| {
-            let unit = re.last_codeunit as u8;
+            let unit = unit_of(re.last_codeunit);
             (unit, other_case(unit, re.flags & PCRE2_LASTCASELESS != 0))
         });
         StartUnits {
@@ -503,17 +515,19 @@ impl StartUnits {
         }
     }
 
-    /// Tells whether a code unit is in the map of the start.
-    fn in_bits(bits: &[u8; 32], c: u8) -> bool {
-        bits[usize::from(c / 8)] & (1 << (c & 7)) != 0
+    /// Tells whether a code unit is in the map of the start. A code unit
+    /// above 255 looks at the bit of 255, which the study sets for them.
+    fn in_bits(bits: &[u8; 32], c: u32) -> bool {
+        let c = c.min(255);
+        bits[(c / 8) as usize] & (1 << (c & 7)) != 0
     }
 
     /// Moves the start of a match to a place where a match can begin, C
     /// 7604-7820. Gives nothing when no match can begin. With
     /// PCRE2_FIRSTLINE the search stops at the end of the first line.
-    pub(crate) fn skip(
+    pub(crate) fn skip<U: CodeUnit>(
         &self,
-        matcher: &StartSubject,
+        matcher: &StartSubject<U>,
         mut start_match: usize,
         start_offset: usize,
         anchored: bool,
@@ -536,7 +550,7 @@ impl StartUnits {
             // An anchored pattern can only fail at once.
             if self.first.is_some() || self.start_bits.is_some() {
                 let ok = start_match < end && {
-                    let c = subject[start_match];
+                    let c = subject[start_match].to_u32();
                     self.first.is_some_and(|(cu, cu2)| c == cu || c == cu2)
                         || self.start_bits.is_some_and(|bits| Self::in_bits(&bits, c))
                 };
@@ -547,7 +561,7 @@ impl StartUnits {
         } else if let Some((cu, cu2)) = self.first {
             start_match = subject[start_match..end]
                 .iter()
-                .position(|&c| c == cu || c == cu2)
+                .position(|&c| c.to_u32() == cu || c.to_u32() == cu2)
                 .map_or(end, |found| start_match + found);
             // A partial match may still begin at the end, as in a
             // lookbehind before the first code unit.
@@ -565,16 +579,16 @@ impl StartUnits {
                 // After a CR the start goes past an LF when CRLF counts as
                 // one newline.
                 let nltype = matcher.newline.nltype;
-                if subject[start_match - 1] == b'\r'
+                if subject[start_match - 1].to_u32() == 0x0d
                     && (nltype == NLTYPE_ANY || nltype == NLTYPE_ANYCRLF)
                     && start_match < end
-                    && subject[start_match] == b'\n'
+                    && subject[start_match].to_u32() == 0x0a
                 {
                     start_match += 1;
                 }
             }
         } else if let Some(bits) = &self.start_bits {
-            while start_match < end && !Self::in_bits(bits, subject[start_match]) {
+            while start_match < end && !Self::in_bits(bits, subject[start_match].to_u32()) {
                 start_match += 1;
             }
             if !matcher.partial && start_match >= matcher.end_subject {
@@ -588,9 +602,9 @@ impl StartUnits {
     /// required code unit, C 7824-7920. The search for the code unit is
     /// remembered, and a long subject is not searched. It is not used for
     /// partial matching.
-    pub(crate) fn may_match(
+    pub(crate) fn may_match<U: CodeUnit>(
         &self,
-        matcher: &StartSubject,
+        matcher: &StartSubject<U>,
         start_match: usize,
         anchored: bool,
         req_cu_ptr: &mut Option<usize>,
@@ -608,10 +622,10 @@ impl StartUnits {
         }
         let check_length = end - start_match;
         if check_length < REQ_CU_MAX || (!anchored && check_length < REQ_CU_MAX * 1000) {
-            let found = matcher
-                .subject
-                .get(p..end)
-                .and_then(|rest| rest.iter().position(|&c| c == cu || c == cu2));
+            let found = matcher.subject.get(p..end).and_then(|rest| {
+                rest.iter()
+                    .position(|&c| c.to_u32() == cu || c.to_u32() == cu2)
+            });
             match found {
                 Some(offset) => *req_cu_ptr = Some(p + offset),
                 None => return false,
