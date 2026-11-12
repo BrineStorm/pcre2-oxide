@@ -4,9 +4,12 @@
 
 use pcre2_rs::internal::ERROR_MATCH_NOT_IMPLEMENTED;
 use pcre2_rs::{
-    match_pattern, next_match, MatchData, PCRE2_ERROR_BADUTFOFFSET, PCRE2_ERROR_NOMATCH,
-    PCRE2_ERROR_NULL, PCRE2_ERROR_PARTIAL, PCRE2_ERROR_UTF32_ERR2, PCRE2_ERROR_UTF8_ERR1,
-    PCRE2_UNSET,
+    match_pattern, next_match, substring_copy_byname, substring_copy_bynumber,
+    substring_get_byname, substring_get_bynumber, substring_length_byname,
+    substring_length_bynumber, substring_list_get, substring_number_from_name, Code, MatchData,
+    PCRE2_ERROR_BADUTFOFFSET, PCRE2_ERROR_DEPTHLIMIT, PCRE2_ERROR_HEAPLIMIT,
+    PCRE2_ERROR_MATCHLIMIT, PCRE2_ERROR_NOMATCH, PCRE2_ERROR_NOUNIQUESUBSTRING, PCRE2_ERROR_NULL,
+    PCRE2_ERROR_PARTIAL, PCRE2_ERROR_UTF32_ERR2, PCRE2_ERROR_UTF8_ERR1, PCRE2_UNSET,
 };
 
 use crate::errors::print_error_message;
@@ -17,6 +20,9 @@ use crate::{Outcome, Session};
 /// The value that an offset keeps when a match does not set it,
 /// `JUNK_OFFSET`.
 const JUNK_OFFSET: usize = 0xdead_beef;
+
+/// The size of the buffer for the copy modifiers, in code units.
+const COPY_BUFFER: usize = 256;
 
 /// A part of the subject, or nothing for offsets that do not make one.
 fn part(text: &[u8], start: usize, end: usize) -> &[u8] {
@@ -73,20 +79,6 @@ impl Session<'_> {
             self.not_implemented("DFA matching");
             return Outcome::Ok;
         }
-        if control & (CTL_FINDLIMITS | CTL_FINDLIMITS_NOHEAP) != 0 {
-            self.not_implemented("find_limits");
-            return Outcome::Ok;
-        }
-        if self.dat_datctl.copy_numbers[0] >= 0
-            || self.dat_datctl.copy_names[0] != 0
-            || self.dat_datctl.get_numbers[0] >= 0
-            || self.dat_datctl.get_names[0] != 0
-            || control & CTL_GETALL != 0
-        {
-            self.not_implemented("copy and get");
-            return Outcome::Ok;
-        }
-
         let maxcapcount = usize::from(code.real_code().top_bracket);
         let options = self.dat_datctl.shared.options;
         let mut offset = self.dat_datctl.offset;
@@ -108,28 +100,52 @@ impl Session<'_> {
             };
 
             self.match_data.fill_ovector(JUNK_OFFSET);
-            let context = (control & CTL_NULLCONTEXT == 0).then_some(&self.dat_context);
-            let mut capcount = if control2 & CTL2_NULL_SUBJECT != 0 && !matched_text.is_empty() {
-                // A missing subject is an empty one only with a length of
-                // zero.
-                PCRE2_ERROR_NULL
+            let mut capcount;
+            if control & (CTL_FINDLIMITS | CTL_FINDLIMITS_NOHEAP) != 0 {
+                // The least limits are found with the options of the line
+                // alone.
+                let limits = [
+                    (PCRE2_ERROR_HEAPLIMIT, "heap"),
+                    (PCRE2_ERROR_MATCHLIMIT, "match"),
+                    (PCRE2_ERROR_DEPTHLIMIT, "depth"),
+                ];
+                let skip_heap = usize::from(control & CTL_FINDLIMITS_NOHEAP != 0);
+                capcount = 0;
+                for (error, what) in limits.into_iter().skip(skip_heap) {
+                    capcount =
+                        self.check_match_limit(&code, matched_text, offset, options, error, what);
+                    if capcount == ERROR_MATCH_NOT_IMPLEMENTED {
+                        break;
+                    }
+                }
+                if capcount == 0 {
+                    self.print("Matched, but offsets vector is too small to show all matches\n");
+                    capcount = oveccount as i32;
+                }
             } else {
-                match_pattern(
-                    &code,
-                    matched_text,
-                    offset,
-                    options | g_notempty,
-                    &mut self.match_data,
-                    context,
-                )
-            };
+                let context = (control & CTL_NULLCONTEXT == 0).then_some(&self.dat_context);
+                capcount = if control2 & CTL2_NULL_SUBJECT != 0 && !matched_text.is_empty() {
+                    // A missing subject is an empty one only with a length
+                    // of zero.
+                    PCRE2_ERROR_NULL
+                } else {
+                    match_pattern(
+                        &code,
+                        matched_text,
+                        offset,
+                        options | g_notempty,
+                        &mut self.match_data,
+                        context,
+                    )
+                };
+                if capcount == 0 {
+                    self.print("Matched, but too many substrings\n");
+                    capcount = oveccount as i32;
+                }
+            }
             if capcount == ERROR_MATCH_NOT_IMPLEMENTED {
                 self.not_implemented("matching");
                 return Outcome::Ok;
-            }
-            if capcount == 0 {
-                self.print("Matched, but too many substrings\n");
-                capcount = oveccount as i32;
             }
 
             if capcount >= 0 {
@@ -161,15 +177,17 @@ impl Session<'_> {
                         return Outcome::Abend;
                     }
                     ovecsave = (base + start, base + end);
-                    if let Err(outcome) =
-                        self.show_match(text, &ovector, capcount, maxcapcount, utf)
-                    {
-                        return outcome;
+                    let shown = self.show_match(text, &ovector, capcount, maxcapcount, utf);
+                    if !self.copy_and_get(&code, matched_text, utf, shown) {
+                        return Outcome::Abend;
                     }
                 }
             } else if capcount == PCRE2_ERROR_PARTIAL {
                 let ovector = self.match_data.ovector().to_vec();
                 self.show_partial(text, &ovector, utf);
+                if !self.copy_and_get(&code, matched_text, utf, 1) {
+                    return Outcome::Abend;
+                }
                 if control2 & CTL2_ALLVECTOR != 0 {
                     self.show_ovector(&ovector);
                 }
@@ -205,7 +223,77 @@ impl Session<'_> {
         Outcome::Ok
     }
 
-    /// Shows the captured strings of a match and its mark.
+    /// Finds the least limit of one kind with which the match gives the
+    /// same result, by halving the range, `check_match_limit()`. Returns
+    /// the result of the last match.
+    fn check_match_limit(
+        &mut self,
+        code: &Code,
+        subject: &[u8],
+        offset: usize,
+        options: u32,
+        error: i32,
+        what: &str,
+    ) -> i32 {
+        let (mut min, mut mid, mut max) = (0u32, 64u32, u32::MAX);
+        self.dat_context.set_match_limit(max);
+        self.dat_context.set_depth_limit(max);
+        self.dat_context.set_heap_limit(max);
+        loop {
+            match error {
+                PCRE2_ERROR_HEAPLIMIT => {
+                    // Each try starts without the frames of the one before.
+                    self.dat_context.set_heap_limit(mid);
+                    self.match_data.reset_heapframes();
+                }
+                PCRE2_ERROR_MATCHLIMIT => {
+                    self.dat_context.set_match_limit(mid);
+                }
+                _ => {
+                    self.dat_context.set_depth_limit(mid);
+                }
+            }
+            let capcount = match_pattern(
+                code,
+                subject,
+                offset,
+                options,
+                &mut self.match_data,
+                Some(&self.dat_context),
+            );
+            if capcount == error {
+                if mid & 0x8000_0000 != 0 {
+                    self.print(&format!(
+                        "** Can't find minimum {what} limit: check pattern for restriction\n"
+                    ));
+                    return capcount;
+                }
+                min = mid;
+                mid = if mid == max - 1 {
+                    max
+                } else if max != u32::MAX {
+                    min.wrapping_add(max) / 2
+                } else {
+                    mid * 2
+                };
+            } else if capcount >= 0
+                || capcount == PCRE2_ERROR_NOMATCH
+                || capcount == PCRE2_ERROR_PARTIAL
+            {
+                if mid == min + 1 {
+                    self.print(&format!("Minimum {what} limit = {mid}\n"));
+                    return capcount;
+                }
+                max = mid;
+                mid = min.wrapping_add(max) / 2;
+            } else {
+                return capcount;
+            }
+        }
+    }
+
+    /// Shows the captured strings of a match and its mark. Gives the count
+    /// of strings shown.
     fn show_match(
         &mut self,
         text: &[u8],
@@ -213,7 +301,7 @@ impl Session<'_> {
         capcount: i32,
         maxcapcount: usize,
         utf: bool,
-    ) -> Result<(), Outcome> {
+    ) -> usize {
         let control = self.dat_datctl.shared.control;
         let control2 = self.dat_datctl.shared.control2;
         let oveccount = ovector.len() / 2;
@@ -272,7 +360,179 @@ impl Session<'_> {
                 self.print("\n");
             }
         }
-        Ok(())
+        count
+    }
+
+    /// Shows the captured strings that the copy and get modifiers ask for,
+    /// by number, by name and as a list, `copy_and_get()`. Returns false
+    /// when an error has no message.
+    fn copy_and_get(&mut self, code: &Code, subject: &[u8], utf: bool, capcount: usize) -> bool {
+        let numbers = |list: &[i32]| -> Vec<u32> {
+            list.iter()
+                .take_while(|&&n| n >= 0)
+                .map(|&n| n as u32)
+                .collect()
+        };
+        let names = |list: &[u8]| -> Vec<Vec<u8>> {
+            list.split(|&c| c == 0)
+                .take_while(|name| !name.is_empty())
+                .map(<[u8]>::to_vec)
+                .collect()
+        };
+        let copy_numbers = numbers(&self.dat_datctl.copy_numbers);
+        let copy_names = names(&self.dat_datctl.copy_names);
+        let get_numbers = numbers(&self.dat_datctl.get_numbers);
+        let get_names = names(&self.dat_datctl.get_names);
+
+        for n in copy_numbers {
+            let mut buffer = [0; COPY_BUFFER];
+            let copied = substring_copy_bynumber(&self.match_data, code, subject, n, &mut buffer);
+            match copied {
+                Err(rc) => {
+                    self.print(&format!("Copy substring {n} failed ({rc}): "));
+                    if !print_error_message(&mut self.out, rc, "", "\n", false) {
+                        return false;
+                    }
+                }
+                Ok(length) => {
+                    self.print(&format!("{n:2}C "));
+                    pchars(&mut self.out, &buffer[..length], utf);
+                    self.print(&format!(" ({length})\n"));
+                }
+            }
+            match substring_length_bynumber(&self.match_data, code, n) {
+                Err(rc) => {
+                    self.print(&format!("Get substring {n} length failed ({rc}): "));
+                    if !print_error_message(&mut self.out, rc, "", "\n", false) {
+                        return false;
+                    }
+                }
+                Ok(length) => self.check_length(copied, length),
+            }
+        }
+
+        for name in copy_names {
+            let group = self.group_of_name(code, &name);
+            let mut buffer = [0; COPY_BUFFER];
+            let copied = substring_copy_byname(&self.match_data, code, subject, &name, &mut buffer);
+            match copied {
+                Err(rc) => {
+                    self.print("Copy substring \"");
+                    self.out.extend_from_slice(&name);
+                    self.print(&format!("\" failed ({rc}): "));
+                    if !print_error_message(&mut self.out, rc, "", "\n", false) {
+                        return false;
+                    }
+                }
+                Ok(length) => {
+                    self.print("  C ");
+                    pchars(&mut self.out, &buffer[..length], utf);
+                    self.print(&format!(" ({length}) "));
+                    self.show_group(&name, group);
+                }
+            }
+            match substring_length_byname(&self.match_data, code, &name) {
+                Err(rc) => {
+                    self.print("Get substring \"");
+                    self.out.extend_from_slice(&name);
+                    self.print(&format!("\" length failed ({rc}): "));
+                    if !print_error_message(&mut self.out, rc, "", "\n", false) {
+                        return false;
+                    }
+                }
+                Ok(length) => self.check_length(copied, length),
+            }
+        }
+
+        for n in get_numbers {
+            match substring_get_bynumber(&self.match_data, code, subject, n) {
+                Err(rc) => {
+                    self.print(&format!("Get substring {n} failed ({rc}): "));
+                    if !print_error_message(&mut self.out, rc, "", "\n", false) {
+                        return false;
+                    }
+                }
+                Ok(string) => {
+                    self.print(&format!("{n:2}G "));
+                    pchars(&mut self.out, &string, utf);
+                    self.print(&format!(" ({})\n", string.len()));
+                }
+            }
+        }
+
+        for name in get_names {
+            let group = self.group_of_name(code, &name);
+            match substring_get_byname(&self.match_data, code, subject, &name) {
+                Err(rc) => {
+                    self.print("Get substring \"");
+                    self.out.extend_from_slice(&name);
+                    self.print(&format!("\" failed ({rc}): "));
+                    if !print_error_message(&mut self.out, rc, "", "\n", false) {
+                        return false;
+                    }
+                }
+                Ok(string) => {
+                    self.print("  G ");
+                    pchars(&mut self.out, &string, utf);
+                    self.print(&format!(" ({}) ", string.len()));
+                    self.show_group(&name, group);
+                }
+            }
+        }
+
+        if self.dat_datctl.shared.control & CTL_GETALL != 0 {
+            match substring_list_get(&self.match_data, subject) {
+                Err(rc) => {
+                    self.print(&format!("get substring list failed ({rc}): "));
+                    if !print_error_message(&mut self.out, rc, "", "\n", false) {
+                        return false;
+                    }
+                }
+                Ok(list) => {
+                    for (i, string) in list.iter().take(capcount).enumerate() {
+                        self.print(&format!("{i:2}L "));
+                        pchars(&mut self.out, string, utf);
+                        self.print("\n");
+                    }
+                    if list.len() > capcount {
+                        self.print("** string list not terminated by NULL\n");
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// The number of the group with a name, with a report when the name is
+    /// absent.
+    fn group_of_name(&mut self, code: &Code, name: &[u8]) -> Result<u32, i32> {
+        let group = substring_number_from_name(code, name);
+        if matches!(group, Err(rc) if rc != PCRE2_ERROR_NOUNIQUESUBSTRING) {
+            self.print("Number not found for group \"");
+            self.out.extend_from_slice(name);
+            self.print("\"\n");
+        }
+        group
+    }
+
+    /// Ends the line of a string copied or got by name.
+    fn show_group(&mut self, name: &[u8], group: Result<u32, i32>) {
+        self.out.extend_from_slice(name);
+        match group {
+            Ok(number) => self.print(&format!(" (group {number})\n")),
+            Err(_) => self.print(" (non-unique)\n"),
+        }
+    }
+
+    /// Reports a length of a string that differs from the copied one.
+    fn check_length(&mut self, copied: Result<usize, i32>, length: usize) {
+        if let Ok(copied) = copied {
+            if copied != length {
+                self.print(&format!(
+                    "** Mismatched substring lengths: {copied} {length}\n"
+                ));
+            }
+        }
     }
 
     /// Shows the string of the whole match, with the characters around it

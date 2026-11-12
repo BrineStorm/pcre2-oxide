@@ -20,6 +20,7 @@ mod match_next;
 mod newline;
 mod opcodes;
 mod script_run;
+mod substring;
 mod tables;
 mod ucd;
 mod utf;
@@ -32,6 +33,11 @@ pub use error::{error_message, get_error_message};
 pub use match_data::MatchData;
 pub use match_next::next_match;
 pub use r#match::match_pattern;
+pub use substring::{
+    substring_copy_byname, substring_copy_bynumber, substring_get_byname, substring_get_bynumber,
+    substring_length_byname, substring_length_bynumber, substring_list_get,
+    substring_nametable_scan, substring_number_from_name,
+};
 pub use tables::maketables;
 
 /// Major version of the PCRE2 release that the port follows.

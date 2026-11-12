@@ -1,0 +1,295 @@
+//! The captured strings of a match, by number and by name. After
+//! pcre2_substring.c.
+//!
+//! The match data of the original points to its pattern and subject. Here
+//! the caller passes both, and they must be the ones of the last match.
+
+use crate::compile::Code;
+use crate::consts::*;
+use crate::internal::IMM2_SIZE;
+use crate::match_data::MatchData;
+
+/// The name of an entry of the name table, up to its zero.
+fn entry_name(entry: &[u8]) -> &[u8] {
+    let name = entry.get(IMM2_SIZE..).unwrap_or_default();
+    &name[..name.iter().position(|&c| c == 0).unwrap_or(name.len())]
+}
+
+/// The group number of an entry of the name table.
+fn entry_number(entry: &[u8]) -> u32 {
+    u32::from(entry[0]) << 8 | u32::from(entry[1])
+}
+
+/// The entries of the name table with a name, as the indexes of the first
+/// and the last one, `pcre2_substring_nametable_scan()`. Gives
+/// `PCRE2_ERROR_NOSUBSTRING` for a name that is absent.
+pub fn substring_nametable_scan(code: &Code, name: &[u8]) -> Result<(usize, usize), i32> {
+    let re = &code.re;
+    let size = usize::from(re.name_entry_size);
+    let count = usize::from(re.name_count);
+    let entry = |index: usize| {
+        re.name_table
+            .get(index * size..(index + 1) * size)
+            .unwrap_or(&[0, 0])
+    };
+    let (mut bot, mut top) = (0, count);
+    while top > bot {
+        let mid = (top + bot) / 2;
+        match name.cmp(entry_name(entry(mid))) {
+            std::cmp::Ordering::Equal => {
+                let mut first = mid;
+                while first > 0 && name == entry_name(entry(first - 1)) {
+                    first -= 1;
+                }
+                let mut last = mid;
+                while last + 1 < count && name == entry_name(entry(last + 1)) {
+                    last += 1;
+                }
+                return Ok((first, last));
+            }
+            std::cmp::Ordering::Greater => bot = mid + 1,
+            std::cmp::Ordering::Less => top = mid,
+        }
+    }
+    Err(PCRE2_ERROR_NOSUBSTRING)
+}
+
+/// The number of the group with a name, `pcre2_substring_number_from_name()`.
+/// Gives `PCRE2_ERROR_NOUNIQUESUBSTRING` when groups share the name.
+pub fn substring_number_from_name(code: &Code, name: &[u8]) -> Result<u32, i32> {
+    let (first, last) = substring_nametable_scan(code, name)?;
+    if first != last {
+        return Err(PCRE2_ERROR_NOUNIQUESUBSTRING);
+    }
+    let size = usize::from(code.re.name_entry_size);
+    Ok(entry_number(&code.re.name_table[first * size..]))
+}
+
+/// The length of a captured string, `pcre2_substring_length_bynumber()`.
+/// The start of a match can be after its end through `\K` in an
+/// assertion, which counts as an empty string.
+pub fn substring_length_bynumber(
+    match_data: &MatchData,
+    code: &Code,
+    number: u32,
+) -> Result<usize, i32> {
+    let rc = match_data.rc;
+    if rc == PCRE2_ERROR_PARTIAL {
+        if number > 0 {
+            return Err(PCRE2_ERROR_PARTIAL);
+        }
+    } else if rc < 0 {
+        return Err(rc);
+    }
+    if number > u32::from(code.re.top_bracket) {
+        return Err(PCRE2_ERROR_NOSUBSTRING);
+    }
+    if number >= u32::from(match_data.oveccount) {
+        return Err(PCRE2_ERROR_UNAVAILABLE);
+    }
+    let left = match_data.ovector[2 * number as usize];
+    let right = match_data.ovector[2 * number as usize + 1];
+    if left == PCRE2_UNSET {
+        return Err(PCRE2_ERROR_UNSET);
+    }
+    if left > match_data.subject_length || right > match_data.subject_length {
+        return Err(PCRE2_ERROR_INVALIDOFFSET);
+    }
+    Ok(right.saturating_sub(left))
+}
+
+/// A captured string as a part of the subject.
+fn substring<'s>(
+    match_data: &MatchData,
+    code: &Code,
+    subject: &'s [u8],
+    number: u32,
+) -> Result<&'s [u8], i32> {
+    let size = substring_length_bynumber(match_data, code, number)?;
+    let left = match_data.ovector[2 * number as usize];
+    subject
+        .get(left..left + size)
+        .ok_or(PCRE2_ERROR_INVALIDOFFSET)
+}
+
+/// Copies a captured string into a buffer, with a zero after it,
+/// `pcre2_substring_copy_bynumber()`. Gives its length.
+pub fn substring_copy_bynumber(
+    match_data: &MatchData,
+    code: &Code,
+    subject: &[u8],
+    number: u32,
+    buffer: &mut [u8],
+) -> Result<usize, i32> {
+    let string = substring(match_data, code, subject, number)?;
+    if string.len() + 1 > buffer.len() {
+        return Err(PCRE2_ERROR_NOMEMORY);
+    }
+    buffer[..string.len()].copy_from_slice(string);
+    buffer[string.len()] = 0;
+    Ok(string.len())
+}
+
+/// A captured string in new memory, `pcre2_substring_get_bynumber()`.
+pub fn substring_get_bynumber(
+    match_data: &MatchData,
+    code: &Code,
+    subject: &[u8],
+    number: u32,
+) -> Result<Vec<u8>, i32> {
+    substring(match_data, code, subject, number).map(<[u8]>::to_vec)
+}
+
+/// The number of the first group with a name that is set. Gives
+/// `PCRE2_ERROR_UNSET` when the ones in the vector of offsets are unset.
+fn first_set_number(match_data: &MatchData, code: &Code, name: &[u8]) -> Result<u32, i32> {
+    let (first, last) = substring_nametable_scan(code, name)?;
+    let size = usize::from(code.re.name_entry_size);
+    let mut failure = PCRE2_ERROR_UNAVAILABLE;
+    for index in first..=last {
+        let number = entry_number(&code.re.name_table[index * size..]);
+        if number < u32::from(match_data.oveccount) {
+            if match_data.ovector[2 * number as usize] != PCRE2_UNSET {
+                return Ok(number);
+            }
+            failure = PCRE2_ERROR_UNSET;
+        }
+    }
+    Err(failure)
+}
+
+/// `pcre2_substring_length_byname()`. With duplicate names the first group
+/// that is set counts.
+pub fn substring_length_byname(
+    match_data: &MatchData,
+    code: &Code,
+    name: &[u8],
+) -> Result<usize, i32> {
+    let number = first_set_number(match_data, code, name)?;
+    substring_length_bynumber(match_data, code, number)
+}
+
+/// `pcre2_substring_copy_byname()`.
+pub fn substring_copy_byname(
+    match_data: &MatchData,
+    code: &Code,
+    subject: &[u8],
+    name: &[u8],
+    buffer: &mut [u8],
+) -> Result<usize, i32> {
+    let number = first_set_number(match_data, code, name)?;
+    substring_copy_bynumber(match_data, code, subject, number, buffer)
+}
+
+/// `pcre2_substring_get_byname()`.
+pub fn substring_get_byname(
+    match_data: &MatchData,
+    code: &Code,
+    subject: &[u8],
+    name: &[u8],
+) -> Result<Vec<u8>, i32> {
+    let number = first_set_number(match_data, code, name)?;
+    substring_get_bynumber(match_data, code, subject, number)
+}
+
+/// All captured strings, `pcre2_substring_list_get()`. An unset group gives
+/// an empty string. When the vector of offsets was too small, it gives as
+/// many as the vector has.
+pub fn substring_list_get(match_data: &MatchData, subject: &[u8]) -> Result<Vec<Vec<u8>>, i32> {
+    let rc = match_data.rc;
+    if rc < 0 {
+        return Err(rc);
+    }
+    let count = if rc == 0 {
+        usize::from(match_data.oveccount)
+    } else {
+        rc as usize
+    };
+    Ok(match_data.ovector[..2 * count]
+        .chunks(2)
+        .map(|pair| {
+            let size = pair[1].saturating_sub(pair[0]);
+            if size == 0 {
+                Vec::new()
+            } else {
+                subject.get(pair[0]..pair[1]).unwrap_or_default().to_vec()
+            }
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compile::compile;
+    use crate::r#match::match_pattern;
+
+    fn matched(pattern: &[u8], options: u32, subject: &[u8]) -> (Code, MatchData) {
+        let code = compile(pattern, options, None).unwrap();
+        let mut data = MatchData::from_pattern(&code);
+        assert!(match_pattern(&code, subject, 0, 0, &mut data, None) >= 0);
+        (code, data)
+    }
+
+    #[test]
+    fn strings_are_found_by_number() {
+        let subject = b"xaby";
+        let (code, data) = matched(b"(a)(?:(z)|b)(q)?", 0, subject);
+        assert_eq!(
+            substring_get_bynumber(&data, &code, subject, 0),
+            Ok(b"ab".to_vec())
+        );
+        assert_eq!(substring_length_bynumber(&data, &code, 1), Ok(1));
+        assert_eq!(
+            substring_get_bynumber(&data, &code, subject, 2),
+            Err(PCRE2_ERROR_UNSET)
+        );
+        assert_eq!(
+            substring_length_bynumber(&data, &code, 3),
+            Err(PCRE2_ERROR_UNSET)
+        );
+        assert_eq!(
+            substring_length_bynumber(&data, &code, 4),
+            Err(PCRE2_ERROR_NOSUBSTRING)
+        );
+
+        let mut buffer = [0xff; 3];
+        assert_eq!(
+            substring_copy_bynumber(&data, &code, subject, 0, &mut buffer),
+            Ok(2)
+        );
+        assert_eq!(buffer, *b"ab\0");
+        let mut small = [0; 2];
+        assert_eq!(
+            substring_copy_bynumber(&data, &code, subject, 0, &mut small),
+            Err(PCRE2_ERROR_NOMEMORY)
+        );
+        assert_eq!(
+            substring_list_get(&data, subject),
+            Ok(vec![b"ab".to_vec(), b"a".to_vec()])
+        );
+    }
+
+    #[test]
+    fn strings_are_found_by_name() {
+        let subject = b"b";
+        let (code, data) = matched(b"(?<n>a)|(?<n>b)|(?<m>c)", PCRE2_DUPNAMES, subject);
+        assert_eq!(
+            substring_get_byname(&data, &code, subject, b"n"),
+            Ok(b"b".to_vec())
+        );
+        assert_eq!(
+            substring_length_byname(&data, &code, b"m"),
+            Err(PCRE2_ERROR_UNSET)
+        );
+        assert_eq!(
+            substring_length_byname(&data, &code, b"x"),
+            Err(PCRE2_ERROR_NOSUBSTRING)
+        );
+        assert_eq!(substring_number_from_name(&code, b"m"), Ok(3));
+        assert_eq!(
+            substring_number_from_name(&code, b"n"),
+            Err(PCRE2_ERROR_NOUNIQUESUBSTRING)
+        );
+    }
+}

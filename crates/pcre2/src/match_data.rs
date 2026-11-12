@@ -129,6 +129,16 @@ impl MatchData {
     pub fn heapframes_size(&self) -> usize {
         self.heapframes_size
     }
+
+    /// Drops the frames that the block keeps for the next match, as the
+    /// test driver of the original does before it looks for the least heap
+    /// limit.
+    #[doc(hidden)]
+    pub fn reset_heapframes(&mut self) {
+        self.frames = Vec::new();
+        self.frame_ovectors = Vec::new();
+        self.heapframes_size = 0;
+    }
 }
 
 #[cfg(test)]
