@@ -10,6 +10,15 @@ use crate::internal::NOTACHAR;
 /// be an error code or the count of matches for `PCRE2_DFA_SHORTEST`.
 pub(super) type Res<T> = Result<T, i32>;
 
+/// What the scan of the states does after an opcode.
+pub(super) enum Flow {
+    /// Go on with the next state.
+    Next,
+    /// Run the nested call that the opcode left in the match block, then
+    /// come back to this state with its result.
+    Call,
+}
+
 /// A state, `stateblock` of the original: the offset of an opcode, a count
 /// for repeats and a number of characters to skip.
 #[derive(Clone, Copy)]
@@ -17,6 +26,44 @@ pub(super) struct State {
     pub offset: i32,
     pub count: i32,
     pub data: i32,
+}
+
+/// What a frame does with the result of the nested call that it waits
+/// for.
+pub(super) enum Pending {
+    None,
+    /// An assertion, alone or as the condition of a group. A result that
+    /// is as wanted goes on at `matched`, another one at `failed`.
+    Assert {
+        wanted: bool,
+        matched: i32,
+        failed: Option<i32>,
+    },
+    /// A call of a group from the state at an offset.
+    Recurse {
+        state_offset: i32,
+    },
+    /// A possessive group at a place in the code, which has matched a
+    /// number of times up to a place in the subject.
+    BraPos {
+        code: usize,
+        local_ptr: usize,
+        matched_count: usize,
+        allow_zero: bool,
+    },
+    /// An atomic group at a place in the code.
+    Once {
+        code: usize,
+    },
+}
+
+/// Where a frame has its workspace and its vector of offsets.
+#[derive(Clone, Copy)]
+pub(super) enum Store {
+    /// The ones of the caller of `dfa_match()`.
+    Caller,
+    /// The ones for nested calls in the match block, from these indexes.
+    Nested { workspace: usize, offsets: usize },
 }
 
 /// The arguments and the local variables of one call of
@@ -30,6 +77,9 @@ pub(crate) struct Frame {
     /// The room of each of the two lists of states.
     pub(super) wscount: usize,
     pub(super) rlevel: u32,
+    /// The block of workspace for nested calls that this call uses.
+    pub(super) rws: usize,
+    pub(super) store: Store,
     pub(super) end_code: usize,
     /// The indexes of the two lists of states in the workspace.
     pub(super) active_states: usize,
@@ -44,18 +94,30 @@ pub(crate) struct Frame {
     pub(super) clen: usize,
     /// The state that the scan is at.
     pub(super) i: usize,
+    /// The scan starts again at the first state after this one.
+    pub(super) rewind: bool,
     pub(super) could_continue: bool,
     pub(super) reset_could_continue: bool,
     pub(super) partial_newline: bool,
+    /// The call has set up its first states.
+    pub(super) started: bool,
+    /// The scan is between two characters of the subject.
+    pub(super) between: bool,
+    pub(super) pending: Pending,
+    /// The workspace that the nested call took, to give back.
+    pub(super) reserved: u32,
 }
 
 impl Frame {
+    /// The frame of the outermost call. A nested call sets its level and
+    /// its block of workspace for nested calls after this.
     pub(super) fn new(
         this_start_code: usize,
         current_subject: usize,
         start_offset: usize,
         offsetcount: usize,
         workspace_size: usize,
+        store: Store,
     ) -> Self {
         // Two integers are for bookkeeping. The rest is two lists of the
         // same size.
@@ -67,6 +129,8 @@ impl Frame {
             offsetcount: offsetcount & !1,
             wscount,
             rlevel: 0,
+            rws: 0,
+            store,
             end_code: this_start_code,
             active_states: 2,
             new_states: 2 + wscount * INTS_PER_STATEBLOCK,
@@ -77,9 +141,14 @@ impl Frame {
             c: NOTACHAR,
             clen: 0,
             i: 0,
+            rewind: false,
             could_continue: false,
             reset_could_continue: false,
             partial_newline: false,
+            started: false,
+            between: true,
+            pending: Pending::None,
+            reserved: 0,
         }
     }
 
@@ -138,4 +207,17 @@ impl Frame {
     pub(super) fn drop_active(&mut self) {
         self.active_count = self.active_count.saturating_sub(1);
     }
+
+    /// Moves the scan to the next state.
+    pub(super) fn step(&mut self) {
+        if self.rewind {
+            self.rewind = false;
+            self.i = 0;
+        } else {
+            self.i += 1;
+        }
+    }
 }
+
+/// The size of the workspace of a nested call, in integers, `RWS_RSIZE`.
+pub(super) const RWS_RSIZE: usize = 1000;

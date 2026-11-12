@@ -1,11 +1,16 @@
 //! The run of a pattern, or of a group of it, from one position of the
 //! subject, `internal_dfa_match()` of pcre2_dfa_match.c.
 //!
+//! The function of the original calls itself for assertions, atomic
+//! groups, possessive groups and calls of groups. The port keeps the calls
+//! that wait in a vector of frames, so that a deep nesting takes heap
+//! memory, which the heap limit bounds, and no stack.
+//!
 //! The states live in the workspace as in the original: two integers of
 //! bookkeeping, then two lists of states of three integers each. That
 //! keeps the size checks and the restart after a partial match the same.
 
-use super::frame::{Frame, Res};
+use super::frame::{Flow, Frame, Res, Store, RWS_RSIZE};
 use super::{MatchBlock, INTS_PER_STATEBLOCK};
 use crate::config::LINK_SIZE;
 use crate::consts::*;
@@ -95,8 +100,9 @@ impl MatchBlock<'_> {
             && f.c == u32::from(self.newline.nl[0])
     }
 
-    /// Runs the pattern from a position of the subject,
-    /// `internal_dfa_match()`.
+    /// Runs the pattern from a position of the subject, the outermost
+    /// call of `internal_dfa_match()`. The nested calls run in the loop
+    /// of this function.
     pub(super) fn internal_dfa_match(
         &mut self,
         current_subject: usize,
@@ -111,21 +117,92 @@ impl MatchBlock<'_> {
             start_offset,
             offsets.len(),
             workspace_size,
+            Store::Caller,
         );
-        match self.scan(&mut f, workspace, offsets) {
-            Ok(rc) | Err(rc) => rc,
-        }
+        self.frames.clear();
+        let mut nested_ws = std::mem::take(&mut self.nested_workspace);
+        let mut nested_ov = std::mem::take(&mut self.nested_offsets);
+
+        // The result of a nested call that has ended, for the frame that
+        // waits for it, with the place of its vector of offsets.
+        let mut result: Option<(i32, usize)> = None;
+        let rc = loop {
+            let ws: &mut [i32] = match f.store {
+                Store::Caller => &mut *workspace,
+                Store::Nested { workspace: at, .. } => &mut nested_ws[at..at + RWS_RSIZE],
+            };
+            let flow = match result.take() {
+                None => {
+                    let ov: &mut [usize] = match f.store {
+                        Store::Caller => &mut *offsets,
+                        Store::Nested { offsets: at, .. } => &mut nested_ov[at..at + f.offsetcount],
+                    };
+                    self.scan(&mut f, ws, ov)
+                }
+                Some((rc, child_offsets)) => {
+                    match self.after_call(&mut f, ws, &nested_ov[child_offsets..], rc) {
+                        Ok(Flow::Next) => {
+                            f.step();
+                            continue;
+                        }
+                        other => other.map(|_| None),
+                    }
+                }
+            };
+            match flow {
+                // A nested call starts. Its workspace and its offsets
+                // follow the ones of this frame.
+                Ok(None) => {
+                    let Some(child) = self.call.take() else {
+                        break PCRE2_ERROR_INTERNAL;
+                    };
+                    if let Store::Nested { workspace, offsets } = child.store {
+                        if nested_ws.len() < workspace + RWS_RSIZE {
+                            nested_ws.resize(workspace + RWS_RSIZE, 0);
+                        }
+                        if nested_ov.len() < offsets + child.offsetcount {
+                            nested_ov.resize(offsets + child.offsetcount, 0);
+                        }
+                    }
+                    self.frames.push(std::mem::replace(&mut f, child));
+                }
+                // This call ends. Its result goes to the frame that waits
+                // for it, or it is the result of the whole match.
+                Ok(Some(rc)) | Err(rc) => {
+                    let Some(parent) = self.frames.pop() else {
+                        break rc;
+                    };
+                    let child_offsets = match f.store {
+                        Store::Nested { offsets, .. } => offsets,
+                        Store::Caller => 0,
+                    };
+                    f = parent;
+                    result = Some((rc, child_offsets));
+                }
+            }
+        };
+        self.nested_workspace = nested_ws;
+        self.nested_offsets = nested_ov;
+        rc
     }
 
-    /// Moves along the subject with the states of a call, up to its
-    /// result.
-    fn scan(&mut self, f: &mut Frame, ws: &mut [i32], ov: &mut [usize]) -> Res<i32> {
-        self.enter(f, ws)?;
+    /// Runs a call up to its end, which gives its result, or up to a
+    /// nested call, which gives nothing. It goes on where it stopped.
+    fn scan(&mut self, f: &mut Frame, ws: &mut [i32], ov: &mut [usize]) -> Res<Option<i32>> {
+        if !f.started {
+            self.enter(f, ws)?;
+            f.started = true;
+        }
         loop {
-            self.next_character(f, ws);
+            if f.between {
+                self.next_character(f, ws);
+                f.between = false;
+            }
             while f.i < f.active_count {
-                self.state(f, ws, ov)?;
-                f.i += 1;
+                if let Flow::Call = self.state(f, ws, ov)? {
+                    return Ok(None);
+                }
+                f.step();
             }
 
             // The states of this character are done. Without states for
@@ -146,6 +223,7 @@ impl MatchBlock<'_> {
                 break;
             }
             f.ptr += f.clen;
+            f.between = true;
         }
 
         // With PCRE2_ENDANCHORED a match must end at the end of the
@@ -156,7 +234,7 @@ impl MatchBlock<'_> {
         {
             f.match_count = PCRE2_ERROR_NOMATCH;
         }
-        Ok(f.match_count)
+        Ok(Some(f.match_count))
     }
 
     /// The start of a call: the limits and the first states, one for each
@@ -280,7 +358,7 @@ impl MatchBlock<'_> {
 
     /// Acts on the state that the scan is at. It can add states for the
     /// current character, as at a parenthesis, or for the next one.
-    fn state(&mut self, f: &mut Frame, ws: &mut [i32], ov: &mut [usize]) -> Res<()> {
+    fn state(&mut self, f: &mut Frame, ws: &mut [i32], ov: &mut [usize]) -> Res<Flow> {
         let current = f.active(ws, f.i);
         let mut state_offset = current.offset;
 
@@ -302,7 +380,7 @@ impl MatchBlock<'_> {
                 if f.could_continue {
                     f.reset_could_continue = true;
                 }
-                return Ok(());
+                return Ok(Flow::Next);
             }
             state_offset = state_offset.checked_neg().unwrap_or(i32::MAX);
             ws[f.active_states + f.i * INTS_PER_STATEBLOCK] = state_offset;
@@ -313,7 +391,7 @@ impl MatchBlock<'_> {
         for j in 0..f.i {
             let other = f.active(ws, j);
             if other.offset == state_offset && other.count == current.count {
-                return Ok(());
+                return Ok(Flow::Next);
             }
         }
 
@@ -507,12 +585,36 @@ impl MatchBlock<'_> {
                 self.class(f, ws, op, code, current.count)?;
             }
 
-            // (?!) is compiled to OP_FAIL. The other backtracking verbs
-            // are not supported.
+            // The groups that need a nested call. (?!) is compiled to
+            // OP_FAIL. The other backtracking verbs are not supported.
             OP_FAIL => {}
+
+            OP_ASSERT | OP_ASSERT_NOT | OP_ASSERTBACK | OP_ASSERTBACK_NOT => {
+                return self.assertion(f, op, code);
+            }
+
+            OP_COND | OP_SCOND => return self.condition(f, ws, ov, code),
+
+            OP_RECURSE => return self.recurse(f, code),
+
+            OP_BRAPOS | OP_SBRAPOS | OP_CBRAPOS | OP_SCBRAPOS | OP_BRAPOSZERO => {
+                return self.possessive_group(f, op, code);
+            }
+
+            OP_ONCE => return self.atomic_group(f, code),
+
+            OP_CALLOUT | OP_CALLOUT_STR => {
+                let (rrc, length) = self.do_callout(f, ov, code, 0);
+                if rrc < 0 {
+                    return Err(rrc);
+                }
+                if rrc == 0 {
+                    f.add_active(ws, state_offset + length as i32, 0)?;
+                }
+            }
 
             _ => return Err(PCRE2_ERROR_DFA_UITEM),
         }
-        Ok(())
+        Ok(Flow::Next)
     }
 }

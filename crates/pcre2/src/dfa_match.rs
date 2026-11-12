@@ -4,6 +4,7 @@
 //! positions one after another. `internal` runs the pattern at one of them.
 
 mod frame;
+mod groups;
 mod internal;
 mod repeats;
 mod single;
@@ -16,8 +17,11 @@ use crate::context::MatchContext;
 use crate::internal::*;
 use crate::match_data::MatchData;
 use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF, NLTYPE_FIXED};
+use crate::r#match::callout::CalloutBlock;
 use crate::r#match::{StartSubject, StartUnits};
 use crate::utf::valid_utf;
+use frame::Frame;
+use groups::{RecursionInfo, RwsBlock};
 
 /// The options that a DFA match accepts, `PUBLIC_DFA_MATCH_OPTIONS`.
 const PUBLIC_DFA_MATCH_OPTIONS: u32 = PCRE2_ANCHORED
@@ -55,6 +59,10 @@ pub(crate) struct MatchBlock<'a> {
     bsr_convention: u16,
     match_limit: u32,
     match_limit_depth: u32,
+    heap_limit: u32,
+    /// The heap memory that the workspaces for nested calls take in the
+    /// original, in kibibytes.
+    heap_used: usize,
     match_call_count: u32,
     /// The leftmost and the rightmost place that the match looked at.
     start_used_ptr: usize,
@@ -62,6 +70,19 @@ pub(crate) struct MatchBlock<'a> {
     /// A partial match may be empty, as the pattern has a lookbehind or
     /// can match an empty string.
     allowemptypartial: bool,
+    callout: Option<&'a (dyn Fn(&CalloutBlock) -> i32 + Send + Sync)>,
+    /// The calls of groups that are running, the innermost one last.
+    recursive: Vec<RecursionInfo>,
+    /// The blocks of workspace for nested calls, as the original chains
+    /// them. Only their sizes are kept, for the heap limit.
+    rws: Vec<RwsBlock>,
+    /// The workspaces and the vectors of offsets of nested calls.
+    nested_workspace: Vec<i32>,
+    nested_offsets: Vec<usize>,
+    /// The frames of the calls that wait for a nested one.
+    frames: Vec<Frame>,
+    /// A nested call that an opcode asks for.
+    call: Option<Frame>,
 }
 
 /// Matches a compiled pattern against a subject from a start offset by
@@ -227,10 +248,19 @@ fn run_dfa_match(
         bsr_convention: re.bsr_convention,
         match_limit: mcontext.match_limit().min(re.limit_match),
         match_limit_depth: mcontext.depth_limit().min(re.limit_depth),
+        heap_limit: mcontext.heap_limit().min(re.limit_heap),
+        heap_used: 0,
         match_call_count: 0,
         start_used_ptr: start_match,
         last_used_ptr: start_match,
         allowemptypartial: re.max_lookbehind > 0 || re.flags & PCRE2_MATCH_EMPTY != 0,
+        callout: mcontext.callout(),
+        recursive: Vec::new(),
+        rws: vec![RwsBlock::base()],
+        nested_workspace: Vec::new(),
+        nested_offsets: Vec::new(),
+        frames: Vec::new(),
+        call: None,
     };
     let at = StartSubject {
         re,
@@ -264,6 +294,7 @@ fn run_dfa_match(
 
         mb.start_used_ptr = start_match;
         mb.last_used_ptr = start_match;
+        mb.recursive.clear();
         let rc = mb.internal_dfa_match(
             start_match,
             start_offset,

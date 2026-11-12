@@ -1,0 +1,498 @@
+//! The opcodes of `internal_dfa_match()` that run a group as a pattern of
+//! its own: assertions, conditions, calls of groups, possessive groups and
+//! atomic groups. With them are callouts and the workspace for the nested
+//! calls, `more_workspace()` and `do_callout_dfa()` of pcre2_dfa_match.c.
+
+use super::frame::{Flow, Frame, Pending, Res, Store, RWS_RSIZE};
+use super::MatchBlock;
+use crate::config::LINK_SIZE;
+use crate::consts::*;
+use crate::internal::*;
+use crate::r#match::callout::CalloutBlock;
+
+/// The value of `OP_RREF` that tests for any call of a group,
+/// `RREF_ANY`.
+const RREF_ANY: i32 = 0xffff;
+
+/// The integers that an offset takes in a 64-bit build of the original,
+/// `OVEC_UNIT`. The heap limit counts with it.
+const OVEC_UNIT: u32 = 2;
+/// The size of the first block of workspace for nested calls, which the
+/// original has on the stack, `RWS_BASE_SIZE`.
+const RWS_BASE_SIZE: u32 = 30720 / 4;
+/// The size of the vector of offsets for a call of a group,
+/// `RWS_OVEC_RSIZE`, and for the other nested calls, `RWS_OVEC_OSIZE`.
+const RWS_OVEC_RSIZE: u32 = 1000 * OVEC_UNIT;
+const RWS_OVEC_OSIZE: u32 = 2 * OVEC_UNIT;
+/// The size of the head of a block, `RWS_ANCHOR_SIZE`.
+const RWS_ANCHOR_SIZE: u32 = 4;
+
+/// A block of workspace for nested calls, `RWS_anchor` of the original.
+/// The sizes are numbers of integers. The port keeps the workspaces
+/// elsewhere and counts here what the original would take, so that the
+/// heap limit ends a match at the same point.
+pub(crate) struct RwsBlock {
+    size: u32,
+    free: u32,
+}
+
+impl RwsBlock {
+    /// The first block.
+    pub(super) fn base() -> Self {
+        RwsBlock {
+            size: RWS_BASE_SIZE,
+            free: RWS_BASE_SIZE - RWS_ANCHOR_SIZE,
+        }
+    }
+}
+
+/// A call of a group that is running, `dfa_recursion_info` of the
+/// original. A call of the same group at the same place is a loop.
+pub(crate) struct RecursionInfo {
+    group_num: u32,
+    subject_position: usize,
+    last_used_ptr: usize,
+}
+
+impl MatchBlock<'_> {
+    /// Moves to the next block of workspace for nested calls, which is
+    /// twice as large as this one unless the heap limit cuts it,
+    /// `more_workspace()`.
+    fn more_workspace(&mut self, rws: usize, ovecsize: u32) -> Res<usize> {
+        let requested = RWS_RSIZE as u32 + ovecsize + RWS_ANCHOR_SIZE;
+        let new = rws + 1;
+        if let Some(next) = self.rws.get(new) {
+            // A block that the heap limit has cut cannot grow.
+            if next.size < requested {
+                return Err(PCRE2_ERROR_HEAPLIMIT);
+            }
+        } else {
+            let size = self.rws[rws].size;
+            let most = u32::MAX / 4;
+            let mut newsize = if size >= most / 2 { most } else { size * 2 };
+            let mut newsize_k = (newsize / (1024 / 4)) as usize;
+            let heap_limit = self.heap_limit as usize;
+            if self.heap_used >= heap_limit {
+                newsize = 0;
+                newsize_k = 0;
+            } else {
+                let available = heap_limit - self.heap_used;
+                if newsize_k > available {
+                    newsize = (available * (1024 / 4)) as u32;
+                    newsize_k = available;
+                }
+            }
+            if newsize < requested {
+                return Err(PCRE2_ERROR_HEAPLIMIT);
+            }
+            self.heap_used += newsize_k;
+            self.rws.push(RwsBlock {
+                size: newsize,
+                free: 0,
+            });
+        }
+        self.rws[new].free = self.rws[new].size - RWS_ANCHOR_SIZE;
+        Ok(new)
+    }
+
+    /// Takes a workspace and a vector of offsets of `ovecsize` integers
+    /// for a nested call from the workspace for nested calls. A frame
+    /// that has them keeps them.
+    fn reserve(&mut self, f: &mut Frame, ovecsize: u32) -> Res<()> {
+        let needed = RWS_RSIZE as u32 + ovecsize;
+        if f.reserved == 0 {
+            if self.rws[f.rws].free < needed {
+                f.rws = self.more_workspace(f.rws, ovecsize)?;
+            }
+            self.rws[f.rws].free -= needed;
+            f.reserved = needed;
+        }
+        Ok(())
+    }
+
+    /// Sets up a nested call for a group from a position of the subject,
+    /// with a vector of offsets of `ovecsize` integers.
+    fn call(
+        &mut self,
+        f: &mut Frame,
+        this_start_code: usize,
+        current_subject: usize,
+        ovecsize: u32,
+    ) -> Res<Flow> {
+        self.reserve(f, ovecsize)?;
+        let store = match f.store {
+            Store::Caller => Store::Nested {
+                workspace: 0,
+                offsets: 0,
+            },
+            Store::Nested { workspace, offsets } => Store::Nested {
+                workspace: workspace + RWS_RSIZE,
+                offsets: offsets + f.offsetcount,
+            },
+        };
+        let mut child = Frame::new(
+            this_start_code,
+            current_subject,
+            f.ptr,
+            (ovecsize / OVEC_UNIT) as usize,
+            RWS_RSIZE,
+            store,
+        );
+        child.rlevel = f.rlevel;
+        child.rws = f.rws;
+        self.call = Some(child);
+        Ok(Flow::Call)
+    }
+
+    /// Gives back the workspace of the nested call that has ended.
+    fn release(&mut self, f: &mut Frame) {
+        self.rws[f.rws].free += f.reserved;
+        f.reserved = 0;
+    }
+
+    /// `OP_ASSERT`, `OP_ASSERT_NOT`, `OP_ASSERTBACK` and
+    /// `OP_ASSERTBACK_NOT`. The assertion runs as a pattern at the
+    /// current position.
+    pub(super) fn assertion(&mut self, f: &mut Frame, op: u8, code: usize) -> Res<Flow> {
+        let endasscode = self.end_of_group(code)?;
+        f.pending = Pending::Assert {
+            wanted: op == OP_ASSERT || op == OP_ASSERTBACK,
+            matched: (endasscode + LINK_SIZE + 1) as i32,
+            failed: None,
+        };
+        self.call(f, code, f.ptr, RWS_OVEC_OSIZE)
+    }
+
+    /// `OP_COND` and `OP_SCOND`. The conditions by a back reference and
+    /// by a call of one group are not supported.
+    pub(super) fn condition(
+        &mut self,
+        f: &mut Frame,
+        ws: &mut [i32],
+        ov: &[usize],
+        code: usize,
+    ) -> Res<Flow> {
+        let state_offset = code as i32;
+        let codelink = self.get(code + 1) as i32;
+        let no_branch = state_offset + codelink + LINK_SIZE as i32 + 1;
+        let mut code = code;
+
+        // An automatic callout is between OP_COND and a condition that is
+        // an assertion.
+        if matches!(self.cu(code + LINK_SIZE + 1), OP_CALLOUT | OP_CALLOUT_STR) {
+            let (rrc, length) = self.do_callout(f, ov, code, 1 + LINK_SIZE);
+            if rrc < 0 {
+                return Err(rrc);
+            }
+            if rrc > 0 {
+                return Ok(Flow::Next);
+            }
+            code += length;
+        }
+
+        let condcode = self.cu(code + LINK_SIZE + 1);
+        match condcode {
+            OP_CREF | OP_DNCREF | OP_DNRREF => return Err(PCRE2_ERROR_DFA_UCOND),
+
+            // The condition DEFINE is always false, and the assertion
+            // (?!) is compiled to OP_FAIL.
+            OP_FALSE | OP_FAIL => f.add_active(ws, no_branch, 0)?,
+
+            OP_TRUE => f.add_active(ws, state_offset + LINK_SIZE as i32 + 2, 0)?,
+
+            // Only the test for any call of a group is supported.
+            OP_RREF => {
+                if self.get2(code + LINK_SIZE + 2) != RREF_ANY {
+                    return Err(PCRE2_ERROR_DFA_UCOND);
+                }
+                if self.recursive.is_empty() {
+                    f.add_active(ws, no_branch, 0)?;
+                } else {
+                    f.add_active(ws, state_offset + (LINK_SIZE + 2 + IMM2_SIZE) as i32, 0)?;
+                }
+            }
+
+            // The condition is an assertion.
+            _ => {
+                let asscode = code + LINK_SIZE + 1;
+                let endasscode = self.end_of_group(asscode)?;
+                f.pending = Pending::Assert {
+                    wanted: condcode == OP_ASSERT || condcode == OP_ASSERTBACK,
+                    matched: (endasscode + LINK_SIZE + 1) as i32,
+                    failed: Some(no_branch),
+                };
+                return self.call(f, asscode, f.ptr, RWS_OVEC_OSIZE);
+            }
+        }
+        Ok(Flow::Next)
+    }
+
+    /// `OP_RECURSE`, a call of a group or of the whole pattern. A call
+    /// with a list of groups to give back is not supported.
+    pub(super) fn recurse(&mut self, f: &mut Frame, code: usize) -> Res<Flow> {
+        let callpat = self.get(code + 1);
+        let recno = if callpat == 0 {
+            0
+        } else {
+            self.get2(callpat + 1 + LINK_SIZE) as u32
+        };
+        if self.cu(code + 1 + LINK_SIZE) == OP_CREF {
+            return Err(PCRE2_ERROR_DFA_UITEM);
+        }
+
+        // The workspace is taken before the check for a loop, as in the
+        // original, where a lack of it is the error that shows.
+        self.reserve(f, RWS_OVEC_RSIZE)?;
+
+        // A call of the same group at the same place, with nothing more
+        // of the subject looked at, would go on for ever.
+        let again = |ri: &RecursionInfo| {
+            recno == ri.group_num
+                && f.ptr == ri.subject_position
+                && self.last_used_ptr == ri.last_used_ptr
+        };
+        if self.recursive.iter().any(again) {
+            return Err(PCRE2_ERROR_RECURSELOOP);
+        }
+        self.recursive.push(RecursionInfo {
+            group_num: recno,
+            subject_position: f.ptr,
+            last_used_ptr: self.last_used_ptr,
+        });
+        f.pending = Pending::Recurse {
+            state_offset: code as i32,
+        };
+        self.call(f, callpat, f.ptr, RWS_OVEC_RSIZE)
+    }
+
+    /// `OP_BRAPOS`, `OP_SBRAPOS`, `OP_CBRAPOS`, `OP_SCBRAPOS` and
+    /// `OP_BRAPOSZERO`, a group with a possessive repeat. The group runs
+    /// as a pattern as often as it matches.
+    pub(super) fn possessive_group(&mut self, f: &mut Frame, op: u8, code: usize) -> Res<Flow> {
+        // After OP_BRAPOSZERO comes one of the other opcodes.
+        let allow_zero = op == OP_BRAPOSZERO;
+        let code = code + usize::from(allow_zero);
+        f.pending = Pending::BraPos {
+            code,
+            local_ptr: f.ptr,
+            matched_count: 0,
+            allow_zero,
+        };
+        self.call(f, code, f.ptr, RWS_OVEC_OSIZE)
+    }
+
+    /// `OP_ONCE`, an atomic group, which runs as a pattern.
+    pub(super) fn atomic_group(&mut self, f: &mut Frame, code: usize) -> Res<Flow> {
+        f.pending = Pending::Once { code };
+        self.call(f, code, f.ptr, RWS_OVEC_OSIZE)
+    }
+
+    /// The number of characters in a part of the subject.
+    fn characters(&self, start: usize, end: usize) -> i32 {
+        let part = self.subject.get(start..end).unwrap_or(&[]);
+        let count = if self.utf {
+            part.iter().filter(|&&unit| unit & 0xc0 != 0x80).count()
+        } else {
+            part.len()
+        };
+        count.min(i32::MAX as usize) as i32
+    }
+
+    /// Goes on with the opcode that waited for a nested call, which has
+    /// ended with `rc` and with its matches in `offsets`.
+    pub(super) fn after_call(
+        &mut self,
+        f: &mut Frame,
+        ws: &mut [i32],
+        offsets: &[usize],
+        rc: i32,
+    ) -> Res<Flow> {
+        match std::mem::replace(&mut f.pending, Pending::None) {
+            Pending::None => return Err(PCRE2_ERROR_INTERNAL),
+
+            Pending::Assert {
+                wanted,
+                matched,
+                failed,
+            } => {
+                self.release(f);
+                if rc < 0 && rc != PCRE2_ERROR_NOMATCH {
+                    return Err(rc);
+                }
+                if (rc >= 0) == wanted {
+                    f.add_active(ws, matched, 0)?;
+                } else if let Some(failed) = failed {
+                    f.add_active(ws, failed, 0)?;
+                }
+            }
+
+            Pending::Recurse { state_offset } => {
+                self.release(f);
+                self.recursive.pop();
+                // The call ran out of room for its matches.
+                if rc == 0 {
+                    return Err(PCRE2_ERROR_DFA_RECURSE);
+                }
+                if rc < 0 {
+                    if rc != PCRE2_ERROR_NOMATCH {
+                        return Err(rc);
+                    }
+                    return Ok(Flow::Next);
+                }
+                // Each match gives a state that waits for the characters
+                // of the match to pass, the shortest match first.
+                let next = state_offset + LINK_SIZE as i32 + 1;
+                for pair in offsets[..2 * rc as usize].chunks(2).rev() {
+                    let charcount = self.characters(pair[0], pair[1]);
+                    if charcount > 0 {
+                        f.add_new_data(ws, -next, 0, charcount - 1)?;
+                    } else {
+                        f.add_active(ws, next, 0)?;
+                    }
+                }
+            }
+
+            Pending::BraPos {
+                code,
+                mut local_ptr,
+                mut matched_count,
+                allow_zero,
+            } => {
+                // The group is tried again after each match that is not
+                // empty.
+                if rc < 0 {
+                    if rc != PCRE2_ERROR_NOMATCH {
+                        return Err(rc);
+                    }
+                } else if offsets[1] != offsets[0] {
+                    local_ptr += offsets[1].saturating_sub(offsets[0]);
+                    local_ptr = local_ptr.min(self.end_subject);
+                    matched_count += 1;
+                    f.pending = Pending::BraPos {
+                        code,
+                        local_ptr,
+                        matched_count,
+                        allow_zero,
+                    };
+                    return self.call(f, code, local_ptr, RWS_OVEC_OSIZE);
+                }
+                self.release(f);
+
+                if matched_count > 0 || allow_zero {
+                    let end_subpattern = self.end_of_group(code)?;
+                    let next_state_offset = (end_subpattern + LINK_SIZE + 1) as i32;
+                    // With no other state left, the subject is skipped
+                    // right here. Otherwise the next state waits for the
+                    // end of the matched part.
+                    if f.i + 1 >= f.active_count && f.new_count == 0 {
+                        f.ptr = local_ptr;
+                        f.clen = 0;
+                        f.add_new(ws, next_state_offset, 0)?;
+                    } else {
+                        let charcount = self.characters(f.ptr, local_ptr);
+                        f.add_new_data(ws, -next_state_offset, 0, charcount - 1)?;
+                    }
+                }
+            }
+
+            Pending::Once { code } => {
+                self.release(f);
+                if rc < 0 {
+                    if rc != PCRE2_ERROR_NOMATCH {
+                        return Err(rc);
+                    }
+                    return Ok(Flow::Next);
+                }
+                let (start, end) = (offsets[0], offsets[1]);
+                let end_subpattern = self.end_of_group(code)?;
+                let next_state_offset = (end_subpattern + LINK_SIZE + 1) as i32;
+
+                // A group that repeats gets the state of its start too.
+                let repeats = matches!(self.cu(end_subpattern), OP_KETRMAX | OP_KETRMIN);
+                let repeat_state_offset =
+                    repeats.then(|| (end_subpattern - self.get(end_subpattern + 1)) as i32);
+
+                if end == start {
+                    // After an empty match the next state is at the same
+                    // character, where the check for a state that is
+                    // there already ends a loop over the empty string.
+                    f.add_active(ws, next_state_offset, 0)?;
+                } else if f.i + 1 >= f.active_count && f.new_count == 0 {
+                    f.ptr = (f.ptr + end.saturating_sub(start)).min(self.end_subject);
+                    f.clen = 0;
+                    f.add_new(ws, next_state_offset, 0)?;
+                    // The state of the repeat must be the only current
+                    // one. It might be there already from before the
+                    // skip, and would then be left out.
+                    if let Some(repeat) = repeat_state_offset {
+                        f.active_count = 0;
+                        f.rewind = true;
+                        f.add_active(ws, repeat, 0)?;
+                    }
+                } else {
+                    let charcount = self.characters(start, end);
+                    f.add_new_data(ws, -next_state_offset, 0, charcount - 1)?;
+                    if let Some(repeat) = repeat_state_offset {
+                        f.add_new_data(ws, -repeat, 0, charcount - 1)?;
+                    }
+                }
+            }
+        }
+        Ok(Flow::Next)
+    }
+
+    /// Calls the callout function for a callout in the code,
+    /// `do_callout_dfa()`. The callout is `extracode` code units after
+    /// `code`, which is so for one in a condition. Gives the result of
+    /// the function, or 0 without one, and the length of the callout.
+    pub(super) fn do_callout(
+        &self,
+        f: &Frame,
+        offsets: &[usize],
+        code: usize,
+        extracode: usize,
+    ) -> (i32, usize) {
+        let at = code + extracode;
+        let numbered = self.cu(at) == OP_CALLOUT;
+        let length = if numbered {
+            OP_LENGTHS[usize::from(OP_CALLOUT)]
+        } else {
+            self.get(at + 1 + 2 * LINK_SIZE)
+        };
+        let Some(callout) = self.callout else {
+            return (0, length);
+        };
+
+        let (callout_number, string_offset, string, delimiter) = if numbered {
+            (u32::from(self.cu(at + 1 + 2 * LINK_SIZE)), 0, None, 0)
+        } else {
+            let start = at + 1 + 4 * LINK_SIZE;
+            let string_length = length.saturating_sub(1 + 4 * LINK_SIZE + 2);
+            (
+                0,
+                self.get(at + 1 + 3 * LINK_SIZE),
+                self.code.get(start + 1..start + 1 + string_length),
+                self.cu(start),
+            )
+        };
+        // This matcher has no captures and no marks.
+        let block = CalloutBlock {
+            version: 2,
+            callout_number,
+            capture_top: 1,
+            capture_last: 0,
+            offset_vector: offsets,
+            mark: None,
+            subject: &self.subject[..self.end_subject],
+            start_match: f.current_subject,
+            current_position: f.ptr,
+            pattern_position: self.get(at + 1),
+            next_item_length: self.get(at + 1 + LINK_SIZE),
+            callout_string_offset: string_offset,
+            callout_string: string,
+            callout_string_delimiter: delimiter,
+            callout_flags: 0,
+        };
+        (callout(&block), length)
+    }
+}

@@ -333,3 +333,151 @@ fn damaged_workspace_of_a_restart_does_not_panic() {
         }
     }
 }
+
+#[test]
+fn assertions_and_atomic_groups_match_like_the_original() {
+    assert_eq!(found(b"a(?=b)", b"ab"), (1, vec![0, 1]));
+    assert_eq!(found(b"a(?!b)", b"ab"), failed(PCRE2_ERROR_NOMATCH));
+    assert_eq!(found(b"(?<=a)b", b"ab"), (1, vec![1, 2]));
+    assert_eq!(found(b"(?<!a)b", b"ab"), failed(PCRE2_ERROR_NOMATCH));
+    assert_eq!(found(b"(?>a+)b", b"aab"), (1, vec![0, 3]));
+    assert_eq!(found(b"(?>a+)a", b"aaa"), failed(PCRE2_ERROR_NOMATCH));
+    assert_eq!(found(b"(a)*+b", b"aab"), (1, vec![0, 3]));
+    assert_eq!(found(b"(a)*+a", b"aaa"), failed(PCRE2_ERROR_NOMATCH));
+    assert_eq!(found(b"(?(?=a)ab|cd)", b"cd"), (1, vec![0, 2]));
+    assert_eq!(found(b"(a)(?(1)b|c)", b"ab"), failed(PCRE2_ERROR_DFA_UCOND));
+}
+
+#[test]
+fn calls_of_groups_match_like_the_original() {
+    assert_eq!(found(b"^(a(?1)?b)$", b"aabb"), (1, vec![0, 4]));
+    assert_eq!(found(b"(?(R)a|b)(?R)?", b"ba"), (2, vec![0, 2, 0, 1]));
+    assert_eq!(
+        compiled_with(PCRE2_NO_AUTO_POSSESS).found(b"(?:(?1))+(a*)", b"aaa"),
+        (4, vec![0, 3, 0, 2, 0, 1, 0, 0])
+    );
+    // A call at the same place again is a loop.
+    assert_eq!(
+        found(b"(a|(?R))*z", b"aaz"),
+        failed(PCRE2_ERROR_RECURSELOOP)
+    );
+    // A call has room for 500 matches.
+    let mut subject = vec![b'a'; 602];
+    subject[0] = b'x';
+    subject[601] = b'y';
+    assert_eq!(
+        compiled_with(PCRE2_NO_AUTO_POSSESS).found(b"x(?1)y(a*)", &subject),
+        failed(PCRE2_ERROR_DFA_RECURSE)
+    );
+}
+
+#[test]
+fn limits_end_a_match_like_in_the_original() {
+    let limited =
+        |set: fn(&mut MatchContext, u32) -> i32, limit, pattern: &[u8], subject: &[u8]| {
+            let mut context = MatchContext::new();
+            set(&mut context, limit);
+            let run = Run {
+                context: Some(&context),
+                ..Run::default()
+            };
+            run.found(pattern, subject)
+        };
+    let nested = "a".repeat(5) + &"b".repeat(5);
+    let nested = nested.as_bytes();
+    let all = (1, vec![0, 10]);
+
+    let depth = MatchContext::set_depth_limit;
+    assert_eq!(
+        limited(depth, 2, b"(?=(?=(?=a)))a", b"a"),
+        failed(PCRE2_ERROR_DEPTHLIMIT)
+    );
+    assert_eq!(limited(depth, 3, b"(?=(?=(?=a)))a", b"a"), (1, vec![0, 1]));
+
+    let calls = MatchContext::set_match_limit;
+    assert_eq!(
+        limited(calls, 5, b"^(a(?1)?b)$", nested),
+        failed(PCRE2_ERROR_MATCHLIMIT)
+    );
+    assert_eq!(limited(calls, 6, b"^(a(?1)?b)$", nested), all);
+
+    // The first nested calls take no heap memory.
+    let heap = MatchContext::set_heap_limit;
+    assert_eq!(
+        limited(heap, 1, b"^(a(?1)?b)$", nested),
+        failed(PCRE2_ERROR_HEAPLIMIT)
+    );
+    assert_eq!(limited(heap, 100, b"^(a(?1)?b)$", nested), all);
+    assert_eq!(limited(heap, 0, b"^(a(?1)?b)$", b"aabb"), (1, vec![0, 4]));
+}
+
+#[test]
+fn deep_nesting_takes_heap_memory_and_no_stack() {
+    // The original calls itself once for each level. The port has a
+    // frame on the heap for it, which the heap limit bounds.
+    let deep = "a".repeat(3000) + &"b".repeat(3000);
+    assert_eq!(found(b"^(a(?1)?b)$", deep.as_bytes()), (1, vec![0, 6000]));
+    let mut context = MatchContext::new();
+    context.set_heap_limit(2000);
+    let limited = Run {
+        context: Some(&context),
+        ..Run::default()
+    };
+    assert_eq!(
+        limited.found(b"^(a(?1)?b)$", deep.as_bytes()),
+        failed(PCRE2_ERROR_HEAPLIMIT)
+    );
+}
+
+#[test]
+fn callouts_see_the_match_and_can_end_it() {
+    use std::sync::{Arc, Mutex};
+    // Each callout notes its number, position, start and string. It
+    // gives what a table says for its number.
+    let run = |pattern: &[u8], subject: &[u8], results: &'static [(u32, i32)]| {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let notes = Arc::clone(&seen);
+        let mut context = MatchContext::new();
+        context.set_callout(Some(Arc::new(move |cb: &CalloutBlock| {
+            let string = cb.callout_string.map(<[u8]>::to_vec);
+            notes.lock().unwrap().push((
+                cb.callout_number,
+                cb.current_position,
+                cb.start_match,
+                string,
+            ));
+            assert_eq!((cb.capture_top, cb.capture_last, cb.mark), (1, 0, None));
+            results
+                .iter()
+                .find(|&&(number, _)| number == cb.callout_number)
+                .map_or(0, |&(_, rc)| rc)
+        })));
+        let run = Run {
+            compile_options: PCRE2_NO_START_OPTIMIZE,
+            context: Some(&context),
+            ..Run::default()
+        };
+        let (rc, _) = run.found(pattern, subject);
+        let seen = seen.lock().unwrap().clone();
+        (rc, seen)
+    };
+    assert_eq!(
+        run(b"a(?C1)b(?C{x})c", b"abc", &[]),
+        (1, vec![(1, 1, 0, None), (0, 2, 0, Some(b"x".to_vec()))])
+    );
+    // A positive result fails at the callout, so the match moves on.
+    assert_eq!(
+        run(b"a(?C1)", b"aa", &[(1, 1)]),
+        (PCRE2_ERROR_NOMATCH, vec![(1, 1, 0, None), (1, 2, 1, None)])
+    );
+    // A negative result ends the match with it.
+    assert_eq!(
+        run(b"a(?C2)", b"aa", &[(2, PCRE2_ERROR_CALLOUT)]).0,
+        PCRE2_ERROR_CALLOUT
+    );
+    // A callout before a condition that is an assertion.
+    assert_eq!(
+        run(b"(?(?C3)(?=a)ab|cd)", b"ab", &[]),
+        (1, vec![(3, 0, 0, None)])
+    );
+}
