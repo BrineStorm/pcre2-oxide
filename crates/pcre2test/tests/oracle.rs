@@ -32,6 +32,8 @@ const FILES: &[(&str, &str)] = &[
     ("testinput14", "testoutput14-8"),
     ("testinput15", "testoutput15"),
     ("testinput16", "testoutput16"),
+    ("testinput18", "testoutput18"),
+    ("testinput19", "testoutput19"),
     ("testinput20", "testoutput20"),
     ("testinput21", "testoutput21"),
     ("testinput22", "testoutput22-8"),

@@ -17,11 +17,21 @@
 //! A line that starts with `V` is a pattern conversion. Its fields are the
 //! convert options, the pattern, the glob separator and the glob escape, all
 //! in hex. The answer is `V <error> <offset>` or `V 0 <converted pattern>`.
+//!
+//! A line that starts with `X` goes through the POSIX interface. Its fields
+//! are the flags of `regcomp()`, the pattern, the flags of `regexec()`, the
+//! subject and the start and end of `REG_STARTEND`. The answer is
+//! `X C <error> <offset>` for a failed `regcomp()`, otherwise `X <rc>`
+//! followed by the ten pairs of offsets after a match.
 
+use pcre2_rs::posix::{regcomp, regexec, RegMatch, REG_STARTEND};
 use pcre2_rs::{
     compile, dfa_match, match_pattern, pattern_convert, Code, ConvertContext, MatchContext,
     MatchData, PCRE2_ERROR_PARTIAL, PCRE2_UNSET,
 };
+
+/// The number of entries of `pmatch` in a POSIX case.
+const POSIX_PAIRS: usize = 10;
 
 /// The limits of both matches, which keep a case short.
 const LIMIT: u32 = 100_000;
@@ -83,11 +93,52 @@ fn run_conversion(fields: &[&str]) -> String {
     }
 }
 
+/// Compiles and matches with the POSIX interface for an `X` line.
+fn run_posix(fields: &[&str]) -> String {
+    let [cflags, pattern, eflags, subject, so, eo] = fields[..] else {
+        return "E bad line".to_string();
+    };
+    let (Ok(cflags), Some(pattern), Ok(eflags), Some(subject), Ok(so), Ok(eo)) = (
+        i32::from_str_radix(cflags, 16),
+        bytes(pattern),
+        i32::from_str_radix(eflags, 16),
+        bytes(subject),
+        so.parse::<i32>(),
+        eo.parse::<i32>(),
+    ) else {
+        return "E bad field".to_string();
+    };
+    let regex = match regcomp(&pattern, cflags) {
+        Ok(regex) => regex,
+        Err(error) => return format!("X C {} {}", error.code, error.erroffset),
+    };
+    let mut pmatch = [RegMatch {
+        rm_so: -2,
+        rm_eo: -2,
+    }; POSIX_PAIRS];
+    if eflags & REG_STARTEND != 0 {
+        pmatch[0] = RegMatch {
+            rm_so: so,
+            rm_eo: eo,
+        };
+    }
+    let rc = regexec(&regex, &subject, POSIX_PAIRS, Some(&mut pmatch), eflags);
+    let mut answer = format!("X {rc}");
+    if rc == 0 {
+        for entry in pmatch {
+            answer.push_str(&format!(" {} {}", entry.rm_so, entry.rm_eo));
+        }
+    }
+    answer
+}
+
 /// The answer to one line of input.
 pub fn run_case(line: &str) -> String {
     let fields: Vec<&str> = line.split(' ').collect();
-    if fields.first() == Some(&"V") {
-        return run_conversion(&fields[1..]);
+    match fields.first() {
+        Some(&"V") => return run_conversion(&fields[1..]),
+        Some(&"X") => return run_posix(&fields[1..]),
+        _ => {}
     }
     let [copts, pattern, mopts, subject] = fields[..] else {
         return "E bad line".to_string();

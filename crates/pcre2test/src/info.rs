@@ -123,6 +123,29 @@ const COMPILE_EXTRA_OPTIONS: &[(u32, &str)] = &[
     (PCRE2_EXTRA_TURKISH_CASING, "turkish_casing"),
 ];
 
+/// The match options in the order in which the original shows them.
+const MATCH_OPTIONS: &[(u32, &str)] = &[
+    (PCRE2_ANCHORED, "anchored"),
+    (PCRE2_COPY_MATCHED_SUBJECT, "copy_matched_subject"),
+    (PCRE2_DFA_RESTART, "dfa_restart"),
+    (PCRE2_DFA_SHORTEST, "dfa_shortest"),
+    (PCRE2_DISABLE_RECURSELOOP_CHECK, "disable_recurseloop_check"),
+    (PCRE2_ENDANCHORED, "endanchored"),
+    (PCRE2_NO_JIT, "no_jit"),
+    (PCRE2_NO_UTF_CHECK, "no_utf_check"),
+    (PCRE2_NOTBOL, "notbol"),
+    (PCRE2_NOTEMPTY, "notempty"),
+    (PCRE2_NOTEMPTY_ATSTART, "notempty_atstart"),
+    (PCRE2_NOTEOL, "noteol"),
+    (PCRE2_PARTIAL_HARD, "partial_hard"),
+    (PCRE2_PARTIAL_SOFT, "partial_soft"),
+];
+
+/// `show_match_options()`.
+pub(crate) fn show_match_options(options: u32) -> String {
+    names_of(options, MATCH_OPTIONS)
+}
+
 /// `show_compile_options()`.
 pub(crate) fn show_compile_options(options: u32, before: &str, after: &str) -> String {
     if options == 0 {

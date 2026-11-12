@@ -43,6 +43,9 @@ impl Session<'_> {
     /// Matches the pattern against a subject, as often as a global match
     /// asks, and shows the results.
     pub(crate) fn match_subject(&mut self, subject: &[u8], utf: bool) -> Outcome {
+        if self.pat_patctl.shared.control & CTL_POSIX != 0 {
+            return self.match_posix(subject, utf);
+        }
         // A session without a compiled pattern, which only tests make, has
         // nothing to match.
         let Some(code) = self.compiled_code.clone() else {

@@ -420,10 +420,8 @@ fn exclusive_pattern_modifiers_are_refused() {
         pattern_messages("/abc/hex,expand"),
         "** Not allowed together: expand hex\n"
     );
-    assert_eq!(
-        pattern_messages("/6162/posix,hex"),
-        "** Not implemented: the POSIX interface\n"
-    );
+    // A hex pattern for the POSIX interface compiles.
+    assert_eq!(pattern_messages("/6162/posix,hex"), "");
     assert_eq!(
         pattern_messages("/abc/utf8_input"),
         "** The utf8_input modifier is not allowed in 8-bit mode\n"

@@ -227,8 +227,7 @@ impl Session<'_> {
         }
 
         if control & CTL_POSIX != 0 {
-            self.not_implemented("the POSIX interface");
-            return Ok(Outcome::Skip);
+            return Ok(self.compile_posix());
         }
 
         // Controls that act later are ignored with push. Replacements are

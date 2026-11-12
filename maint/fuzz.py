@@ -7,7 +7,8 @@ Each batch has random cases. A case is a pattern with compile options and a
 subject with match options. The original compiles and matches it through
 its shared library, with pcre2_match() and with pcre2_dfa_match(). A share
 of the cases are glob and POSIX patterns, which go through
-pcre2_pattern_convert() instead. The port
+pcre2_pattern_convert() instead, and another share goes through the POSIX
+interface of libpcre2-posix, which lies next to libpcre2-8. The port
 does the same in the program pcre2fuzz, which the script copies from
 target/debug to target/fuzz first, so that a new build can replace the
 original file while the script runs.
@@ -91,8 +92,14 @@ QUANTIFIERS = ["", "", "", "*", "+", "?", "{2}", "{1,3}", "{0,}", "*?", "+?", "?
 GROUPS = ["(", "(?:", "(?=", "(?!", "(?<=", "(?<!", "(?>", "(?|", "(?i:", "(*sr:", "(?<n>"]
 SUBJECT_UNITS = ["a", "b", "c", "x", "\n", "\r", " ", "1", "_", "é", "Ā", "α", "😀", "́"]
 
-# The share of pattern conversions among the cases.
+# The share of pattern conversions and of POSIX cases among the cases.
 CONVERT_SHARE = 0.1
+POSIX_SHARE = 0.05
+POSIX_PAIRS = 10
+REG_STARTEND = 0x80
+REG_FLAGS = [0x1, 0x2, 0x10, 0x20, 0x200, 0x1000]  # icase newline dotall nosub ungreedy nospec
+REG_UTF, REG_UCP = 0x40, 0x400
+REG_EXEC_FLAGS = [0x4, 0x8, 0x100]  # notbol noteol notempty
 CONVERT_UTF = 0x01
 CONVERT_TYPES = [
     0x10,  # glob
@@ -149,9 +156,33 @@ def random_conversion(rng):
     return ("V", options, pattern, separator, escape)
 
 
+def random_posix(rng):
+    """A pattern and a subject for regcomp() and regexec()."""
+    utf = rng.random() < 0.3
+    cflags = (REG_UTF | (REG_UCP if rng.random() < 0.5 else 0)) if utf else 0
+    for flag in REG_FLAGS:
+        if rng.random() < (0.03 if flag == 0x1000 else 0.1):
+            cflags |= flag
+    eflags = 0
+    for flag in REG_EXEC_FLAGS:
+        if rng.random() < 0.07:
+            eflags |= flag
+    pattern = random_pattern(rng, utf).encode("utf-8")
+    units = SUBJECT_UNITS if utf else SUBJECT_UNITS[:9]
+    subject = "".join(rng.choice(units) for _ in range(rng.randint(0, 12))).encode("utf-8")
+    so, eo = -1, -1
+    if rng.random() < 0.2:
+        eflags |= REG_STARTEND
+        so = rng.randint(0, len(subject))
+        eo = rng.randint(so, len(subject))
+    return ("X", cflags, pattern, eflags, subject, so, eo)
+
+
 def random_case(rng):
     if rng.random() < CONVERT_SHARE:
         return random_conversion(rng)
+    if rng.random() < POSIX_SHARE:
+        return random_posix(rng)
     utf = rng.random() < 0.4
     copts = UTF | (UCP if rng.random() < 0.5 else 0) if utf else 0
     for option in COMPILE_OPTIONS:
@@ -169,6 +200,19 @@ def random_case(rng):
     if not utf and rng.random() < 0.2:
         subject += bytes([rng.randrange(256)])
     return copts, pattern, mopts, subject
+
+
+class RegexT(ctypes.Structure):
+    """regex_t of pcre2posix.h."""
+    _fields_ = [
+        ("code", ctypes.c_void_p), ("match_data", ctypes.c_void_p), ("endp", ctypes.c_char_p),
+        ("nsub", ctypes.c_size_t), ("erroffset", ctypes.c_size_t), ("cflags", ctypes.c_int),
+    ]
+
+
+class RegMatch(ctypes.Structure):
+    """regmatch_t of pcre2posix.h."""
+    _fields_ = [("rm_so", ctypes.c_int), ("rm_eo", ctypes.c_int)]
 
 
 class Library:
@@ -205,6 +249,13 @@ class Library:
         ]
         lib.pcre2_converted_pattern_free_8.argtypes = [vp]
         self.lib = lib
+        posix = ctypes.CDLL(str(pathlib.Path(path).with_name("libpcre2-posix-3.dll")))
+        posix.pcre2_regcomp.argtypes = [ctypes.POINTER(RegexT), ctypes.c_char_p, ctypes.c_int]
+        posix.pcre2_regexec.argtypes = [
+            ctypes.POINTER(RegexT), ctypes.c_char_p, sz, ctypes.POINTER(RegMatch), ctypes.c_int,
+        ]
+        posix.pcre2_regfree.argtypes = [ctypes.POINTER(RegexT)]
+        self.posix = posix
         self.context = lib.pcre2_match_context_create_8(None)
         lib.pcre2_set_match_limit_8(self.context, LIMIT)
         lib.pcre2_set_depth_limit_8(self.context, LIMIT)
@@ -232,9 +283,26 @@ class Library:
         lib.pcre2_converted_pattern_free_8(buffer)
         return f"V 0 {converted.hex() or '-'}"
 
+    def posix_run(self, cflags, pattern, eflags, subject, so, eo):
+        posix = self.posix
+        preg = RegexT()
+        rc = posix.pcre2_regcomp(ctypes.byref(preg), pattern, cflags)
+        if rc != 0:
+            return f"X C {rc} {preg.erroffset}"
+        pmatch = (RegMatch * POSIX_PAIRS)(*[RegMatch(-2, -2)] * POSIX_PAIRS)
+        if eflags & REG_STARTEND:
+            pmatch[0] = RegMatch(so, eo)
+        rc = posix.pcre2_regexec(ctypes.byref(preg), subject, POSIX_PAIRS, pmatch, eflags)
+        posix.pcre2_regfree(ctypes.byref(preg))
+        if rc != 0:
+            return f"X {rc}"
+        return " ".join([f"X {rc}"] + [f"{m.rm_so} {m.rm_eo}" for m in pmatch])
+
     def answer(self, case):
         if case[0] == "V":
             return self.convert(*case[1:])
+        if case[0] == "X":
+            return self.posix_run(*case[1:])
         return self.run(*case)
 
     def run(self, copts, pattern, mopts, subject):
@@ -261,6 +329,9 @@ def line_of(case):
     if case[0] == "V":
         _, options, pattern, separator, escape = case
         return f"V {options:x} {pattern.hex() or '-'} {separator:x} {escape:x}"
+    if case[0] == "X":
+        _, cflags, pattern, eflags, subject, so, eo = case
+        return f"X {cflags:x} {pattern.hex() or '-'} {eflags:x} {subject.hex() or '-'} {so} {eo}"
     copts, pattern, mopts, subject = case
     return f"{copts:x} {pattern.hex() or '-'} {mopts:x} {subject.hex() or '-'}"
 
@@ -269,6 +340,8 @@ def describe(case):
     """The pattern and the subject or the kind of conversion, for a finding."""
     if case[0] == "V":
         return f"conversion {case[2]!r} with options {case[1]:x}"
+    if case[0] == "X":
+        return f"POSIX {case[2]!r} on {case[4]!r}"
     return f"{case[1]!r} on {case[3]!r}"
 
 

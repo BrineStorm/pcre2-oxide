@@ -23,6 +23,7 @@ mod match_next;
 mod newline;
 mod opcodes;
 mod pattern_info;
+pub mod posix;
 mod script_run;
 mod serialize;
 mod study;

@@ -161,14 +161,14 @@ comparison.
 Stage 2 first, then stage 3. Steps marked hard are larger or more intricate.
 Line numbers are those of the original files.
 
-Every test file in scope passes in full. The later stages come in this order.
+Every test file in scope passes in full, with the POSIX interface of `testinput18` and
+`testinput19`. The later stages come in this order.
 
-1. The POSIX wrapper, `testinput18` and `testinput19`.
-2. The 16-bit and 32-bit libraries. The readers of compiled code in the matchers, the
+1. The 16-bit and 32-bit libraries. The readers of compiled code in the matchers, the
    study, the automatic possessification and the search for groups become one generic
    reader on this way.
-3. The C ABI crate, with `unsafe` in it alone.
-4. `pcre2grep`.
+2. The C ABI crate, with `unsafe` in it alone.
+3. `pcre2grep`.
 
 `tests/regressions.txt`, written by `maint/regressions.py`, collects the cases of reviews
 and fuzzing with the answers of the original.

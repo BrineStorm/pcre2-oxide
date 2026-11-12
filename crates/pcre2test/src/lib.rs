@@ -21,6 +21,7 @@ mod input;
 mod matching;
 mod modifiers;
 mod pattern;
+mod posix;
 mod printint;
 mod substitute;
 mod tables;
@@ -38,7 +39,7 @@ use std::sync::{Arc, Mutex};
 
 /// The limit on nested parentheses that the driver sets instead of the
 /// default of the library.
-const PARENS_NEST_DEFAULT: u32 = 220;
+pub(crate) const PARENS_NEST_DEFAULT: u32 = 220;
 
 /// The characters that can delimit a pattern.
 const PATTERN_DELIMITERS: &[u8] = b"/!\"'`%&-=_:;,@~";
@@ -159,6 +160,9 @@ struct Session<'a> {
     /// The size of the input buffers of the original, `pbuffer8_size`. It
     /// limits a converted pattern.
     pbuffer_size: usize,
+    /// The pattern that the POSIX interface compiled, `preg` of the
+    /// original.
+    posix: Option<pcre2_rs::posix::Regex>,
 }
 
 impl<'a> Session<'a> {
@@ -201,6 +205,7 @@ impl<'a> Session<'a> {
             tables3: None,
             patstack: Vec::new(),
             pbuffer_size: PBUFFER_START_SIZE,
+            posix: None,
         }
     }
 
