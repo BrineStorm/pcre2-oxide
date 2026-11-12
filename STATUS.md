@@ -82,6 +82,7 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   groups.
 - Stage 1, `pcre2_match`, lookahead and lookbehind assertions, conditional groups and
   the moves back of fixed and varying lookbehinds.
+- Stage 1, `pcre2_match`, back references by number and by name, repeated and caseless.
 
 The driver echoes input, handles comments, `#if`, `#endif`, `#forbid_utf`, `#perltest`,
 `#newline_default`, `#pattern` and `#subject`, and passes a prepared pattern to the compiler.
@@ -94,17 +95,16 @@ comparison.
 
 The order of the steps for `pcre2_match`. Steps marked hard are larger or more intricate.
 
-1. Back references.
-2. Calls of groups and (*ACCEPT). Hard.
-3. Backtracking verbs, marks and `\K`.
-4. The rest of the outer match function, with the optimizations of the start, partial
+1. Calls of groups and (*ACCEPT). Hard.
+2. Backtracking verbs, marks and `\K`.
+3. The rest of the outer match function, with the optimizations of the start, partial
    matches, the offset limit and the first line.
-5. The passes after the code generator for the anchors and the first and the required
+4. The passes after the code generator for the anchors and the first and the required
    code unit.
-6. The study of the least length of a match. Hard.
-7. The study of the code units that can start a match. Hard.
-8. The automatic possessification. Hard.
-9. Callouts in the engine and in the driver.
+5. The study of the least length of a match. Hard.
+6. The study of the code units that can start a match. Hard.
+7. The automatic possessification. Hard.
+8. Callouts in the engine and in the driver.
 
 Later, the code generator for classes in UTF mode, classes with set operators, the list of
 groups that a call gives back and the scan of a substring.

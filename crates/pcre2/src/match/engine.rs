@@ -50,6 +50,9 @@ pub(crate) const RM7: u8 = 7;
 pub(crate) const RM8: u8 = 8;
 pub(crate) const RM9: u8 = 9;
 pub(crate) const RM10: u8 = 10;
+pub(crate) const RM20: u8 = 20;
+pub(crate) const RM21: u8 = 21;
+pub(crate) const RM22: u8 = 22;
 pub(crate) const RM23: u8 = 23;
 pub(crate) const RM24: u8 = 24;
 pub(crate) const RM25: u8 = 25;
@@ -547,6 +550,7 @@ impl Matcher<'_> {
             OP_REVERSE => Ok(self.reverse()),
             OP_VREVERSE => Ok(self.vreverse()),
             OP_FAIL => Ok(Step::Return(MATCH_NOMATCH)),
+            OP_REF | OP_REFI | OP_DNREF | OP_DNREFI => self.reference(op),
             OP_BRAZERO => Ok(self.brazero()),
             OP_BRAMINZERO => Ok(self.braminzero()),
             OP_SKIPZERO => Ok(self.skipzero()),
@@ -585,6 +589,9 @@ impl Matcher<'_> {
             RM8 => Ok(self.brapos_resume(rrc)),
             RM9 => Ok(self.brazero_resume(rrc)),
             RM10 => Ok(self.braminzero_resume(rrc)),
+            RM20 => self.ref_min_resume(rrc),
+            RM21 => Ok(self.ref_max_resume(rrc)),
+            RM22 => Ok(self.ref_lengths_resume(rrc)),
             RM23 | RM200 => self.class_min_resume(rrc),
             RM24 | RM201 => Ok(self.class_max_resume(rm, rrc)),
             RM25 | RM27 => self.char_min_resume(rrc),

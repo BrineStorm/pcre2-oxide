@@ -5,6 +5,7 @@
 mod assert;
 pub(crate) mod engine;
 mod groups;
+mod reference;
 mod repeat_char;
 mod repeat_class;
 mod repeat_type;
@@ -574,7 +575,38 @@ mod tests {
     }
 
     #[test]
+    fn back_references_match_like_the_original() {
+        assert_eq!(found(b"(a+)b\\1", b"aabaa"), (2, vec![0, 5, 0, 2], (0, 5)));
+        assert_eq!(
+            found(b"(?i)(ab)\\1", b"abAB"),
+            (2, vec![0, 4, 0, 2], (0, 4))
+        );
+        assert_eq!(found(b"(a)\\1{2,}", b"aaaa"), (2, vec![0, 4, 0, 1], (0, 4)));
+        assert_eq!(found(b"(a)\\1*?b", b"aaab"), (2, vec![0, 4, 0, 1], (0, 4)));
+        assert_eq!(rc(b"(a)\\1++a", b"aaa", 0), PCRE2_ERROR_NOMATCH);
+        assert_eq!(rc(b"(ab)\\1", b"aba", 0), PCRE2_ERROR_NOMATCH);
+
+        let with_options = |pattern: &[u8], options: u32, subject: &[u8]| {
+            let code = compile(pattern, options, None).unwrap();
+            let mut data = MatchData::from_pattern(&code);
+            let rc = match_pattern(&code, subject, 0, 0, &mut data, None);
+            (rc, data.ovector().to_vec())
+        };
+        // An unset group matches nothing, or an empty string on request.
+        assert_eq!(with_options(b"(a)?\\1", 0, b"b").0, PCRE2_ERROR_NOMATCH);
+        assert_eq!(
+            with_options(b"(a)?\\1", PCRE2_MATCH_UNSET_BACKREF, b"b"),
+            (1, vec![0, 0, U, U])
+        );
+        // A duplicated name refers to the first of its groups that is set.
+        assert_eq!(
+            with_options(b"(?<n>a)|(?<n>b)\\k<n>", PCRE2_DUPNAMES, b"bb"),
+            (3, vec![0, 2, U, U, 0, 1])
+        );
+    }
+
+    #[test]
     fn opcodes_that_are_not_ported_are_reported() {
-        assert_eq!(rc(b"(a)\\1", b"aa", 0), ERROR_MATCH_NOT_IMPLEMENTED);
+        assert_eq!(rc(b"(a)(?1)", b"aa", 0), ERROR_MATCH_NOT_IMPLEMENTED);
     }
 }

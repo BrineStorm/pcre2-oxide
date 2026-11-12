@@ -1,0 +1,329 @@
+//! Back references, possibly repeated. After `match_ref()` and the cases
+//! `OP_DNREF` to `OP_REFI` of `match()` in pcre2_match.c.
+
+use super::engine::*;
+use super::repeat_char::{REPTYPE_MIN, REPTYPE_POS, REP_MAX, REP_MIN, REP_TYP};
+use crate::consts::*;
+use crate::internal::*;
+use crate::utf::get_char_inc;
+
+/// The flags of a caseless reference, `REFI_FLAG_CASELESS_RESTRICT` and
+/// `REFI_FLAG_TURKISH_CASING`.
+const REFI_FLAG_CASELESS_RESTRICT: u8 = 0x1;
+const REFI_FLAG_TURKISH_CASING: u8 = 0x2;
+
+/// What a back reference finds at the subject position.
+enum Reference {
+    /// The reference matches this many code units.
+    Match(usize),
+    NoMatch,
+    /// The subject ends inside the reference.
+    Partial,
+}
+
+impl Matcher<'_> {
+    /// Tells whether two characters are the same without case in UTF or
+    /// UCP mode, with the sets of characters that have more than two cases.
+    fn same_without_case(c: u32, d: u32, caseopts: u8) -> bool {
+        let restrict = caseopts & REFI_FLAG_CASELESS_RESTRICT != 0;
+        if !restrict && caseopts & REFI_FLAG_TURKISH_CASING != 0 && ucd_any_i(d) {
+            return ucd_fold_i_turkish(c) == ucd_fold_i_turkish(d);
+        }
+        if c == d || c == ucd_othercase(d) {
+            return true;
+        }
+        let set = &UCD_CASELESS_SETS[usize::from(ucd_caseset(d))..];
+        // A restricted match ignores the sets that start with ASCII.
+        if restrict && set[0] < 128 {
+            return false;
+        }
+        for &member in set {
+            if c < member {
+                return false;
+            }
+            if c == member {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Matches the string of a capture group at the subject position,
+    /// `match_ref()`. `offset` is the index of the group in the vector of
+    /// offsets. An unset group matches nothing, or an empty string with
+    /// `PCRE2_MATCH_UNSET_BACKREF`.
+    fn match_ref(&self, offset: usize, caseless: bool, caseopts: u8) -> Reference {
+        let ovector = &self.ovectors[self.ovec(self.f)];
+        if offset >= self.fr().offset_top || ovector[offset] == PCRE2_UNSET {
+            return if self.mb.poptions & PCRE2_MATCH_UNSET_BACKREF != 0 {
+                Reference::Match(0)
+            } else {
+                Reference::NoMatch
+            };
+        }
+        let start = self.fr().eptr;
+        let mut eptr = start;
+        let mut p = ovector[offset];
+        let end_ref = ovector[offset + 1];
+        let end = self.mb.end_subject;
+
+        if caseless {
+            if self.utf || self.mb.poptions & PCRE2_UCP != 0 {
+                // A character and its other case may have different lengths
+                // in UTF-8, so the length counts along the reference.
+                while p < end_ref {
+                    if eptr >= end {
+                        return Reference::Partial;
+                    }
+                    let c = get_char_inc(self.subject, &mut eptr, self.utf);
+                    let d = get_char_inc(self.subject, &mut p, self.utf);
+                    if !Self::same_without_case(c, d, caseopts) {
+                        return Reference::NoMatch;
+                    }
+                }
+            } else {
+                while p < end_ref {
+                    if eptr >= end {
+                        return Reference::Partial;
+                    }
+                    if self.lcc(self.subject[p]) != self.lcc(self.subject[eptr]) {
+                        return Reference::NoMatch;
+                    }
+                    p += 1;
+                    eptr += 1;
+                }
+            }
+        } else if self.mb.partial != 0 {
+            while p < end_ref {
+                if eptr >= end {
+                    return Reference::Partial;
+                }
+                if self.subject[p] != self.subject[eptr] {
+                    return Reference::NoMatch;
+                }
+                p += 1;
+                eptr += 1;
+            }
+        } else {
+            let length = end_ref - p;
+            if end - eptr < length || self.subject[p..end_ref] != self.subject[eptr..eptr + length]
+            {
+                return Reference::NoMatch;
+            }
+            eptr += length;
+        }
+        Reference::Match(eptr - start)
+    }
+
+    /// One more match of the reference of the current frame. Gives the
+    /// outcome of a failure, after the check for a partial match.
+    fn ref_step(&mut self) -> Option<Outcome> {
+        let locals = self.fr().locals;
+        match self.match_ref(locals.ptr, locals.byte1 != 0, locals.byte2) {
+            Reference::Match(length) => {
+                self.fm().eptr += length;
+                None
+            }
+            found => {
+                if matches!(found, Reference::Partial) {
+                    self.fm().eptr = self.mb.end_subject;
+                }
+                Some(self.check_partial().map(|()| Step::Return(MATCH_NOMATCH)))
+            }
+        }
+    }
+
+    /// `OP_REF`, `OP_REFI`, `OP_DNREF` and `OP_DNREFI`, with the repeat that
+    /// may follow. A reference by a duplicated name uses the first of its
+    /// groups that is set, or the last one.
+    pub(super) fn reference(&mut self, op: u8) -> Outcome {
+        let mut ecode = self.fr().ecode;
+        let caseless = op == OP_REFI || op == OP_DNREFI;
+        let offset;
+        let caseopts;
+        if op == OP_DNREF || op == OP_DNREFI {
+            caseopts = if caseless {
+                self.op_at(ecode + 1 + 2 * IMM2_SIZE)
+            } else {
+                0
+            };
+            let entry_size = usize::from(self.re.name_entry_size);
+            let mut slot = self.imm2(ecode + 1) as usize * entry_size;
+            let count = self.imm2(ecode + 1 + IMM2_SIZE);
+            ecode += 1 + 2 * IMM2_SIZE + usize::from(caseless);
+            let mut found = 0;
+            for _ in 0..count {
+                let table = &self.re.name_table;
+                let number = usize::from(table[slot]) << 8 | usize::from(table[slot + 1]);
+                found = (2 * number).wrapping_sub(2);
+                if found < self.fr().offset_top
+                    && self.ovectors[self.ovec(self.f).start + found] != PCRE2_UNSET
+                {
+                    break;
+                }
+                slot += entry_size;
+            }
+            offset = found;
+        } else {
+            caseopts = if caseless {
+                self.op_at(ecode + 1 + IMM2_SIZE)
+            } else {
+                0
+            };
+            offset = (2 * self.imm2(ecode + 1) as usize).wrapping_sub(2);
+            ecode += 1 + IMM2_SIZE + usize::from(caseless);
+        }
+        let locals = &mut self.fm().locals;
+        locals.byte1 = u8::from(caseless);
+        locals.byte2 = caseopts;
+        locals.ptr = offset;
+
+        let repeat = self.op_at(ecode);
+        let (min, max, reptype) = match repeat {
+            OP_CRRANGE | OP_CRMINRANGE | OP_CRPOSRANGE => {
+                let min = self.imm2(ecode + 1);
+                let max = match self.imm2(ecode + 1 + IMM2_SIZE) {
+                    0 => u32::MAX,
+                    max => max,
+                };
+                ecode += 1 + 2 * IMM2_SIZE;
+                (min, max, REP_TYP[usize::from(repeat - OP_CRSTAR)])
+            }
+            OP_CRSTAR..=OP_CRPOSQUERY => {
+                ecode += 1;
+                let kind = usize::from(repeat - OP_CRSTAR);
+                (REP_MIN[kind], REP_MAX[kind], REP_TYP[kind])
+            }
+            _ => {
+                // A single reference.
+                self.fm().ecode = ecode;
+                if let Some(outcome) = self.ref_step() {
+                    return outcome;
+                }
+                return Ok(Step::Next);
+            }
+        };
+        let frame = self.fm();
+        frame.ecode = ecode;
+        frame.locals.min = min;
+        frame.locals.max = max;
+
+        // An empty group matches however many times. So does an unset one
+        // that may be repeated zero times or that matches as empty.
+        let range = self.ovec(self.f);
+        let ovector = &self.ovectors[range];
+        if offset < self.fr().offset_top && ovector[offset] != PCRE2_UNSET {
+            if ovector[offset] == ovector[offset + 1] {
+                return Ok(Step::Next);
+            }
+        } else if min == 0 || self.mb.poptions & PCRE2_MATCH_UNSET_BACKREF != 0 {
+            return Ok(Step::Next);
+        }
+
+        for _ in 0..min {
+            if let Some(outcome) = self.ref_step() {
+                return outcome;
+            }
+        }
+        if min == max {
+            return Ok(Step::Next);
+        }
+        if reptype == REPTYPE_MIN {
+            return Ok(self.try_rest(RM20));
+        }
+
+        // A maximizing repeat takes as many as it can. When a caseless
+        // match had other lengths than the group, it counts again for each
+        // try. The group is set here, or the least count failed above.
+        let ovector = &self.ovectors[self.ovec(self.f)];
+        let length = ovector[offset + 1] - ovector[offset];
+        let start = self.fr().eptr;
+        let locals = &mut self.fm().locals;
+        locals.start_eptr = start;
+        locals.size = length;
+        let mut samelengths = true;
+        let mut count = min;
+        while count < max {
+            let locals = self.fr().locals;
+            match self.match_ref(locals.ptr, locals.byte1 != 0, locals.byte2) {
+                Reference::Match(slength) => {
+                    if slength != length {
+                        samelengths = false;
+                    }
+                    self.fm().eptr += slength;
+                }
+                found => {
+                    // The position stays for a soft partial match.
+                    if matches!(found, Reference::Partial)
+                        && self.mb.partial != 0
+                        && self.mb.end_subject > self.mb.start_used_ptr
+                    {
+                        self.hit_end()?;
+                    }
+                    break;
+                }
+            }
+            count += 1;
+        }
+        if reptype == REPTYPE_POS {
+            return Ok(Step::Next);
+        }
+        if samelengths {
+            return Ok(self.try_rest(RM21));
+        }
+        self.fm().locals.max = count;
+        Ok(self.try_rest(RM22))
+    }
+
+    /// `RM20`, after a try of a minimizing repeat of a reference.
+    pub(super) fn ref_min_resume(&mut self, rrc: i32) -> Outcome {
+        if rrc != MATCH_NOMATCH {
+            return Ok(Step::Return(rrc));
+        }
+        if !self.count_up() {
+            return Ok(Step::Return(MATCH_NOMATCH));
+        }
+        if let Some(outcome) = self.ref_step() {
+            return outcome;
+        }
+        Ok(self.try_rest(RM20))
+    }
+
+    /// `RM21`, after a try of a maximizing repeat whose matches all had the
+    /// length of the group. The position goes back by one match.
+    pub(super) fn ref_max_resume(&mut self, rrc: i32) -> Step {
+        if rrc != MATCH_NOMATCH {
+            return Step::Return(rrc);
+        }
+        let locals = self.fr().locals;
+        let eptr = self.fr().eptr;
+        if eptr < locals.start_eptr + locals.size {
+            return Step::Return(MATCH_NOMATCH);
+        }
+        self.fm().eptr = eptr - locals.size;
+        self.try_rest(RM21)
+    }
+
+    /// `RM22`, after a try of a maximizing repeat whose matches had other
+    /// lengths. The repeat is matched again with one match less.
+    pub(super) fn ref_lengths_resume(&mut self, rrc: i32) -> Step {
+        if rrc != MATCH_NOMATCH {
+            return Step::Return(rrc);
+        }
+        let locals = self.fr().locals;
+        if self.fr().eptr == locals.start_eptr {
+            return Step::Return(MATCH_NOMATCH);
+        }
+        let frame = self.fm();
+        frame.eptr = locals.start_eptr;
+        frame.locals.max -= 1;
+        for _ in locals.min..locals.max - 1 {
+            if let Reference::Match(slength) =
+                self.match_ref(locals.ptr, locals.byte1 != 0, locals.byte2)
+            {
+                self.fm().eptr += slength;
+            }
+        }
+        self.try_rest(RM22)
+    }
+}
