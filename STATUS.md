@@ -85,6 +85,10 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
 - Stage 1, `pcre2_match`, back references by number and by name, repeated and caseless.
 - Stage 1, `pcre2_match`, backtracking verbs and marks.
 - Stage 1, `pcre2_match`, calls of groups and of the whole pattern.
+- Stage 1, `pcre2_match`, the optimizations of the start with the first and the required
+  code unit, the start map, the start of a line and the least length. The engine gives
+  the results of the original for all subjects of `testinput1`, on the code of the
+  original.
 - The captured strings by number and by name, and the driver modifiers that copy them,
   get them and find the least limits of a match.
 
@@ -99,14 +103,12 @@ comparison.
 
 The order of the steps for `pcre2_match`. Steps marked hard are larger or more intricate.
 
-1. The rest of the outer match function, with the optimizations of the start, partial
-   matches, the offset limit and the first line.
-2. The passes after the code generator for the anchors and the first and the required
+1. The passes after the code generator for the anchors and the first and the required
    code unit.
-3. The study of the least length of a match. Hard.
-4. The study of the code units that can start a match. Hard.
-5. The automatic possessification. Hard.
-6. Callouts in the engine and in the driver.
+2. The study of the least length of a match. Hard.
+3. The study of the code units that can start a match. Hard.
+4. The automatic possessification. Hard.
+5. Callouts in the engine and in the driver.
 
 Later, the code generator for classes in UTF mode, classes with set operators, the list of
 groups that a call gives back and the scan of a substring.

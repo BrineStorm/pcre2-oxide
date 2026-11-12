@@ -24,7 +24,9 @@ Lines of the output, each with fields that a space separates:
        code with a hyphen for an unset offset, start, leftmost and rightmost
        code unit looked at, mark or a hyphen
     K  the least match limit and the least depth limit that give the same
-       result, or hyphens for a result that is an error
+       result, or hyphens for a result that is an error. A limit of zero
+       means that the match did not run, as when the optimizations of the
+       start find that it cannot match.
 
 Numbers in hex are options, flags and code units. Byte strings are in hex
 and a hyphen stands for an empty one. A subject line is used when its
@@ -171,8 +173,8 @@ class Library:
     def match(self, code, subject, options, match_limit=None, depth_limit=None):
         """The return code and the R line of a match."""
         lib = self.lib
-        lib.pcre2_set_match_limit_8(self.context, match_limit or 10_000_000)
-        lib.pcre2_set_depth_limit_8(self.context, depth_limit or 10_000_000)
+        lib.pcre2_set_match_limit_8(self.context, 10_000_000 if match_limit is None else match_limit)
+        lib.pcre2_set_depth_limit_8(self.context, 10_000_000 if depth_limit is None else depth_limit)
         data = lib.pcre2_match_data_create_from_pattern_8(code, None)
         rc = lib.pcre2_match_8(code, subject, len(subject), 0, options, data, self.context)
         ovector = lib.pcre2_get_ovector_pointer_8(data)
@@ -194,7 +196,7 @@ class Library:
 
     def least_limit(self, code, subject, rc, which):
         """The least limit of one kind that gives the same return code."""
-        low, high = 1, 10_000_000
+        low, high = 0, 10_000_000
         while low < high:
             middle = (low + high) // 2
             limits = {"match_limit": middle} if which == "match" else {"depth_limit": middle}

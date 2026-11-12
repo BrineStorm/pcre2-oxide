@@ -146,13 +146,19 @@ fn matches_are_the_matches_of_the_original() {
                     if fields[1] != "-" {
                         let least_match: u32 = fields[1].parse().expect("a limit");
                         let least_depth: u32 = fields[2].parse().expect("a limit");
+                        // A least limit of zero has nothing below it. The
+                        // match did not run.
                         let checks = [
-                            (least_match, u32::MAX, Ok(&ours)),
-                            (least_match - 1, u32::MAX, Err(PCRE2_ERROR_MATCHLIMIT)),
-                            (u32::MAX, least_depth, Ok(&ours)),
-                            (u32::MAX, least_depth - 1, Err(PCRE2_ERROR_DEPTHLIMIT)),
+                            Some((least_match, u32::MAX, Ok(&ours))),
+                            least_match
+                                .checked_sub(1)
+                                .map(|limit| (limit, u32::MAX, Err(PCRE2_ERROR_MATCHLIMIT))),
+                            Some((u32::MAX, least_depth, Ok(&ours))),
+                            least_depth
+                                .checked_sub(1)
+                                .map(|limit| (u32::MAX, limit, Err(PCRE2_ERROR_DEPTHLIMIT))),
                         ];
-                        for (match_limit, depth_limit, want) in checks {
+                        for (match_limit, depth_limit, want) in checks.into_iter().flatten() {
                             let (rc, got) = limited(code, &subject, match_limit, depth_limit);
                             let fits = match want {
                                 Ok(line) => got == *line,

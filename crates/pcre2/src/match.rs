@@ -136,15 +136,6 @@ fn run_match(
         }
     }
 
-    // The optimizations of the start are not ported yet. Only code of the
-    // original asks for them so far.
-    if re.optimization_flags & PCRE2_OPTIM_START_OPTIMIZE != 0
-        && (re.flags & (PCRE2_FIRSTSET | PCRE2_LASTSET | PCRE2_FIRSTMAPSET | PCRE2_STARTLINE) != 0
-            || re.minlength != 0)
-    {
-        return ERROR_MATCH_NOT_IMPLEMENTED;
-    }
-
     let anchored = (re.overall_options | options) & PCRE2_ANCHORED != 0;
     let firstline = !anchored && re.overall_options & PCRE2_FIRSTLINE != 0;
     let bumpalong_limit = match mcontext.offset_limit() {
@@ -239,12 +230,26 @@ fn run_match(
     };
 
     // The start positions are tried one after another. The optimizations
-    // of the start, which use the first and the required code unit, come
-    // with the passes after the code generator.
+    // of the start skip the ones where no match can begin.
+    let units = StartUnits::of(&matcher);
+    let mut req_cu_ptr = None;
     let mut start_partial = None;
     let mut match_partial = None;
     let mut rc;
     loop {
+        if re.optimization_flags & PCRE2_OPTIM_START_OPTIMIZE != 0 {
+            match units.skip(&mut matcher, start_match, start_offset, anchored, firstline) {
+                Some(next) => start_match = next,
+                None => {
+                    rc = MATCH_NOMATCH;
+                    break;
+                }
+            }
+            if partial == 0 && !units.may_match(&matcher, start_match, anchored, &mut req_cu_ptr) {
+                rc = MATCH_NOMATCH;
+                break;
+            }
+        }
         if start_match > bumpalong_limit {
             rc = MATCH_NOMATCH;
             break;
@@ -358,6 +363,177 @@ fn run_match(
         return PCRE2_ERROR_PARTIAL;
     }
     PCRE2_ERROR_NOMATCH
+}
+
+/// The longest part of the subject that is searched for the required code
+/// unit of an anchored pattern, `REQ_CU_MAX`. An unanchored pattern
+/// searches a thousand times more.
+const REQ_CU_MAX: usize = 5000;
+
+/// What the optimizations of the start know from the compiled pattern: the
+/// first code unit of a match in its two cases, the map of the code units
+/// that can start a match, the code unit that a match must have, and
+/// whether a match must start a line.
+struct StartUnits {
+    first: Option<(u8, u8)>,
+    start_bits: Option<[u8; 32]>,
+    required: Option<(u8, u8)>,
+    startline: bool,
+}
+
+impl StartUnits {
+    /// The units of a pattern, C 7531-7571. The other case of a code unit
+    /// above 127 in UCP mode is cut to a code unit, as in the original.
+    fn of(matcher: &Matcher) -> Self {
+        let re = matcher.re;
+        let other_case = |unit: u8, caseless: bool| {
+            if !caseless {
+                unit
+            } else if unit > 127 && matcher.ucp && !matcher.utf {
+                ucd_othercase(u32::from(unit)) as u8
+            } else {
+                matcher.fcc(unit)
+            }
+        };
+        let first = (re.flags & PCRE2_FIRSTSET != 0).then(|| {
+            let unit = re.first_codeunit as u8;
+            (unit, other_case(unit, re.flags & PCRE2_FIRSTCASELESS != 0))
+        });
+        let startline = re.flags & PCRE2_STARTLINE != 0;
+        let start_bits = (first.is_none() && !startline && re.flags & PCRE2_FIRSTMAPSET != 0)
+            .then_some(re.start_bitmap);
+        let required = (re.flags & PCRE2_LASTSET != 0).then(|| {
+            let unit = re.last_codeunit as u8;
+            (unit, other_case(unit, re.flags & PCRE2_LASTCASELESS != 0))
+        });
+        StartUnits {
+            first,
+            start_bits,
+            required,
+            startline,
+        }
+    }
+
+    /// Tells whether a code unit is in the map of the start.
+    fn in_bits(bits: &[u8; 32], c: u8) -> bool {
+        bits[usize::from(c / 8)] & (1 << (c & 7)) != 0
+    }
+
+    /// Moves the start of a match to a place where a match can begin, C
+    /// 7604-7820. Gives nothing when no match can begin. With
+    /// PCRE2_FIRSTLINE the search stops at the end of the first line.
+    fn skip(
+        &self,
+        matcher: &mut Matcher,
+        mut start_match: usize,
+        start_offset: usize,
+        anchored: bool,
+        firstline: bool,
+    ) -> Option<usize> {
+        let subject = matcher.subject;
+        let mut end = matcher.mb.end_subject;
+        if firstline {
+            let mut t = start_match;
+            while t < end && !matcher.is_newline(t) {
+                t += 1;
+                if matcher.utf {
+                    while t < end && subject[t] & 0xc0 == 0x80 {
+                        t += 1;
+                    }
+                }
+            }
+            end = t;
+        }
+
+        if anchored {
+            // An anchored pattern can only fail at once.
+            if self.first.is_some() || self.start_bits.is_some() {
+                let ok = start_match < end && {
+                    let c = subject[start_match];
+                    self.first.is_some_and(|(cu, cu2)| c == cu || c == cu2)
+                        || self.start_bits.is_some_and(|bits| Self::in_bits(&bits, c))
+                };
+                if !ok {
+                    return None;
+                }
+            }
+        } else if let Some((cu, cu2)) = self.first {
+            start_match = subject[start_match..end]
+                .iter()
+                .position(|&c| c == cu || c == cu2)
+                .map_or(end, |found| start_match + found);
+            // A partial match may still begin at the end, as in a
+            // lookbehind before the first code unit.
+            if matcher.mb.partial == 0 && start_match >= matcher.mb.end_subject {
+                return None;
+            }
+        } else if self.startline {
+            if start_match > start_offset {
+                while start_match < end && !matcher.was_newline(start_match) {
+                    start_match += 1;
+                    if matcher.utf {
+                        while start_match < end && subject[start_match] & 0xc0 == 0x80 {
+                            start_match += 1;
+                        }
+                    }
+                }
+                // After a CR the start goes past an LF when CRLF counts as
+                // one newline.
+                let nltype = matcher.mb.newline.nltype;
+                if subject[start_match - 1] == b'\r'
+                    && (nltype == NLTYPE_ANY || nltype == NLTYPE_ANYCRLF)
+                    && start_match < end
+                    && subject[start_match] == b'\n'
+                {
+                    start_match += 1;
+                }
+            }
+        } else if let Some(bits) = &self.start_bits {
+            while start_match < end && !Self::in_bits(bits, subject[start_match]) {
+                start_match += 1;
+            }
+            if matcher.mb.partial == 0 && start_match >= matcher.mb.end_subject {
+                return None;
+            }
+        }
+        Some(start_match)
+    }
+
+    /// Tells whether a match from a start can have the least length and the
+    /// required code unit, C 7824-7920. The search for the code unit is
+    /// remembered, and a long subject is not searched. It is not used for
+    /// partial matching.
+    fn may_match(
+        &self,
+        matcher: &Matcher,
+        start_match: usize,
+        anchored: bool,
+        req_cu_ptr: &mut Option<usize>,
+    ) -> bool {
+        let end = matcher.mb.end_subject;
+        if end.saturating_sub(start_match) < usize::from(matcher.re.minlength) {
+            return false;
+        }
+        let Some((cu, cu2)) = self.required else {
+            return true;
+        };
+        let p = start_match + usize::from(self.first.is_some());
+        if req_cu_ptr.is_some_and(|found| p <= found) {
+            return true;
+        }
+        let check_length = end - start_match;
+        if check_length < REQ_CU_MAX || (!anchored && check_length < REQ_CU_MAX * 1000) {
+            let found = matcher
+                .subject
+                .get(p..end)
+                .and_then(|rest| rest.iter().position(|&c| c == cu || c == cu2));
+            match found {
+                Some(offset) => *req_cu_ptr = Some(p + offset),
+                None => return false,
+            }
+        }
+        true
+    }
 }
 
 /// A newline of one or two fixed code units.
@@ -894,6 +1070,47 @@ mod tests {
             .0,
             PCRE2_ERROR_MATCHLIMIT
         );
+    }
+
+    #[test]
+    fn optimizations_of_the_start_skip_where_no_match_can_begin() {
+        // The units that the passes after the code generator find, set by
+        // hand. The results are the ones of the original in testoutput1.
+        let with_units = |pattern: &[u8], flags: u32, first: u8, last: u8| {
+            let mut re = compile(pattern, 0, None).unwrap().re;
+            re.flags |= flags;
+            re.first_codeunit = u32::from(first);
+            re.last_codeunit = u32::from(last);
+            Code { re }
+        };
+        let run = |code: &Code, subject: &[u8]| {
+            let mut data = MatchData::from_pattern(code);
+            let rc = match_pattern(code, subject, 0, 0, &mut data, None);
+            (rc, data.ovector().to_vec(), data.mark().map(<[u8]>::to_vec))
+        };
+
+        // (*COMMIT) acts only where the first code unit is.
+        let commit = with_units(b"(*COMMIT)ABC", PCRE2_FIRSTSET, b'A', 0);
+        assert_eq!(run(&commit, b"DEFABC"), (1, vec![3, 6], None));
+        let mut plain = commit.clone();
+        plain.re.optimization_flags &= !PCRE2_OPTIM_START_OPTIMIZE;
+        assert_eq!(run(&plain, b"DEFABC").0, PCRE2_ERROR_NOMATCH);
+
+        // Without the required code unit the match does not run, and no
+        // mark comes back.
+        let required = with_units(b"(?=a(*MARK:A)b)..x", PCRE2_LASTSET, 0, b'x');
+        assert_eq!(
+            run(&required, b"abpq"),
+            (PCRE2_ERROR_NOMATCH, vec![0, 0], None)
+        );
+        assert_eq!(
+            run(&required, b"abxy"),
+            (1, vec![0, 3], Some(b"A".to_vec()))
+        );
+
+        // A caseless first code unit is found in either case.
+        let caseless = with_units(b"(?i)b", PCRE2_FIRSTSET | PCRE2_FIRSTCASELESS, b'b', 0);
+        assert_eq!(run(&caseless, b"aaB").1, vec![2, 3]);
     }
 
     #[test]
