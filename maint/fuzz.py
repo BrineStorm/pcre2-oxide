@@ -34,7 +34,12 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = ROOT / "target" / "fuzz"
 BUILT = ROOT / "target" / "debug" / "pcre2fuzz.exe"
 PROGRAM = OUT / "pcre2fuzz.exe"
-BATCH = 400
+BATCH = 2000
+# The pause after a batch, in seconds. A batch takes a fraction of a second,
+# so the script uses a small share of one core and leaves the machine quiet.
+PAUSE = 3
+# The priority class of the script and of pcre2fuzz on Windows, idle.
+IDLE_PRIORITY = 0x00000040
 TIMEOUT = 120
 LIMIT = 100_000
 DFA_WORKSPACE = 1000
@@ -197,7 +202,7 @@ def run_port(cases):
     text = "".join(line_of(case) + "\n" for case in cases)
     try:
         done = subprocess.run([str(PROGRAM)], input=text.encode(), capture_output=True,
-                              timeout=TIMEOUT)
+                              timeout=TIMEOUT, creationflags=IDLE_PRIORITY)
     except subprocess.TimeoutExpired:
         return None
     answers = done.stdout.decode(errors="replace").splitlines()
@@ -234,6 +239,8 @@ def main():
     args = sys.argv[1:]
     if not args:
         sys.exit(__doc__)
+    kernel = ctypes.windll.kernel32
+    kernel.SetPriorityClass(kernel.GetCurrentProcess(), IDLE_PRIORITY)
     library = Library(args[0])
     batches = int(args[args.index("--batches") + 1]) if "--batches" in args else None
     seed = int(args[args.index("--seed") + 1]) if "--seed" in args else int(time.time())
@@ -271,6 +278,7 @@ def main():
                 found += 1
         findings.flush()
         log(f"batch {number}: {len(cases)} cases, {found} findings")
+        time.sleep(PAUSE)
 
 
 if __name__ == "__main__":
