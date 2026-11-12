@@ -9,10 +9,11 @@
 use super::engine::*;
 use super::property::has_prop;
 use super::repeat_char::{REPTYPE_MIN, REPTYPE_POS};
+use crate::code_unit::CodeUnit;
+use crate::code_unit::{back_char, get_char_len};
 use crate::consts::PCRE2_ERROR_INTERNAL;
 use crate::internal::*;
 use crate::ucd::{ucd_graphbreak, UCP_GBTABLE};
-use crate::utf::{back_char, get_char_len};
 
 /// The place where a minimizing repeat of a property resumes, with the
 /// number that the original has for the type of the property. A type that
@@ -36,7 +37,7 @@ fn prop_min_resume_point(ptype: u8) -> Option<u8> {
     })
 }
 
-impl Matcher<'_> {
+impl<U: CodeUnit> Matcher<'_, U> {
     /// Tells whether a character passes the property test of the repeat in
     /// the current frame. The frame has the opcode of the test in `c`, the
     /// type of the property in `byte1` and its value in `byte2`. The

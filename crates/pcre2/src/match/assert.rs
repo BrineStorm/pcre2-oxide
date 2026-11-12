@@ -8,12 +8,12 @@
 //! failure or an (*ACCEPT).
 
 use super::engine::*;
-use crate::config::LINK_SIZE;
+use crate::code_unit::back_char;
+use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::internal::*;
-use crate::utf::back_char;
 
-impl Matcher<'_> {
+impl<U: CodeUnit> Matcher<'_, U> {
     /// Takes the captures of the frame of an (*ACCEPT) in an assertion into
     /// the current frame.
     fn take_accepted_captures(&mut self) -> Result<(), i32> {
@@ -30,7 +30,7 @@ impl Matcher<'_> {
     /// the assertion or at an alternation.
     fn assertion_branch(&self, start: usize, rm: u8, group: u32) -> Step {
         Step::Recurse {
-            ecode: start + OP_LENGTHS[usize::from(self.op_at(start))],
+            ecode: start + U::OP_LENGTHS[usize::from(self.op_at(start))],
             rm,
             group,
         }
@@ -80,7 +80,7 @@ impl Matcher<'_> {
                     self.fm().ecode = next;
                     return self.assertion_branch(next, RM4, GF_NOCAPTURE);
                 }
-                self.fm().ecode = next + 1 + LINK_SIZE;
+                self.fm().ecode = next + 1 + U::LINK_SIZE;
                 Step::Next
             }
             MATCH_COMMIT | MATCH_SKIP | MATCH_PRUNE => {
@@ -98,7 +98,7 @@ impl Matcher<'_> {
     /// the position from outside in `saved_end_subject`, `true_end_extra`,
     /// `saved_moptions` and `start_eptr`.
     pub(super) fn assert_scs(&mut self) -> Step {
-        let mut ecode = self.fr().ecode + 1 + LINK_SIZE;
+        let mut ecode = self.fr().ecode + 1 + U::LINK_SIZE;
         let mut found = None;
         loop {
             if found.is_none() {
@@ -111,9 +111,9 @@ impl Matcher<'_> {
                 break;
             }
             ecode += if self.op_at(ecode) == OP_CREF {
-                1 + IMM2_SIZE
+                1 + U::IMM2_SIZE
             } else {
-                1 + 2 * IMM2_SIZE
+                1 + 2 * U::IMM2_SIZE
             };
         }
         let Some(number) = found else {
@@ -178,7 +178,7 @@ impl Matcher<'_> {
             return Ok(Step::Return(MATCH_NOMATCH));
         }
         Ok(Step::Recurse {
-            ecode: next + 1 + LINK_SIZE,
+            ecode: next + 1 + U::LINK_SIZE,
             rm: RM38,
             group: GF_NOCAPTURE,
         })
@@ -206,7 +206,7 @@ impl Matcher<'_> {
     /// the name table at the code position.
     fn named_numbers(&self, ecode: usize) -> impl Iterator<Item = u32> + '_ {
         let first = self.imm2(ecode + 1) as usize;
-        let count = self.imm2(ecode + 1 + IMM2_SIZE) as usize;
+        let count = self.imm2(ecode + 1 + U::IMM2_SIZE) as usize;
         NameTable::of(self.re).numbers(first, count)
     }
 
@@ -217,9 +217,9 @@ impl Matcher<'_> {
         // The way to the second branch, from the condition.
         let mut length = self.link(start + 1);
         if self.op_at(start + length) != OP_ALT {
-            length -= 1 + LINK_SIZE;
+            length -= 1 + U::LINK_SIZE;
         }
-        let mut ecode = start + 1 + LINK_SIZE;
+        let mut ecode = start + 1 + U::LINK_SIZE;
         self.fm().ecode = ecode;
 
         // An automatic or a written callout can stand before the condition.
@@ -269,7 +269,7 @@ impl Matcher<'_> {
     fn choose_branch(&mut self, condition: bool, length: usize) -> Step {
         let ecode = self.fr().ecode;
         let next = if condition {
-            ecode + OP_LENGTHS[usize::from(self.op_at(ecode))]
+            ecode + U::OP_LENGTHS[usize::from(self.op_at(ecode))]
         } else {
             ecode + length
         };
@@ -343,7 +343,7 @@ impl Matcher<'_> {
         }
         let frame = self.fm();
         frame.eptr = eptr;
-        frame.ecode = ecode + 1 + IMM2_SIZE;
+        frame.ecode = ecode + 1 + U::IMM2_SIZE;
         Step::Next
     }
 
@@ -353,7 +353,7 @@ impl Matcher<'_> {
     pub(super) fn vreverse(&mut self) -> Step {
         let ecode = self.fr().ecode;
         let min = self.imm2(ecode + 1);
-        let mut max = self.imm2(ecode + 1 + IMM2_SIZE);
+        let mut max = self.imm2(ecode + 1 + U::IMM2_SIZE);
         let mut eptr = self.fr().eptr;
         if self.utf {
             for i in 0..max {
@@ -380,7 +380,7 @@ impl Matcher<'_> {
         frame.locals.min = min;
         frame.locals.max = max;
         Step::Recurse {
-            ecode: ecode + 1 + 2 * IMM2_SIZE,
+            ecode: ecode + 1 + 2 * U::IMM2_SIZE,
             rm: RM37,
             group: 0,
         }
@@ -402,7 +402,7 @@ impl Matcher<'_> {
         }
         self.fm().eptr = eptr;
         Step::Recurse {
-            ecode: self.fr().ecode + 1 + 2 * IMM2_SIZE,
+            ecode: self.fr().ecode + 1 + 2 * U::IMM2_SIZE,
             rm: RM37,
             group: 0,
         }

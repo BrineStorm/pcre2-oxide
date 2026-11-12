@@ -5,6 +5,7 @@
 //! code for a value that they can recognize as invalid, like the functions
 //! of the original.
 
+use crate::code_unit::CodeUnit;
 use crate::config::{
     BSR_DEFAULT, HEAP_LIMIT, MATCH_LIMIT, MATCH_LIMIT_DEPTH, MAX_VARLOOKBEHIND, NEWLINE_DEFAULT,
     PARENS_NEST_LIMIT,
@@ -16,7 +17,7 @@ use crate::consts::{
     PCRE2_OPTIMIZATION_NONE, PCRE2_START_OPTIMIZE_OFF, PCRE2_UNSET,
 };
 use crate::internal::{DEFAULT_TABLES, PCRE2_OPTIMIZATION_ALL};
-use crate::r#match::callout::{Callout, CalloutBlock};
+use crate::r#match::callout::{Callout, CalloutFn};
 use crate::substitute::{
     CaseCalloutFn, SubstituteCallout, SubstituteCalloutBlock, SubstituteCaseCallout,
 };
@@ -236,19 +237,20 @@ impl CompileContext {
     }
 }
 
-/// The settings for a match.
+/// The settings for a match, of a pattern and subject of 8-bit code units
+/// unless `U` says otherwise.
 #[derive(Clone)]
-pub struct MatchContext {
+pub struct MatchContext<U: CodeUnit = u8> {
     offset_limit: usize,
     heap_limit: u32,
     match_limit: u32,
     depth_limit: u32,
-    callout: Option<Callout>,
+    callout: Option<Callout<U>>,
     substitute_callout: Option<SubstituteCallout>,
     substitute_case_callout: Option<SubstituteCaseCallout>,
 }
 
-impl fmt::Debug for MatchContext {
+impl<U: CodeUnit> fmt::Debug for MatchContext<U> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MatchContext")
             .field("offset_limit", &self.offset_limit)
@@ -265,7 +267,7 @@ impl fmt::Debug for MatchContext {
     }
 }
 
-impl Default for MatchContext {
+impl<U: CodeUnit> Default for MatchContext<U> {
     /// `PRIV(default_match_context)` of the original.
     fn default() -> Self {
         MatchContext {
@@ -281,20 +283,22 @@ impl Default for MatchContext {
 }
 
 impl MatchContext {
-    /// A context with the default settings.
+    /// A context with the default settings, for 8-bit code units.
     pub fn new() -> Self {
         Self::default()
     }
+}
 
+impl<U: CodeUnit> MatchContext<U> {
     /// `pcre2_set_callout()`. `None` removes the function. Whatever the
     /// function captures stands for the callout data of the original.
-    pub fn set_callout(&mut self, callout: Option<Callout>) -> i32 {
+    pub fn set_callout(&mut self, callout: Option<Callout<U>>) -> i32 {
         self.callout = callout;
         0
     }
 
     /// The callout function, if one is set.
-    pub(crate) fn callout(&self) -> Option<&(dyn Fn(&CalloutBlock) -> i32 + Send + Sync)> {
+    pub(crate) fn callout(&self) -> Option<&CalloutFn<U>> {
         self.callout.as_deref()
     }
 

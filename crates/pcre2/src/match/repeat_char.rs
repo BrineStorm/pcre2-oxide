@@ -8,8 +8,9 @@
 //! its own frame, as in the original, so the count of frames is the same.
 
 use super::engine::*;
+use crate::code_unit::CodeUnit;
+use crate::code_unit::{back_char, get_char_inc, get_char_len, ord2utf};
 use crate::internal::*;
-use crate::utf::{back_char, get_char_inc, get_char_len, ord2utf};
 
 /// The kinds of repeats, `REPTYPE_MIN`, `REPTYPE_MAX` and `REPTYPE_POS`.
 pub(crate) const REPTYPE_MIN: u8 = 0;
@@ -40,7 +41,7 @@ pub(crate) const REP_TYP: [u8; 12] = [
     REPTYPE_POS,
 ];
 
-impl Matcher<'_> {
+impl<U: CodeUnit> Matcher<'_, U> {
     /// The least and the greatest count and the kind of a repeat of one
     /// character, with the code position after the opcode and its count.
     /// `first` is the first opcode of its family. All families of single
@@ -48,7 +49,7 @@ impl Matcher<'_> {
     pub(super) fn single_repeat(&self, op: u8, first: u8) -> (u32, u32, u8, usize) {
         let ecode = self.fr().ecode;
         let count = self.imm2(ecode + 1);
-        let after_count = ecode + 1 + IMM2_SIZE;
+        let after_count = ecode + 1 + U::IMM2_SIZE;
         match op - first {
             // From * to ??, like the class repeats.
             kind @ 0..=5 => {
@@ -105,7 +106,7 @@ impl Matcher<'_> {
             }
             self.fm().locals.c = fc;
         } else {
-            let c = u32::from(self.code[ecode]);
+            let c = self.code[ecode].to_u32();
             let frame = self.fm();
             frame.locals.c = c;
             frame.ecode = ecode + 1;
@@ -130,8 +131,12 @@ impl Matcher<'_> {
             self.fm().eptr += length;
             return true;
         }
+        // The other case is kept as a character and written out here.
         let oclength = usize::from(locals.byte2);
-        let other = locals.oc.to_le_bytes();
+        let mut other = [U::default(); 6];
+        if oclength > 0 {
+            ord2utf(locals.oc, &mut other);
+        }
         if oclength > 0
             && eptr + oclength <= end
             && self.subject[eptr..eptr + oclength] == other[..oclength]
@@ -146,7 +151,7 @@ impl Matcher<'_> {
     /// case may have another length.
     fn wide_char_repeat(&mut self, fc: u32, caseless: bool, reptype: u8) -> Outcome {
         let othercase = ucd_othercase(fc);
-        let mut buffer = [0; 6];
+        let mut buffer = [U::default(); 6];
         let oclength = if caseless && othercase != fc {
             ord2utf(othercase, &mut buffer)
         } else {
@@ -154,7 +159,7 @@ impl Matcher<'_> {
         };
         let locals = &mut self.fm().locals;
         locals.byte2 = oclength as u8;
-        locals.oc = u32::from_le_bytes([buffer[0], buffer[1], buffer[2], buffer[3]]);
+        locals.oc = othercase;
         let (min, max) = (locals.min, locals.max);
 
         for _ in 0..min {
@@ -221,7 +226,7 @@ impl Matcher<'_> {
     /// case at its position.
     fn is_repeated_char(&self, caseless: bool) -> bool {
         let locals = self.fr().locals;
-        let cc = u32::from(self.subject[self.fr().eptr]);
+        let cc = self.subject[self.fr().eptr].to_u32();
         cc == locals.c || (caseless && cc == locals.oc)
     }
 
@@ -232,7 +237,7 @@ impl Matcher<'_> {
         let oc = if self.ucp && !self.utf && c > 127 {
             ucd_othercase(c)
         } else {
-            u32::from(self.fcc(c as u8))
+            self.fcc(c)
         };
         self.fm().locals.oc = oc;
         self.char_repeat_tail(true, reptype)
@@ -333,7 +338,7 @@ impl Matcher<'_> {
         let oc = if (self.utf || self.ucp) && c > 127 {
             ucd_othercase(c)
         } else {
-            u32::from(self.fcc(c as u8))
+            self.fcc(c)
         };
         let frame = self.fm();
         frame.ecode = ecode;

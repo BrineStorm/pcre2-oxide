@@ -1,11 +1,11 @@
 //! Matching of an extended grapheme sequence, after pcre2_extuni.c. Both
 //! matchers use it for `\X`.
 
+use crate::code_unit::{back_char, get_char_len, CodeUnit};
 use crate::ucd::{
     ucd_graphbreak, UCP_GBTABLE, UCP_GB_EXTEND, UCP_GB_EXTENDED_PICTOGRAPHIC,
     UCP_GB_REGIONAL_INDICATOR, UCP_GB_ZWJ,
 };
-use crate::utf::{back_char, get_char_len};
 
 /// Finds the end of the extended grapheme sequence that starts with the
 /// character `c`. The position `eptr` is the one after `c`, the subject
@@ -14,9 +14,9 @@ use crate::utf::{back_char, get_char_len};
 ///
 /// Returns the position after the sequence and the number of characters
 /// that follow `c` in it.
-pub fn extuni(
+pub fn extuni<U: CodeUnit>(
     c: u32,
-    subject: &[u8],
+    subject: &[U],
     mut eptr: usize,
     check_subject: usize,
     utf: bool,

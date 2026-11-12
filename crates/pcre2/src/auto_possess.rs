@@ -476,7 +476,7 @@ impl Scan<'_> {
                 let data = self
                     .class_data(other, end)
                     .and_then(|at| self.code.get(at + LINK_SIZE..));
-                data.is_none_or(|data| xclass(chr, data, self.cb.char_lists))
+                data.is_none_or(|data| xclass(chr, data, self.cb.char_lists, self.cb.utf))
             }
 
             OP_ECLASS => {
@@ -484,7 +484,7 @@ impl Scan<'_> {
                     let class_end = end.checked_sub(other.data[1] as usize)?;
                     self.code.get(at + LINK_SIZE..class_end)
                 });
-                data.is_none_or(|data| eclass(chr, data, self.cb.char_lists))
+                data.is_none_or(|data| eclass(chr, data, self.cb.char_lists, self.cb.utf))
             }
 
             _ => true,

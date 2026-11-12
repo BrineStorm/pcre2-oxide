@@ -764,11 +764,11 @@ mod tests {
 
         // The function that matches a class finds the lists there.
         let data = |class: usize| &re.code[class + 1 + LINK_SIZE..];
-        assert!(xclass(0x104, data(first), &re.char_lists));
-        assert!(!xclass(0x103, data(first), &re.char_lists));
-        assert!(!xclass(0x20c, data(first), &re.char_lists));
-        assert!(xclass(0x20c, data(second), &re.char_lists));
-        assert!(!xclass(0x10a, data(second), &re.char_lists));
+        assert!(xclass(0x104, data(first), &re.char_lists, true));
+        assert!(!xclass(0x103, data(first), &re.char_lists, true));
+        assert!(!xclass(0x20c, data(first), &re.char_lists, true));
+        assert!(xclass(0x20c, data(second), &re.char_lists, true));
+        assert!(!xclass(0x10a, data(second), &re.char_lists, true));
     }
 
     #[test]

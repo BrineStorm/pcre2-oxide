@@ -3,6 +3,7 @@
 //! `match()` in pcre2_match.c.
 
 use super::engine::{Matcher, Outcome, Step, MATCH_NOMATCH};
+use crate::code_unit::CodeUnit;
 use crate::consts::PCRE2_ERROR_INTERNAL;
 use crate::extuni::extuni;
 use crate::internal::{OP_NOTPROP, PT_CLIST, PT_PXGRAPH, PT_PXPRINT, PT_PXPUNCT, PT_PXXDIGIT};
@@ -27,7 +28,7 @@ pub(crate) fn has_prop(c: u32, ptype: u8, value: u8) -> Option<bool> {
     }
 }
 
-impl Matcher<'_> {
+impl<U: CodeUnit> Matcher<'_, U> {
     /// `OP_PROP` and `OP_NOTPROP`, a character with or without a property.
     pub(super) fn prop(&mut self, op: u8) -> Outcome {
         if let Err(outcome) = self.need_char() {

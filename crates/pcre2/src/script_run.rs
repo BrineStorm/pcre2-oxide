@@ -1,10 +1,10 @@
 //! The check of a script run, after pcre2_script_run.c.
 
+use crate::code_unit::{get_char_inc, CodeUnit};
 use crate::ucd::{
     get_ucd, mapbit, UCD_DIGIT_SETS, UCD_SCRIPT_SETS, UCP_BOPOMOFO, UCP_COMMON, UCP_HAN,
     UCP_HANGUL, UCP_HIRAGANA, UCP_INHERITED, UCP_KATAKANA, UCP_ND, UCP_SCRIPT_COUNT, UCP_UNKNOWN,
 };
-use crate::utf::get_char_inc;
 
 /// The states of the check.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -78,7 +78,7 @@ fn digit_set(c: u32) -> usize {
 /// The part of `subject` from `start` to `end` is checked. Like in the
 /// original, a character that starts before `end` is read whole, also when
 /// it goes on after `end`. That happens after `\C` in UTF mode.
-pub fn script_run(subject: &[u8], start: usize, end: usize, utf: bool) -> bool {
+pub fn script_run<U: CodeUnit>(subject: &[U], start: usize, end: usize, utf: bool) -> bool {
     let mut require_state = Required::Unset;
     let mut require_map = [0u32; FULL_MAPSIZE];
     let mut require_digitset = 0;

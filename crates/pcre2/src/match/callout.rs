@@ -2,17 +2,17 @@
 //! `OP_CALLOUT` of `match()` in pcre2_match.c, and `pcre2_callout_block`
 //! of pcre2.h.
 
+use crate::code_unit::CodeUnit;
 use std::sync::Arc;
 
 use super::engine::*;
-use crate::config::LINK_SIZE;
 use crate::consts::*;
 use crate::internal::*;
 
 /// What a callout function gets, `pcre2_callout_block` of the original.
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
-pub struct CalloutBlock<'a> {
+pub struct CalloutBlock<'a, U: CodeUnit = u8> {
     /// The version of the block, which is 2.
     pub version: u32,
     /// The number of a numbered callout, 255 for an automatic one, 0 for
@@ -26,9 +26,9 @@ pub struct CalloutBlock<'a> {
     /// group 0 is unset, as the match is not complete.
     pub offset_vector: &'a [usize],
     /// The most recent mark, if any.
-    pub mark: Option<&'a [u8]>,
+    pub mark: Option<&'a [U]>,
     /// The subject of the match.
-    pub subject: &'a [u8],
+    pub subject: &'a [U],
     /// The offset at which this try of the match started.
     pub start_match: usize,
     /// The current position in the subject.
@@ -40,7 +40,7 @@ pub struct CalloutBlock<'a> {
     /// The offset of the string of a callout with a string in the pattern.
     pub callout_string_offset: usize,
     /// The string of a callout with a string.
-    pub callout_string: Option<&'a [u8]>,
+    pub callout_string: Option<&'a [U]>,
     /// The delimiter that the string starts with in the pattern. The
     /// original finds it in the byte before the string.
     pub callout_string_delimiter: u8,
@@ -51,9 +51,12 @@ pub struct CalloutBlock<'a> {
 
 /// A callout function. A positive result fails the match at this point, a
 /// negative one ends the match with it as an error.
-pub type Callout = Arc<dyn Fn(&CalloutBlock) -> i32 + Send + Sync>;
+pub type Callout<U = u8> = Arc<CalloutFn<U>>;
 
-impl Matcher<'_> {
+/// The function behind a `Callout`.
+pub type CalloutFn<U = u8> = dyn Fn(&CalloutBlock<U>) -> i32 + Send + Sync;
+
+impl<U: CodeUnit> Matcher<'_, U> {
     /// Calls the callout function for the callout at the code position,
     /// `do_callout()`. Gives its result, or 0 without a function, and the
     /// length of the callout item.
@@ -61,9 +64,9 @@ impl Matcher<'_> {
         let ecode = self.fr().ecode;
         let numbered = self.op_at(ecode) == OP_CALLOUT;
         let length = if numbered {
-            OP_LENGTHS[usize::from(OP_CALLOUT)]
+            U::OP_LENGTHS[usize::from(OP_CALLOUT)]
         } else {
-            self.link(ecode + 1 + 2 * LINK_SIZE)
+            self.link(ecode + 1 + 2 * U::LINK_SIZE)
         };
         let Some(callout) = self.callout else {
             return (0, length);
@@ -78,17 +81,22 @@ impl Matcher<'_> {
         offsets.extend_from_slice(&self.ovectors[self.ovec(self.f)]);
         let frame = *self.fr();
         let mark = self.mb.nomatch_mark.map(|at| {
-            let length = usize::from(self.code[at - 1]);
+            let length = self.code[at - 1].to_u32() as usize;
             &self.code[at..at + length]
         });
         let (callout_number, string_offset, string, delimiter) = if numbered {
-            (u32::from(self.op_at(ecode + 1 + 2 * LINK_SIZE)), 0, None, 0)
+            (
+                u32::from(self.op_at(ecode + 1 + 2 * U::LINK_SIZE)),
+                0,
+                None,
+                0,
+            )
         } else {
-            let start = ecode + 1 + 4 * LINK_SIZE;
-            let string_length = length - (1 + 4 * LINK_SIZE) - 2;
+            let start = ecode + 1 + 4 * U::LINK_SIZE;
+            let string_length = length - (1 + 4 * U::LINK_SIZE) - 2;
             (
                 0,
-                self.link(ecode + 1 + 3 * LINK_SIZE),
+                self.link(ecode + 1 + 3 * U::LINK_SIZE),
                 Some(&self.code[start + 1..start + 1 + string_length]),
                 self.op_at(start),
             )
@@ -104,7 +112,7 @@ impl Matcher<'_> {
             start_match: self.callout_start_match,
             current_position: frame.eptr,
             pattern_position: self.link(ecode + 1),
-            next_item_length: self.link(ecode + 1 + LINK_SIZE),
+            next_item_length: self.link(ecode + 1 + U::LINK_SIZE),
             callout_string_offset: string_offset,
             callout_string: string,
             callout_string_delimiter: delimiter,

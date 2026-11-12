@@ -6,9 +6,10 @@
 //! the start positions in `match.rs`.
 
 use super::engine::*;
+use crate::code_unit::CodeUnit;
 use crate::internal::*;
 
-impl Matcher<'_> {
+impl<U: CodeUnit> Matcher<'_, U> {
     /// The code position after a verb, with its name if it has one.
     fn after_verb(&self, op: u8) -> usize {
         let ecode = self.fr().ecode;
@@ -17,7 +18,7 @@ impl Matcher<'_> {
         } else {
             usize::from(self.op_at(ecode + 1))
         };
-        ecode + OP_LENGTHS[usize::from(op)] + name_length
+        ecode + U::OP_LENGTHS[usize::from(op)] + name_length
     }
 
     /// Tells whether two names in the code are the same. A name ends with
@@ -25,7 +26,10 @@ impl Matcher<'_> {
     fn same_name(&self, a: usize, b: usize) -> bool {
         let name = |at: usize| {
             let tail = self.code.get(at..).unwrap_or_default();
-            &tail[..tail.iter().position(|&c| c == 0).unwrap_or(tail.len())]
+            &tail[..tail
+                .iter()
+                .position(|&c| c == U::default())
+                .unwrap_or(tail.len())]
         };
         name(a) == name(b)
     }

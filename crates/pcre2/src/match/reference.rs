@@ -3,9 +3,10 @@
 
 use super::engine::*;
 use super::repeat_char::{REPTYPE_MIN, REPTYPE_POS, REP_MAX, REP_MIN, REP_TYP};
+use crate::code_unit::get_char_inc;
+use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::internal::*;
-use crate::utf::get_char_inc;
 
 /// The flags of a caseless reference, `REFI_FLAG_CASELESS_RESTRICT` and
 /// `REFI_FLAG_TURKISH_CASING`.
@@ -21,7 +22,7 @@ enum Reference {
     Partial,
 }
 
-impl Matcher<'_> {
+impl<U: CodeUnit> Matcher<'_, U> {
     /// Tells whether two characters are the same without case in UTF or
     /// UCP mode, with the sets of characters that have more than two cases.
     fn same_without_case(c: u32, d: u32, caseopts: u8) -> bool {
@@ -93,7 +94,7 @@ impl Matcher<'_> {
                     if eptr >= end {
                         return Reference::Partial;
                     }
-                    if self.lcc(self.subject[p]) != self.lcc(self.subject[eptr]) {
+                    if self.lcc(self.subject[p].to_u32()) != self.lcc(self.subject[eptr].to_u32()) {
                         return Reference::NoMatch;
                     }
                     p += 1;
@@ -156,13 +157,13 @@ impl Matcher<'_> {
         let caseopts;
         if op == OP_DNREF || op == OP_DNREFI {
             caseopts = if caseless {
-                self.op_at(ecode + 1 + 2 * IMM2_SIZE)
+                self.op_at(ecode + 1 + 2 * U::IMM2_SIZE)
             } else {
                 0
             };
             let first = self.imm2(ecode + 1) as usize;
-            let count = self.imm2(ecode + 1 + IMM2_SIZE) as usize;
-            ecode += 1 + 2 * IMM2_SIZE + usize::from(caseless);
+            let count = self.imm2(ecode + 1 + U::IMM2_SIZE) as usize;
+            ecode += 1 + 2 * U::IMM2_SIZE + usize::from(caseless);
             let mut found = 0;
             for number in NameTable::of(self.re).numbers(first, count) {
                 found = (2 * number as usize).wrapping_sub(2);
@@ -175,12 +176,12 @@ impl Matcher<'_> {
             offset = found;
         } else {
             caseopts = if caseless {
-                self.op_at(ecode + 1 + IMM2_SIZE)
+                self.op_at(ecode + 1 + U::IMM2_SIZE)
             } else {
                 0
             };
             offset = (2 * self.imm2(ecode + 1) as usize).wrapping_sub(2);
-            ecode += 1 + IMM2_SIZE + usize::from(caseless);
+            ecode += 1 + U::IMM2_SIZE + usize::from(caseless);
         }
         let locals = &mut self.fm().locals;
         locals.byte1 = u8::from(caseless);
@@ -191,11 +192,11 @@ impl Matcher<'_> {
         let (min, max, reptype) = match repeat {
             OP_CRRANGE | OP_CRMINRANGE | OP_CRPOSRANGE => {
                 let min = self.imm2(ecode + 1);
-                let max = match self.imm2(ecode + 1 + IMM2_SIZE) {
+                let max = match self.imm2(ecode + 1 + U::IMM2_SIZE) {
                     0 => u32::MAX,
                     max => max,
                 };
-                ecode += 1 + 2 * IMM2_SIZE;
+                ecode += 1 + 2 * U::IMM2_SIZE;
                 (min, max, REP_TYP[usize::from(repeat - OP_CRSTAR)])
             }
             OP_CRSTAR..=OP_CRPOSQUERY => {

@@ -8,8 +8,8 @@
 //! makes the new frame and notes in the current one where it resumes, and
 //! `resume()` takes the work up there when the new frame returns.
 
+use crate::code_unit::CodeUnit;
 use crate::compile::RealCode;
-use crate::config::LINK_SIZE;
 use crate::consts::*;
 use crate::internal::*;
 use crate::newline::{Newline, NLTYPE_FIXED};
@@ -281,11 +281,11 @@ pub(crate) struct MatchBlock {
 
 /// One match of a pattern against a subject. It keeps the frames and the
 /// match block over the attempts at all start positions.
-pub(crate) struct Matcher<'a> {
-    pub re: &'a RealCode,
+pub(crate) struct Matcher<'a, U: CodeUnit = u8> {
+    pub re: &'a RealCode<U>,
     /// The compiled code. Positions in the code index it.
-    pub code: &'a [u8],
-    pub subject: &'a [u8],
+    pub code: &'a [U],
+    pub subject: &'a [U],
     pub mb: MatchBlock,
     pub utf: bool,
     pub ucp: bool,
@@ -308,7 +308,7 @@ pub(crate) struct Matcher<'a> {
     pub branch_end: Option<usize>,
     /// The callout function of the match context, the part of the subject
     /// that callouts see and the start of the current try.
-    pub callout: Option<&'a (dyn Fn(&super::callout::CalloutBlock) -> i32 + Send + Sync)>,
+    pub callout: Option<&'a super::callout::CalloutFn<U>>,
     pub callout_subject_length: usize,
     pub callout_start_match: usize,
     /// The offsets that a callout gets, kept from one callout to the next
@@ -316,7 +316,7 @@ pub(crate) struct Matcher<'a> {
     pub callout_offsets: Vec<usize>,
 }
 
-impl Matcher<'_> {
+impl<U: CodeUnit> Matcher<'_, U> {
     /// The current frame.
     pub fn fr(&self) -> &Frame {
         &self.frames[self.f]
@@ -346,13 +346,25 @@ impl Matcher<'_> {
         reader::imm2(self.code, pos)
     }
 
-    /// The tables of the pattern.
-    pub fn lcc(&self, c: u8) -> u8 {
-        self.re.tables[LCC_OFFSET + usize::from(c)]
+    /// The lower case of a character by the tables of the pattern, which
+    /// cover the characters below 256. The others stay as they are,
+    /// `TABLE_GET(c, mb->lcc, c)`.
+    pub fn lcc(&self, c: u32) -> u32 {
+        if c < 256 {
+            u32::from(self.re.tables[LCC_OFFSET + c as usize])
+        } else {
+            c
+        }
     }
 
-    pub fn fcc(&self, c: u8) -> u8 {
-        self.re.tables[FCC_OFFSET + usize::from(c)]
+    /// The other case of a character by the tables of the pattern,
+    /// `TABLE_GET(c, mb->fcc, c)`.
+    pub fn fcc(&self, c: u32) -> u32 {
+        if c < 256 {
+            u32::from(self.re.tables[FCC_OFFSET + c as usize])
+        } else {
+            c
+        }
     }
 
     pub fn ctypes(&self, c: u32) -> u8 {
@@ -388,8 +400,8 @@ impl Matcher<'_> {
             };
         }
         ptr >= nl.nllen
-            && self.subject[ptr - nl.nllen] == nl.nl[0]
-            && (nl.nllen == 1 || self.subject[ptr - nl.nllen + 1] == nl.nl[1])
+            && self.subject[ptr - nl.nllen].to_u32() == u32::from(nl.nl[0])
+            && (nl.nllen == 1 || self.subject[ptr - nl.nllen + 1].to_u32() == u32::from(nl.nl[1]))
     }
 
     /// Notes a partial match at the end of the subject, `SCHECK_PARTIAL`.
@@ -596,7 +608,7 @@ impl Matcher<'_> {
             OP_NOT_HSPACE..=OP_VSPACE => self.space(op),
             OP_BRA => Ok(self.bra()),
             OP_CBRA | OP_SCBRA => {
-                let number = self.imm2(self.fr().ecode + 1 + LINK_SIZE);
+                let number = self.imm2(self.fr().ecode + 1 + U::LINK_SIZE);
                 Ok(self.group_loop(GF_CAPTURE | number))
             }
             OP_ONCE | OP_SCRIPT_RUN | OP_SBRA => Ok(self.group_loop(GF_NOCAPTURE)),

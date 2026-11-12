@@ -9,12 +9,12 @@
 
 use super::engine::*;
 use super::repeat_char::{REPTYPE_MAX, REPTYPE_MIN, REPTYPE_POS, REP_MAX, REP_MIN, REP_TYP};
-use crate::config::LINK_SIZE;
+use crate::code_unit::CodeUnit;
+use crate::code_unit::{back_char, get_char_len};
 use crate::internal::*;
-use crate::utf::{back_char, get_char_len};
 use crate::xclass::class_matches;
 
-impl Matcher<'_> {
+impl<U: CodeUnit> Matcher<'_, U> {
     /// Tells whether a character is in the class of the current frame. The
     /// data of the class starts at `locals.ptr` and has `locals.size`
     /// bytes. The lists of characters of an extended class end where the
@@ -24,10 +24,10 @@ impl Matcher<'_> {
         let start = frame.locals.ptr;
         let size = match frame.op {
             OP_XCLASS | OP_ECLASS => frame.locals.size,
-            _ => CLASS_MAP_SIZE,
+            _ => U::CLASS_MAP_SIZE,
         };
         let data = self.code.get(start..start + size).unwrap_or_default();
-        class_matches(frame.op, fc, data, &self.re.char_lists)
+        class_matches(frame.op, fc, data, &self.re.char_lists, self.utf)
     }
 
     /// The places where a minimizing and a maximizing repeat of the class
@@ -57,19 +57,19 @@ impl Matcher<'_> {
         let start = self.fr().ecode;
         let (data, end) = match self.op_at(start) {
             // The item has its length after the opcode.
-            OP_XCLASS | OP_ECLASS => (start + 1 + LINK_SIZE, start + self.link(start + 1)),
-            _ => (start + 1, start + 1 + CLASS_MAP_SIZE),
+            OP_XCLASS | OP_ECLASS => (start + 1 + U::LINK_SIZE, start + self.link(start + 1)),
+            _ => (start + 1, start + 1 + U::CLASS_MAP_SIZE),
         };
         let mut ecode = end;
         let repeat = self.op_at(ecode);
         let (min, max, reptype) = match repeat {
             OP_CRRANGE | OP_CRMINRANGE | OP_CRPOSRANGE => {
                 let min = self.imm2(ecode + 1);
-                let max = match self.imm2(ecode + 1 + IMM2_SIZE) {
+                let max = match self.imm2(ecode + 1 + U::IMM2_SIZE) {
                     0 => u32::MAX,
                     max => max,
                 };
-                ecode += 1 + 2 * IMM2_SIZE;
+                ecode += 1 + 2 * U::IMM2_SIZE;
                 (min, max, REP_TYP[usize::from(repeat - OP_CRSTAR)])
             }
             OP_CRSTAR..=OP_CRPOSQUERY => {

@@ -3,12 +3,12 @@
 //! and the closings from `OP_KET` to `OP_KETRPOS`.
 
 use super::engine::*;
-use crate::config::LINK_SIZE;
+use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::internal::*;
 use crate::reader;
 
-impl Matcher<'_> {
+impl<U: CodeUnit> Matcher<'_, U> {
     /// The frame before the frame that started the innermost open group.
     /// `n` is the index of that frame, from `last_group_offset`.
     pub(super) fn group_start(n: usize) -> Result<usize, i32> {
@@ -63,7 +63,7 @@ impl Matcher<'_> {
                 .ok_or(PCRE2_ERROR_INTERNAL)?;
             self.capture(number, self.frames[p].eptr);
         }
-        self.fm().ecode += OP_LENGTHS[usize::from(OP_CLOSE)];
+        self.fm().ecode += U::OP_LENGTHS[usize::from(OP_CLOSE)];
         Ok(Step::Next)
     }
 
@@ -147,12 +147,12 @@ impl Matcher<'_> {
         let current = self.fr().ecode;
         let next = current + self.link(current + 1);
         if self.op_at(next) != OP_ALT {
-            self.fm().ecode = current + 1 + LINK_SIZE;
+            self.fm().ecode = current + 1 + U::LINK_SIZE;
             return Step::Next;
         }
         self.fm().ecode = next;
         Step::Recurse {
-            ecode: current + 1 + LINK_SIZE,
+            ecode: current + 1 + U::LINK_SIZE,
             rm: RM1,
             group: 0,
         }
@@ -172,7 +172,7 @@ impl Matcher<'_> {
         self.fm().locals.frame_type = frame_type;
         let ecode = self.fr().ecode;
         Step::Recurse {
-            ecode: ecode + OP_LENGTHS[usize::from(self.op_at(ecode))],
+            ecode: ecode + U::OP_LENGTHS[usize::from(self.op_at(ecode))],
             rm: RM2,
             group: frame_type,
         }
@@ -197,7 +197,7 @@ impl Matcher<'_> {
             return Step::Return(MATCH_NOMATCH);
         }
         Step::Recurse {
-            ecode: next + OP_LENGTHS[usize::from(OP_ALT)],
+            ecode: next + U::OP_LENGTHS[usize::from(OP_ALT)],
             rm: RM2,
             group: self.fr().locals.frame_type,
         }
@@ -211,7 +211,7 @@ impl Matcher<'_> {
 
     /// The position after the closing of the group that starts at `ecode`.
     pub(super) fn after_group(&self, ecode: usize) -> usize {
-        self.group_end(ecode) + 1 + LINK_SIZE
+        self.group_end(ecode) + 1 + U::LINK_SIZE
     }
 
     /// `OP_BRAZERO` before a group that may match zero times. The group is
@@ -272,7 +272,7 @@ impl Matcher<'_> {
         }
         let ecode = self.fr().ecode;
         let frame_type = match self.op_at(ecode) {
-            OP_CBRAPOS | OP_SCBRAPOS => GF_CAPTURE | self.imm2(ecode + 1 + LINK_SIZE),
+            OP_CBRAPOS | OP_SCBRAPOS => GF_CAPTURE | self.imm2(ecode + 1 + U::LINK_SIZE),
             _ => GF_NOCAPTURE,
         };
         let locals = &mut self.fm().locals;
@@ -290,7 +290,7 @@ impl Matcher<'_> {
         let ecode = frame.ecode;
         let group = frame.locals.frame_type;
         Step::Recurse {
-            ecode: ecode + OP_LENGTHS[usize::from(self.op_at(ecode))],
+            ecode: ecode + U::OP_LENGTHS[usize::from(self.op_at(ecode))],
             rm: RM8,
             group,
         }
@@ -334,7 +334,7 @@ impl Matcher<'_> {
     fn brapos_end(&mut self) -> Step {
         let frame = self.fm();
         if frame.locals.byte1 != 0 || frame.locals.byte2 != 0 {
-            frame.ecode += 1 + LINK_SIZE;
+            frame.ecode += 1 + U::LINK_SIZE;
             return Step::Next;
         }
         Step::Return(MATCH_NOMATCH)
@@ -377,7 +377,7 @@ impl Matcher<'_> {
             }
             branch_start = next;
         }
-        let variable_lookbehind = self.op_at(branch_start + 1 + LINK_SIZE) == OP_VREVERSE;
+        let variable_lookbehind = self.op_at(branch_start + 1 + U::LINK_SIZE) == OP_VREVERSE;
 
         let mut p = None;
         if bra != OP_BRA && bra != OP_COND {
@@ -415,7 +415,8 @@ impl Matcher<'_> {
             // `OP_BRA`, which has no frame of its own. Its call ends at the
             // closing before `OP_END`.
             OP_BRA => {
-                if self.fr().current_recurse == 0 && self.op_at(ecode + 1 + LINK_SIZE) == OP_END {
+                if self.fr().current_recurse == 0 && self.op_at(ecode + 1 + U::LINK_SIZE) == OP_END
+                {
                     let start = Self::group_start(self.fr().last_group_offset)?;
                     self.fm().last_group_offset = self.frames[start].last_group_offset;
                     self.recursion_end(start);
@@ -473,7 +474,7 @@ impl Matcher<'_> {
                 self.mb.true_end_subject = outside.saved_end_subject + outside.true_end_extra;
                 self.fm().eptr = outside.start_eptr;
                 return Ok(Step::Recurse {
-                    ecode: ecode + 1 + LINK_SIZE,
+                    ecode: ecode + 1 + U::LINK_SIZE,
                     rm: RM39,
                     group: 0,
                 });
@@ -487,7 +488,7 @@ impl Matcher<'_> {
                 }
             }
             OP_CBRA | OP_CBRAPOS | OP_SCBRA | OP_SCBRAPOS => {
-                let number = self.imm2(bracode + 1 + LINK_SIZE);
+                let number = self.imm2(bracode + 1 + U::LINK_SIZE);
                 let start = p.ok_or(PCRE2_ERROR_INTERNAL)?;
                 // A called group does not capture.
                 if self.fr().current_recurse == number {
@@ -516,7 +517,7 @@ impl Matcher<'_> {
         if op != OP_KET && !empty {
             if op == OP_KETRMIN {
                 return Ok(Step::Recurse {
-                    ecode: ecode + 1 + LINK_SIZE,
+                    ecode: ecode + 1 + U::LINK_SIZE,
                     rm: RM6,
                     group: 0,
                 });
@@ -527,7 +528,7 @@ impl Matcher<'_> {
                 group: 0,
             });
         }
-        self.fm().ecode = ecode + 1 + LINK_SIZE;
+        self.fm().ecode = ecode + 1 + U::LINK_SIZE;
         Ok(Step::Next)
     }
 
@@ -542,7 +543,7 @@ impl Matcher<'_> {
             // A lazy repeat tries the group once more.
             ecode - self.link(ecode + 1)
         } else {
-            ecode + 1 + LINK_SIZE
+            ecode + 1 + U::LINK_SIZE
         };
         Step::Next
     }

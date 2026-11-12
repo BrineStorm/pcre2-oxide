@@ -7,7 +7,7 @@
 //! panic or loop, so every read is checked and data that makes no sense
 //! matches nothing.
 
-use crate::config::LINK_SIZE;
+use crate::code_unit::{get_char_inc, CodeUnit};
 use crate::internal::{
     ECL_AND, ECL_MAP, ECL_NOT, ECL_OR, ECL_XCLASS, ECL_XOR, PT_ALNUM, PT_BIDICL, PT_BOOL, PT_GC,
     PT_LAMP, PT_PC, PT_PXGRAPH, PT_PXPRINT, PT_PXPUNCT, PT_PXSPACE, PT_PXXDIGIT, PT_SC, PT_SCX,
@@ -16,14 +16,11 @@ use crate::internal::{
     XCL_NOT, XCL_NOTPROP, XCL_PROP, XCL_SINGLE, XCL_TYPE_BIT_LEN, XCL_TYPE_MASK,
 };
 use crate::opcodes::{OP_ECLASS, OP_NCLASS, OP_XCLASS};
+use crate::reader;
 use crate::ucd::{
     get_ucd, mapbit, UcdRecord, UCD_BOOLPROP_SETS, UCD_SCRIPT_SETS, UCP_C, UCP_CF, UCP_GENTYPE,
     UCP_L, UCP_LL, UCP_LT, UCP_LU, UCP_MN, UCP_N, UCP_P, UCP_PC, UCP_S, UCP_Z, UCP_ZL, UCP_ZP,
 };
-use crate::utf::get_char_inc;
-
-/// The number of bytes of the bitmap for the characters below 256.
-const MAP_SIZE: usize = 32;
 
 /// Tells whether a character is a horizontal space, `HSPACE_CASES`.
 pub(crate) fn is_hspace(c: u32) -> bool {
@@ -38,19 +35,22 @@ pub(crate) fn is_vspace(c: u32) -> bool {
     matches!(c, 0x0a..=0x0d | 0x85 | 0x2028 | 0x2029)
 }
 
-/// Reads an offset of `LINK_SIZE` bytes, `GET`.
-fn get(data: &[u8], pos: usize) -> Option<usize> {
-    let bytes = data.get(pos..pos.checked_add(LINK_SIZE)?)?;
-    Some(
-        bytes
-            .iter()
-            .fold(0, |value, &byte| (value << 8) | usize::from(byte)),
-    )
+/// Reads a link of the data of a class, `GET`.
+fn get<U: CodeUnit>(data: &[U], pos: usize) -> Option<usize> {
+    data.get(pos.checked_add(U::LINK_SIZE - 1)?)?;
+    Some(reader::link(data, pos))
 }
 
-/// Tests the bit of a character below 256 in a bitmap of 32 bytes.
-fn in_map(data: &[u8], pos: usize, c: u32) -> Option<bool> {
-    let byte = data.get(pos + (c / 8) as usize)?;
+/// A code unit of the data of a class, which is one of the small values of
+/// its items there.
+fn small<U: CodeUnit>(data: &[U], pos: usize) -> Option<u8> {
+    data.get(pos).map(|unit| unit.to_u32() as u8)
+}
+
+/// Tests the bit of a character below 256 in a bitmap of 32 bytes that
+/// starts at a position of the data.
+fn in_map<U: CodeUnit>(data: &[U], pos: usize, c: u32) -> Option<bool> {
+    let byte = U::byte_of(data.get(pos..)?, (c / 8) as usize)?;
     Some(byte & (1 << (c & 7)) != 0)
 }
 
@@ -204,16 +204,16 @@ fn in_list(lists: &[u8], start: usize, kind: u32, width: usize, c: u32) -> Optio
 
 /// The match of a character against the data of an extended class, before
 /// the negation of the class is applied. `None` stands for damaged data.
-fn xclass_positive(c: u32, data: &[u8], char_lists: &[u8]) -> Option<bool> {
+fn xclass_positive<U: CodeUnit>(c: u32, data: &[U], char_lists: &[u8], utf: bool) -> Option<bool> {
     let mut pos = 1;
 
     // Match against the list of Unicode properties.
-    if matches!(*data.get(pos)?, XCL_PROP | XCL_NOTPROP) {
+    if matches!(small(data, pos)?, XCL_PROP | XCL_NOTPROP) {
         // The record is the same for all properties.
         let prop = get_ucd(c);
-        while let XCL_PROP | XCL_NOTPROP = *data.get(pos)? {
-            let isprop = data[pos] == XCL_PROP;
-            if has_property(c, prop, *data.get(pos + 1)?, *data.get(pos + 2)?)? == isprop {
+        while let XCL_PROP | XCL_NOTPROP = small(data, pos)? {
+            let isprop = small(data, pos)? == XCL_PROP;
+            if has_property(c, prop, small(data, pos + 1)?, small(data, pos + 2)?)? == isprop {
                 return Some(true);
             }
             pos += 3;
@@ -222,17 +222,18 @@ fn xclass_positive(c: u32, data: &[u8], char_lists: &[u8]) -> Option<bool> {
 
     // Match against large characters or ranges that end with a large
     // character. They follow the properties in ascending order, so the
-    // first one that is not below the character decides. The characters
-    // are in UTF-8 in every mode of the 8-bit library.
-    if *data.get(pos)? < XCL_LIST {
+    // first one that is not below the character decides. In UTF mode the
+    // characters are in UTF form, and in 8 bits they are in UTF-8 in every
+    // mode.
+    if small(data, pos)? < XCL_LIST {
         loop {
-            let t = *data.get(pos)?;
+            let t = small(data, pos)?;
             pos += 1;
             if t == XCL_END {
                 return Some(false);
             }
             data.get(pos)?;
-            let x = get_char_inc(data, &mut pos, true);
+            let x = get_char_inc(data, &mut pos, U::WIDTH == 8 || utf);
             if t == XCL_SINGLE {
                 if c <= x {
                     return Some(c == x);
@@ -240,7 +241,7 @@ fn xclass_positive(c: u32, data: &[u8], char_lists: &[u8]) -> Option<bool> {
                 continue;
             }
             data.get(pos)?;
-            let y = get_char_inc(data, &mut pos, true);
+            let y = get_char_inc(data, &mut pos, U::WIDTH == 8 || utf);
             if c <= y {
                 return Some(c >= x);
             }
@@ -249,10 +250,17 @@ fn xclass_positive(c: u32, data: &[u8], char_lists: &[u8]) -> Option<bool> {
 
     // The lists of characters. A value of 16 bits has a descriptor of three
     // bits for each of the four lists, the one of the lowest characters in
-    // its low bits. An offset follows it. It counts from the end of the
-    // lists back to the first list of this class, in units of two bytes.
-    let mut kind = ((u32::from(data[pos]) << 8) | u32::from(*data.get(pos + 1)?)) & XCL_TYPE_MASK;
-    let offset = get(data, pos + 2)?;
+    // its low bits, in two code units in 8 bits and in one otherwise. An
+    // offset follows it. It counts from the end of the lists back to the
+    // first list of this class, in units of two bytes.
+    let (descriptor, after) = if U::WIDTH == 8 {
+        let high = u32::from(small(data, pos)?);
+        (high << 8 | u32::from(small(data, pos + 1)?), pos + 2)
+    } else {
+        (data.get(pos)?.to_u32(), pos + 1)
+    };
+    let mut kind = descriptor & XCL_TYPE_MASK;
+    let offset = get(data, after)?;
     let mut next_char = char_lists.len().checked_sub(offset.checked_mul(2)?)?;
 
     if c >= XCL_CHAR_LIST_HIGH_16_START {
@@ -279,14 +287,18 @@ fn xclass_positive(c: u32, data: &[u8], char_lists: &[u8]) -> Option<bool> {
 /// bitmap of `OP_CLASS` and `OP_NCLASS`, or the data of an extended class
 /// from its flags on. A character from 256 on is in an `OP_NCLASS` and in
 /// no `OP_CLASS`.
-pub(crate) fn class_matches(op: u8, c: u32, data: &[u8], char_lists: &[u8]) -> bool {
+pub(crate) fn class_matches<U: CodeUnit>(
+    op: u8,
+    c: u32,
+    data: &[U],
+    char_lists: &[u8],
+    utf: bool,
+) -> bool {
     match op {
-        OP_XCLASS => xclass(c, data, char_lists),
-        OP_ECLASS => eclass(c, data, char_lists),
+        OP_XCLASS => xclass(c, data, char_lists, utf),
+        OP_ECLASS => eclass(c, data, char_lists, utf),
         _ if c > 255 => op == OP_NCLASS,
-        _ => data
-            .get((c / 8) as usize)
-            .is_some_and(|&bits| bits & (1 << (c & 7)) != 0),
+        _ => in_map(data, 0, c).unwrap_or(false),
     }
 }
 
@@ -297,8 +309,8 @@ pub(crate) fn class_matches(op: u8, c: u32, data: &[u8], char_lists: &[u8]) -> b
 /// part of the compiled pattern with the lists of characters. It ends
 /// where the lists end, which is the place that the offsets of the classes
 /// count from.
-pub fn xclass(c: u32, data: &[u8], char_lists: &[u8]) -> bool {
-    let Some(&flags) = data.first() else {
+pub fn xclass<U: CodeUnit>(c: u32, data: &[U], char_lists: &[u8], utf: bool) -> bool {
+    let Some(flags) = small(data, 0) else {
         return false;
     };
 
@@ -309,15 +321,15 @@ pub fn xclass(c: u32, data: &[u8], char_lists: &[u8]) -> bool {
         if c < 256 {
             return in_map(data, 1, c).unwrap_or(false);
         }
-        // Drop the bitmap and keep a byte in the place of the flags.
-        let Some(rest) = data.get(MAP_SIZE..) else {
+        // Drop the bitmap and keep a code unit in the place of the flags.
+        let Some(rest) = data.get(U::CLASS_MAP_SIZE..) else {
             return false;
         };
         data = rest;
     }
 
     let not_negated = flags & XCL_NOT == 0;
-    match xclass_positive(c, data, char_lists) {
+    match xclass_positive(c, data, char_lists, utf) {
         Some(matched) => matched == not_negated,
         None => false,
     }
@@ -329,8 +341,8 @@ pub fn xclass(c: u32, data: &[u8], char_lists: &[u8]) -> bool {
 /// `data` is the whole `OP_ECLASS` data from its flags to its end. After
 /// the flags and an optional bitmap it is a list of operands and operators
 /// in reverse Polish notation that work on a stack of bits.
-pub fn eclass(c: u32, data: &[u8], char_lists: &[u8]) -> bool {
-    let Some(&flags) = data.first() else {
+pub fn eclass<U: CodeUnit>(c: u32, data: &[U], char_lists: &[u8], utf: bool) -> bool {
+    let Some(flags) = small(data, 0) else {
         return false;
     };
     let mut ptr = 1;
@@ -341,11 +353,11 @@ pub fn eclass(c: u32, data: &[u8], char_lists: &[u8]) -> bool {
         if c < 256 {
             return in_map(data, ptr, c).unwrap_or(false);
         }
-        ptr += MAP_SIZE;
+        ptr += U::CLASS_MAP_SIZE;
     }
 
     let mut stack: u32 = 0;
-    while let Some(&operation) = data.get(ptr) {
+    while let Some(operation) = small(data, ptr) {
         match operation {
             ECL_AND => {
                 ptr += 1;
@@ -366,14 +378,14 @@ pub fn eclass(c: u32, data: &[u8], char_lists: &[u8]) -> bool {
             ECL_XCLASS => {
                 // The length of the nested class counts from its type tag.
                 let (Some(length), Some(nested)) =
-                    (get(data, ptr + 1), data.get(ptr + 1 + LINK_SIZE..))
+                    (get(data, ptr + 1), data.get(ptr + 1 + U::LINK_SIZE..))
                 else {
                     return false;
                 };
                 if length == 0 {
                     return false;
                 }
-                stack = (stack << 1) | u32::from(xclass(c, nested, char_lists));
+                stack = (stack << 1) | u32::from(xclass(c, nested, char_lists, utf));
                 ptr += length;
             }
             _ => return false,
@@ -413,9 +425,9 @@ mod tests {
     impl Vector {
         fn matches(&self, c: u32) -> bool {
             if self.extended {
-                eclass(c, &self.data, &self.lists)
+                eclass(c, &self.data, &self.lists, true)
             } else {
-                xclass(c, &self.data, &self.lists)
+                xclass(c, &self.data, &self.lists, true)
             }
         }
     }
@@ -514,17 +526,22 @@ mod tests {
             changed.lists.fill(0xff);
             try_all(&changed);
         }
-        assert!(!xclass(0x100, &[], &[]));
-        assert!(!eclass(0x100, &[], &[]));
-        assert!(!xclass(0x100, &[XCL_MAP], &[]));
-        assert!(!xclass(0x41, &[XCL_MAP], &[]));
-        assert!(!eclass(0x41, &[ECL_MAP], &[]));
+        assert!(!xclass::<u8>(0x100, &[], &[], true));
+        assert!(!eclass::<u8>(0x100, &[], &[], true));
+        assert!(!xclass(0x100, &[XCL_MAP], &[], true));
+        assert!(!xclass(0x41, &[XCL_MAP], &[], true));
+        assert!(!eclass(0x41, &[ECL_MAP], &[], true));
         // A nested class of no length would never end.
-        assert!(!eclass(0x100, &[0, ECL_XCLASS, 0, 0, 0], &[]));
+        assert!(!eclass(0x100, &[0, ECL_XCLASS, 0, 0, 0], &[], true));
         // An unknown type of property and an unknown operation.
-        assert!(!xclass(0x100, &[0, XCL_PROP, 200, 0, XCL_END], &[]));
-        assert!(!xclass(0x100, &[XCL_NOT, XCL_PROP, 200, 0, XCL_END], &[]));
-        assert!(!eclass(0x100, &[0, 9], &[]));
+        assert!(!xclass(0x100, &[0, XCL_PROP, 200, 0, XCL_END], &[], true));
+        assert!(!xclass(
+            0x100,
+            &[XCL_NOT, XCL_PROP, 200, 0, XCL_END],
+            &[],
+            true
+        ));
+        assert!(!eclass(0x100, &[0, 9], &[], true));
     }
 
     #[test]
@@ -532,26 +549,26 @@ mod tests {
         // [\x{100}-\x{200}] and its negation.
         let data = [0, XCL_RANGE, 0xc4, 0x80, 0xc8, 0x80, XCL_END];
         for (c, expected) in [(0xff, false), (0x100, true), (0x200, true), (0x201, false)] {
-            assert_eq!(xclass(c, &data, &[]), expected);
+            assert_eq!(xclass(c, &data, &[], true), expected);
             let mut negated = data;
             negated[0] = XCL_NOT;
-            assert_eq!(xclass(c, &negated, &[]), !expected);
+            assert_eq!(xclass(c, &negated, &[], true), !expected);
         }
         // Without a bitmap a character below 256 goes through the items.
         let data = [0, XCL_SINGLE, 0x41, XCL_SINGLE, 0xc4, 0x80, XCL_END];
-        assert!(xclass(0x41, &data, &[]));
-        assert!(!xclass(0x42, &data, &[]));
-        assert!(xclass(0x100, &data, &[]));
-        assert!(!xclass(0x101, &data, &[]));
+        assert!(xclass(0x41, &data, &[], true));
+        assert!(!xclass(0x42, &data, &[], true));
+        assert!(xclass(0x100, &data, &[], true));
+        assert!(!xclass(0x101, &data, &[], true));
         // With a bitmap the bitmap alone decides below 256.
         let mut data = vec![XCL_MAP];
         data.extend_from_slice(&[0; 32]);
         data.extend_from_slice(&[XCL_SINGLE, 0x41, XCL_END]);
-        assert!(!xclass(0x41, &data, &[]));
+        assert!(!xclass(0x41, &data, &[], true));
         data[1 + 0x41 / 8] = 1 << (0x41 % 8);
-        assert!(xclass(0x41, &data, &[]));
-        assert!(!xclass(0x42, &data, &[]));
-        assert!(!xclass(0x100, &data, &[]));
+        assert!(xclass(0x41, &data, &[], true));
+        assert!(!xclass(0x42, &data, &[], true));
+        assert!(!xclass(0x100, &data, &[], true));
     }
 
     #[test]
@@ -573,7 +590,7 @@ mod tests {
             data.extend_from_slice(&first);
             data.extend_from_slice(&second);
             data.extend_from_slice(operations);
-            probes.map(|c| eclass(c, &data, &[]))
+            probes.map(|c| eclass(c, &data, &[], true))
         };
         assert_eq!(answers(&[ECL_AND]), [false, true, false, false]);
         assert_eq!(answers(&[ECL_OR]), [true, true, true, false]);

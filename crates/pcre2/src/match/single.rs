@@ -4,17 +4,18 @@
 //! assertions from `OP_CIRC` to the word boundaries.
 
 use super::engine::{Matcher, Outcome, Step, MATCH_NOMATCH};
+use crate::code_unit::skip_continuation;
+use crate::code_unit::CodeUnit;
+use crate::code_unit::{back_char, get_char_inc, get_char_len};
 use crate::consts::*;
 use crate::internal::*;
 use crate::newline::NLTYPE_FIXED;
-use crate::utf::skip_continuation;
-use crate::utf::{get_char_inc, get_char_len};
 use crate::xclass::{is_hspace, is_vspace};
 
 /// A failure that backtracks.
 const NOMATCH: Outcome = Ok(Step::Return(MATCH_NOMATCH));
 
-impl Matcher<'_> {
+impl<U: CodeUnit> Matcher<'_, U> {
     /// Moves a position past the bytes that continue a UTF character,
     /// `ACROSSCHAR`.
     pub(super) fn across_char(&self, ptr: usize) -> usize {
@@ -52,7 +53,7 @@ impl Matcher<'_> {
                 && eptr + 1 == self.mb.end_subject
                 && nl.nltype == NLTYPE_FIXED
                 && nl.nllen == 2
-                && self.subject[eptr] == nl.nl[0]
+                && self.subject[eptr].to_u32() == u32::from(nl.nl[0])
             {
                 self.hit_end()?;
             }
@@ -115,12 +116,12 @@ impl Matcher<'_> {
         }
         let ecode = self.fr().ecode + 1;
         let eptr = self.fr().eptr;
-        let cc = self.subject[eptr];
+        let cc = self.subject[eptr].to_u32();
         let (ecode, eptr) = if self.utf {
             let (fc, length) = get_char_len(self.code, ecode, true);
             if fc < 128 {
                 // The other case of a character below 128 is below 128.
-                if self.lcc(fc as u8) != self.lcc(cc) {
+                if self.lcc(fc) != self.lcc(cc) {
                     return NOMATCH;
                 }
                 (ecode + 1, eptr + 1)
@@ -135,18 +136,18 @@ impl Matcher<'_> {
             }
         } else if self.ucp {
             // One character in a code unit, with the cases of Unicode.
-            let fc = self.code[ecode];
+            let fc = self.code[ecode].to_u32();
             let same = if fc < 128 {
                 self.lcc(fc) == self.lcc(cc)
             } else {
-                cc == fc || u32::from(cc) == ucd_othercase(u32::from(fc))
+                cc == fc || cc == ucd_othercase(fc)
             };
             if !same {
                 return NOMATCH;
             }
             (ecode + 1, eptr + 1)
         } else {
-            if self.lcc(self.code[ecode]) != self.lcc(cc) {
+            if self.lcc(self.code[ecode].to_u32()) != self.lcc(cc) {
                 return NOMATCH;
             }
             (ecode + 1, eptr + 1)
@@ -168,7 +169,7 @@ impl Matcher<'_> {
             get_char_inc(self.code, &mut ecode, true)
         } else {
             ecode += 1;
-            u32::from(self.code[ecode - 1])
+            self.code[ecode - 1].to_u32()
         };
         if ch == fc {
             return NOMATCH;
@@ -177,7 +178,7 @@ impl Matcher<'_> {
             let other = if (self.utf || self.ucp) && ch > 127 {
                 ucd_othercase(ch)
             } else {
-                u32::from(self.fcc(ch as u8))
+                self.fcc(ch)
             };
             if other == fc {
                 return NOMATCH;
@@ -218,7 +219,7 @@ impl Matcher<'_> {
                 let eptr = self.fr().eptr;
                 if eptr >= self.mb.end_subject {
                     self.scheck_partial()?;
-                } else if self.subject[eptr] == b'\n' {
+                } else if self.subject[eptr].to_u32() == 0x0a {
                     self.fm().eptr += 1;
                 }
             }
@@ -327,7 +328,7 @@ impl Matcher<'_> {
             && eptr + 1 >= self.mb.end_subject
             && nl.nltype == NLTYPE_FIXED
             && nl.nllen == 2
-            && self.subject[eptr] == nl.nl[0]
+            && self.subject[eptr].to_u32() == u32::from(nl.nl[0])
         {
             self.hit_end()?;
         }
@@ -356,7 +357,7 @@ impl Matcher<'_> {
         } else {
             let mut lastptr = eptr - 1;
             if self.utf {
-                lastptr = crate::utf::back_char(self.subject, lastptr);
+                lastptr = back_char(self.subject, lastptr);
             }
             let mut after = lastptr;
             let fc = get_char_inc(self.subject, &mut after, self.utf);

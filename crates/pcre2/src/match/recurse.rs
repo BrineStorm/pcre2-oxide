@@ -8,11 +8,11 @@
 //! puts back.
 
 use super::engine::*;
-use crate::config::LINK_SIZE;
+use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::internal::*;
 
-impl Matcher<'_> {
+impl<U: CodeUnit> Matcher<'_, U> {
     /// `OP_RECURSE`. The called group is found by its offset in the code,
     /// which works for groups with the same number. The whole pattern has
     /// the number zero.
@@ -22,7 +22,7 @@ impl Matcher<'_> {
         let number = if bracode == 0 {
             0
         } else {
-            self.imm2(bracode + 1 + LINK_SIZE)
+            self.imm2(bracode + 1 + U::LINK_SIZE)
         };
 
         // A call of the group that is already running, at the same position
@@ -48,7 +48,7 @@ impl Matcher<'_> {
         current.locals.ptr = bracode;
         current.locals.frame_type = GF_RECURSE | number;
         Ok(Step::Recurse {
-            ecode: bracode + OP_LENGTHS[usize::from(self.op_at(bracode))],
+            ecode: bracode + U::OP_LENGTHS[usize::from(self.op_at(bracode))],
             rm: RM11,
             group: GF_RECURSE | number,
         })
@@ -83,7 +83,7 @@ impl Matcher<'_> {
             return Step::Return(MATCH_NOMATCH);
         }
         Step::Recurse {
-            ecode: next + OP_LENGTHS[usize::from(OP_ALT)],
+            ecode: next + U::OP_LENGTHS[usize::from(OP_ALT)],
             rm: RM11,
             group: frame_type,
         }
@@ -105,7 +105,7 @@ impl Matcher<'_> {
         previous.eptr = frame.eptr;
         previous.mark = frame.mark;
         previous.start_match = frame.start_match;
-        previous.ecode += 1 + LINK_SIZE;
+        previous.ecode += 1 + U::LINK_SIZE;
         self.f = p;
         Ok(Step::Next)
     }
@@ -116,7 +116,7 @@ impl Matcher<'_> {
     /// call. Groups that the call lists keep what the call captured.
     pub(super) fn recursion_end(&mut self, p: usize) {
         let previous = self.frames[p];
-        let after = previous.ecode + 1 + LINK_SIZE;
+        let after = previous.ecode + 1 + U::LINK_SIZE;
         self.fm().ecode = after;
         if self.op_at(after) == OP_CREF {
             self.recurse_update_offsets(p);
@@ -154,13 +154,13 @@ impl Matcher<'_> {
 
         loop {
             let group = 2 * self.imm2(ecode + 1) as usize;
-            ecode += 1 + IMM2_SIZE;
+            ecode += 1 + U::IMM2_SIZE;
 
             // A group after the highest capture of the call is not set, and
             // neither are the groups after it in the list.
             if group >= offset_top || group < offset {
                 while self.op_at(ecode) == OP_CREF {
-                    ecode += 1 + IMM2_SIZE;
+                    ecode += 1 + U::IMM2_SIZE;
                 }
                 break;
             }

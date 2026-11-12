@@ -54,6 +54,45 @@ pub trait CodeUnit:
     /// Moves a position in UTF mode back to the first code unit of its
     /// character, `BACKCHAR`. The start of the text stops the move.
     fn back_char(text: &[Self], ptr: usize) -> usize;
+    /// Writes a character in UTF form, `PRIV(ord2utf)`, and returns the
+    /// number of code units. The buffer has room for `MAX_UTF_UNITS`.
+    fn ord2utf(c: u32, buffer: &mut [Self]) -> usize;
+    /// A byte of code units in the order of memory, as the original reads
+    /// the bitmap of a class through a pointer to bytes.
+    fn byte_of(units: &[Self], index: usize) -> Option<u8>;
+}
+
+/// Reads the character at a position, `GETCHARINC`.
+pub(crate) fn get_char_inc<U: CodeUnit>(text: &[U], ptr: &mut usize, utf: bool) -> u32 {
+    U::get_char_inc(text, ptr, utf)
+}
+
+/// Reads the character at a position without a move and tells its length
+/// in code units, `GETCHARLEN`.
+pub(crate) fn get_char_len<U: CodeUnit>(text: &[U], ptr: usize, utf: bool) -> (u32, usize) {
+    let mut end = ptr;
+    let c = U::get_char_inc(text, &mut end, utf);
+    (c, end - ptr)
+}
+
+/// Moves a position in UTF mode back to the start of its character,
+/// `BACKCHAR`.
+pub(crate) fn back_char<U: CodeUnit>(text: &[U], ptr: usize) -> usize {
+    U::back_char(text, ptr)
+}
+
+/// Moves a position over the code units that continue a character, but not
+/// to `end` or beyond.
+pub(crate) fn skip_continuation<U: CodeUnit>(text: &[U], mut ptr: usize, end: usize) -> usize {
+    while ptr < end && U::not_first_cu(text[ptr]) {
+        ptr += 1;
+    }
+    ptr
+}
+
+/// Writes a character in UTF form, `PRIV(ord2utf)`.
+pub(crate) fn ord2utf<U: CodeUnit>(c: u32, buffer: &mut [U]) -> usize {
+    U::ord2utf(c, buffer)
 }
 
 impl CodeUnit for u8 {
@@ -88,6 +127,17 @@ impl CodeUnit for u8 {
 
     fn back_char(text: &[Self], ptr: usize) -> usize {
         utf::back_char(text, ptr)
+    }
+
+    fn byte_of(units: &[Self], index: usize) -> Option<u8> {
+        units.get(index).copied()
+    }
+
+    fn ord2utf(c: u32, buffer: &mut [Self]) -> usize {
+        let mut units = [0; 6];
+        let length = utf::ord2utf(c, &mut units);
+        buffer[..length].copy_from_slice(&units[..length]);
+        length
     }
 }
 

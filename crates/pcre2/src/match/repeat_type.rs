@@ -8,10 +8,11 @@
 
 use super::engine::*;
 use super::repeat_char::{REPTYPE_MIN, REPTYPE_POS};
+use crate::code_unit::CodeUnit;
+use crate::code_unit::{back_char, get_char_len};
 use crate::consts::*;
 use crate::internal::*;
 use crate::newline::NLTYPE_FIXED;
-use crate::utf::{back_char, get_char_len};
 use crate::xclass::{is_hspace, is_vspace};
 
 /// The bit in the table of character types for a type from `OP_NOT_DIGIT`
@@ -24,7 +25,7 @@ fn type_bit(ctype: u8) -> u8 {
     }
 }
 
-impl Matcher<'_> {
+impl<U: CodeUnit> Matcher<'_, U> {
     /// Tells whether a character has a type that the tables or the lists of
     /// spaces define, from `OP_NOT_DIGIT` to `OP_VSPACE` without `OP_ANY`
     /// to `OP_ANYNL`. Another opcode gives nothing, and the original
@@ -141,7 +142,7 @@ impl Matcher<'_> {
             if eptr >= end {
                 return Some(self.scheck_partial().map(|()| Step::Return(MATCH_NOMATCH)));
             }
-            let cc = u32::from(self.subject[eptr]);
+            let cc = self.subject[eptr].to_u32();
             let in_table = cc < limit && self.ctypes(cc) & type_bit(ctype) != 0;
             match ctype {
                 // `OP_ALLANY` comes here in UTF mode only.
@@ -162,7 +163,7 @@ impl Matcher<'_> {
                         return NOMATCH;
                     }
                     let after = self.fr().eptr;
-                    if fc == 0x0d && after < end && self.subject[after] == b'\n' {
+                    if fc == 0x0d && after < end && self.subject[after].to_u32() == 0x0a {
                         self.fm().eptr = after + 1;
                     }
                 }
@@ -239,7 +240,7 @@ impl Matcher<'_> {
             }
             OP_ALLANY | OP_ANYBYTE => true,
             OP_ANYNL => {
-                if fc == 0x0d && after < end && self.subject[after] == b'\n' {
+                if fc == 0x0d && after < end && self.subject[after].to_u32() == 0x0a {
                     self.fm().eptr = after + 1;
                 }
                 self.is_anynl(fc)
@@ -305,7 +306,7 @@ impl Matcher<'_> {
                         if eptr + 1 >= end {
                             break;
                         }
-                        if self.subject[eptr + 1] == b'\n' {
+                        if self.subject[eptr + 1].to_u32() == 0x0a {
                             self.fm().eptr = eptr + 2;
                         }
                     } else {
@@ -355,8 +356,8 @@ impl Matcher<'_> {
         }
         if self.fr().locals.c as u8 == OP_ANYNL
             && eptr > self.fr().locals.start_eptr
-            && self.subject[eptr] == b'\n'
-            && self.subject[eptr - 1] == b'\r'
+            && self.subject[eptr].to_u32() == 0x0a
+            && self.subject[eptr - 1].to_u32() == 0x0d
         {
             eptr -= 1;
         }
