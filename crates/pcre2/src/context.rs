@@ -15,7 +15,7 @@ use crate::consts::{
     PCRE2_NEWLINE_CRLF, PCRE2_NEWLINE_LF, PCRE2_NEWLINE_NUL, PCRE2_OPTIMIZATION_FULL,
     PCRE2_OPTIMIZATION_NONE, PCRE2_START_OPTIMIZE_OFF, PCRE2_UNSET,
 };
-use crate::internal::PCRE2_OPTIMIZATION_ALL;
+use crate::internal::{DEFAULT_TABLES, PCRE2_OPTIMIZATION_ALL, TABLES_LENGTH};
 use crate::r#match::callout::{Callout, CalloutBlock};
 use std::fmt;
 use std::sync::Arc;
@@ -38,6 +38,7 @@ pub struct CompileContext {
     max_varlookbehind: u32,
     optimization_flags: u32,
     stack_guard: Option<StackGuard>,
+    tables: Option<&'static [u8; TABLES_LENGTH]>,
 }
 
 impl fmt::Debug for CompileContext {
@@ -55,6 +56,7 @@ impl fmt::Debug for CompileContext {
             .field("max_varlookbehind", &self.max_varlookbehind)
             .field("optimization_flags", &self.optimization_flags)
             .field("stack_guard", &self.stack_guard.is_some())
+            .field("tables", &self.tables.is_some())
             .finish()
     }
 }
@@ -72,6 +74,7 @@ impl Default for CompileContext {
             max_varlookbehind: MAX_VARLOOKBEHIND,
             optimization_flags: PCRE2_OPTIMIZATION_ALL,
             stack_guard: None,
+            tables: None,
         }
     }
 }
@@ -162,6 +165,18 @@ impl CompileContext {
     pub fn set_parens_nest_limit(&mut self, limit: u32) -> i32 {
         self.parens_nest_limit = limit;
         0
+    }
+
+    /// `pcre2_set_character_tables()`. `None` selects the tables that are
+    /// built in, the ones of the C locale.
+    pub fn set_character_tables(&mut self, tables: Option<&'static [u8; TABLES_LENGTH]>) -> i32 {
+        self.tables = tables;
+        0
+    }
+
+    /// The character tables for a pattern.
+    pub(crate) fn character_tables(&self) -> &'static [u8; TABLES_LENGTH] {
+        self.tables.unwrap_or(&DEFAULT_TABLES)
     }
 
     /// `pcre2_set_compile_recursion_guard()`. `None` removes the guard.

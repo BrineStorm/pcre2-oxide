@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+mod auto_possess;
 mod compile;
 pub mod config;
 mod consts;
@@ -20,6 +21,7 @@ mod match_next;
 mod newline;
 mod opcodes;
 mod script_run;
+mod study;
 mod substring;
 mod tables;
 mod ucd;

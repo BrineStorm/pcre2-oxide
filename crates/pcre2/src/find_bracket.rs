@@ -6,12 +6,12 @@ use crate::internal::*;
 
 /// The code unit at an index of the code. Past the end it is the opcode
 /// that ends the code.
-fn at(code: &[u8], index: usize) -> u8 {
+pub(crate) fn at(code: &[u8], index: usize) -> u8 {
     code.get(index).copied().unwrap_or(OP_END)
 }
 
 /// A value of two code units in the code.
-fn get2(code: &[u8], index: usize) -> usize {
+pub(crate) fn get2(code: &[u8], index: usize) -> usize {
     (usize::from(at(code, index)) << 8) | usize::from(at(code, index + 1))
 }
 

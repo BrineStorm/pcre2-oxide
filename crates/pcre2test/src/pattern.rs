@@ -19,6 +19,7 @@ use crate::modifiers::{
     CTL_PUSH, CTL_PUSHCOPY, CTL_PUSHTABLESCOPY, CTL_USE_LENGTH, CTL_UTF8_INPUT, JIT_DEFAULT,
 };
 use crate::printint::{print_code, Listing, FRAME};
+use crate::tables::{TABLES1, TABLES2};
 use crate::{Outcome, Session};
 
 /// The pattern controls that exclude each other. `CTL_POSIX_NOSUB` always
@@ -167,9 +168,8 @@ impl Session<'_> {
         };
 
         // Sort out the character tables. This build knows the C locale only.
-        // The tables themselves are absent so far. The tables made for a
-        // locale and the ones that tables=1 and tables=2 select come with
-        // the compiler.
+        // The C locale has the tables that are built in. tables=1 and
+        // tables=2 select the tables of the test program of the original.
         if let Some(locale) = &self.pat_patctl.locale {
             if self.pat_patctl.tables_id != 0 {
                 self.print("** 'Locale' and 'tables' must not both be set\n");
@@ -184,7 +184,13 @@ impl Session<'_> {
             }
         } else {
             match self.pat_patctl.tables_id {
-                0..=2 => {}
+                0 => {}
+                1 => {
+                    self.pat_context.set_character_tables(Some(&TABLES1));
+                }
+                2 => {
+                    self.pat_context.set_character_tables(Some(&TABLES2));
+                }
                 3 => {
                     // Binary tables are loaded by #loadtables, which is
                     // absent so far.

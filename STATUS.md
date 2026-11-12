@@ -93,6 +93,10 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   pattern and for a pattern that starts a line, and the first and the required code unit.
 - Stage 1, `pcre2_match`, callouts with a number and with a string, and the callout
   function of the driver with its modifiers.
+- Stage 1, passes after the code generator, second part. The automatic possessification,
+  checked against the code of the original in `tests/original_possess.txt`, and the least
+  length of a match from the study, checked in `tests/original_minlength.txt`.
+- The driver selects the character tables of the original with `tables=1` and `tables=2`.
 - The captured strings by number and by name, and the driver modifiers that copy them,
   get them and find the least limits of a match.
 
@@ -107,25 +111,20 @@ comparison.
 
 The order of the steps for `pcre2_match`. Steps marked hard are larger or more intricate.
 
-1. The study of the least length of a match. Hard.
-2. The study of the code units that can start a match. Hard.
-3. The automatic possessification. Hard.
+1. The study of the code units that can start a match. Hard.
 
 Later, the code generator for classes in UTF mode, classes with set operators, the list of
 groups that a call gives back and the scan of a substring.
 
 ## Known gaps
 
-- Without the study of a pattern the least length of a match and the map of the code units
-  that can start one are absent. A match tries more start positions than the original,
-  which shows in the least limits that `find_limits` reports for some patterns.
+- The map of the code units that can start a match is absent from the study. A match
+  tries more start positions than the original, which shows in the callouts and in the
+  least limits that `find_limits` reports for some patterns.
 
 - A pattern that nests more than 32 groups is compiled in a thread of its own, with a
   stack for its depth. The original uses the stack of the caller and leaves the check to
   an optional stack guard.
-
-- The automatic possessification and the study of a pattern are absent. A pattern
-  matches the same without them.
 
 - The driver knows the C locale only. A pattern with another locale is refused the way the
   original refuses a locale that the system lacks.
@@ -133,8 +132,6 @@ groups that a call gives back and the scan of a substring.
   1 and without the message that the original writes to the standard error stream.
 - In an expanded pattern that ends right after `]{` or a repeat count, the original scans
   on into the modifiers for a closing brace. The driver stops at the end of the pattern.
-- `tables=1`, `tables=2`, `locale=C` and `stackguard` are accepted without effect until the
-  compiler is there. `tables=3` is refused because `#loadtables` is absent.
 - The count of open groups has 16 bits. The original lets it wrap, so that a pattern with
   65536 open groups passes its parser as balanced. The port refuses such a pattern as
   nested too deeply.

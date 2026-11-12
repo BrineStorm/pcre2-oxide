@@ -21,6 +21,7 @@ mod matching;
 mod modifiers;
 mod pattern;
 mod printint;
+mod tables;
 
 pub use errors::error_list;
 pub use info::{show_info, PatternModifiers};

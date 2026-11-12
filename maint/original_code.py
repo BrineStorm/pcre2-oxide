@@ -6,13 +6,14 @@ compiled by a shared library of the original, and the compiled pattern is
 read from the memory of the library. The result goes to
 tests/original_code.txt, which a test compares with the code of the port.
 
-Usage: original_code.py <libpcre2-8 shared library> [output file]
+Usage: original_code.py [--auto-possess] <libpcre2-8 shared library> [output file]
 
 The library must be the version of the original that the port follows,
 built for 64 bits with a link size of 2. The script checks both.
 
 The patterns are compiled without the optimizations that run after the code
-generator. A line of the output has the options in hex, the pattern in hex
+generator. With --auto-possess the automatic possessification runs, and the
+result goes to tests/original_possess.txt. A line of the output has the options in hex, the pattern in hex
 and the result. A result that starts with E is an error code and its
 offset. A result that starts with C has, in this order: the flags and the
 overall options in hex, the highest capture group, the highest back
@@ -163,10 +164,16 @@ def blocks_of(data):
 
 
 def main():
-    if len(sys.argv) < 2:
+    arguments = sys.argv[1:]
+    possess = bool(arguments) and arguments[0] == "--auto-possess"
+    if possess:
+        arguments = arguments[1:]
+    if not arguments:
         sys.exit(__doc__)
-    library = ctypes.CDLL(sys.argv[1])
-    output = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else ROOT / "tests" / "original_code.txt"
+    library = ctypes.CDLL(arguments[0])
+    default = "original_possess.txt" if possess else "original_code.txt"
+    output = pathlib.Path(arguments[1]) if len(arguments) > 1 else ROOT / "tests" / default
+    plain = PLAIN & ~NO_AUTO_POSSESS if possess else PLAIN
 
     library.pcre2_config_8.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
     library.pcre2_compile_8.restype = ctypes.c_void_p
@@ -196,7 +203,7 @@ def main():
             errorcode = ctypes.c_int(0)
             erroroffset = ctypes.c_size_t(0)
             code = library.pcre2_compile_8(
-                pattern, len(pattern), options | PLAIN,
+                pattern, len(pattern), options | plain,
                 ctypes.byref(errorcode), ctypes.byref(erroroffset), None,
             )
             if not code:

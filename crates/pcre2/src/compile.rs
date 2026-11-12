@@ -27,8 +27,8 @@ use crate::consts::*;
 use crate::context::CompileContext;
 use crate::find_bracket::{find_bracket, find_recurse};
 use crate::internal::{
-    CBITS_OFFSET, CTYPES_OFFSET, DEFAULT_TABLES, FCC_OFFSET, OP_BRA, OP_END, PCRE2_BSR_SET,
-    PCRE2_FIRSTCASELESS, PCRE2_FIRSTSET, PCRE2_HASACCEPT, PCRE2_LASTCASELESS, PCRE2_LASTSET,
+    CBITS_OFFSET, CTYPES_OFFSET, FCC_OFFSET, OP_BRA, OP_END, PCRE2_BSR_SET, PCRE2_FIRSTCASELESS,
+    PCRE2_FIRSTMAPSET, PCRE2_FIRSTSET, PCRE2_HASACCEPT, PCRE2_LASTCASELESS, PCRE2_LASTSET,
     PCRE2_MATCH_EMPTY, PCRE2_MODE8, PCRE2_NE_ATST_SET, PCRE2_NL_SET, PCRE2_NOJIT,
     PCRE2_NOTEMPTY_SET, PCRE2_OPTIM_AUTO_POSSESS, PCRE2_OPTIM_DOTSTAR_ANCHOR,
     PCRE2_OPTIM_START_OPTIMIZE, PCRE2_STARTLINE,
@@ -586,9 +586,9 @@ pub fn compile(
 
     let mut cb = CompileBlock {
         pattern,
-        ctypes: &DEFAULT_TABLES[CTYPES_OFFSET..],
-        fcc: &DEFAULT_TABLES[FCC_OFFSET..],
-        cbits: &DEFAULT_TABLES[CBITS_OFFSET..],
+        ctypes: &ccontext.character_tables()[CTYPES_OFFSET..],
+        fcc: &ccontext.character_tables()[FCC_OFFSET..],
+        cbits: &ccontext.character_tables()[CBITS_OFFSET..],
         newline,
         bracount: 0,
         external_flags: 0,
@@ -795,8 +795,23 @@ fn finish_compile(
         flags |= PCRE2_HASACCEPT;
     }
 
-    // The automatic possessification and the study of the pattern are
-    // absent so far. A pattern matches the same without them.
+    // Repeats of single items become possessive where what follows cannot
+    // match what they match.
+    if start.optim_flags & PCRE2_OPTIM_AUTO_POSSESS != 0 {
+        let possess = crate::auto_possess::AutoPossess {
+            utf: start.external_options & PCRE2_UTF != 0,
+            ucp: start.external_options & PCRE2_UCP != 0,
+            had_recurse: cb.had_recurse,
+            fcc: cb.fcc,
+            cbits: cb.cbits,
+            ctypes: cb.ctypes,
+            char_lists: &[],
+        };
+        if crate::auto_possess::auto_possessify(&mut code, &possess) != 0 {
+            return Err(CompileError::new(ERR80, 0));
+        }
+    }
+
     let info = anchor::AnchorInfo {
         code: &code,
         backref_map: cb.backref_map,
@@ -809,7 +824,8 @@ fn finish_compile(
     }
     let mut first_codeunit = 0;
     let mut last_codeunit = 0;
-    let mut minlength = 0;
+    // The least length that the first and the required code unit imply.
+    let mut minminlength = 0;
     if start.optim_flags & PCRE2_OPTIM_START_OPTIMIZE != 0 {
         let utf = overall_options & PCRE2_UTF != 0;
         let ucp = overall_options & PCRE2_UCP != 0;
@@ -846,7 +862,7 @@ fn finish_compile(
         if firstcuflags < generate::REQ_NONE {
             first_codeunit = firstcu;
             flags |= PCRE2_FIRSTSET;
-            minlength += 1;
+            minminlength += 1;
             if firstcuflags & generate::REQ_CASELESS != 0 && caseless(firstcu) {
                 flags |= PCRE2_FIRSTCASELESS;
             }
@@ -862,7 +878,7 @@ fn finish_compile(
                 || firstcu & 0x80 == 0
                 || reqcu & 0x80 == 0
             {
-                minlength += 1;
+                minminlength += 1;
             }
             // An anchored pattern uses it only after an item of varying
             // length.
@@ -876,32 +892,47 @@ fn finish_compile(
         }
     }
 
-    Ok(Code {
-        re: RealCode {
-            tables: &DEFAULT_TABLES,
-            start_bitmap: [0; 32],
-            compile_options: start.options,
-            overall_options,
-            extra_options: start.xoptions,
-            flags,
-            limit_heap: start.limit_heap,
-            limit_match: start.limit_match,
-            limit_depth: start.limit_depth,
-            first_codeunit,
-            last_codeunit,
-            bsr_convention: start.bsr as u16,
-            newline_convention: start.newline as u16,
-            max_lookbehind: cb.max_lookbehind as u16,
-            minlength,
-            top_bracket: cb.bracount as u16,
-            top_backref: cb.top_backref as u16,
-            name_entry_size: cb.name_entry_size,
-            name_count: names as u16,
-            optimization_flags: start.optim_flags,
-            name_table: std::mem::take(&mut cb.name_table),
-            code,
-        },
-    })
+    let mut re = RealCode {
+        tables: ccontext.character_tables(),
+        start_bitmap: [0; 32],
+        compile_options: start.options,
+        overall_options,
+        extra_options: start.xoptions,
+        flags,
+        limit_heap: start.limit_heap,
+        limit_match: start.limit_match,
+        limit_depth: start.limit_depth,
+        first_codeunit,
+        last_codeunit,
+        bsr_convention: start.bsr as u16,
+        newline_convention: start.newline as u16,
+        max_lookbehind: cb.max_lookbehind as u16,
+        minlength: 0,
+        top_bracket: cb.bracount as u16,
+        top_backref: cb.top_backref as u16,
+        name_entry_size: cb.name_entry_size,
+        name_count: names as u16,
+        optimization_flags: start.optim_flags,
+        name_table: std::mem::take(&mut cb.name_table),
+        code,
+    };
+
+    if start.optim_flags & PCRE2_OPTIM_START_OPTIMIZE != 0 {
+        // The study finds the least length of a match. It fails only on
+        // code that is broken.
+        if crate::study::study(&mut re).is_err() {
+            return Err(CompileError::new(ERR31, 0));
+        }
+        // A map of starting code units implies a length of one or more.
+        if re.flags & PCRE2_FIRSTMAPSET != 0 && minminlength == 0 {
+            minminlength = 1;
+        }
+        // The length that the first and the required code unit imply
+        // stands when the study found less or nothing.
+        re.minlength = re.minlength.max(minminlength);
+    }
+
+    Ok(Code { re })
 }
 
 #[cfg(test)]

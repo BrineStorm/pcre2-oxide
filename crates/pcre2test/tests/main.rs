@@ -7,6 +7,7 @@ mod header;
 mod info;
 mod internals;
 mod matching;
+mod minlength;
 mod oracle;
 mod printint;
 mod tables;
