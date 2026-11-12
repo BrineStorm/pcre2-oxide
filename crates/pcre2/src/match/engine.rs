@@ -77,6 +77,10 @@ pub(crate) const RM34: u8 = 34;
 pub(crate) const RM35: u8 = 35;
 pub(crate) const RM36: u8 = 36;
 pub(crate) const RM37: u8 = 37;
+pub(crate) const RM100: u8 = 100;
+pub(crate) const RM101: u8 = 101;
+pub(crate) const RM102: u8 = 102;
+pub(crate) const RM103: u8 = 103;
 pub(crate) const RM200: u8 = 200;
 pub(crate) const RM201: u8 = 201;
 pub(crate) const RM202: u8 = 202;
@@ -555,7 +559,7 @@ impl Matcher<'_> {
             OP_STAR..=OP_POSUPTOI => self.char_repeat(op),
             OP_NOTSTAR..=OP_NOTPOSUPTOI => self.not_repeat(op),
             OP_TYPESTAR..=OP_TYPEPOSUPTO => self.type_repeat(op),
-            OP_CLASS | OP_NCLASS => self.class(),
+            OP_CLASS | OP_NCLASS | OP_XCLASS | OP_ECLASS => self.class(),
             OP_PROP | OP_NOTPROP => self.prop(op),
             OP_EXTUNI => self.extuni(),
             OP_NOT_DIGIT..=OP_WORDCHAR => self.char_type(op),
@@ -627,8 +631,8 @@ impl Matcher<'_> {
             RM20 => self.ref_min_resume(rrc),
             RM21 => Ok(self.ref_max_resume(rrc)),
             RM22 => Ok(self.ref_lengths_resume(rrc)),
-            RM23 | RM200 => self.class_min_resume(rrc),
-            RM24 | RM201 => Ok(self.class_max_resume(rm, rrc)),
+            RM23 | RM100 | RM102 | RM200 => self.class_min_resume(rrc),
+            RM24 | RM101 | RM103 | RM201 => Ok(self.class_max_resume(rm, rrc)),
             RM25 | RM27 => self.char_min_resume(rrc),
             RM26 | RM28 => Ok(self.char_max_resume(rrc)),
             RM29 | RM31 | RM204 | RM206 => self.not_min_resume(rrc),

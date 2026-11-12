@@ -1,22 +1,51 @@
-//! Classes of characters below 256 in a bitmap, possibly repeated. After
-//! the case `OP_CLASS` of `match()` in pcre2_match.c.
+//! Classes of characters, possibly repeated. After the cases `OP_CLASS`,
+//! `OP_XCLASS` and `OP_ECLASS` of `match()` in pcre2_match.c, which differ
+//! only in the test of a character.
 //!
+//! `OP_CLASS` and `OP_NCLASS` have a bitmap for the characters below 256.
 //! `OP_NCLASS` differs from `OP_CLASS` only for characters above 255, which
-//! it matches.
+//! it matches. `OP_XCLASS` has characters above 255 and properties, and
+//! `OP_ECLASS` has classes with set operators.
 
 use super::engine::*;
 use super::repeat_char::{REPTYPE_MAX, REPTYPE_MIN, REPTYPE_POS, REP_MAX, REP_MIN, REP_TYP};
+use crate::config::LINK_SIZE;
 use crate::internal::*;
 use crate::utf::{back_char, get_char_len};
+use crate::xclass::{eclass, xclass};
 
 impl Matcher<'_> {
-    /// Tells whether a character is in the class of the current frame.
+    /// Tells whether a character is in the class of the current frame. The
+    /// data of the class starts at `locals.ptr` and has `locals.size`
+    /// bytes. The lists of characters of an extended class end where the
+    /// code starts, like the name table of the port does.
     fn in_class(&self, fc: u32) -> bool {
-        if fc > 255 {
-            return self.fr().op == OP_NCLASS;
+        let frame = self.fr();
+        let data = frame.locals.ptr;
+        match frame.op {
+            OP_XCLASS | OP_ECLASS => {
+                let data = &self.code[data..data + frame.locals.size];
+                let char_lists = &self.re.name_table;
+                if frame.op == OP_XCLASS {
+                    xclass(fc, data, char_lists)
+                } else {
+                    eclass(fc, data, char_lists)
+                }
+            }
+            op if fc > 255 => op == OP_NCLASS,
+            _ => self.code[data + (fc / 8) as usize] & (1 << (fc & 7)) != 0,
         }
-        let map = self.fr().locals.ptr;
-        self.code[map + (fc / 8) as usize] & (1 << (fc & 7)) != 0
+    }
+
+    /// The places where a minimizing and a maximizing repeat of the class
+    /// of the current frame resume, with the numbers of the original.
+    fn class_resumes(&self) -> (u8, u8) {
+        match self.fr().op {
+            OP_XCLASS => (RM100, RM101),
+            OP_ECLASS => (RM102, RM103),
+            _ if self.utf => (RM200, RM201),
+            _ => (RM23, RM24),
+        }
     }
 
     /// One character of the least count, or of a minimizing repeat. Gives
@@ -29,10 +58,16 @@ impl Matcher<'_> {
         (!self.in_class(fc)).then_some(Ok(Step::Return(MATCH_NOMATCH)))
     }
 
-    /// `OP_CLASS` and `OP_NCLASS`, with the repeat that may follow.
+    /// `OP_CLASS`, `OP_NCLASS`, `OP_XCLASS` and `OP_ECLASS`, with the
+    /// repeat that may follow.
     pub(super) fn class(&mut self) -> Outcome {
-        let map = self.fr().ecode + 1;
-        let mut ecode = map + 32;
+        let start = self.fr().ecode;
+        let (data, end) = match self.op_at(start) {
+            // The item has its length after the opcode.
+            OP_XCLASS | OP_ECLASS => (start + 1 + LINK_SIZE, start + self.link(start + 1)),
+            _ => (start + 1, start + 1 + 32),
+        };
+        let mut ecode = end;
         let repeat = self.op_at(ecode);
         let (min, max, reptype) = match repeat {
             OP_CRRANGE | OP_CRMINRANGE | OP_CRPOSRANGE => {
@@ -53,7 +88,8 @@ impl Matcher<'_> {
         };
         let frame = self.fm();
         frame.ecode = ecode;
-        frame.locals.ptr = map;
+        frame.locals.ptr = data;
+        frame.locals.size = end.saturating_sub(data);
         frame.locals.min = min;
         frame.locals.max = max;
 
@@ -65,8 +101,9 @@ impl Matcher<'_> {
         if min == max {
             return Ok(Step::Next);
         }
+        let (min_resume, max_resume) = self.class_resumes();
         if reptype == REPTYPE_MIN {
-            return Ok(self.try_rest(if self.utf { RM200 } else { RM23 }));
+            return Ok(self.try_rest(min_resume));
         }
 
         self.fm().locals.start_eptr = self.fr().eptr;
@@ -86,10 +123,11 @@ impl Matcher<'_> {
             return Ok(Step::Next);
         }
         // Unlike the repeats of a character, the last try takes a frame.
-        Ok(self.try_rest(if self.utf { RM201 } else { RM24 }))
+        Ok(self.try_rest(max_resume))
     }
 
-    /// `RM23` and `RM200`, after a try of a minimizing class repeat.
+    /// `RM23`, `RM100`, `RM102` and `RM200`, after a try of a minimizing
+    /// class repeat.
     pub(super) fn class_min_resume(&mut self, rrc: i32) -> Outcome {
         if rrc != MATCH_NOMATCH {
             return Ok(Step::Return(rrc));
@@ -100,11 +138,11 @@ impl Matcher<'_> {
         if let Some(outcome) = self.class_step() {
             return outcome;
         }
-        Ok(self.try_rest(if self.utf { RM200 } else { RM23 }))
+        Ok(self.try_rest(self.class_resumes().0))
     }
 
-    /// `RM24` and `RM201`, after a try of a maximizing class repeat. The
-    /// try at the start position is the last one.
+    /// `RM24`, `RM101`, `RM103` and `RM201`, after a try of a maximizing
+    /// class repeat. The try at the start position is the last one.
     pub(super) fn class_max_resume(&mut self, rm: u8, rrc: i32) -> Step {
         if rrc != MATCH_NOMATCH {
             return Step::Return(rrc);

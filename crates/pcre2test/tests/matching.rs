@@ -15,9 +15,9 @@ use pcre2_rs::{
 };
 
 /// The most matches that may need parts of the engine that are absent so
-/// far, the extended classes and the repeats of properties and of
-/// character types in UTF mode. The number only goes down.
-const MOST_ABSENT: usize = 6116;
+/// far, such as the repeats of properties and of character types in UTF
+/// mode. The number only goes down.
+const MOST_ABSENT: usize = 2871;
 
 fn bytes(hex: &str) -> Vec<u8> {
     if hex == "-" {

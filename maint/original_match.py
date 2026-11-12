@@ -4,7 +4,7 @@
 Usage: original_match.py <libpcre2-8 shared library> [output file]
 
 The patterns and subjects are the ones of the test files of the original
-for Perl compatibility, without and with UTF. Each pattern is compiled by a shared library of the original
+for Perl compatibility and for the API, without and with UTF. Each pattern is compiled by a shared library of the original
 twice, with the default optimizations and without the ones that run after
 the code generator. The record keeps the compiled pattern, so that a test
 runs the matching engine of the port on the code of the original. The
@@ -46,7 +46,7 @@ import original_code  # noqa: E402
 
 ROOT = original_code.ROOT
 TESTDATA = original_code.TESTDATA
-INPUTS = ["testinput1", "testinput4", "testinput5"]
+INPUTS = ["testinput1", "testinput2", "testinput4", "testinput5"]
 
 PCRE2_PARTIAL_SOFT = 0x10
 PCRE2_PARTIAL_HARD = 0x20
@@ -201,8 +201,12 @@ class Library:
             sys.exit("the layout of a match data block is not the expected one")
         left = ctypes.c_size_t.from_address(data + LEFTCHAR).value
         right = ctypes.c_size_t.from_address(data + RIGHTCHAR).value
+        # A mark can have a zero in it. Its length is in the code unit
+        # before it.
         mark = lib.pcre2_get_mark_8(data)
-        mark = ctypes.string_at(mark).hex() or "-" if mark else "-"
+        if mark:
+            mark = ctypes.string_at(mark, ctypes.c_uint8.from_address(mark - 1).value)
+        mark = mark.hex() or "-" if mark else "-"
         pairs = rc if rc > 0 else 1 if rc == -2 else 0
         offsets = " ".join(
             "-" if ovector[i] == UNSET else str(ovector[i]) for i in range(2 * pairs)
