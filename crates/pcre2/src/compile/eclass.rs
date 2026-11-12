@@ -130,7 +130,7 @@ impl Generator<'_, '_> {
                 if self.lengthrun {
                     reserve(lengthptr, required, header);
                     self.put(code, OP_XCLASS);
-                    self.put2(code + 1, header as u32);
+                    self.put_link(code + 1, header as u32);
                     self.put(code + 1 + LINK_SIZE, 0);
                     code += header;
                 } else {
@@ -139,7 +139,7 @@ impl Generator<'_, '_> {
                     let flags = self.get(info.code_start + 1 + LINK_SIZE);
                     self.copy_code(rest, code + header + map, rest_len);
                     self.put(code, OP_XCLASS);
-                    self.put2(code + 1, required as u32);
+                    self.put_link(code + 1, required as u32);
                     let map_flag = if map > 0 { XCL_MAP } else { 0 };
                     self.put(code + 1 + LINK_SIZE, flags | map_flag);
                     code += header;
@@ -160,7 +160,7 @@ impl Generator<'_, '_> {
                 if self.lengthrun {
                     reserve(lengthptr, required, header);
                     self.put(code, OP_ECLASS);
-                    self.put2(code + 1, header as u32);
+                    self.put_link(code + 1, header as u32);
                     self.put(code + 1 + LINK_SIZE, 0);
                     code += header;
                 } else {
@@ -175,7 +175,7 @@ impl Generator<'_, '_> {
                         }
                         code += map;
                     }
-                    self.put2(previous + 1, (code - previous) as u32);
+                    self.put_link(previous + 1, (code - previous) as u32);
                 }
             }
         }

@@ -181,12 +181,12 @@ impl Generator<'_, '_> {
                         self.emit(b, OP_CRQUERY + repeat_type);
                     } else {
                         self.emit(b, OP_CRRANGE + repeat_type);
-                        self.emit2(b, repeat_min);
+                        self.emit_imm2(b, repeat_min);
                         // No maximum is written as zero.
                         if repeat_max == REPEAT_UNLIMITED {
                             repeat_max = 0;
                         }
-                        self.emit2(b, repeat_max);
+                        self.emit_imm2(b, repeat_max);
                     }
                 }
 
@@ -245,9 +245,9 @@ impl Generator<'_, '_> {
                             self.copy_code(previous, previous + 1 + LINK_SIZE, length);
                             op_previous = OP_BRA;
                             self.put(previous, OP_BRA);
-                            self.put2(previous + 1, (1 + LINK_SIZE + length) as u32);
+                            self.put_link(previous + 1, (1 + LINK_SIZE + length) as u32);
                             self.put(previous + 1 + LINK_SIZE + length, OP_KET);
-                            self.put2(
+                            self.put_link(
                                 previous + 2 + LINK_SIZE + length,
                                 (1 + LINK_SIZE + length) as u32,
                             );
@@ -326,7 +326,7 @@ impl Generator<'_, '_> {
 
                     // The repeat of a class stands at its end.
                     OP_CLASS | OP_NCLASS => tempcode += 1 + 32,
-                    OP_XCLASS | OP_ECLASS => tempcode += self.get2(tempcode + 1) as usize,
+                    OP_XCLASS | OP_ECLASS => tempcode += self.get_link(tempcode + 1) as usize,
                     OP_REF | OP_REFI | OP_DNREF | OP_DNREFI => {
                         tempcode += OP_LENGTHS[usize::from(first)];
                     }
@@ -349,8 +349,8 @@ impl Generator<'_, '_> {
                         len += 1 + LINK_SIZE;
                         self.put(tempcode, OP_ONCE);
                         self.emit(b, OP_KET);
-                        self.emit2(b, len as u32);
-                        self.put2(tempcode + 1, len as u32);
+                        self.emit_link(b, len as u32);
+                        self.put_link(tempcode + 1, len as u32);
                     }
                 }
             }
@@ -401,7 +401,7 @@ impl Generator<'_, '_> {
                 self.emit(b, OP_QUERY + repeat_type);
             } else {
                 self.emit(b, OP_UPTO + repeat_type);
-                self.emit2(b, repeat_max);
+                self.emit_imm2(b, repeat_max);
             }
         } else if repeat_min == 1 {
             // A minimum of one is +, or the item stays and a repeat up to
@@ -414,13 +414,13 @@ impl Generator<'_, '_> {
                     return true;
                 }
                 self.emit(b, OP_UPTO + repeat_type);
-                self.emit2(b, repeat_max - 1);
+                self.emit_imm2(b, repeat_max - 1);
             }
         } else {
             // An exact repeat, which has no lazy form. For {n,m} a repeat
             // of the rest follows it.
             self.emit(b, OP_EXACT + op_type);
-            self.emit2(b, repeat_min);
+            self.emit_imm2(b, repeat_min);
             if repeat_max != repeat_min {
                 self.emit_repeated_item(b, op_previous, character, property);
                 if repeat_max == REPEAT_UNLIMITED {
@@ -431,7 +431,7 @@ impl Generator<'_, '_> {
                         self.emit(b, OP_QUERY + repeat_type);
                     } else {
                         self.emit(b, OP_UPTO + repeat_type);
-                        self.emit2(b, repeat_max);
+                        self.emit_imm2(b, repeat_max);
                     }
                 }
             }
@@ -496,7 +496,7 @@ impl Generator<'_, '_> {
         // and one branch, is pointless. Perl allows it, so it is ignored.
         if op_previous == OP_COND
             && self.get(previous + LINK_SIZE + 1) == OP_FALSE
-            && self.get(previous + self.get2(previous + 1) as usize) != OP_ALT
+            && self.get(previous + self.get_link(previous + 1) as usize) != OP_ALT
         {
             return Ok(true);
         }
@@ -532,7 +532,7 @@ impl Generator<'_, '_> {
                 self.put(previous + 1, OP_BRA);
                 previous += 2;
                 bralink = Some(previous);
-                self.put2(previous, 0);
+                self.put_link(previous, 0);
                 previous += LINK_SIZE;
             }
             if repeat_max != REPEAT_UNLIMITED {
@@ -583,7 +583,7 @@ impl Generator<'_, '_> {
                         self.emit(b, OP_BRA);
                         let linkoffset = bralink.map_or(0, |link| b.code - link);
                         bralink = Some(b.code);
-                        self.emit2(b, linkoffset as u32);
+                        self.emit_link(b, linkoffset as u32);
                     }
                     self.copy_code(previous, b.code, len);
                     b.code += len;
@@ -595,18 +595,18 @@ impl Generator<'_, '_> {
             while let Some(link) = bralink {
                 let linkoffset = b.code - link + 1;
                 let bra = b.code - linkoffset;
-                let oldlinkoffset = self.get2(bra + 1) as usize;
+                let oldlinkoffset = self.get_link(bra + 1) as usize;
                 bralink = (oldlinkoffset != 0).then(|| link.saturating_sub(oldlinkoffset));
                 self.emit(b, OP_KET);
-                self.emit2(b, linkoffset as u32);
-                self.put2(bra + 1, linkoffset as u32);
+                self.emit_link(b, linkoffset as u32);
+                self.put_link(bra + 1, linkoffset as u32);
             }
             return Ok(false);
         }
 
         // Without a maximum the closing of the last copy loops back.
         let ketcode = b.code - 1 - LINK_SIZE;
-        let bracode = ketcode.saturating_sub(self.get2(ketcode + 1) as usize);
+        let bracode = ketcode.saturating_sub(self.get_link(ketcode + 1) as usize);
 
         // A possessive repeat of an atomic group is the same as one of a
         // plain group.
@@ -627,7 +627,7 @@ impl Generator<'_, '_> {
                 self.put(bracode, self.get(bracode).wrapping_add(OP_SBRA - OP_BRA));
             }
             if self.get(bracode) == OP_COND
-                && self.get(bracode + self.get2(bracode + 1) as usize) != OP_ALT
+                && self.get(bracode + self.get_link(bracode + 1) as usize) != OP_ALT
             {
                 self.put(bracode, OP_SCOND);
             }
@@ -655,8 +655,8 @@ impl Generator<'_, '_> {
                 },
             );
             self.emit(b, OP_KETRPOS);
-            self.emit2(b, nlen as u32);
-            self.put2(bracode + 1, nlen as u32);
+            self.emit_link(b, nlen as u32);
+            self.put_link(bracode + 1, nlen as u32);
         } else {
             // The possessive form of the opcode is the next one.
             self.put(bracode, opcode.wrapping_add(1));

@@ -21,6 +21,7 @@ use super::CompileBlock;
 use crate::config::LINK_SIZE;
 use crate::consts::*;
 use crate::internal::*;
+use crate::reader;
 use crate::utf::ord2utf;
 
 /// No code unit was found yet.
@@ -167,16 +168,30 @@ impl Generator<'_, '_> {
         self.code.get(index).copied().unwrap_or(0)
     }
 
-    /// Writes a value of two code units, the high part first. `PUT2` of
-    /// the original, and `PUT` as well, because a link has two code units.
-    pub(super) fn put2(&mut self, index: usize, value: u32) {
-        self.put(index, (value >> 8) as u8);
-        self.put(index + 1, value as u8);
+    /// Writes a link, the high part first, `PUT`.
+    pub(super) fn put_link(&mut self, index: usize, value: u32) {
+        for i in 0..LINK_SIZE {
+            let shift = 8 * (LINK_SIZE - 1 - i);
+            self.put(index + i, (value >> shift) as u8);
+        }
     }
 
-    /// Reads a value of two code units.
-    pub(super) fn get2(&self, index: usize) -> u32 {
-        (u32::from(self.get(index)) << 8) | u32::from(self.get(index + 1))
+    /// Writes a value of `IMM2_SIZE` code units, the high part first, `PUT2`.
+    pub(super) fn put_imm2(&mut self, index: usize, value: u32) {
+        for i in 0..IMM2_SIZE {
+            let shift = 8 * (IMM2_SIZE - 1 - i);
+            self.put(index + i, (value >> shift) as u8);
+        }
+    }
+
+    /// Reads a link, `GET`.
+    pub(super) fn get_link(&self, index: usize) -> u32 {
+        reader::link(&self.code, index) as u32
+    }
+
+    /// Reads a value of `IMM2_SIZE` code units, `GET2`.
+    pub(super) fn get_imm2(&self, index: usize) -> u32 {
+        reader::imm2(&self.code, index)
     }
 
     /// Compiles a group of branches, `compile_regex()` of the original.
@@ -235,12 +250,12 @@ impl Generator<'_, '_> {
         // A capture group is noted as open while its contents are compiled.
         let is_capture = opcode == OP_CBRA;
         if is_capture {
-            let number = self.get2(code + 1 + LINK_SIZE);
+            let number = self.get_imm2(code + 1 + LINK_SIZE);
             self.open_caps.push((number, self.cb.assert_depth));
         }
 
         // A link of zero marks the group as still open.
-        self.put2(code + 1, 0);
+        self.put_link(code + 1, 0);
         code += 1 + LINK_SIZE + skipunits;
 
         loop {
@@ -251,13 +266,13 @@ impl Generator<'_, '_> {
                     || lookbehindminlength == lookbehindlength
                 {
                     self.put(code, OP_REVERSE);
-                    self.put2(code + 1, lookbehindlength);
+                    self.put_imm2(code + 1, lookbehindlength);
                     code += 1 + IMM2_SIZE;
                     length += 1 + IMM2_SIZE;
                 } else {
                     self.put(code, OP_VREVERSE);
-                    self.put2(code + 1, lookbehindminlength);
-                    self.put2(code + 1 + IMM2_SIZE, lookbehindlength);
+                    self.put_imm2(code + 1, lookbehindminlength);
+                    self.put_imm2(code + 1 + IMM2_SIZE, lookbehindlength);
                     code += 1 + 2 * IMM2_SIZE;
                     length += 1 + 2 * IMM2_SIZE;
                 }
@@ -325,8 +340,8 @@ impl Generator<'_, '_> {
                 if !self.lengthrun {
                     let mut branch_length = (code - last_branch) as u32;
                     loop {
-                        let prev_length = self.get2(last_branch + 1);
-                        self.put2(last_branch + 1, branch_length);
+                        let prev_length = self.get_link(last_branch + 1);
+                        self.put_link(last_branch + 1, branch_length);
                         branch_length = prev_length;
                         last_branch = last_branch.saturating_sub(branch_length as usize);
                         if branch_length == 0 {
@@ -337,7 +352,7 @@ impl Generator<'_, '_> {
 
                 // The closing has the length of the whole group.
                 self.put(code, OP_KET);
-                self.put2(code + 1, (code - start_bracket) as u32);
+                self.put_link(code + 1, (code - start_bracket) as u32);
                 code += 1 + LINK_SIZE;
 
                 *codeptr = code;
@@ -368,7 +383,7 @@ impl Generator<'_, '_> {
             } else {
                 // The link points back to the branch before.
                 self.put(code, OP_ALT);
-                self.put2(code + 1, (code - last_branch) as u32);
+                self.put_link(code + 1, (code - last_branch) as u32);
                 last_branch = code;
                 code += 1 + LINK_SIZE;
             }
@@ -563,7 +578,7 @@ impl Generator<'_, '_> {
 
                 // A capture group has its number after the link.
                 META_CAPTURE => {
-                    self.put2(b.code + 1 + LINK_SIZE, meta_arg);
+                    self.put_imm2(b.code + 1 + LINK_SIZE, meta_arg);
                     self.group(&mut b, OP_CBRA, IMM2_SIZE, true, lengthptr)?;
                 }
                 META_NOCAPTURE => self.group(&mut b, OP_BRA, 0, true, lengthptr)?,
@@ -620,7 +635,7 @@ impl Generator<'_, '_> {
                     // the one of the parenthesis.
                     b.offset = b.offset.wrapping_sub(2);
                     self.put(b.code + 1 + LINK_SIZE, OP_CREF);
-                    self.put2(b.code + 2 + LINK_SIZE, groupnumber);
+                    self.put_imm2(b.code + 2 + LINK_SIZE, groupnumber);
                     self.group(&mut b, OP_COND, 1 + IMM2_SIZE, true, lengthptr)?;
                 }
 
@@ -674,7 +689,7 @@ impl Generator<'_, '_> {
                             *lengthptr += 1 + IMM2_SIZE;
                         } else {
                             self.emit(&mut b, OP_CLOSE);
-                            self.emit2(&mut b, number);
+                            self.emit_imm2(&mut b, number);
                         }
                     }
                     let op = if depth > 0 {
@@ -741,8 +756,8 @@ impl Generator<'_, '_> {
                 // in the pattern and the length of that item.
                 META_CALLOUT_NUMBER => {
                     self.put(b.code, OP_CALLOUT);
-                    self.put2(b.code + 1, self.at(b.pptr + 1));
-                    self.put2(b.code + 1 + LINK_SIZE, self.at(b.pptr + 2));
+                    self.put_link(b.code + 1, self.at(b.pptr + 1));
+                    self.put_link(b.code + 1 + LINK_SIZE, self.at(b.pptr + 2));
                     self.put(b.code + 1 + 2 * LINK_SIZE, self.at(b.pptr + 3) as u8);
                     b.pptr += 3;
                     b.code += OP_LENGTHS[usize::from(OP_CALLOUT)];
@@ -837,8 +852,8 @@ impl Generator<'_, '_> {
         let mut out = start + 1 + 4 * LINK_SIZE;
         let mut length = self.at(b.pptr + 3);
         self.put(start, OP_CALLOUT_STR);
-        self.put2(start + 1, self.at(b.pptr + 1));
-        self.put2(start + 1 + LINK_SIZE, self.at(b.pptr + 2));
+        self.put_link(start + 1, self.at(b.pptr + 1));
+        self.put_link(start + 1 + LINK_SIZE, self.at(b.pptr + 2));
         b.pptr += 3;
         b.offset = self.offset_after(b.pptr);
         b.pptr += SIZEOFFSET;
@@ -853,7 +868,7 @@ impl Generator<'_, '_> {
         let delimiter = if opening == b'{' { b'}' } else { opening };
 
         // The offset of the string after its delimiter.
-        self.put2(start + 1 + 3 * LINK_SIZE, (b.offset + 1) as u32);
+        self.put_link(start + 1 + 3 * LINK_SIZE, (b.offset + 1) as u32);
 
         // The length has both delimiters. The opening one is done, and the
         // closing one is not copied.
@@ -874,7 +889,7 @@ impl Generator<'_, '_> {
         out += 1;
 
         // The length of the whole item.
-        self.put2(start + 1 + 2 * LINK_SIZE, (out - start) as u32);
+        self.put_link(start + 1 + 2 * LINK_SIZE, (out - start) as u32);
         b.code = out;
     }
 
@@ -925,8 +940,8 @@ impl Generator<'_, '_> {
                         self.note_backref(number);
                     }
                     self.put(b.code, OP_DNCREF);
-                    self.put2(b.code + 1, index as u32);
-                    self.put2(b.code + 1 + IMM2_SIZE, numbers.len() as u32);
+                    self.put_imm2(b.code + 1, index as u32);
+                    self.put_imm2(b.code + 1 + IMM2_SIZE, numbers.len() as u32);
                     b.code += 1 + 2 * IMM2_SIZE;
                 }
                 META_CAPTURE_NUMBER => {
@@ -934,7 +949,7 @@ impl Generator<'_, '_> {
                     b.pptr += 2;
                     if number != 0 {
                         self.put(b.code, OP_CREF);
-                        self.put2(b.code + 1, number);
+                        self.put_imm2(b.code + 1, number);
                         b.code += 1 + IMM2_SIZE;
                     }
                 }
@@ -955,7 +970,7 @@ impl Generator<'_, '_> {
         }
         let caseless = b.options & PCRE2_CASELESS != 0;
         self.emit(b, if caseless { OP_REFI } else { OP_REF });
-        self.emit2(b, number);
+        self.emit_imm2(b, number);
         if caseless {
             self.emit(b, Self::refi_flags(b));
         }
@@ -1020,8 +1035,8 @@ impl Generator<'_, '_> {
         }
         let caseless = b.options & PCRE2_CASELESS != 0;
         self.emit(b, if caseless { OP_DNREFI } else { OP_DNREF });
-        self.emit2(b, index as u32);
-        self.emit2(b, count as u32);
+        self.emit_imm2(b, index as u32);
+        self.emit_imm2(b, count as u32);
         if caseless {
             self.emit(b, Self::refi_flags(b));
         }
@@ -1045,7 +1060,7 @@ impl Generator<'_, '_> {
         lengthptr: &mut usize,
     ) -> Result<(), i32> {
         self.put(b.code, OP_RECURSE);
-        self.put2(b.code + 1, number);
+        self.put_link(b.code + 1, number);
         b.code += 1 + LINK_SIZE;
 
         // A quantifier needs the length of the call in the first run.
@@ -1063,7 +1078,7 @@ impl Generator<'_, '_> {
                 let args = self.cb.recurse_args.pop_front().ok_or(ERR53)?;
                 for &group in &args.captures {
                     self.put(b.code, OP_CREF);
-                    self.put2(b.code + 1, u32::from(group));
+                    self.put_imm2(b.code + 1, u32::from(group));
                     b.code += 1 + IMM2_SIZE;
                 }
                 (args.captures.len(), args.skip_size)
@@ -1119,7 +1134,7 @@ impl Generator<'_, '_> {
                     OP_RREF
                 };
                 self.put(b.code + 1 + LINK_SIZE, op);
-                self.put2(b.code + 2 + LINK_SIZE, data);
+                self.put_imm2(b.code + 2 + LINK_SIZE, data);
                 return Ok(1 + IMM2_SIZE);
             }
 
@@ -1145,8 +1160,8 @@ impl Generator<'_, '_> {
                 OP_DNCREF
             };
             self.put(b.code + 1 + LINK_SIZE, op);
-            self.put2(b.code + 2 + LINK_SIZE, index as u32);
-            self.put2(b.code + 2 + LINK_SIZE + IMM2_SIZE, numbers.len() as u32);
+            self.put_imm2(b.code + 2 + LINK_SIZE, index as u32);
+            self.put_imm2(b.code + 2 + LINK_SIZE + IMM2_SIZE, numbers.len() as u32);
             return Ok(1 + 2 * IMM2_SIZE);
         }
 
@@ -1274,7 +1289,7 @@ impl Generator<'_, '_> {
             let mut condcount = 0;
             loop {
                 condcount += 1;
-                let link = self.get2(tc + 1) as usize;
+                let link = self.get_link(tc + 1) as usize;
                 tc += link;
                 if link == 0 || self.get(tc) == OP_KET {
                     break;
@@ -1315,9 +1330,9 @@ impl Generator<'_, '_> {
                 return Err(ERR20);
             }
             *lengthptr += inside;
-            self.put2(b.code + 1, (1 + LINK_SIZE) as u32);
+            self.put_link(b.code + 1, (1 + LINK_SIZE) as u32);
             self.put(b.code + 1 + LINK_SIZE, OP_KET);
-            self.put2(b.code + 2 + LINK_SIZE, (1 + LINK_SIZE) as u32);
+            self.put_link(b.code + 2 + LINK_SIZE, (1 + LINK_SIZE) as u32);
             b.code += 2 + 2 * LINK_SIZE;
             return Ok(());
         }
@@ -1375,10 +1390,16 @@ impl Generator<'_, '_> {
         b.code += 1;
     }
 
-    /// Adds a value of two code units to the code of a branch.
-    pub(super) fn emit2(&mut self, b: &mut Branch, value: u32) {
-        self.put2(b.code, value);
+    /// Adds a value of `IMM2_SIZE` code units to the code of a branch.
+    pub(super) fn emit_imm2(&mut self, b: &mut Branch, value: u32) {
+        self.put_imm2(b.code, value);
         b.code += IMM2_SIZE;
+    }
+
+    /// Adds a link to the code of a branch, `PUTINC`.
+    pub(super) fn emit_link(&mut self, b: &mut Branch, value: u32) {
+        self.put_link(b.code, value);
+        b.code += LINK_SIZE;
     }
 
     /// Copies a part of the code to another place, which may overlap it.

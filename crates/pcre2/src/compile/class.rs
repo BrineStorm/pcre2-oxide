@@ -318,7 +318,7 @@ impl Generator<'_, '_> {
         lists[data..data + size].copy_from_slice(&cranges.char_lists);
         self.cb.char_lists_size = aligned;
 
-        self.put2(code, (total >> 1) as u32);
+        self.put_link(code, (total >> 1) as u32);
         Ok(code + LINK_SIZE)
     }
 
@@ -683,7 +683,7 @@ impl Generator<'_, '_> {
                 code = self.add_char_lists(cranges, code, lengthptr)?;
             }
 
-            self.put2(previous + 1, (code - previous) as u32);
+            self.put_link(previous + 1, (code - previous) as u32);
             *pcode = code;
             return Ok(pptr - 1);
         }
