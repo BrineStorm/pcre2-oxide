@@ -4,3 +4,4 @@ internal/
 CLAUDE.md
 .claude/
 __pycache__/
+oracle-dll/
