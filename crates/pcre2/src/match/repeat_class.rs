@@ -12,7 +12,7 @@ use super::repeat_char::{REPTYPE_MAX, REPTYPE_MIN, REPTYPE_POS, REP_MAX, REP_MIN
 use crate::config::LINK_SIZE;
 use crate::internal::*;
 use crate::utf::{back_char, get_char_len};
-use crate::xclass::{eclass, xclass};
+use crate::xclass::class_matches;
 
 impl Matcher<'_> {
     /// Tells whether a character is in the class of the current frame. The
@@ -21,20 +21,13 @@ impl Matcher<'_> {
     /// code starts, like the name table of the port does.
     fn in_class(&self, fc: u32) -> bool {
         let frame = self.fr();
-        let data = frame.locals.ptr;
-        match frame.op {
-            OP_XCLASS | OP_ECLASS => {
-                let data = &self.code[data..data + frame.locals.size];
-                let char_lists = &self.re.char_lists;
-                if frame.op == OP_XCLASS {
-                    xclass(fc, data, char_lists)
-                } else {
-                    eclass(fc, data, char_lists)
-                }
-            }
-            op if fc > 255 => op == OP_NCLASS,
-            _ => self.code[data + (fc / 8) as usize] & (1 << (fc & 7)) != 0,
-        }
+        let start = frame.locals.ptr;
+        let size = match frame.op {
+            OP_XCLASS | OP_ECLASS => frame.locals.size,
+            _ => CLASS_MAP_SIZE,
+        };
+        let data = self.code.get(start..start + size).unwrap_or_default();
+        class_matches(frame.op, fc, data, &self.re.char_lists)
     }
 
     /// The places where a minimizing and a maximizing repeat of the class
@@ -65,7 +58,7 @@ impl Matcher<'_> {
         let (data, end) = match self.op_at(start) {
             // The item has its length after the opcode.
             OP_XCLASS | OP_ECLASS => (start + 1 + LINK_SIZE, start + self.link(start + 1)),
-            _ => (start + 1, start + 1 + 32),
+            _ => (start + 1, start + 1 + CLASS_MAP_SIZE),
         };
         let mut ecode = end;
         let repeat = self.op_at(ecode);

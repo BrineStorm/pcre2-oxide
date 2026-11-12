@@ -125,7 +125,11 @@ impl Generator<'_, '_> {
             }
             // One extended class. Its map goes back in.
             ECL_XCLASS => {
-                let map = if context.needs_bitmap { 32 } else { 0 };
+                let map = if context.needs_bitmap {
+                    CLASS_MAP_SIZE
+                } else {
+                    0
+                };
                 let required = info.length + map;
                 if self.lengthrun {
                     reserve(lengthptr, required, header);
@@ -155,7 +159,11 @@ impl Generator<'_, '_> {
             // The class stays an extended class with operators. Its map
             // goes after the flags.
             _ => {
-                let map = if context.needs_bitmap { 32 } else { 0 };
+                let map = if context.needs_bitmap {
+                    CLASS_MAP_SIZE
+                } else {
+                    0
+                };
                 let required = header + map + info.length;
                 if self.lengthrun {
                     reserve(lengthptr, required, header);

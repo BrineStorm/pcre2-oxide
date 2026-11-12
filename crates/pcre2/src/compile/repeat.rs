@@ -325,7 +325,7 @@ impl Generator<'_, '_> {
                     }
 
                     // The repeat of a class stands at its end.
-                    OP_CLASS | OP_NCLASS => tempcode += 1 + 32,
+                    OP_CLASS | OP_NCLASS => tempcode += 1 + CLASS_MAP_SIZE,
                     OP_XCLASS | OP_ECLASS => tempcode += self.get_link(tempcode + 1) as usize,
                     OP_REF | OP_REFI | OP_DNREF | OP_DNREFI => {
                         tempcode += OP_LENGTHS[usize::from(first)];

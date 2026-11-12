@@ -14,7 +14,7 @@ use crate::config::LINK_SIZE;
 use crate::consts::*;
 use crate::extuni::extuni;
 use crate::internal::*;
-use crate::xclass::{eclass, is_hspace, is_vspace, xclass};
+use crate::xclass::{class_matches, is_hspace, is_vspace};
 
 /// What the item of a repeat makes of the character of the subject.
 #[derive(Clone, Copy, PartialEq)]
@@ -276,30 +276,13 @@ impl MatchBlock<'_> {
 
         // The end of the class, where a repeat is if it has one, and
         // whether the character is in the class.
-        let ecode;
-        let isinclass;
-        if op == OP_XCLASS || op == OP_ECLASS {
-            ecode = code + self.get(code + 1);
-            isinclass = clen > 0 && {
-                // The lists of characters of the class end where the code
-                // starts, like the name table of the port does.
-                let data = self.code.get(code + 1 + LINK_SIZE..ecode).unwrap_or(&[]);
-                let char_lists = &self.re.char_lists;
-                if op == OP_XCLASS {
-                    xclass(c, data, char_lists)
-                } else {
-                    eclass(c, data, char_lists)
-                }
-            };
+        let (data_start, ecode) = if op == OP_XCLASS || op == OP_ECLASS {
+            (code + 1 + LINK_SIZE, code + self.get(code + 1))
         } else {
-            ecode = code + 1 + 32;
-            isinclass = clen > 0
-                && if c > 255 {
-                    op == OP_NCLASS
-                } else {
-                    self.cu(code + 1 + (c / 8) as usize) & (1 << (c & 7)) != 0
-                };
-        }
+            (code + 1, code + 1 + CLASS_MAP_SIZE)
+        };
+        let data = self.code.get(data_start..ecode).unwrap_or(&[]);
+        let isinclass = clen > 0 && class_matches(op, c, data, &self.re.char_lists);
         let next_state_offset = ecode as i32;
 
         let repeat = self.cu(ecode);

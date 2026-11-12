@@ -387,7 +387,7 @@ impl Scan<'_> {
                         .checked_sub(1)
                         .filter(|&end| end > code)?
                 } else {
-                    code + 32
+                    code + CLASS_MAP_SIZE
                 };
                 let class_end = end;
 
@@ -421,7 +421,7 @@ impl Scan<'_> {
 
     /// The 32 bytes of a map at an index of the code.
     fn map(&self, index: usize) -> Option<&[u8]> {
-        self.code.get(index..index.checked_add(32)?)
+        self.code.get(index..index.checked_add(CLASS_MAP_SIZE)?)
     }
 
     /// Tells whether an item that is no character can match a character.
@@ -895,7 +895,7 @@ pub(crate) fn auto_possessify(code: &mut [u8], cb: &AutoPossess) -> i32 {
             let repeat_at = if c == OP_XCLASS || c == OP_ECLASS {
                 pos + scan.get(pos + 1)
             } else {
-                pos + 1 + 32
+                pos + 1 + CLASS_MAP_SIZE
             };
             let repeat = scan.op(repeat_at);
             if (OP_CRSTAR..=OP_CRMINRANGE).contains(&repeat) {

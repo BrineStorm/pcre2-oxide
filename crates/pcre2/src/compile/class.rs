@@ -668,11 +668,11 @@ impl Generator<'_, '_> {
                     // The list moves up to make room for the map.
                     self.put(code, flags | XCL_MAP);
                     code += 1;
-                    self.copy_code(code, code + 32, class_uchardata - code);
-                    for i in 0..32 {
+                    self.copy_code(code, code + CLASS_MAP_SIZE, class_uchardata - code);
+                    for i in 0..CLASS_MAP_SIZE {
                         self.put(code + i, self.classbits[i]);
                     }
-                    code = class_uchardata + 32;
+                    code = class_uchardata + CLASS_MAP_SIZE;
                 }
             } else {
                 self.put(code, flags);
@@ -712,10 +712,10 @@ impl Generator<'_, '_> {
             OP_NCLASS
         };
         self.put(code, op);
-        for i in 0..32 {
+        for i in 0..CLASS_MAP_SIZE {
             self.put(code + 1 + i, self.classbits[i]);
         }
-        *pcode = code + 33;
+        *pcode = code + 1 + CLASS_MAP_SIZE;
         Ok(pptr - 1)
     }
 }

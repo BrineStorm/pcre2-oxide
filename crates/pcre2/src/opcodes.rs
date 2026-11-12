@@ -9,6 +9,10 @@
 use crate::config::LINK_SIZE;
 use crate::internal::IMM2_SIZE;
 
+/// The code units of the bitmap of a class in the code, 32 bytes as
+/// `32 / sizeof(PCRE2_UCHAR)` code units in the original.
+pub const CLASS_MAP_SIZE: usize = 32;
+
 pub const OP_END: u8 = 0; // End of pattern
 
 // Values corresponding to backslashed metacharacters
@@ -586,8 +590,8 @@ pub static OP_LENGTHS: [usize; OP_TABLE_LENGTH] = [
     1,                         // OP_CRPOSPLUS
     1,                         // OP_CRPOSQUERY
     1 + 2 * IMM2_SIZE,         // OP_CRPOSRANGE
-    1 + 32,                    // OP_CLASS
-    1 + 32,                    // OP_NCLASS
+    1 + CLASS_MAP_SIZE,        // OP_CLASS
+    1 + CLASS_MAP_SIZE,        // OP_NCLASS
     0,                         // OP_XCLASS
     0,                         // OP_ECLASS
     1 + IMM2_SIZE,             // OP_REF

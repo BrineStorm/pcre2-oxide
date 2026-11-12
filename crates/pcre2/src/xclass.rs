@@ -15,6 +15,7 @@ use crate::internal::{
     XCL_CHAR_LIST_LOW_32_START, XCL_CHAR_SHIFT, XCL_END, XCL_ITEM_COUNT_MASK, XCL_LIST, XCL_MAP,
     XCL_NOT, XCL_NOTPROP, XCL_PROP, XCL_SINGLE, XCL_TYPE_BIT_LEN, XCL_TYPE_MASK,
 };
+use crate::opcodes::{OP_ECLASS, OP_NCLASS, OP_XCLASS};
 use crate::ucd::{
     get_ucd, mapbit, UcdRecord, UCD_BOOLPROP_SETS, UCD_SCRIPT_SETS, UCP_C, UCP_CF, UCP_GENTYPE,
     UCP_L, UCP_LL, UCP_LT, UCP_LU, UCP_MN, UCP_N, UCP_P, UCP_PC, UCP_S, UCP_Z, UCP_ZL, UCP_ZP,
@@ -272,6 +273,21 @@ fn xclass_positive(c: u32, data: &[u8], char_lists: &[u8]) -> Option<bool> {
 
     let c = (c << XCL_CHAR_SHIFT) | XCL_CHAR_END;
     in_list(char_lists, next_char, kind, 4, c)
+}
+
+/// Tells whether a character is in a class of any kind. `data` is the
+/// bitmap of `OP_CLASS` and `OP_NCLASS`, or the data of an extended class
+/// from its flags on. A character from 256 on is in an `OP_NCLASS` and in
+/// no `OP_CLASS`.
+pub(crate) fn class_matches(op: u8, c: u32, data: &[u8], char_lists: &[u8]) -> bool {
+    match op {
+        OP_XCLASS => xclass(c, data, char_lists),
+        OP_ECLASS => eclass(c, data, char_lists),
+        _ if c > 255 => op == OP_NCLASS,
+        _ => data
+            .get((c / 8) as usize)
+            .is_some_and(|&bits| bits & (1 << (c & 7)) != 0),
+    }
 }
 
 /// Matches a character against an extended class, which can have code

@@ -1414,7 +1414,7 @@ impl Generator<'_, '_> {
     /// Adds a class that matches nothing.
     fn emit_empty_class(&mut self, b: &mut Branch) {
         self.emit(b, OP_CLASS);
-        for _ in 0..32 {
+        for _ in 0..CLASS_MAP_SIZE {
             self.emit(b, 0);
         }
     }
