@@ -3,9 +3,11 @@
 
 use crate::compile::RealCode;
 use crate::config::LINK_SIZE;
-use crate::consts::{PCRE2_MATCH_UNSET_BACKREF, PCRE2_UTF};
+use crate::consts::{PCRE2_MATCH_UNSET_BACKREF, PCRE2_UCP, PCRE2_UTF};
 use crate::find_bracket::{at, find_bracket, get2};
 use crate::internal::*;
+
+mod start_bits;
 
 /// The highest number of a group whose least length is remembered for the
 /// back references to it. A pattern with a reference to a higher group has
@@ -516,10 +518,27 @@ impl MinLength<'_> {
 /// is broken. `_pcre2_study()` of the original.
 pub(crate) fn study(re: &mut RealCode) -> Result<(), i32> {
     let utf = re.overall_options & PCRE2_UTF != 0;
+    let ucp = re.overall_options & PCRE2_UCP != 0;
 
-    // The map of the code units that can start a match belongs here. The
-    // original makes it for a pattern that has no first code unit and is
-    // not tied to the start of a line. It is absent so far.
+    // A pattern without a first code unit and not tied to the start of a
+    // line gets the map of the code units that can start a match.
+    if re.flags & (PCRE2_FIRSTSET | PCRE2_STARTLINE) == 0 {
+        let mut scan = start_bits::StartBits {
+            code: &re.code,
+            tables: re.tables,
+            utf,
+            ucp,
+            map: [0; 32],
+            calls: 0,
+        };
+        let found = scan.set_start_bits(0);
+        re.start_bitmap = scan.map;
+        match found {
+            start_bits::Found::Unknown => return Err(1),
+            start_bits::Found::Done => use_start_bits(re, utf, ucp),
+            _ => {}
+        }
+    }
 
     // A pattern that can match the empty string has its least length
     // already. With (*ACCEPT) or with a reference to a group above the ones
@@ -542,6 +561,67 @@ pub(crate) fn study(re: &mut RealCode) -> Result<(), i32> {
         }
     }
     Ok(())
+}
+
+/// Sets the flag of the map of the start. A map of one code unit, or of
+/// the two cases of one character, becomes a first code unit instead. A
+/// required code unit that is the same goes, because its search would start
+/// at the first code unit. C 1950-2042.
+fn use_start_bits(re: &mut RealCode, utf: bool, ucp: bool) {
+    let mut first = None;
+    let mut other_case = None;
+    let only_one = 'scan: {
+        for (i, &x) in re.start_bitmap.iter().enumerate() {
+            if x == 0 {
+                continue;
+            }
+            // More than one bit in a byte means more than two characters.
+            if x.isolate_lowest_one() != x {
+                break 'scan false;
+            }
+            let c = (i * 8) as u32 + x.trailing_zeros();
+            // A byte above 127 in UTF-8 mode is part of a character.
+            if utf && c > 127 {
+                break 'scan false;
+            }
+            if first.is_none() {
+                first = Some(c);
+            } else if other_case.is_none() {
+                let mut d = u32::from(re.tables[FCC_OFFSET + c as usize]);
+                if utf || ucp {
+                    if ucd_caseset(c) != 0 {
+                        break 'scan false;
+                    }
+                    if c > 127 {
+                        d = ucd_othercase(c);
+                    }
+                }
+                if Some(d) != first {
+                    break 'scan false;
+                }
+                other_case = Some(c);
+            } else {
+                break 'scan false;
+            }
+        }
+        true
+    };
+
+    let mut flags = PCRE2_FIRSTMAPSET;
+    if let (true, Some(a)) = (only_one, first) {
+        if re.flags & PCRE2_LASTSET != 0
+            && (re.last_codeunit == a || other_case == Some(re.last_codeunit))
+        {
+            re.flags &= !(PCRE2_LASTSET | PCRE2_LASTCASELESS);
+            re.last_codeunit = 0;
+        }
+        re.first_codeunit = a;
+        flags = PCRE2_FIRSTSET;
+        if other_case.is_some() {
+            flags |= PCRE2_FIRSTCASELESS;
+        }
+    }
+    re.flags |= flags;
 }
 
 #[cfg(test)]

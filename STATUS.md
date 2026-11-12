@@ -96,6 +96,9 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
 - Stage 1, passes after the code generator, second part. The automatic possessification,
   checked against the code of the original in `tests/original_possess.txt`, and the least
   length of a match from the study, checked in `tests/original_minlength.txt`.
+- Stage 1, passes after the code generator, third part. The map of the code units that can
+  start a match, which can become a first code unit. `tests/original_study.txt` checks the
+  least length, the first and the required code unit, the anchoring and the map.
 - The driver selects the character tables of the original with `tables=1` and `tables=2`.
 - The captured strings by number and by name, and the driver modifiers that copy them,
   get them and find the least limits of a match.
@@ -111,16 +114,11 @@ comparison.
 
 The order of the steps for `pcre2_match`. Steps marked hard are larger or more intricate.
 
-1. The study of the code units that can start a match. Hard.
 
 Later, the code generator for classes in UTF mode, classes with set operators, the list of
 groups that a call gives back and the scan of a substring.
 
 ## Known gaps
-
-- The map of the code units that can start a match is absent from the study. A match
-  tries more start positions than the original, which shows in the callouts and in the
-  least limits that `find_limits` reports for some patterns.
 
 - A pattern that nests more than 32 groups is compiled in a thread of its own, with a
   stack for its depth. The original uses the stack of the caller and leaves the check to

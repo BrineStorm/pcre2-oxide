@@ -1,22 +1,24 @@
 #!/usr/bin/env python3
-"""Records the least length of a match that the original finds for patterns.
+"""Records what the original finds about where a match can start.
 
 The patterns are the ones of the test files of the original. Each is
 compiled by a shared library of the original with its default
-optimizations, and the least length is read from the compiled pattern in
-the memory of the library. The result goes to tests/original_minlength.txt,
-which a test compares with the least length of the port.
+optimizations, and the results of the passes after the code generator and
+of the study are read from the compiled pattern in the memory of the
+library. The result goes to tests/original_study.txt, which a test compares
+with the port.
 
-Usage: original_minlength.py <libpcre2-8 shared library> [output file]
+Usage: original_study.py <libpcre2-8 shared library> [output file]
 
 The library must be the version of the original that the port follows,
 built for 64 bits with a link size of 2. The script checks both.
 
 A line of the output has the options in hex, the pattern in hex and the
-result. A result of E is a pattern that the original refuses. A result
-that starts with L has the least length and then the letter M when the
-original made a map of the code units that can start a match, or a hyphen.
-Such a map makes the least length one or more.
+result. A result of E is a pattern that the original refuses. A result that
+starts with S has, in this order: the least length of a match, the flags of
+the start of a match in hex, the first and the last code unit in hex, A for
+an anchored pattern or a hyphen, and the map of the code units that can
+start a match in hex, or a hyphen without a map.
 """
 
 import ctypes
@@ -24,24 +26,25 @@ import pathlib
 import struct
 import sys
 
+sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import original_code  # noqa: E402
 
 ROOT = original_code.ROOT
 TESTDATA = original_code.TESTDATA
 
-# The flag of a compiled pattern that has a map of starting code units.
+# The flags of the start of a match: FIRSTSET, FIRSTCASELESS, FIRSTMAPSET,
+# LASTSET, LASTCASELESS and STARTLINE.
+START_FLAGS = 0x000003F0
 FIRSTMAPSET = 0x00000040
+ANCHORED = 0x80000000
 
 
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     library = ctypes.CDLL(sys.argv[1])
-    if len(sys.argv) > 2:
-        output = pathlib.Path(sys.argv[2])
-    else:
-        output = ROOT / "tests" / "original_minlength.txt"
+    output = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else ROOT / "tests" / "original_study.txt"
 
     library.pcre2_config_8.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
     library.pcre2_compile_8.restype = ctypes.c_void_p
@@ -84,8 +87,12 @@ def main():
                 library.pcre2_code_free_8(code)
                 if fields[6] != original_code.MAGIC_NUMBER:
                     sys.exit("the layout of a compiled pattern is not the expected one")
-                mapped = "M" if fields[10] & FIRSTMAPSET else "-"
-                result = f"L {fields[19]} {mapped}"
+                flags = fields[10] & START_FLAGS
+                anchored = "A" if fields[8] & ANCHORED else "-"
+                bitmap = fields[3].hex() if flags & FIRSTMAPSET else "-"
+                result = (
+                    f"S {fields[19]} {flags:x} {fields[14]:x} {fields[15]:x} {anchored} {bitmap}"
+                )
             results.append(f"{options:08x} {pattern.hex() or '-'} {result}\n")
 
     output.write_text("".join(results), encoding="ascii", newline="\n")
