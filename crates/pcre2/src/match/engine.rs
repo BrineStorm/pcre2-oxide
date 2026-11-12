@@ -44,6 +44,9 @@ pub(crate) const RM1: u8 = 1;
 pub(crate) const RM2: u8 = 2;
 pub(crate) const RM6: u8 = 6;
 pub(crate) const RM7: u8 = 7;
+pub(crate) const RM8: u8 = 8;
+pub(crate) const RM9: u8 = 9;
+pub(crate) const RM10: u8 = 10;
 pub(crate) const RM23: u8 = 23;
 pub(crate) const RM24: u8 = 24;
 pub(crate) const RM25: u8 = 25;
@@ -530,6 +533,12 @@ impl Matcher<'_> {
             }
             OP_ONCE | OP_SCRIPT_RUN | OP_SBRA => Ok(self.group_loop(GF_NOCAPTURE)),
             OP_ALT => Ok(self.alt()),
+            OP_BRAZERO => Ok(self.brazero()),
+            OP_BRAMINZERO => Ok(self.braminzero()),
+            OP_SKIPZERO => Ok(self.skipzero()),
+            OP_BRAPOSZERO | OP_BRAPOS | OP_SBRAPOS | OP_CBRAPOS | OP_SCBRAPOS => {
+                Ok(self.brapos(op))
+            }
             OP_KET | OP_KETRMIN | OP_KETRMAX | OP_KETRPOS => self.ket(op),
             OP_CIRC | OP_SOD | OP_DOLL | OP_EOD | OP_EODN | OP_CIRCM | OP_DOLLM | OP_SOM => {
                 self.anchor(op)
@@ -556,6 +565,9 @@ impl Matcher<'_> {
             RM1 => Ok(self.bra_resume(rrc)),
             RM2 => Ok(self.group_loop_resume(rrc)),
             RM6 | RM7 => Ok(self.ket_resume(rm, rrc)),
+            RM8 => Ok(self.brapos_resume(rrc)),
+            RM9 => Ok(self.brazero_resume(rrc)),
+            RM10 => Ok(self.braminzero_resume(rrc)),
             RM23 | RM200 => self.class_min_resume(rrc),
             RM24 | RM201 => Ok(self.class_max_resume(rm, rrc)),
             RM25 | RM27 => self.char_min_resume(rrc),

@@ -78,6 +78,8 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   of classes, in the greedy, the lazy and the possessive form.
 - Stage 1, `pcre2_match`, repeats of character types without UTF. Repeats of Unicode
   properties and of `\X` and the repeats in UTF mode come with stage 2.
+- Stage 1, `pcre2_match`, groups that may match zero times and possessive repeats of
+  groups.
 
 The driver echoes input, handles comments, `#if`, `#endif`, `#forbid_utf`, `#perltest`,
 `#newline_default`, `#pattern` and `#subject`, and passes a prepared pattern to the compiler.
@@ -90,24 +92,27 @@ comparison.
 
 The order of the steps for `pcre2_match`. Steps marked hard are larger or more intricate.
 
-1. Repeats of groups.
-2. Assertions, conditions and lookbehinds.
-3. Back references.
-4. Calls of groups and (*ACCEPT). Hard.
-5. Backtracking verbs, marks and `\K`.
-6. The rest of the outer match function, with the optimizations of the start, partial
+1. Assertions, conditions and lookbehinds.
+2. Back references.
+3. Calls of groups and (*ACCEPT). Hard.
+4. Backtracking verbs, marks and `\K`.
+5. The rest of the outer match function, with the optimizations of the start, partial
    matches, the offset limit and the first line.
-7. The passes after the code generator for the anchors and the first and the required
+6. The passes after the code generator for the anchors and the first and the required
    code unit.
-8. The study of the least length of a match. Hard.
-9. The study of the code units that can start a match. Hard.
-10. The automatic possessification. Hard.
-11. Callouts in the engine and in the driver.
+7. The study of the least length of a match. Hard.
+8. The study of the code units that can start a match. Hard.
+9. The automatic possessification. Hard.
+10. Callouts in the engine and in the driver.
 
 Later, the code generator for classes in UTF mode, classes with set operators, the list of
 groups that a call gives back and the scan of a substring.
 
 ## Known gaps
+
+- Without the first and the required code unit some patterns backtrack until the match
+  limit, where the original finds no match at once, such as `(a+)*b` against a long run
+  of `a`.
 
 - A pattern that nests more than 32 groups is compiled in a thread of its own, with a
   stack for its depth. The original uses the stack of the caller and leaves the check to

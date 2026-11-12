@@ -188,6 +188,149 @@ impl Matcher<'_> {
         }
     }
 
+    /// The position after the closing of the group that starts at `ecode`.
+    fn after_group(&self, mut ecode: usize) -> usize {
+        loop {
+            ecode += self.link(ecode + 1);
+            if self.op_at(ecode) != OP_ALT {
+                return ecode + 1 + LINK_SIZE;
+            }
+        }
+    }
+
+    /// `OP_BRAZERO` before a group that may match zero times. The group is
+    /// tried first.
+    pub(super) fn brazero(&mut self) -> Step {
+        self.fm().ecode += 1;
+        Step::Recurse {
+            ecode: self.fr().ecode,
+            rm: RM9,
+            group: 0,
+        }
+    }
+
+    /// `RM9`. Without a match through the group, the match goes on after
+    /// it.
+    pub(super) fn brazero_resume(&mut self, rrc: i32) -> Step {
+        if rrc != MATCH_NOMATCH {
+            return Step::Return(rrc);
+        }
+        self.fm().ecode = self.after_group(self.fr().ecode);
+        Step::Next
+    }
+
+    /// `OP_BRAMINZERO`, the lazy form. The rest of the pattern after the
+    /// group is tried first.
+    pub(super) fn braminzero(&mut self) -> Step {
+        self.fm().ecode += 1;
+        Step::Recurse {
+            ecode: self.after_group(self.fr().ecode),
+            rm: RM10,
+            group: 0,
+        }
+    }
+
+    /// `RM10`. Without a match of the rest, the match goes through the
+    /// group.
+    pub(super) fn braminzero_resume(&mut self, rrc: i32) -> Step {
+        if rrc != MATCH_NOMATCH {
+            return Step::Return(rrc);
+        }
+        Step::Next
+    }
+
+    /// `OP_SKIPZERO` skips a group that is repeated zero times.
+    pub(super) fn skipzero(&mut self) -> Step {
+        self.fm().ecode = self.after_group(self.fr().ecode + 1);
+        Step::Next
+    }
+
+    /// The possessive groups with an unlimited repeat, from `OP_BRAPOS` to
+    /// `OP_SCBRAPOS`, and `OP_BRAPOSZERO` before them. Each repetition
+    /// passes its end back with `MATCH_KETRPOS`, so the repeats run one
+    /// after another in this frame without backtracking into them.
+    pub(super) fn brapos(&mut self, op: u8) -> Step {
+        let zero_allowed = op == OP_BRAPOSZERO;
+        if zero_allowed {
+            self.fm().ecode += 1;
+        }
+        let ecode = self.fr().ecode;
+        let frame_type = match self.op_at(ecode) {
+            OP_CBRAPOS | OP_SCBRAPOS => GF_CAPTURE | self.imm2(ecode + 1 + LINK_SIZE),
+            _ => GF_NOCAPTURE,
+        };
+        let locals = &mut self.fm().locals;
+        locals.byte2 = u8::from(zero_allowed);
+        locals.byte1 = 0;
+        locals.frame_type = frame_type;
+        locals.ptr = ecode;
+        self.brapos_branch()
+    }
+
+    /// Tries the branch of a possessive group at the code position.
+    fn brapos_branch(&mut self) -> Step {
+        let frame = self.fm();
+        frame.locals.start_eptr = frame.eptr;
+        let ecode = frame.ecode;
+        let group = frame.locals.frame_type;
+        Step::Recurse {
+            ecode: ecode + OP_LENGTHS[usize::from(self.op_at(ecode))],
+            rm: RM8,
+            group,
+        }
+    }
+
+    /// `RM8`, after a branch of a possessive group. A repetition that
+    /// matched starts the group again, unless it was empty.
+    pub(super) fn brapos_resume(&mut self, mut rrc: i32) -> Step {
+        if rrc == MATCH_KETRPOS {
+            self.fm().locals.byte1 = 1;
+            let frame = *self.fr();
+            if frame.eptr == frame.locals.start_eptr {
+                // An empty repetition ends the repeat at the closing.
+                let mut ecode = frame.ecode;
+                loop {
+                    ecode += self.link(ecode + 1);
+                    if self.op_at(ecode) != OP_ALT {
+                        break;
+                    }
+                }
+                self.fm().ecode = ecode;
+                return self.brapos_end();
+            }
+            self.fm().ecode = frame.locals.ptr;
+            return self.brapos_branch();
+        }
+
+        let ecode = self.fr().ecode;
+        let next = ecode + self.link(ecode + 1);
+        if rrc == MATCH_THEN
+            && self.mb.verb_ecode_ptr < next
+            && (self.op_at(ecode) == OP_ALT || self.op_at(next) == OP_ALT)
+        {
+            rrc = MATCH_NOMATCH;
+        }
+        if rrc != MATCH_NOMATCH {
+            return Step::Return(rrc);
+        }
+        self.fm().ecode = next;
+        if self.op_at(next) != OP_ALT {
+            return self.brapos_end();
+        }
+        self.brapos_branch()
+    }
+
+    /// The end of a possessive repeat, at its closing. It succeeds when the
+    /// group matched once or may match zero times.
+    fn brapos_end(&mut self) -> Step {
+        let frame = self.fm();
+        if frame.locals.byte1 != 0 || frame.locals.byte2 != 0 {
+            frame.ecode += 1 + LINK_SIZE;
+            return Step::Next;
+        }
+        Step::Return(MATCH_NOMATCH)
+    }
+
     /// `OP_ALT` ends a branch. The match goes on at the closing of the
     /// group.
     pub(super) fn alt(&mut self) -> Step {

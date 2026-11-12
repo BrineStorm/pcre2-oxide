@@ -537,6 +537,21 @@ mod tests {
     }
 
     #[test]
+    fn repeats_of_groups_match_like_the_original() {
+        assert_eq!(found(b"(ab)*c", b"ababc"), (2, vec![0, 5, 2, 4], (0, 5)));
+        assert_eq!(found(b"(a|b)*?c", b"abc"), (2, vec![0, 3, 1, 2], (0, 3)));
+        assert_eq!(found(b"(?:ab)?b", b"b"), (1, vec![0, 1], (0, 1)));
+        assert_eq!(found(b"(a){0}b", b"ab"), (1, vec![1, 2, U, U], (1, 2)));
+        assert_eq!(found(b"(a)?(b)", b"b"), (3, vec![0, 1, U, U, 0, 1], (0, 1)));
+        // A possessive group gives nothing back and stops at an empty
+        // repetition.
+        assert_eq!(rc(b"(?:a|b)*+b", b"ab", 0), PCRE2_ERROR_NOMATCH);
+        assert_eq!(found(b"(a|b)*+c", b"abc"), (2, vec![0, 3, 1, 2], (0, 3)));
+        assert_eq!(found(b"(?:x)?+y", b"xy"), (1, vec![0, 2], (0, 2)));
+        assert_eq!(found(b"(a|)*+b", b"aab"), (2, vec![0, 3, 2, 2], (0, 3)));
+    }
+
+    #[test]
     fn opcodes_that_are_not_ported_are_reported() {
         assert_eq!(rc(b"(?=a)", b"aa", 0), ERROR_MATCH_NOT_IMPLEMENTED);
     }
