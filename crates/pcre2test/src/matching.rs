@@ -12,10 +12,12 @@ use pcre2_rs::{
     PCRE2_ERROR_PARTIAL, PCRE2_ERROR_UTF32_ERR2, PCRE2_ERROR_UTF8_ERR1, PCRE2_UNSET,
 };
 
+use crate::callout::{callout_function, CalloutSettings, CalloutState};
 use crate::errors::print_error_message;
 use crate::info::pchars;
 use crate::modifiers::*;
 use crate::{Outcome, Session};
+use std::sync::Arc;
 
 /// The value that an offset keeps when a match does not set it,
 /// `JUNK_OFFSET`.
@@ -79,6 +81,24 @@ impl Session<'_> {
             self.not_implemented("DFA matching");
             return Outcome::Ok;
         }
+        // Each callout is shown, unless callout_none asks for no function.
+        if control & CTL_CALLOUT_NONE == 0 {
+            let settings = CalloutSettings {
+                utf,
+                capture: control & CTL_CALLOUT_CAPTURE != 0,
+                show_where: control2 & CTL2_CALLOUT_NO_WHERE == 0,
+                extra: control2 & CTL2_CALLOUT_EXTRA != 0,
+                data: self.dat_datctl.callout_data,
+                error: self.dat_datctl.cerror,
+                fail: self.dat_datctl.cfail,
+                pattern: self.pattern.clone(),
+            };
+            let callout = callout_function(Arc::clone(&self.callout_state), settings);
+            self.dat_context.set_callout(Some(callout));
+        } else {
+            self.dat_context.set_callout(None);
+        }
+
         let maxcapcount = usize::from(code.real_code().top_bracket);
         let options = self.dat_datctl.shared.options;
         let mut offset = self.dat_datctl.offset;
@@ -129,14 +149,18 @@ impl Session<'_> {
                     // of zero.
                     PCRE2_ERROR_NULL
                 } else {
-                    match_pattern(
+                    self.callouts().reset();
+                    let rc = match_pattern(
                         &code,
                         matched_text,
                         offset,
                         options | g_notempty,
                         &mut self.match_data,
                         context,
-                    )
+                    );
+                    let shown = std::mem::take(&mut self.callouts().out);
+                    self.out.extend_from_slice(&shown);
+                    rc
                 };
                 if capcount == 0 {
                     self.print("Matched, but too many substrings\n");
@@ -239,7 +263,9 @@ impl Session<'_> {
         self.dat_context.set_match_limit(max);
         self.dat_context.set_depth_limit(max);
         self.dat_context.set_heap_limit(max);
-        loop {
+        // The repeated matches show no callouts.
+        self.callouts().silent = true;
+        let capcount = loop {
             match error {
                 PCRE2_ERROR_HEAPLIMIT => {
                     // Each try starts without the frames of the one before.
@@ -253,6 +279,7 @@ impl Session<'_> {
                     self.dat_context.set_depth_limit(mid);
                 }
             }
+            self.callouts().reset();
             let capcount = match_pattern(
                 code,
                 subject,
@@ -266,7 +293,7 @@ impl Session<'_> {
                     self.print(&format!(
                         "** Can't find minimum {what} limit: check pattern for restriction\n"
                     ));
-                    return capcount;
+                    break capcount;
                 }
                 min = mid;
                 mid = if mid == max - 1 {
@@ -282,14 +309,26 @@ impl Session<'_> {
             {
                 if mid == min + 1 {
                     self.print(&format!("Minimum {what} limit = {mid}\n"));
-                    return capcount;
+                    break capcount;
                 }
                 max = mid;
                 mid = min.wrapping_add(max) / 2;
             } else {
-                return capcount;
+                break capcount;
             }
-        }
+        };
+        let mut callouts = self.callouts();
+        callouts.silent = false;
+        callouts.out.clear();
+        capcount
+    }
+
+    /// The state of the callouts, which a callout function shares with the
+    /// driver.
+    fn callouts(&self) -> std::sync::MutexGuard<'_, CalloutState> {
+        self.callout_state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Shows the captured strings of a match and its mark. Gives the count

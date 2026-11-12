@@ -91,6 +91,8 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   original.
 - Stage 1, passes after the code generator, first part. The check for an anchored
   pattern and for a pattern that starts a line, and the first and the required code unit.
+- Stage 1, `pcre2_match`, callouts with a number and with a string, and the callout
+  function of the driver with its modifiers.
 - The captured strings by number and by name, and the driver modifiers that copy them,
   get them and find the least limits of a match.
 
@@ -108,7 +110,6 @@ The order of the steps for `pcre2_match`. Steps marked hard are larger or more i
 1. The study of the least length of a match. Hard.
 2. The study of the code units that can start a match. Hard.
 3. The automatic possessification. Hard.
-4. Callouts in the engine and in the driver.
 
 Later, the code generator for classes in UTF mode, classes with set operators, the list of
 groups that a call gives back and the scan of a substring.

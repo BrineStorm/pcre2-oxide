@@ -10,6 +10,7 @@
 
 #![forbid(unsafe_code)]
 
+mod callout;
 mod command;
 mod data;
 mod display;
@@ -28,6 +29,7 @@ use modifiers::{DatCtl, PatCtl, DEFAULT_OVECCOUNT};
 use pcre2_rs::{Code, CompileContext, MatchContext, MatchData};
 pub use printint::{print_code, Listing};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 /// The limit on nested parentheses that the driver sets instead of the
 /// default of the library.
@@ -122,6 +124,8 @@ struct Session<'a> {
     /// the count of pairs that it has room for.
     match_data: MatchData,
     max_oveccount: u32,
+    /// The state of the callouts of the current match.
+    callout_state: Arc<Mutex<callout::CalloutState>>,
 }
 
 impl<'a> Session<'a> {
@@ -152,6 +156,7 @@ impl<'a> Session<'a> {
             compiled_code: None,
             match_data: MatchData::new(DEFAULT_OVECCOUNT),
             max_oveccount: DEFAULT_OVECCOUNT,
+            callout_state: Arc::default(),
         }
     }
 

@@ -32,6 +32,7 @@ pub use context::{CompileContext, MatchContext, StackGuard};
 pub use error::{error_message, get_error_message};
 pub use match_data::MatchData;
 pub use match_next::next_match;
+pub use r#match::callout::{Callout, CalloutBlock};
 pub use r#match::match_pattern;
 pub use substring::{
     substring_copy_byname, substring_copy_bynumber, substring_get_byname, substring_get_bynumber,

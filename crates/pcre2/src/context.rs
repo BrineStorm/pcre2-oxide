@@ -16,6 +16,7 @@ use crate::consts::{
     PCRE2_OPTIMIZATION_NONE, PCRE2_START_OPTIMIZE_OFF, PCRE2_UNSET,
 };
 use crate::internal::PCRE2_OPTIMIZATION_ALL;
+use crate::r#match::callout::{Callout, CalloutBlock};
 use std::fmt;
 use std::sync::Arc;
 
@@ -215,12 +216,25 @@ impl CompileContext {
 }
 
 /// The settings for a match.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct MatchContext {
     offset_limit: usize,
     heap_limit: u32,
     match_limit: u32,
     depth_limit: u32,
+    callout: Option<Callout>,
+}
+
+impl fmt::Debug for MatchContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MatchContext")
+            .field("offset_limit", &self.offset_limit)
+            .field("heap_limit", &self.heap_limit)
+            .field("match_limit", &self.match_limit)
+            .field("depth_limit", &self.depth_limit)
+            .field("callout", &self.callout.is_some())
+            .finish()
+    }
 }
 
 impl Default for MatchContext {
@@ -231,6 +245,7 @@ impl Default for MatchContext {
             heap_limit: HEAP_LIMIT,
             match_limit: MATCH_LIMIT,
             depth_limit: MATCH_LIMIT_DEPTH,
+            callout: None,
         }
     }
 }
@@ -239,6 +254,18 @@ impl MatchContext {
     /// A context with the default settings.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// `pcre2_set_callout()`. `None` removes the function. Whatever the
+    /// function captures stands for the callout data of the original.
+    pub fn set_callout(&mut self, callout: Option<Callout>) -> i32 {
+        self.callout = callout;
+        0
+    }
+
+    /// The callout function, if one is set.
+    pub(crate) fn callout(&self) -> Option<&(dyn Fn(&CalloutBlock) -> i32 + Send + Sync)> {
+        self.callout.as_deref()
     }
 
     /// The greatest offset at which a match may start, or `PCRE2_UNSET`.

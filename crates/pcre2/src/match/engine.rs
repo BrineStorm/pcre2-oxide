@@ -276,6 +276,11 @@ pub(crate) struct Matcher<'a> {
     pub assert_accept_frame: Option<usize>,
     /// The end of the branch before the closing of a group.
     pub branch_end: Option<usize>,
+    /// The callout function of the match context, the part of the subject
+    /// that callouts see and the start of the current try.
+    pub callout: Option<&'a (dyn Fn(&super::callout::CalloutBlock) -> i32 + Send + Sync)>,
+    pub callout_subject_length: usize,
+    pub callout_start_match: usize,
 }
 
 impl Matcher<'_> {
@@ -572,6 +577,7 @@ impl Matcher<'_> {
             OP_REVERSE => Ok(self.reverse()),
             OP_VREVERSE => Ok(self.vreverse()),
             OP_FAIL => Ok(Step::Return(MATCH_NOMATCH)),
+            OP_CALLOUT | OP_CALLOUT_STR => Ok(self.callout_op()),
             OP_MARK | OP_COMMIT | OP_COMMIT_ARG | OP_PRUNE | OP_PRUNE_ARG | OP_SKIP
             | OP_SKIP_ARG | OP_THEN | OP_THEN_ARG => Ok(self.verb(op)),
             OP_REF | OP_REFI | OP_DNREF | OP_DNREFI => self.reference(op),

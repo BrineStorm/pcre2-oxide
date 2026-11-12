@@ -124,12 +124,26 @@ impl Matcher<'_> {
         if self.op_at(start + length) != OP_ALT {
             length -= 1 + LINK_SIZE;
         }
-        let ecode = start + 1 + LINK_SIZE;
+        let mut ecode = start + 1 + LINK_SIZE;
         self.fm().ecode = ecode;
+
+        // An automatic or a written callout can stand before the condition.
+        // The way to the second branch stays the same.
+        if matches!(self.op_at(ecode), OP_CALLOUT | OP_CALLOUT_STR) {
+            let (rc, callout_length) = self.do_callout();
+            if rc > 0 {
+                return Ok(Step::Return(MATCH_NOMATCH));
+            }
+            if rc < 0 {
+                return Ok(Step::Return(rc));
+            }
+            ecode += callout_length;
+            length -= callout_length;
+            self.fm().ecode = ecode;
+        }
 
         let current_recurse = self.fr().current_recurse;
         let condition = match self.op_at(ecode) {
-            OP_CALLOUT | OP_CALLOUT_STR => return Err(ERROR_MATCH_NOT_IMPLEMENTED),
             OP_RREF => {
                 let number = self.imm2(ecode + 1);
                 current_recurse != RECURSE_UNSET

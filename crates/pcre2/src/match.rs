@@ -3,6 +3,7 @@
 //! positions one after another. `engine` runs the pattern at one of them.
 
 mod assert;
+pub(crate) mod callout;
 pub(crate) mod engine;
 mod groups;
 mod recurse;
@@ -227,6 +228,9 @@ fn run_match(
         ovector: &mut match_data.ovector[..2 * usize::from(match_data.oveccount)],
         assert_accept_frame: None,
         branch_end: None,
+        callout: mcontext.callout(),
+        callout_subject_length: end_subject,
+        callout_start_match: 0,
     };
 
     // The start positions are tried one after another. The optimizations
@@ -264,6 +268,7 @@ fn run_match(
         mb.end_offset_top = 0;
         mb.skip_arg_count = 0;
 
+        matcher.callout_start_match = start_match;
         rc = matcher.run(start_match);
 
         let mb = &mut matcher.mb;
@@ -1255,7 +1260,48 @@ mod tests {
     }
 
     #[test]
-    fn opcodes_that_are_not_ported_are_reported() {
-        assert_eq!(rc(b"a(?C1)b", b"ab", 0), ERROR_MATCH_NOT_IMPLEMENTED);
+    fn callouts_see_the_match_and_can_end_it() {
+        use std::sync::{Arc, Mutex};
+        // Each callout notes its number, position, start and string. It
+        // gives what a table says for its number.
+        let run = |pattern: &[u8], subject: &[u8], results: &'static [(u32, i32)]| {
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let notes = Arc::clone(&seen);
+            let mut context = MatchContext::new();
+            context.set_callout(Some(Arc::new(move |cb: &callout::CalloutBlock| {
+                let string = cb.callout_string.map(<[u8]>::to_vec);
+                notes.lock().unwrap().push((
+                    cb.callout_number,
+                    cb.current_position,
+                    cb.start_match,
+                    string,
+                ));
+                results
+                    .iter()
+                    .find(|&&(number, _)| number == cb.callout_number)
+                    .map_or(0, |&(_, rc)| rc)
+            })));
+            let code = compile(pattern, PCRE2_NO_START_OPTIMIZE, None).unwrap();
+            let mut data = MatchData::from_pattern(&code);
+            let rc = match_pattern(&code, subject, 0, 0, &mut data, Some(&context));
+            let seen = seen.lock().unwrap().clone();
+            (rc, seen)
+        };
+        assert_eq!(
+            run(b"a(?C1)b(?C{x})y", b"aby", &[]),
+            (1, vec![(1, 1, 0, None), (0, 2, 0, Some(b"x".to_vec()))])
+        );
+        // A positive result fails at the callout, so the match moves on.
+        assert_eq!(
+            run(b"a(?C1)", b"aa", &[(1, 1)]),
+            (PCRE2_ERROR_NOMATCH, vec![(1, 1, 0, None), (1, 2, 1, None)])
+        );
+        // A negative result ends the match with it.
+        assert_eq!(
+            run(b"a(?C2)", b"aa", &[(2, PCRE2_ERROR_CALLOUT)]).0,
+            PCRE2_ERROR_CALLOUT
+        );
+        // A callout before a condition runs before it.
+        assert_eq!(run(b"(?(?C3)(?=a)a|b)", b"b", &[]).1, vec![(3, 0, 0, None)]);
     }
 }
