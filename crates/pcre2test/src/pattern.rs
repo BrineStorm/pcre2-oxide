@@ -2,9 +2,10 @@
 
 use pcre2_rs::internal::ERROR_NOT_IMPLEMENTED;
 use pcre2_rs::{
-    compile, CompileError, PCRE2_ERROR_NULL_PATTERN, PCRE2_LITERAL, PCRE2_MATCH_INVALID_UTF,
-    PCRE2_NEVER_UCP, PCRE2_NEVER_UTF, PCRE2_UTF,
+    compile, CompileError, StackGuard, PCRE2_ERROR_NULL_PATTERN, PCRE2_LITERAL,
+    PCRE2_MATCH_INVALID_UTF, PCRE2_NEVER_UCP, PCRE2_NEVER_UTF, PCRE2_UTF,
 };
+use std::sync::Arc;
 
 use crate::display::{error_direction, ptrunc, utf8_to_ord};
 use crate::errors::print_error_message;
@@ -167,8 +168,7 @@ impl Session<'_> {
         // Sort out the character tables. This build knows the C locale only.
         // The tables themselves are absent so far. The tables made for a
         // locale and the ones that tables=1 and tables=2 select come with
-        // the compiler, and so does the stack guard of the stackguard
-        // modifier, which the original sets up after the tables.
+        // the compiler.
         if let Some(locale) = &self.pat_patctl.locale {
             if self.pat_patctl.tables_id != 0 {
                 self.print("** 'Locale' and 'tables' must not both be set\n");
@@ -195,6 +195,14 @@ impl Session<'_> {
                     return Ok(Outcome::Skip);
                 }
             }
+        }
+
+        // The stackguard modifier sets a guard that refuses groups deeper
+        // than its value.
+        let guard_depth = self.pat_patctl.stackguard_test;
+        if guard_depth != 0 {
+            let guard: StackGuard = Arc::new(move |depth| depth > guard_depth);
+            self.pat_context.set_compile_recursion_guard(Some(guard));
         }
 
         if control & CTL_POSIX != 0 {

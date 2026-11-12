@@ -265,6 +265,11 @@ pub(crate) struct CompileBlock<'a> {
     pub assert_depth: u16,
     /// The greatest count of open groups that the pattern reaches.
     pub max_nest_depth: u16,
+    /// The count of groups that the code generator is inside.
+    pub parens_depth: u16,
+    /// The guard of the caller, which can stop the compilation of a deeply
+    /// nested pattern.
+    pub stack_guard: Option<&'a (dyn Fn(u32) -> bool + Send + Sync)>,
     /// The pattern has (*ACCEPT).
     pub had_accept: bool,
     /// The pattern has (*PRUNE) or (*SKIP).
@@ -590,6 +595,8 @@ pub fn compile(
         req_varyopt: 0,
         assert_depth: 0,
         max_nest_depth: 0,
+        parens_depth: 0,
+        stack_guard: ccontext.stack_guard(),
         had_accept: false,
         had_pruneorskip: false,
         had_recurse: false,
@@ -612,10 +619,14 @@ pub fn compile(
 
     // The rest calls itself for every nested group, and the check of the
     // lookbehinds for every group that it measures inside another. It gets
-    // a stack for the depth that this pattern can reach.
+    // a stack for the depth that this pattern can reach. The measuring
+    // follows a chain of references through different groups, each with
+    // its own nesting, and its count of branches limits it as well.
     let nesting = usize::from(cb.max_nest_depth);
     let measuring = if cb.has_lookbehind {
-        (nesting + cb.bracount as usize + 1).min(lookbehind::DEPTH_LIMIT as usize)
+        (nesting + 1)
+            .saturating_mul(cb.bracount as usize + 1)
+            .min(lookbehind::LOOP_LIMIT as usize + 2)
     } else {
         0
     };
@@ -807,6 +818,7 @@ fn finish_compile(
 mod tests {
     use super::*;
     use crate::internal::{OP_CHAR, OP_KET, PCRE2_OPTIMIZATION_ALL};
+    use std::sync::{Arc, Mutex};
 
     fn start(pattern: &[u8], options: u32) -> Result<Start, CompileError> {
         pattern_start(pattern, options, &CompileContext::new())
@@ -1162,6 +1174,78 @@ mod tests {
         assert_eq!(
             compile(&open, 0, Some(&context)).unwrap_err(),
             CompileError::new(ERR14, 65_535)
+        );
+    }
+
+    #[test]
+    fn deep_nesting_fits_a_stack_of_one_megabyte() {
+        let run = |open: &'static [u8], depth: usize, limit: u32| {
+            std::thread::Builder::new()
+                .stack_size(1 << 20)
+                .spawn(move || {
+                    let pattern = [open.repeat(depth), b"a".to_vec(), b")".repeat(depth)].concat();
+                    let mut context = CompileContext::new();
+                    context.set_parens_nest_limit(limit);
+                    compile(&pattern, 0, Some(&context))
+                        .map(|_| ())
+                        .map_err(|e| e.code)
+                })
+                .unwrap()
+                .join()
+                .unwrap()
+        };
+        assert_eq!(run(b"(*asr:", 250, 250), Ok(()));
+        // The values of the original, read from its library.
+        assert_eq!(run(b"(?>", 1960, 100_000), Ok(()));
+        assert_eq!(run(b"(?>", 1966, 100_000), Err(ERR86));
+        assert_eq!(run(b"(", 1179, 100_000), Ok(()));
+        assert_eq!(run(b"(", 1180, 100_000), Err(ERR86));
+    }
+
+    #[test]
+    fn long_chain_of_calls_in_a_lookbehind_is_measured() {
+        // Each group calls the next one, inside groups of its own.
+        let chain = |count: usize, wrap: usize| {
+            let mut pattern = b"(?<=(?1))".to_vec();
+            for group in 1..=count {
+                pattern.push(b'(');
+                pattern.extend(b"(?:".repeat(wrap));
+                pattern.push(b'a');
+                if group < count {
+                    pattern.extend(format!("(?{})", group + 1).bytes());
+                }
+                pattern.extend(b")".repeat(wrap + 1));
+            }
+            compile(&pattern, 0, None).map(|code| code.real_code().max_lookbehind)
+        };
+        // The values of the original, read from its library.
+        assert_eq!(chain(1500, 0), Ok(1500));
+        assert_eq!(chain(2000, 0), Ok(2000));
+        assert_eq!(chain(2001, 0), Err(CompileError::new(ERR35, 0)));
+        assert_eq!(chain(400, 4), Ok(400));
+        assert_eq!(chain(401, 4), Err(CompileError::new(ERR35, 0)));
+    }
+
+    #[test]
+    fn guard_of_the_caller_can_stop_a_deep_pattern() {
+        let guarded = |pattern: &[u8], limit: u32| {
+            let depths = Arc::new(Mutex::new(Vec::new()));
+            let seen = Arc::clone(&depths);
+            let mut context = CompileContext::new();
+            context.set_compile_recursion_guard(Some(Arc::new(move |depth| {
+                seen.lock().unwrap().push(depth);
+                depth > limit
+            })));
+            let result = compile(pattern, 0, Some(&context)).map(|_| ());
+            let depths = depths.lock().unwrap().clone();
+            (result, depths)
+        };
+        // Both runs of the code generator call the guard for each group.
+        assert_eq!(guarded(b"(a)(?:b)", 9), (Ok(()), vec![0, 1, 1, 0, 1, 1]));
+        assert_eq!(guarded(b"(((a)))", 3).0, Ok(()));
+        assert_eq!(
+            guarded(b"(((a)))", 2),
+            (Err(CompileError::new(ERR33, 0)), vec![0, 1, 2, 3])
         );
     }
 

@@ -24,7 +24,7 @@ mod xclass;
 
 pub use compile::{compile, Code, CompileError};
 pub use consts::*;
-pub use context::{CompileContext, MatchContext};
+pub use context::{CompileContext, MatchContext, StackGuard};
 pub use error::{error_message, get_error_message};
 pub use tables::maketables;
 

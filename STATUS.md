@@ -97,10 +97,6 @@ comparison.
   on into the modifiers for a closing brace. The driver stops at the end of the pattern.
 - `tables=1`, `tables=2`, `locale=C` and `stackguard` are accepted without effect until the
   compiler is there. `tables=3` is refused because `#loadtables` is absent.
-- The check of lookbehinds measures at most 300 branches inside one another, through
-  nested groups, calls and lookarounds. The original stops only at its count of 2000
-  measured branches. A deeper pattern is refused as too complicated. The limit keeps the
-  use of the stack small.
 - The count of open groups has 16 bits. The original lets it wrap, so that a pattern with
   65536 open groups passes its parser as balanced. The port refuses such a pattern as
   nested too deeply.

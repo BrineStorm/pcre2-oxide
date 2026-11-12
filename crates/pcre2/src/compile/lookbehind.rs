@@ -29,14 +29,9 @@ const GI_NOT_FIXED_LENGTH: u32 = 0x4000_0000;
 const GI_FIXED_LENGTH_MASK: u32 = 0x0000_ffff;
 
 /// The number of branches that may be measured before a lookbehind counts
-/// as too complicated.
-const LOOP_LIMIT: u32 = 2000;
-
-/// The number of branches that may be measured inside one another, through
-/// nested groups, calls and lookarounds. The measuring calls itself for
-/// each of them, and the limit keeps its use of the stack small. The
-/// original has the limit of `LOOP_LIMIT` only.
-pub(super) const DEPTH_LIMIT: u32 = 300;
+/// as too complicated. It limits the depth of the measuring as well, which
+/// calls itself for each branch inside another.
+pub(super) const LOOP_LIMIT: u32 = 2000;
 
 /// The count of extra elements after each code, `meta_extra_lengths` of
 /// the original. For some codes a variable amount comes on top.
@@ -151,8 +146,6 @@ struct Checker<'a, 'b> {
     groupinfo: Vec<u32>,
     /// The count of branches measured so far.
     loopcount: u32,
-    /// The count of branches that are being measured.
-    depth: u32,
 }
 
 /// Sets the lengths of all lookbehinds of the parsed pattern. On an error
@@ -163,7 +156,6 @@ pub(crate) fn check_lookbehinds(cb: &mut CompileBlock) -> Result<(), i32> {
         cb,
         groupinfo,
         loopcount: 0,
-        depth: 0,
     };
     checker.check(0, None).map(|_| ())
 }
@@ -390,13 +382,10 @@ impl Checker<'_, '_> {
         // that reset the numbers, whose lengths cannot be kept.
         let count = self.loopcount;
         self.loopcount += 1;
-        if count > LOOP_LIMIT || self.depth >= DEPTH_LIMIT {
+        if count > LOOP_LIMIT {
             return Err(ERR35);
         }
-        self.depth += 1;
-        let result = self.measure_branch(pptrptr, recurses);
-        self.depth -= 1;
-        result
+        self.measure_branch(pptrptr, recurses)
     }
 
     /// The scan of a branch for `get_branchlength`.
@@ -1312,9 +1301,8 @@ mod tests {
             pattern
         };
         assert_eq!(lengths(&chain(299)), Ok((299, FIXED)));
-        assert_eq!(checked(&chain(2100)), Err((ERR35, 0)));
-        // The original measures this one. Here the chain is too deep.
-        assert_eq!(checked(&chain(300)), Err((ERR35, 0)));
+        // Longer chains need a stack that only compile() sets up. They are
+        // tested there.
     }
 
     #[test]
@@ -1324,7 +1312,6 @@ mod tests {
         let checker = Checker {
             groupinfo: Vec::new(),
             loopcount: 0,
-            depth: 0,
             cb: &mut cb,
         };
         let parsed = &checker.cb.parsed_pattern;

@@ -16,9 +16,17 @@ use crate::consts::{
     PCRE2_OPTIMIZATION_NONE, PCRE2_START_OPTIMIZE_OFF, PCRE2_UNSET,
 };
 use crate::internal::PCRE2_OPTIMIZATION_ALL;
+use std::fmt;
+use std::sync::Arc;
+
+/// A function that the compiler calls at the start of each group with the
+/// depth of its nesting. It returns true to stop the compilation, which
+/// then fails with error 133. Whatever the function captures stands for the
+/// data of the original.
+pub type StackGuard = Arc<dyn Fn(u32) -> bool + Send + Sync>;
 
 /// The settings for the compilation of a pattern.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CompileContext {
     max_pattern_length: usize,
     max_pattern_compiled_length: usize,
@@ -28,6 +36,26 @@ pub struct CompileContext {
     extra_options: u32,
     max_varlookbehind: u32,
     optimization_flags: u32,
+    stack_guard: Option<StackGuard>,
+}
+
+impl fmt::Debug for CompileContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CompileContext")
+            .field("max_pattern_length", &self.max_pattern_length)
+            .field(
+                "max_pattern_compiled_length",
+                &self.max_pattern_compiled_length,
+            )
+            .field("bsr_convention", &self.bsr_convention)
+            .field("newline_convention", &self.newline_convention)
+            .field("parens_nest_limit", &self.parens_nest_limit)
+            .field("extra_options", &self.extra_options)
+            .field("max_varlookbehind", &self.max_varlookbehind)
+            .field("optimization_flags", &self.optimization_flags)
+            .field("stack_guard", &self.stack_guard.is_some())
+            .finish()
+    }
 }
 
 impl Default for CompileContext {
@@ -42,6 +70,7 @@ impl Default for CompileContext {
             extra_options: 0,
             max_varlookbehind: MAX_VARLOOKBEHIND,
             optimization_flags: PCRE2_OPTIMIZATION_ALL,
+            stack_guard: None,
         }
     }
 }
@@ -132,6 +161,17 @@ impl CompileContext {
     pub fn set_parens_nest_limit(&mut self, limit: u32) -> i32 {
         self.parens_nest_limit = limit;
         0
+    }
+
+    /// `pcre2_set_compile_recursion_guard()`. `None` removes the guard.
+    pub fn set_compile_recursion_guard(&mut self, guard: Option<StackGuard>) -> i32 {
+        self.stack_guard = guard;
+        0
+    }
+
+    /// The guard of the compiler, if one is set.
+    pub(crate) fn stack_guard(&self) -> Option<&(dyn Fn(u32) -> bool + Send + Sync)> {
+        self.stack_guard.as_deref()
     }
 
     /// The `PCRE2_EXTRA_` option bits.

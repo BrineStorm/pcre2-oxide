@@ -206,6 +206,15 @@ impl Generator<'_, '_> {
         skipunits: usize,
         lengthptr: &mut usize,
     ) -> Result<(bool, CodeUnits), i32> {
+        // The guard of the caller can stop a pattern that nests too deeply
+        // for its stack.
+        if let Some(guard) = self.cb.stack_guard {
+            if guard(u32::from(self.cb.parens_depth)) {
+                self.cb.erroroffset = 0;
+                return Err(ERR33);
+            }
+        }
+
         let start_bracket = *codeptr;
         let mut code = start_bracket;
         let mut last_branch = code;
@@ -1163,6 +1172,7 @@ impl Generator<'_, '_> {
         let tempreqvary = self.cb.req_varyopt;
         b.length_prevgroup = 0;
 
+        self.cb.parens_depth = self.cb.parens_depth.wrapping_add(1);
         let (group_nonempty, mut sub) = self.compile_regex(
             b.options,
             b.xoptions,
@@ -1171,6 +1181,7 @@ impl Generator<'_, '_> {
             skipunits,
             &mut b.length_prevgroup,
         )?;
+        self.cb.parens_depth = self.cb.parens_depth.wrapping_sub(1);
 
         b.group_return = if group_nonempty { 1 } else { -1 };
 

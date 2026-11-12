@@ -41,6 +41,8 @@ pub(super) fn block(pattern: &[u8], newline: Newline) -> CompileBlock<'_> {
         req_varyopt: 0,
         assert_depth: 0,
         max_nest_depth: 0,
+        parens_depth: 0,
+        stack_guard: None,
         had_accept: false,
         had_pruneorskip: false,
         had_recurse: false,
