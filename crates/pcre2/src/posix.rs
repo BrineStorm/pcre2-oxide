@@ -9,6 +9,7 @@
 
 use crate::compile::{compile, Code};
 use crate::consts::*;
+use crate::internal::COMPILE_ERROR_BASE;
 use crate::match_data::MatchData;
 use crate::r#match::match_pattern;
 
@@ -48,9 +49,6 @@ pub const REG_ESPACE: i32 = 14;
 pub const REG_ESUBREG: i32 = 15;
 pub const REG_INVARG: i32 = 16;
 pub const REG_NOMATCH: i32 = 17;
-
-/// The first compile error number of the library.
-const COMPILE_ERROR_BASE: i32 = 100;
 
 /// The POSIX codes of the compile errors from 100 to 123, `eint1`.
 const EINT1: [i32; 24] = [

@@ -11,8 +11,6 @@ use crate::internal::*;
 use crate::r#match::callout::CalloutBlock;
 
 /// The value of `OP_RREF` that tests for any call of a group,
-/// `RREF_ANY`.
-const RREF_ANY: i32 = 0xffff;
 
 /// The integers that an offset takes in a 64-bit build of the original,
 /// `OVEC_UNIT`. The heap limit counts with it.
@@ -202,7 +200,7 @@ impl MatchBlock<'_> {
 
             // Only the test for any call of a group is supported.
             OP_RREF => {
-                if self.get2(code + LINK_SIZE + 2) != RREF_ANY {
+                if self.get2(code + LINK_SIZE + 2) != RREF_ANY as i32 {
                     return Err(PCRE2_ERROR_DFA_UCOND);
                 }
                 if self.recursive.is_empty() {

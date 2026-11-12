@@ -32,9 +32,6 @@ pub(super) const REQ_CASELESS: u32 = 0x0000_0001;
 /// An item of variable length follows the code unit.
 pub(super) const REQ_VARY: u32 = 0x0000_0002;
 
-/// The number in a test for a call that stands for any group.
-const RREF_ANY: u32 = 0xffff;
-
 /// The size of the workspace of the first run, in code units.
 pub(super) const COMPILE_WORK_SIZE: usize = 3000 * LINK_SIZE;
 /// An item must start this far before the end of the workspace.

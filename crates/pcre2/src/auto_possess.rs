@@ -112,7 +112,7 @@ static POSSPROPSTAB: [[u8; 4]; 3] = [
 
 /// What the pass needs to know about a pattern, from `compile_block` of
 /// the original.
-pub struct AutoPossess<'a> {
+pub(crate) struct AutoPossess<'a> {
     pub utf: bool,
     pub ucp: bool,
     /// The pattern calls a group as a subroutine.
@@ -866,7 +866,7 @@ impl Scan<'_> {
 /// pattern matches. `_pcre2_auto_possessify()` of the original.
 ///
 /// The result is 0, or -1 for code with an opcode that does not exist.
-pub fn auto_possessify(code: &mut [u8], cb: &AutoPossess) -> i32 {
+pub(crate) fn auto_possessify(code: &mut [u8], cb: &AutoPossess) -> i32 {
     let mut pos = 0;
     let mut rec_limit = REC_LIMIT;
 

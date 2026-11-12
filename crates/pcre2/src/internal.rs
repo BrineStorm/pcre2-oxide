@@ -8,6 +8,14 @@ pub use crate::tables::DEFAULT_TABLES;
 /// The number of code units in a 16-bit number inside a compiled pattern.
 pub const IMM2_SIZE: usize = 2;
 
+/// The group number of a recursion condition that tests for any recursion,
+/// `(?(R)`.
+pub const RREF_ANY: u32 = 0xffff;
+
+/// The first number of the compile errors. The ones below are the errors of
+/// matching and of UTF checks.
+pub const COMPILE_ERROR_BASE: i32 = 100;
+
 /// Marks a block of memory as a compiled pattern, the characters `PCRE`.
 pub const MAGIC_NUMBER: u32 = 0x5043_5245;
 

@@ -70,7 +70,7 @@ pub(crate) fn next_item(code: &[u8], index: usize, utf: bool) -> usize {
 /// Finds the start of a capture group by its number, from an index in the
 /// code. A negative number finds the next step back of a lookbehind
 /// instead. `_pcre2_find_bracket()` of the original.
-pub fn find_bracket(code: &[u8], mut index: usize, utf: bool, number: i32) -> Option<usize> {
+pub(crate) fn find_bracket(code: &[u8], mut index: usize, utf: bool, number: i32) -> Option<usize> {
     loop {
         let c = at(code, index);
         if c == OP_END {

@@ -13,9 +13,6 @@ use crate::consts::*;
 use crate::internal::*;
 use crate::utf::back_char;
 
-/// The condition of a group that tests for any recursion.
-const RREF_ANY: u32 = 0xffff;
-
 impl Matcher<'_> {
     /// Takes the captures of the frame of an (*ACCEPT) in an assertion into
     /// the current frame.

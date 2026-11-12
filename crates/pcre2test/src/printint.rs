@@ -15,8 +15,6 @@ pub(crate) const FRAME: &str =
     "------------------------------------------------------------------\n";
 
 /// The number of a group in a condition that tests for any recursion,
-/// `RREF_ANY` of pcre2_internal.h.
-const RREF_ANY: usize = 0xffff;
 
 /// The number of bytes of the bitmap of a class.
 const MAP_SIZE: usize = 32;
@@ -546,7 +544,7 @@ impl Printer<'_> {
 
                 OP_RREF => {
                     let number = self.get(code + 1);
-                    if number == RREF_ANY {
+                    if number == RREF_ANY as usize {
                         let _ = write!(self.out, "    {} any", op_name(op));
                     } else {
                         let _ = write!(self.out, "    {} {number}", op_name(op));

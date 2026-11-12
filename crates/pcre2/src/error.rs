@@ -4,9 +4,7 @@
 //! match-time and UTF errors. All of them are distinct.
 
 use crate::consts::{PCRE2_ERROR_BADDATA, PCRE2_ERROR_NOMEMORY};
-
-/// The number of the first compile-time error.
-const COMPILE_ERROR_BASE: i32 = 100;
+use crate::internal::COMPILE_ERROR_BASE;
 
 /// Returns the text of an error message, or `None` for a number that is no
 /// error number.
