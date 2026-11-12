@@ -139,6 +139,9 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
 - The list of the callouts of a pattern, the character tables of `#loadtables` and the
   refusal of a substitution after a DFA match. `testinput2`, `testinput5` and `testinput6`
   pass in full.
+- Serialization of compiled patterns in the format of the original, copies of a pattern
+  with and without its own character tables, and the stack of patterns of the driver with
+  `#save`, `#load`, `#pop` and `#popcopy`. `testinput20` passes in full.
 
 The driver echoes input, handles comments, `#if`, `#endif`, `#forbid_utf`, `#perltest`,
 `#newline_default`, `#pattern` and `#subject`, and passes a prepared pattern to the compiler.
@@ -152,10 +155,13 @@ comparison.
 Stage 2 first, then stage 3. Steps marked hard are larger or more intricate.
 Line numbers are those of the original files.
 
-The queue is empty. The remaining parts are serialization (`testinput20`), pattern
-conversion (`testinput24`, `testinput25`) and the failures of `testinput8`.
+The queue is empty. The remaining parts are pattern conversion (`testinput24`,
+`testinput25`) and the failures of `testinput8`.
 
 ## Known gaps
+
+- A deserialized pattern is checked for the layout of its block, but its code is trusted
+  like in the original. Damaged code can make a match panic.
 
 - A DFA restart whose workspace has more states than one list of states has room for is
   refused as a bad restart. The original accepts up to twice as many and reads past the

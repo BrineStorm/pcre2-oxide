@@ -29,9 +29,9 @@ use crate::consts::*;
 use crate::context::CompileContext;
 use crate::find_bracket::{find_bracket, find_recurse};
 use crate::internal::{
-    CBITS_OFFSET, CTYPES_OFFSET, FCC_OFFSET, OP_BRA, OP_END, PCRE2_BSR_SET, PCRE2_FIRSTCASELESS,
-    PCRE2_FIRSTMAPSET, PCRE2_FIRSTSET, PCRE2_HASACCEPT, PCRE2_LASTCASELESS, PCRE2_LASTSET,
-    PCRE2_MATCH_EMPTY, PCRE2_MODE8, PCRE2_NE_ATST_SET, PCRE2_NL_SET, PCRE2_NOJIT,
+    CBITS_OFFSET, CTYPES_OFFSET, FCC_OFFSET, OP_BRA, OP_END, PCRE2_BSR_SET, PCRE2_DEREF_TABLES,
+    PCRE2_FIRSTCASELESS, PCRE2_FIRSTMAPSET, PCRE2_FIRSTSET, PCRE2_HASACCEPT, PCRE2_LASTCASELESS,
+    PCRE2_LASTSET, PCRE2_MATCH_EMPTY, PCRE2_MODE8, PCRE2_NE_ATST_SET, PCRE2_NL_SET, PCRE2_NOJIT,
     PCRE2_NOTEMPTY_SET, PCRE2_OPTIM_AUTO_POSSESS, PCRE2_OPTIM_DOTSTAR_ANCHOR,
     PCRE2_OPTIM_START_OPTIMIZE, PCRE2_STARTLINE,
 };
@@ -183,6 +183,16 @@ impl Code {
     /// pointers to two patterns.
     pub(crate) fn id(&self) -> usize {
         self.re.code.as_ptr().addr()
+    }
+
+    /// `pcre2_code_copy_with_tables()`. A copy of the pattern with a copy of
+    /// its character tables, which it has to itself. `clone()` is
+    /// `pcre2_code_copy()`, which shares the tables.
+    pub fn copy_with_tables(&self) -> Code {
+        let mut re = self.re.clone();
+        re.tables = Tables::Shared(std::sync::Arc::new(*re.tables));
+        re.flags |= PCRE2_DEREF_TABLES;
+        Code { re }
     }
 
     /// The contents of the compiled pattern, for the test driver.

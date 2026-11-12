@@ -23,6 +23,7 @@ mod newline;
 mod opcodes;
 mod pattern_info;
 mod script_run;
+mod serialize;
 mod study;
 mod substitute;
 mod substring;
@@ -41,6 +42,7 @@ pub use match_next::next_match;
 pub use pattern_info::{callout_enumerate, CalloutEnumerateBlock};
 pub use r#match::callout::{Callout, CalloutBlock};
 pub use r#match::match_pattern;
+pub use serialize::{serialize_decode, serialize_encode, serialize_get_number_of_codes};
 pub use substitute::{
     substitute, SubstituteCallout, SubstituteCalloutBlock, SubstituteCaseCallout,
 };

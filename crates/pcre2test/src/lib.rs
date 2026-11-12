@@ -66,6 +66,9 @@ pub struct Run {
     pub exit_code: i32,
 }
 
+/// The room of the stack of patterns, `PATSTACKSIZE` of pcre2test.c.
+const PATSTACKSIZE: usize = 20;
+
 /// Processes a whole test file the way `pcre2test -q` does.
 pub fn run(input: &[u8]) -> Run {
     run_in(input, Path::new("."))
@@ -141,6 +144,9 @@ struct Session<'a> {
     dfa_matched: u32,
     /// The state of the callouts of the current match.
     callout_state: Arc<Mutex<callout::CalloutState>>,
+    /// The stack of patterns of the push controls, `#save`, `#load` and
+    /// `#pop`.
+    patstack: Vec<Rc<Code>>,
     /// The directory in which the file names of commands start.
     files: PathBuf,
     /// The character tables that `#loadtables` loaded, `tables3` of the
@@ -186,6 +192,7 @@ impl<'a> Session<'a> {
             callout_state: Arc::default(),
             files: files.to_path_buf(),
             tables3: None,
+            patstack: Vec::new(),
         }
     }
 

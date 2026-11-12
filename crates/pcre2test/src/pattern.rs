@@ -2,9 +2,9 @@
 
 use pcre2_rs::internal::{ERROR_NOT_IMPLEMENTED, PCRE2_HASBKPORX, PCRE2_NL_SET};
 use pcre2_rs::{
-    callout_enumerate, compile, Code, CompileError, StackGuard, Tables, PCRE2_ERROR_JIT_BADOPTION,
-    PCRE2_ERROR_NULL_PATTERN, PCRE2_LITERAL, PCRE2_MATCH_INVALID_UTF, PCRE2_NEVER_UCP,
-    PCRE2_NEVER_UTF, PCRE2_UTF,
+    callout_enumerate, compile, serialize_encode, Code, CompileError, StackGuard, Tables,
+    PCRE2_ERROR_JIT_BADOPTION, PCRE2_ERROR_NULL_PATTERN, PCRE2_LITERAL, PCRE2_MATCH_INVALID_UTF,
+    PCRE2_NEVER_UCP, PCRE2_NEVER_UTF, PCRE2_UTF,
 };
 use std::rc::Rc;
 use std::sync::Arc;
@@ -22,7 +22,7 @@ use crate::modifiers::{
 };
 use crate::printint::{print_code, Listing, FRAME};
 use crate::tables::{TABLES1, TABLES2};
-use crate::{Outcome, Session};
+use crate::{Outcome, Session, PATSTACKSIZE};
 
 /// The pattern controls that exclude each other. `CTL_POSIX_NOSUB` always
 /// comes with `CTL_POSIX`, so it needs no entries.
@@ -331,41 +331,80 @@ impl Session<'_> {
                     code
                 };
 
-                // The pattern is ready for its subject lines.
-                let re = code.real_code();
-                if control & (CTL_BINCODE | CTL_FULLBINCODE) != 0 {
-                    let listing = Listing {
-                        code: &re.code,
-                        name_table: &re.name_table,
-                        name_entry_size: usize::from(re.name_entry_size),
-                        char_lists: &re.name_table,
-                        utf: re.overall_options & PCRE2_UTF != 0,
-                    };
-                    self.print(FRAME);
-                    print_code(&mut self.out, &listing, control & CTL_FULLBINCODE != 0);
+                self.show_pattern_info(&code);
+
+                // Each pattern is checked to serialize.
+                if let Err(rc) = serialize_encode(&[&code]) {
+                    self.print(&format!(
+                        "** pcre2_serialize_encode() returned {rc} instead of 1\n"
+                    ));
+                    return Ok(Outcome::Abend);
                 }
-                if control & CTL_INFO != 0 {
-                    let modifiers = PatternModifiers {
-                        options: self.pat_patctl.shared.options,
-                        bsr_set: control2 & CTL2_BSR_SET != 0,
+
+                // The pattern itself can turn UTF mode on.
+                self.pattern_utf = code.real_code().overall_options & PCRE2_UTF != 0;
+                let code = Rc::new(code);
+
+                // The push controls keep the pattern, or a copy of it, on a
+                // stack for #save and #pop. A pushed pattern takes no
+                // subject lines.
+                if control & (CTL_PUSH | CTL_PUSHCOPY | CTL_PUSHTABLESCOPY) != 0 {
+                    if self.patstack.len() >= PATSTACKSIZE {
+                        self.print(&format!(
+                            "** Too many pushed patterns (max {PATSTACKSIZE})\n"
+                        ));
+                        return Ok(Outcome::Abend);
+                    }
+                    let pushed = if control & CTL_PUSH != 0 {
+                        Rc::clone(&code)
+                    } else if control & CTL_PUSHCOPY != 0 {
+                        Rc::new((*code).clone())
+                    } else {
+                        Rc::new(code.copy_with_tables())
                     };
-                    show_info(&mut self.out, re, modifiers);
-                    if self.pat_patctl.jit != 0 && control & CTL_JITVERIFY != 0 {
-                        self.print(
-                            "JIT support is not available in this version of PCRE2
-",
-                        );
+                    self.patstack.push(pushed);
+                    if control & CTL_PUSH != 0 {
+                        self.compiled_code = None;
+                        self.active_pattern = false;
+                        return Ok(Outcome::Ok);
                     }
                 }
-                if control & CTL_CALLOUT_INFO != 0 {
-                    self.show_callouts(&code);
-                }
-                // The pattern itself can turn UTF mode on.
-                self.pattern_utf = re.overall_options & PCRE2_UTF != 0;
-                self.compiled_code = Some(Rc::new(code));
+                self.compiled_code = Some(code);
                 self.active_pattern = true;
                 Ok(Outcome::Ok)
             }
+        }
+    }
+
+    /// Shows the code and the information that the controls ask for, and
+    /// the callouts. `show_pattern_info()` of pcre2test_inc.h.
+    pub(crate) fn show_pattern_info(&mut self, code: &Code) {
+        let control = self.pat_patctl.shared.control;
+        let control2 = self.pat_patctl.shared.control2;
+        let re = code.real_code();
+        if control & (CTL_BINCODE | CTL_FULLBINCODE) != 0 {
+            let listing = Listing {
+                code: &re.code,
+                name_table: &re.name_table,
+                name_entry_size: usize::from(re.name_entry_size),
+                char_lists: &re.name_table,
+                utf: re.overall_options & PCRE2_UTF != 0,
+            };
+            self.print(FRAME);
+            print_code(&mut self.out, &listing, control & CTL_FULLBINCODE != 0);
+        }
+        if control & CTL_INFO != 0 {
+            let modifiers = PatternModifiers {
+                options: self.pat_patctl.shared.options,
+                bsr_set: control2 & CTL2_BSR_SET != 0,
+            };
+            show_info(&mut self.out, re, modifiers);
+            if self.pat_patctl.jit != 0 && control & CTL_JITVERIFY != 0 {
+                self.print("JIT support is not available in this version of PCRE2\n");
+            }
+        }
+        if control & CTL_CALLOUT_INFO != 0 {
+            self.show_callouts(code);
         }
     }
 

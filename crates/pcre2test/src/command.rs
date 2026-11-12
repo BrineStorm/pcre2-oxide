@@ -3,11 +3,17 @@
 
 use pcre2_rs::config::NEWLINE_DEFAULT;
 
+use crate::errors::print_error_message;
 use crate::input::{is_space, skip_space};
+use crate::modifiers::PatCtl;
 use crate::modifiers::{Ctx, CTL_JITVERIFY, JIT_DEFAULT};
-use crate::{Outcome, Session};
+use crate::{Outcome, Session, PATSTACKSIZE};
 use pcre2_rs::internal::TABLES_LENGTH;
+use pcre2_rs::{
+    serialize_decode, serialize_encode, serialize_get_number_of_codes, Code, PCRE2_UTF,
+};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// `newlines` in pcre2test.c. The index is the value of `PCRE2_NEWLINE_xx`.
@@ -118,14 +124,117 @@ impl Session<'_> {
                 self.decode_modifiers(argument, Ctx::DefDat);
             }
             Command::LoadTables => return self.load_tables(argument),
-            Command::Pop | Command::PopCopy | Command::Save | Command::Load => {
-                self.not_implemented(&format!("#{name}"))
+            Command::Pop | Command::PopCopy => {
+                return self.pop_pattern(argument, command == Command::PopCopy)
             }
+            Command::Save => return self.save_patterns(argument),
+            Command::Load => return self.load_patterns(argument),
         }
         Outcome::Ok
     }
 
-    /// Opens the file that a command names. `open_file()` of pcre2test.c.
+    /// `#pop` and `#popcopy`, which take the pattern on the top of the
+    /// stack, or a copy of it, for the subject lines. Only the modifiers
+    /// that leave the compiled pattern as it is are allowed.
+    fn pop_pattern(&mut self, argument: &[u8], copy: bool) -> Outcome {
+        if self.patstack.is_empty() {
+            self.print("** Can't pop off an empty stack\n");
+            return Outcome::Skip;
+        }
+        self.pat_patctl = PatCtl::default();
+        if !self.decode_modifiers(argument, Ctx::PopPat) {
+            return Outcome::Skip;
+        }
+        let code = if copy {
+            let top = self.patstack.last().expect("a pattern on the stack");
+            Rc::new((**top).clone())
+        } else {
+            self.patstack.pop().expect("a pattern on the stack")
+        };
+        self.show_pattern_info(&code);
+        self.pattern_utf = code.real_code().overall_options & PCRE2_UTF != 0;
+        self.compiled_code = Some(code);
+        self.active_pattern = true;
+        Outcome::Ok
+    }
+
+    /// Reports an error of a function for serialized patterns.
+    /// `serial_error()` of pcre2test_inc.h.
+    fn serial_error(&mut self, rc: i32, function: &str) -> Outcome {
+        self.print(&format!("{function} failed: error {rc}: "));
+        if print_error_message(&mut self.out, rc, "", "\n", false) {
+            Outcome::Ok
+        } else {
+            Outcome::Abend
+        }
+    }
+
+    /// `#save`, which writes the patterns of the stack to a file and
+    /// empties the stack. The file starts with the length of the data in
+    /// four bytes, the lowest first.
+    fn save_patterns(&mut self, argument: &[u8]) -> Outcome {
+        if self.patstack.is_empty() {
+            self.print("** No stacked patterns to save\n");
+            return Outcome::Ok;
+        }
+        let (name, path) = match self.file_name(argument, "#save") {
+            Ok(file) => file,
+            Err(outcome) => return outcome,
+        };
+        let codes: Vec<&Code> = self.patstack.iter().map(|code| &**code).collect();
+        let data = match serialize_encode(&codes) {
+            Ok(data) => data,
+            Err(rc) => return self.serial_error(rc, "Serialization"),
+        };
+        let mut file = (data.len() as u32).to_le_bytes().to_vec();
+        file.extend_from_slice(&data);
+        if let Err(error) = std::fs::write(&path, file) {
+            return self.file_error(&name, &error);
+        }
+        self.patstack.clear();
+        self.compiled_code = None;
+        Outcome::Ok
+    }
+
+    /// `#load`, which reads patterns that `#save` wrote onto the stack.
+    fn load_patterns(&mut self, argument: &[u8]) -> Outcome {
+        let (name, path) = match self.file_name(argument, "#load") {
+            Ok(file) => file,
+            Err(outcome) => return outcome,
+        };
+        let file = match std::fs::read(&path) {
+            Ok(file) => file,
+            Err(error) => return self.file_error(&name, &error),
+        };
+        let length = file.get(..4).map_or(0, |length| {
+            u32::from_le_bytes(length.try_into().expect("four bytes"))
+        });
+        let Some(data) = file.get(4..4 + length as usize) else {
+            self.print("** Wrong return from fread()\n");
+            return Outcome::Abend;
+        };
+
+        let mut count = serialize_get_number_of_codes(data);
+        if count < 0 {
+            return self.serial_error(count, "Get number of codes");
+        }
+        let room = (PATSTACKSIZE - self.patstack.len()) as i32;
+        let plural = |count: i32| if count == 1 { "" } else { "s" };
+        if count > room {
+            self.print(&format!(
+                "** Not enough space on pattern stack for {count} pattern{}\n",
+                plural(count)
+            ));
+            count = room;
+            self.print(&format!("** Decoding {count} pattern{}\n", plural(count)));
+        }
+        match serialize_decode(data, count.max(0) as usize) {
+            Ok(codes) => self.patstack.extend(codes.into_iter().map(Rc::new)),
+            Err(rc) => return self.serial_error(rc, "Deserialization"),
+        }
+        Outcome::Ok
+    }
+
     /// The file name in the argument of a command, with the path to it.
     /// After `open_file()` of pcre2test.c, which reports a missing name.
     pub(crate) fn file_name(
