@@ -24,6 +24,7 @@ mod test_support;
 
 use self::errors::*;
 use self::generate::{Generator, COMPILE_WORK_SIZE, MAX_PATTERN_SIZE};
+use crate::code_unit::CodeUnit;
 use crate::config::LINK_SIZE;
 use crate::consts::*;
 use crate::context::CompileContext;
@@ -171,13 +172,13 @@ impl CompileError {
     }
 }
 
-/// A compiled pattern.
+/// A compiled pattern, of 8-bit code units unless `U` says otherwise.
 #[derive(Debug, Clone)]
-pub struct Code {
-    pub(crate) re: RealCode,
+pub struct Code<U: CodeUnit = u8> {
+    pub(crate) re: RealCode<U>,
 }
 
-impl Code {
+impl<U: CodeUnit> Code<U> {
     /// The address of the code, which tells a compiled pattern from every
     /// other one, also from a copy of it. The original compares the
     /// pointers to two patterns.
@@ -188,7 +189,7 @@ impl Code {
     /// `pcre2_code_copy_with_tables()`. A copy of the pattern with a copy of
     /// its character tables, which it has to itself. `clone()` is
     /// `pcre2_code_copy()`, which shares the tables.
-    pub fn copy_with_tables(&self) -> Code {
+    pub fn copy_with_tables(&self) -> Code<U> {
         let mut re = self.re.clone();
         re.tables = Tables::Shared(std::sync::Arc::new(*re.tables));
         re.flags |= PCRE2_DEREF_TABLES;
@@ -197,14 +198,14 @@ impl Code {
 
     /// The contents of the compiled pattern, for the test driver.
     #[doc(hidden)]
-    pub fn real_code(&self) -> &RealCode {
+    pub fn real_code(&self) -> &RealCode<U> {
         &self.re
     }
 
     /// A compiled pattern made of its contents, for the tests that run the
     /// code of the original.
     #[doc(hidden)]
-    pub fn from_real_code(re: RealCode) -> Self {
+    pub fn from_real_code(re: RealCode<U>) -> Self {
         Code { re }
     }
 }
@@ -213,7 +214,7 @@ impl Code {
 /// with the table of names and the code that follow it there.
 #[doc(hidden)]
 #[derive(Debug, Clone)]
-pub struct RealCode {
+pub struct RealCode<U: CodeUnit = u8> {
     /// The character tables.
     pub tables: Tables,
     /// The code units below 256 that can start a match.
@@ -244,13 +245,13 @@ pub struct RealCode {
     pub optimization_flags: u32,
     /// The table of names, in which an entry has the number of a group and
     /// its name. The original keeps it between the header and the code.
-    pub name_table: Vec<u8>,
+    pub name_table: Vec<U>,
     /// The lists of characters of the extended classes, which follow the
     /// table of names in the original. They start at a multiple of four
     /// bytes after padding and end where the code starts. The code refers
     /// to them by their distance from that end.
     pub char_lists: Vec<u8>,
-    pub code: Vec<u8>,
+    pub code: Vec<U>,
 }
 
 /// The data that the passes over a pattern share, `compile_block` of the
