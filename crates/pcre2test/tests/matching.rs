@@ -9,6 +9,7 @@
 use std::path::Path;
 
 use pcre2_rs::internal::{RealCode, DEFAULT_TABLES, ERROR_MATCH_NOT_IMPLEMENTED};
+use pcre2_rs::Tables;
 use pcre2_rs::{
     match_pattern, Code, MatchContext, MatchData, PCRE2_ERROR_DEPTHLIMIT, PCRE2_ERROR_MATCHLIMIT,
     PCRE2_ERROR_PARTIAL, PCRE2_UNSET,
@@ -38,7 +39,7 @@ pub(crate) fn code_of(line: &str) -> Code {
     let flag = |i: usize| u32::from_str_radix(fields[i], 16).expect("a hex field");
     let count = |i: usize| fields[i].parse::<u16>().expect("a number");
     Code::from_real_code(RealCode {
-        tables: &DEFAULT_TABLES,
+        tables: Tables::Static(&DEFAULT_TABLES),
         start_bitmap: bytes(fields[18]).try_into().expect("a bitmap of 32 bytes"),
         compile_options: 0,
         overall_options: flag(2),

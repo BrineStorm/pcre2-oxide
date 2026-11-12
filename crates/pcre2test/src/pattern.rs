@@ -2,15 +2,17 @@
 
 use pcre2_rs::internal::{ERROR_NOT_IMPLEMENTED, PCRE2_HASBKPORX, PCRE2_NL_SET};
 use pcre2_rs::{
-    compile, Code, CompileError, StackGuard, PCRE2_ERROR_JIT_BADOPTION, PCRE2_ERROR_NULL_PATTERN,
-    PCRE2_LITERAL, PCRE2_MATCH_INVALID_UTF, PCRE2_NEVER_UCP, PCRE2_NEVER_UTF, PCRE2_UTF,
+    callout_enumerate, compile, Code, CompileError, StackGuard, Tables, PCRE2_ERROR_JIT_BADOPTION,
+    PCRE2_ERROR_NULL_PATTERN, PCRE2_LITERAL, PCRE2_MATCH_INVALID_UTF, PCRE2_NEVER_UCP,
+    PCRE2_NEVER_UTF, PCRE2_UTF,
 };
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::callout::end_delimiter;
 use crate::display::{error_direction, ptrunc, utf8_to_ord};
 use crate::errors::print_error_message;
-use crate::info::{show_info, PatternModifiers};
+use crate::info::{pchars, show_info, PatternModifiers};
 use crate::input::is_space;
 use crate::modifiers::{
     show_controls, strtoul, Ctx, CONVERT_UNSET, CTL2_BSR_SET, CTL2_FRAMESIZE, CTL2_HEAPFRAMES_SIZE,
@@ -186,16 +188,22 @@ impl Session<'_> {
             match self.pat_patctl.tables_id {
                 0 => {}
                 1 => {
-                    self.pat_context.set_character_tables(Some(&TABLES1));
+                    self.pat_context
+                        .set_character_tables(Some(Tables::Static(&TABLES1)));
                 }
                 2 => {
-                    self.pat_context.set_character_tables(Some(&TABLES2));
+                    self.pat_context
+                        .set_character_tables(Some(Tables::Static(&TABLES2)));
                 }
                 3 => {
-                    // Binary tables are loaded by #loadtables, which is
-                    // absent so far.
-                    self.print("** 'Tables = 3' is invalid: binary tables have not been loaded\n");
-                    return Ok(Outcome::Skip);
+                    let Some(tables) = self.tables3.clone() else {
+                        self.print(
+                            "** 'Tables = 3' is invalid: binary tables have not been loaded\n",
+                        );
+                        return Ok(Outcome::Skip);
+                    };
+                    self.pat_context
+                        .set_character_tables(Some(Tables::Shared(tables)));
                 }
                 _ => {
                     self.print("** 'Tables' must specify 0, 1, 2, or 3.\n");
@@ -349,12 +357,50 @@ impl Session<'_> {
                         );
                     }
                 }
+                if control & CTL_CALLOUT_INFO != 0 {
+                    self.show_callouts(&code);
+                }
                 // The pattern itself can turn UTF mode on.
                 self.pattern_utf = re.overall_options & PCRE2_UTF != 0;
                 self.compiled_code = Some(Rc::new(code));
                 self.active_pattern = true;
                 Ok(Outcome::Ok)
             }
+        }
+    }
+
+    /// Lists the callouts of a pattern, each with the item after it.
+    /// `callout_enumerate_function()` of pcre2test_inc.h.
+    fn show_callouts(&mut self, code: &Code) {
+        let utf = code.real_code().overall_options & PCRE2_UTF != 0;
+        let pattern = &self.pattern;
+        let out = &mut self.out;
+        let rc = callout_enumerate(code, |cb| {
+            out.extend_from_slice(b"Callout ");
+            if let Some(string) = cb.callout_string {
+                let delimiter = cb.callout_string_delimiter;
+                out.push(delimiter);
+                pchars(out, string, utf);
+                out.push(end_delimiter(delimiter));
+                out.extend_from_slice(b"  ");
+            } else {
+                out.extend_from_slice(format!("{}  ", cb.callout_number).as_bytes());
+            }
+            // An item of no length at the end is shown as nothing, else
+            // as one code unit.
+            let start = cb.pattern_position.min(pattern.len());
+            let mut length = cb.next_item_length;
+            if length == 0 && start < pattern.len() && pattern[start] != 0 {
+                length = 1;
+            }
+            let end = (start + length).min(pattern.len());
+            pchars(out, &pattern[start..end], utf);
+            out.push(b'\n');
+            0
+        });
+        if rc != 0 {
+            self.print(&format!("Callout enumerate failed: error {rc}: "));
+            print_error_message(&mut self.out, rc, "", "\n", false);
         }
     }
 

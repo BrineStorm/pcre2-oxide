@@ -136,6 +136,9 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   The operands are folded at compile time, so that a class becomes a plain class where it
   can. The code, the automatic possessification and the study of every pattern in the
   corpora are the ones of the original.
+- The list of the callouts of a pattern, the character tables of `#loadtables` and the
+  refusal of a substitution after a DFA match. `testinput2`, `testinput5` and `testinput6`
+  pass in full.
 
 The driver echoes input, handles comments, `#if`, `#endif`, `#forbid_utf`, `#perltest`,
 `#newline_default`, `#pattern` and `#subject`, and passes a prepared pattern to the compiler.
@@ -150,7 +153,7 @@ Stage 2 first, then stage 3. Steps marked hard are larger or more intricate.
 Line numbers are those of the original files.
 
 The queue is empty. The remaining parts are serialization (`testinput20`), pattern
-conversion (`testinput24`, `testinput25`), the failures of `testinput8` and `#loadtables`.
+conversion (`testinput24`, `testinput25`) and the failures of `testinput8`.
 
 ## Known gaps
 

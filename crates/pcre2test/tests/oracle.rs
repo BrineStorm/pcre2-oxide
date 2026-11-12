@@ -12,8 +12,9 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
-use pcre2test::{run, Run};
+use pcre2test::{run_in, Run};
 
 /// The input and expected output files for the 8-bit library without JIT,
 /// after the RunTest script of the original.
@@ -84,6 +85,22 @@ fn repository_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// The directory in which the driver opens the files of commands, like the
+/// one in which RunTest runs pcre2test. It has a copy of `testbtables` for
+/// `#loadtables`, as there.
+fn work_dir() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("oracle");
+        std::fs::create_dir_all(&dir).expect("a directory for the files of commands");
+        let tables = repository_root().join("upstream/testdata/testbtables");
+        if tables.is_file() {
+            std::fs::copy(&tables, dir.join("testbtables")).expect("a copy of testbtables");
+        }
+        dir
+    })
+}
+
 /// Splits into lines that keep their newline, with the offset of each line.
 fn lines_with_offsets(bytes: &[u8]) -> Vec<(usize, &[u8])> {
     let mut offset = 0;
@@ -141,7 +158,7 @@ fn first_difference(actual: &[u8], expected: &[u8]) -> String {
 /// Runs the driver over an input and compares its output, followed by
 /// `appended`, with the expected output.
 fn compare(input: &[u8], appended: &[u8], expected: &[u8]) -> FileResult {
-    let mut actual = run(input);
+    let mut actual = run_in(input, work_dir());
     // The second run of the RunTest script happens after a clean first one.
     if actual.exit_code == 0 {
         actual.output.extend_from_slice(appended);

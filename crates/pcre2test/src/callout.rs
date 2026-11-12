@@ -56,7 +56,7 @@ pub(crate) struct CalloutSettings {
 
 /// The delimiter that ends a callout string that starts with the given
 /// one, `callout_end_delims` of pcre2_tables.c.
-fn end_delimiter(start: u8) -> u8 {
+pub(crate) fn end_delimiter(start: u8) -> u8 {
     if start == b'{' {
         b'}'
     } else {

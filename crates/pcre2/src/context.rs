@@ -15,11 +15,12 @@ use crate::consts::{
     PCRE2_NEWLINE_CRLF, PCRE2_NEWLINE_LF, PCRE2_NEWLINE_NUL, PCRE2_OPTIMIZATION_FULL,
     PCRE2_OPTIMIZATION_NONE, PCRE2_START_OPTIMIZE_OFF, PCRE2_UNSET,
 };
-use crate::internal::{DEFAULT_TABLES, PCRE2_OPTIMIZATION_ALL, TABLES_LENGTH};
+use crate::internal::{DEFAULT_TABLES, PCRE2_OPTIMIZATION_ALL};
 use crate::r#match::callout::{Callout, CalloutBlock};
 use crate::substitute::{
     CaseCalloutFn, SubstituteCallout, SubstituteCalloutBlock, SubstituteCaseCallout,
 };
+use crate::tables::Tables;
 use std::fmt;
 use std::sync::Arc;
 
@@ -41,7 +42,7 @@ pub struct CompileContext {
     max_varlookbehind: u32,
     optimization_flags: u32,
     stack_guard: Option<StackGuard>,
-    tables: Option<&'static [u8; TABLES_LENGTH]>,
+    tables: Option<Tables>,
 }
 
 impl fmt::Debug for CompileContext {
@@ -172,14 +173,16 @@ impl CompileContext {
 
     /// `pcre2_set_character_tables()`. `None` selects the tables that are
     /// built in, the ones of the C locale.
-    pub fn set_character_tables(&mut self, tables: Option<&'static [u8; TABLES_LENGTH]>) -> i32 {
+    pub fn set_character_tables(&mut self, tables: Option<Tables>) -> i32 {
         self.tables = tables;
         0
     }
 
     /// The character tables for a pattern.
-    pub(crate) fn character_tables(&self) -> &'static [u8; TABLES_LENGTH] {
-        self.tables.unwrap_or(&DEFAULT_TABLES)
+    pub(crate) fn character_tables(&self) -> Tables {
+        self.tables
+            .clone()
+            .unwrap_or(Tables::Static(&DEFAULT_TABLES))
     }
 
     /// `pcre2_set_compile_recursion_guard()`. `None` removes the guard.

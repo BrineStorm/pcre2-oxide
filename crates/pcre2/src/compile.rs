@@ -36,6 +36,7 @@ use crate::internal::{
     PCRE2_OPTIM_START_OPTIMIZE, PCRE2_STARTLINE,
 };
 use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF, NLTYPE_FIXED};
+use crate::tables::Tables;
 use crate::ucd::ucd_othercase;
 use crate::utf::valid_utf;
 
@@ -204,7 +205,7 @@ impl Code {
 #[derive(Debug, Clone)]
 pub struct RealCode {
     /// The character tables.
-    pub tables: &'static [u8],
+    pub tables: Tables,
     /// The code units below 256 that can start a match.
     pub start_bitmap: [u8; 32],
     /// The options of the caller.
@@ -608,11 +609,12 @@ pub fn compile(
         _ => return Err(CompileError::new(ERR56, start.skipatstart)),
     };
 
+    let tables = ccontext.character_tables();
     let mut cb = CompileBlock {
         pattern,
-        ctypes: &ccontext.character_tables()[CTYPES_OFFSET..],
-        fcc: &ccontext.character_tables()[FCC_OFFSET..],
-        cbits: &ccontext.character_tables()[CBITS_OFFSET..],
+        ctypes: &tables[CTYPES_OFFSET..],
+        fcc: &tables[FCC_OFFSET..],
+        cbits: &tables[CBITS_OFFSET..],
         newline,
         bracount: 0,
         external_flags: 0,

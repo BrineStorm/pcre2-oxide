@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use pcre2_rs::internal::ERROR_MATCH_NOT_IMPLEMENTED;
 use pcre2_rs::{
-    match_pattern, substitute, Code, SubstituteCallout, SubstituteCalloutBlock,
+    dfa_match, match_pattern, substitute, Code, SubstituteCallout, SubstituteCalloutBlock,
     SubstituteCaseCallout, PCRE2_ERROR_NOMEMORY, PCRE2_ERROR_NULL, PCRE2_PARTIAL_HARD,
     PCRE2_PARTIAL_SOFT, PCRE2_SUBSTITUTE_CASE_LOWER, PCRE2_SUBSTITUTE_CASE_TITLE_FIRST,
     PCRE2_SUBSTITUTE_CASE_UPPER, PCRE2_SUBSTITUTE_EXTENDED, PCRE2_SUBSTITUTE_GLOBAL,
@@ -214,14 +214,29 @@ impl Session<'_> {
         );
         if emoption != 0 && !missing {
             self.callouts().reset();
-            let rc = match_pattern(
-                code,
-                &buffer[..slen],
-                offset,
-                options,
-                &mut self.match_data,
-                (!null_context).then_some(&self.dat_context),
-            );
+            let context = (!null_context).then_some(&self.dat_context);
+            // A match of the DFA algorithm is refused by the substitution.
+            let rc = if control & CTL_DFA != 0 {
+                self.dfa_workspace[0] = -1;
+                dfa_match(
+                    code,
+                    &buffer[..slen],
+                    offset,
+                    options,
+                    &mut self.match_data,
+                    context,
+                    &mut self.dfa_workspace,
+                )
+            } else {
+                match_pattern(
+                    code,
+                    &buffer[..slen],
+                    offset,
+                    options,
+                    &mut self.match_data,
+                    context,
+                )
+            };
             let shown = std::mem::take(&mut self.callouts().out);
             self.out.extend_from_slice(&shown);
             if rc == ERROR_MATCH_NOT_IMPLEMENTED {

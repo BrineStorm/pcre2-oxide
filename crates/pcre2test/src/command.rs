@@ -6,6 +6,9 @@ use pcre2_rs::config::NEWLINE_DEFAULT;
 use crate::input::{is_space, skip_space};
 use crate::modifiers::{Ctx, CTL_JITVERIFY, JIT_DEFAULT};
 use crate::{Outcome, Session};
+use pcre2_rs::internal::TABLES_LENGTH;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 /// `newlines` in pcre2test.c. The index is the value of `PCRE2_NEWLINE_xx`.
 pub(crate) const NEWLINES: &[&str] = &["DEFAULT", "CR", "LF", "CRLF", "ANY", "ANYCRLF", "NUL"];
@@ -114,13 +117,69 @@ impl Session<'_> {
             Command::Subject => {
                 self.decode_modifiers(argument, Ctx::DefDat);
             }
-            Command::Pop
-            | Command::PopCopy
-            | Command::Save
-            | Command::Load
-            | Command::LoadTables => self.not_implemented(&format!("#{name}")),
+            Command::LoadTables => return self.load_tables(argument),
+            Command::Pop | Command::PopCopy | Command::Save | Command::Load => {
+                self.not_implemented(&format!("#{name}"))
+            }
         }
         Outcome::Ok
+    }
+
+    /// Opens the file that a command names. `open_file()` of pcre2test.c.
+    /// The file name in the argument of a command, with the path to it.
+    /// After `open_file()` of pcre2test.c, which reports a missing name.
+    pub(crate) fn file_name(
+        &mut self,
+        argument: &[u8],
+        command: &str,
+    ) -> Result<(String, PathBuf), Outcome> {
+        let start = argument.iter().position(|&c| !is_space(c));
+        let end = argument.iter().rposition(|&c| !is_space(c));
+        let (Some(start), Some(end)) = (start, end) else {
+            self.print(&format!("** File name expected after {command}\n"));
+            return Err(Outcome::Abend);
+        };
+        let name = String::from_utf8_lossy(&argument[start..=end]).into_owned();
+        let path = self.files.join(&name);
+        Ok((name, path))
+    }
+
+    /// Reports a file that cannot be opened, with the message of the C
+    /// library.
+    pub(crate) fn file_error(&mut self, name: &str, error: &std::io::Error) -> Outcome {
+        let reason = match error.kind() {
+            std::io::ErrorKind::NotFound => "No such file or directory".to_string(),
+            std::io::ErrorKind::PermissionDenied => "Permission denied".to_string(),
+            _ => error.to_string(),
+        };
+        self.print(&format!("** Failed to open \"{name}\": {reason}\n"));
+        Outcome::Abend
+    }
+
+    /// `#loadtables`, which loads a set of character tables from a file
+    /// for the `tables=3` modifier.
+    fn load_tables(&mut self, argument: &[u8]) -> Outcome {
+        let (name, path) = match self.file_name(argument, "#loadtables") {
+            Ok(file) => file,
+            Err(outcome) => return outcome,
+        };
+        let data = match std::fs::read(&path) {
+            Ok(data) => data,
+            Err(error) => return self.file_error(&name, &error),
+        };
+        match data
+            .get(..TABLES_LENGTH)
+            .and_then(|data| data.try_into().ok())
+        {
+            Some(tables) => {
+                self.tables3 = Some(Arc::new(tables));
+                Outcome::Ok
+            }
+            None => {
+                self.print("** Wrong return from fread()\n");
+                Outcome::Abend
+            }
+        }
     }
 
     fn command_if(&mut self, argument: &[u8], line: &[u8]) -> Outcome {

@@ -21,6 +21,7 @@ mod match_data;
 mod match_next;
 mod newline;
 mod opcodes;
+mod pattern_info;
 mod script_run;
 mod study;
 mod substitute;
@@ -37,6 +38,7 @@ pub use dfa_match::dfa_match;
 pub use error::{error_message, get_error_message};
 pub use match_data::MatchData;
 pub use match_next::next_match;
+pub use pattern_info::{callout_enumerate, CalloutEnumerateBlock};
 pub use r#match::callout::{Callout, CalloutBlock};
 pub use r#match::match_pattern;
 pub use substitute::{
@@ -47,7 +49,7 @@ pub use substring::{
     substring_length_byname, substring_length_bynumber, substring_list_get,
     substring_nametable_scan, substring_number_from_name,
 };
-pub use tables::maketables;
+pub use tables::{maketables, Tables};
 
 /// Major version of the PCRE2 release that the port follows.
 pub const PCRE2_MAJOR: u32 = 10;

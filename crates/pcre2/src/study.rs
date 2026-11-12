@@ -526,7 +526,7 @@ pub(crate) fn study(re: &mut RealCode) -> Result<(), i32> {
         let mut scan = start_bits::StartBits {
             code: &re.code,
             char_lists: &re.name_table,
-            tables: re.tables,
+            tables: &re.tables[..],
             utf,
             ucp,
             map: [0; 32],

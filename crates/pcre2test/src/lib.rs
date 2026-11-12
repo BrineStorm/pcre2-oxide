@@ -28,8 +28,10 @@ pub use errors::error_list;
 pub use info::{show_info, PatternModifiers};
 use input::{is_space, skip_space, BinaryZero, LineReader};
 use modifiers::{DatCtl, PatCtl, DEFAULT_OVECCOUNT};
+use pcre2_rs::internal::TABLES_LENGTH;
 use pcre2_rs::{Code, CompileContext, MatchContext, MatchData};
 pub use printint::{print_code, Listing};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -66,7 +68,13 @@ pub struct Run {
 
 /// Processes a whole test file the way `pcre2test -q` does.
 pub fn run(input: &[u8]) -> Run {
-    let mut session = Session::new(input);
+    run_in(input, Path::new("."))
+}
+
+/// Processes a whole test file like `run()`. The file names of commands
+/// such as `#loadtables` start in the directory `files`.
+pub fn run_in(input: &[u8], files: &Path) -> Run {
+    let mut session = Session::in_dir(input, files);
     let exit_code = session.main_loop();
     Run {
         output: session.out,
@@ -133,10 +141,20 @@ struct Session<'a> {
     dfa_matched: u32,
     /// The state of the callouts of the current match.
     callout_state: Arc<Mutex<callout::CalloutState>>,
+    /// The directory in which the file names of commands start.
+    files: PathBuf,
+    /// The character tables that `#loadtables` loaded, `tables3` of the
+    /// original.
+    tables3: Option<Arc<[u8; TABLES_LENGTH]>>,
 }
 
 impl<'a> Session<'a> {
+    #[cfg(test)]
     fn new(input: &'a [u8]) -> Self {
+        Self::in_dir(input, Path::new("."))
+    }
+
+    fn in_dir(input: &'a [u8], files: &Path) -> Self {
         let mut default_pat_context = CompileContext::new();
         default_pat_context.set_parens_nest_limit(PARENS_NEST_DEFAULT);
         Session {
@@ -166,6 +184,8 @@ impl<'a> Session<'a> {
             dfa_workspace: vec![0; matching::DFA_WS_DIMENSION],
             dfa_matched: 0,
             callout_state: Arc::default(),
+            files: files.to_path_buf(),
+            tables3: None,
         }
     }
 

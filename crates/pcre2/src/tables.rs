@@ -6,11 +6,47 @@
 //! every character. The parts follow each other in one array, like in the
 //! original, and are found by the offsets in the `internal` module.
 
+use std::ops::Deref;
+use std::sync::Arc;
+
 use crate::internal::{
     CBITS_OFFSET, CBIT_CNTRL, CBIT_DIGIT, CBIT_GRAPH, CBIT_LOWER, CBIT_PRINT, CBIT_PUNCT,
     CBIT_SPACE, CBIT_UPPER, CBIT_WORD, CBIT_XDIGIT, CTYPES_OFFSET, CTYPE_DIGIT, CTYPE_LCLETTER,
     CTYPE_LETTER, CTYPE_SPACE, CTYPE_WORD, FCC_OFFSET, LCC_OFFSET, TABLES_LENGTH,
 };
+
+/// A set of character tables. The tables that are built in are static.
+/// Tables that are made at run time, such as the ones that the test driver
+/// loads from a file or the ones of deserialized patterns, are shared by the
+/// patterns that use them.
+#[derive(Debug, Clone)]
+pub enum Tables {
+    Static(&'static [u8; TABLES_LENGTH]),
+    Shared(Arc<[u8; TABLES_LENGTH]>),
+}
+
+impl Deref for Tables {
+    type Target = [u8; TABLES_LENGTH];
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Tables::Static(tables) => tables,
+            Tables::Shared(tables) => tables,
+        }
+    }
+}
+
+impl From<&'static [u8; TABLES_LENGTH]> for Tables {
+    fn from(tables: &'static [u8; TABLES_LENGTH]) -> Self {
+        Tables::Static(tables)
+    }
+}
+
+impl From<Arc<[u8; TABLES_LENGTH]>> for Tables {
+    fn from(tables: Arc<[u8; TABLES_LENGTH]>) -> Self {
+        Tables::Shared(tables)
+    }
+}
 
 /// The tables that are used when a compile context has none of its own.
 /// They are the tables of the C locale, which the original distributes as

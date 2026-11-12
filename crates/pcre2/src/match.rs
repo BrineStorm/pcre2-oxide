@@ -971,7 +971,7 @@ mod tests {
             .map(|i| u8::from_str_radix(&code[i..i + 2], 16).unwrap())
             .collect();
         Code::from_real_code(RealCode {
-            tables: &DEFAULT_TABLES,
+            tables: crate::tables::Tables::Static(&DEFAULT_TABLES),
             start_bitmap: [0; 32],
             compile_options: 0,
             overall_options,

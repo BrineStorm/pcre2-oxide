@@ -3,11 +3,14 @@
 # is written by the oracle test and only grows.
 testinput1 full
 testinput1 9-7184
-testinput2 11-4571 4576 4582-4589 4597-5513 5522-6370 6378-8374
+testinput2 full
+testinput2 11-8374
 testinput4 full
 testinput4 10-3110
-testinput5 6-1764 1774-3622
-testinput6 5-5255 5270
+testinput5 full
+testinput5 6-3622
+testinput6 full
+testinput6 5-5270
 testinput7 full
 testinput7 5-2736
 testinput8 10 62 86 128-187
