@@ -88,7 +88,7 @@ fn utf_caseless_extend(start: u32, end: u32, xoptions: u32, buffer: &mut Vec<(u3
             continue;
         }
 
-        let caseset = Generator::caseset_of(xoptions, c);
+        let caseset = Generator::<u8>::caseset_of(xoptions, c);
         let mut pair = [c, NOTACHAR, NOTACHAR];
         let list = if caseset != 0 {
             UCD_CASELESS_SETS.get(caseset as usize..).unwrap_or(&[])

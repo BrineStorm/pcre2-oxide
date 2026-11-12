@@ -18,11 +18,11 @@ use super::escape::{
 use super::meta::*;
 use super::parse_class::CLASS_IS_ECLASS;
 use super::CompileBlock;
-use crate::config::LINK_SIZE;
+use crate::code_unit::ord2utf;
+use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::internal::*;
 use crate::reader;
-use crate::utf::ord2utf;
 
 /// No code unit was found yet.
 pub(super) const REQ_UNSET: u32 = 0xffff_ffff;
@@ -33,8 +33,11 @@ pub(super) const REQ_CASELESS: u32 = 0x0000_0001;
 /// An item of variable length follows the code unit.
 pub(super) const REQ_VARY: u32 = 0x0000_0002;
 
-/// The size of the workspace of the first run, in code units.
-pub(super) const COMPILE_WORK_SIZE: usize = 3000 * LINK_SIZE;
+/// The size of the workspace of the first run, in code units,
+/// `COMPILE_WORK_SIZE`.
+pub(super) const fn compile_work_size(link_size: usize) -> usize {
+    3000 * link_size
+}
 /// An item must start this far before the end of the workspace.
 const WORK_SIZE_SAFETY_MARGIN: usize = 100;
 /// The limit of the length counter. It leaves room for the code of the end
@@ -101,10 +104,10 @@ pub(super) struct Branch {
     pub had_accept: bool,
 }
 
-pub(super) struct Generator<'a, 'b> {
-    pub cb: &'b mut CompileBlock<'a>,
+pub(super) struct Generator<'a, 'b, U: CodeUnit = u8> {
+    pub cb: &'b mut CompileBlock<'a, U>,
     /// The code. In the first run it is the workspace.
-    pub code: Vec<u8>,
+    pub code: Vec<U>,
     /// The first run, which finds the length of the code.
     pub lengthrun: bool,
     /// The capture groups that are open, each with its number and the
@@ -142,7 +145,7 @@ fn is_quantifier(meta: u32) -> bool {
     (META_ASTERISK..=META_MINMAX_QUERY).contains(&meta)
 }
 
-impl Generator<'_, '_> {
+impl<U: CodeUnit> Generator<'_, '_, U> {
     /// The element of the parsed pattern at an index. Past the end it is
     /// the code that ends a parsed pattern.
     pub(super) fn at(&self, index: usize) -> u32 {
@@ -156,30 +159,31 @@ impl Generator<'_, '_> {
     /// Writes a code unit. The code grows when the index is past its end.
     /// The first run keeps inside its workspace by checks between the
     /// items, and the second run checks the length at the end.
-    pub(super) fn put(&mut self, index: usize, value: u8) {
+    pub(super) fn put(&mut self, index: usize, value: impl Into<u32>) {
         if index >= self.code.len() {
-            self.code.resize(index + 1, 0);
+            self.code.resize(index + 1, U::default());
         }
-        self.code[index] = value;
+        self.code[index] = U::from_u32(value.into());
     }
 
-    /// Reads a code unit. Past the end it is zero.
+    /// Reads an opcode or another value below 256 in the code. Past the end
+    /// it is zero.
     pub(super) fn get(&self, index: usize) -> u8 {
-        self.code.get(index).copied().unwrap_or(0)
+        reader::op(&self.code, index)
     }
 
     /// Writes a link, the high part first, `PUT`.
     pub(super) fn put_link(&mut self, index: usize, value: u32) {
-        for i in 0..LINK_SIZE {
-            let shift = 8 * (LINK_SIZE - 1 - i);
+        for i in 0..U::LINK_SIZE {
+            let shift = 8 * (U::LINK_SIZE - 1 - i);
             self.put(index + i, (value >> shift) as u8);
         }
     }
 
     /// Writes a value of `IMM2_SIZE` code units, the high part first, `PUT2`.
     pub(super) fn put_imm2(&mut self, index: usize, value: u32) {
-        for i in 0..IMM2_SIZE {
-            let shift = 8 * (IMM2_SIZE - 1 - i);
+        for i in 0..U::IMM2_SIZE {
+            let shift = 8 * (U::IMM2_SIZE - 1 - i);
             self.put(index + i, (value >> shift) as u8);
         }
     }
@@ -233,7 +237,7 @@ impl Generator<'_, '_> {
 
         // The length of the start and the end of the group. It is counted
         // apart, because the items are not kept in the first run.
-        let mut length = 2 + 2 * LINK_SIZE + skipunits;
+        let mut length = 2 + 2 * U::LINK_SIZE + skipunits;
 
         // A lookbehind has the lengths of its first branch at its start.
         let opcode = self.get(code);
@@ -250,13 +254,13 @@ impl Generator<'_, '_> {
         // A capture group is noted as open while its contents are compiled.
         let is_capture = opcode == OP_CBRA;
         if is_capture {
-            let number = self.get_imm2(code + 1 + LINK_SIZE);
+            let number = self.get_imm2(code + 1 + U::LINK_SIZE);
             self.open_caps.push((number, self.cb.assert_depth));
         }
 
         // A link of zero marks the group as still open.
         self.put_link(code + 1, 0);
-        code += 1 + LINK_SIZE + skipunits;
+        code += 1 + U::LINK_SIZE + skipunits;
 
         loop {
             // A lookbehind steps back first. When all its branches have a
@@ -267,14 +271,14 @@ impl Generator<'_, '_> {
                 {
                     self.put(code, OP_REVERSE);
                     self.put_imm2(code + 1, lookbehindlength);
-                    code += 1 + IMM2_SIZE;
-                    length += 1 + IMM2_SIZE;
+                    code += 1 + U::IMM2_SIZE;
+                    length += 1 + U::IMM2_SIZE;
                 } else {
                     self.put(code, OP_VREVERSE);
                     self.put_imm2(code + 1, lookbehindminlength);
-                    self.put_imm2(code + 1 + IMM2_SIZE, lookbehindlength);
-                    code += 1 + 2 * IMM2_SIZE;
-                    length += 1 + 2 * IMM2_SIZE;
+                    self.put_imm2(code + 1 + U::IMM2_SIZE, lookbehindlength);
+                    code += 1 + 2 * U::IMM2_SIZE;
+                    length += 1 + 2 * U::IMM2_SIZE;
                 }
             }
 
@@ -353,7 +357,7 @@ impl Generator<'_, '_> {
                 // The closing has the length of the whole group.
                 self.put(code, OP_KET);
                 self.put_link(code + 1, (code - start_bracket) as u32);
-                code += 1 + LINK_SIZE;
+                code += 1 + U::LINK_SIZE;
 
                 *codeptr = code;
                 *pptrptr = pptr;
@@ -372,8 +376,8 @@ impl Generator<'_, '_> {
             // Another branch follows.
             if self.lengthrun {
                 // Each branch is compiled as if it were the only one.
-                code = start_bracket + 1 + LINK_SIZE + skipunits;
-                length += 1 + LINK_SIZE;
+                code = start_bracket + 1 + U::LINK_SIZE + skipunits;
+                length += 1 + U::LINK_SIZE;
                 if *lengthptr > MAX_PATTERN_SIZE || MAX_PATTERN_SIZE - *lengthptr < length {
                     self.cb.erroroffset = 0;
                     return Err(ERR20);
@@ -385,7 +389,7 @@ impl Generator<'_, '_> {
                 self.put(code, OP_ALT);
                 self.put_link(code + 1, (code - last_branch) as u32);
                 last_branch = code;
-                code += 1 + LINK_SIZE;
+                code += 1 + U::LINK_SIZE;
             }
 
             // The length of the next branch of a lookbehind.
@@ -451,11 +455,11 @@ impl Generator<'_, '_> {
             // In the first run the length of the item before is counted
             // here, unless a quantifier follows it.
             if self.lengthrun {
-                if b.code >= COMPILE_WORK_SIZE {
+                if b.code >= compile_work_size(U::LINK_SIZE) {
                     self.cb.erroroffset = 0;
                     return Err(ERR52);
                 }
-                if b.code > COMPILE_WORK_SIZE - WORK_SIZE_SAFETY_MARGIN {
+                if b.code > compile_work_size(U::LINK_SIZE) - WORK_SIZE_SAFETY_MARGIN {
                     self.cb.erroroffset = 0;
                     return Err(ERR86);
                 }
@@ -578,8 +582,8 @@ impl Generator<'_, '_> {
 
                 // A capture group has its number after the link.
                 META_CAPTURE => {
-                    self.put_imm2(b.code + 1 + LINK_SIZE, meta_arg);
-                    self.group(&mut b, OP_CBRA, IMM2_SIZE, true, lengthptr)?;
+                    self.put_imm2(b.code + 1 + U::LINK_SIZE, meta_arg);
+                    self.group(&mut b, OP_CBRA, U::IMM2_SIZE, true, lengthptr)?;
                 }
                 META_NOCAPTURE => self.group(&mut b, OP_BRA, 0, true, lengthptr)?,
                 META_ATOMIC => self.group(&mut b, OP_ONCE, 0, true, lengthptr)?,
@@ -616,7 +620,7 @@ impl Generator<'_, '_> {
                 META_COND_DEFINE => {
                     b.offset = self.offset_after(b.pptr);
                     b.pptr += SIZEOFFSET;
-                    self.put(b.code + 1 + LINK_SIZE, OP_DEFINE);
+                    self.put(b.code + 1 + U::LINK_SIZE, OP_DEFINE);
                     self.group(&mut b, OP_COND, 1, false, lengthptr)?;
                 }
 
@@ -634,9 +638,9 @@ impl Generator<'_, '_> {
                     // For the message about too many branches the offset is
                     // the one of the parenthesis.
                     b.offset = b.offset.wrapping_sub(2);
-                    self.put(b.code + 1 + LINK_SIZE, OP_CREF);
-                    self.put_imm2(b.code + 2 + LINK_SIZE, groupnumber);
-                    self.group(&mut b, OP_COND, 1 + IMM2_SIZE, true, lengthptr)?;
+                    self.put(b.code + 1 + U::LINK_SIZE, OP_CREF);
+                    self.put_imm2(b.code + 2 + U::LINK_SIZE, groupnumber);
+                    self.group(&mut b, OP_COND, 1 + U::IMM2_SIZE, true, lengthptr)?;
                 }
 
                 // The test of the version is decided here.
@@ -649,7 +653,7 @@ impl Generator<'_, '_> {
                         crate::PCRE2_MAJOR == major && crate::PCRE2_MINOR == minor
                     };
                     self.put(
-                        b.code + 1 + LINK_SIZE,
+                        b.code + 1 + U::LINK_SIZE,
                         if holds { OP_TRUE } else { OP_FALSE },
                     );
                     b.pptr += 3;
@@ -686,7 +690,7 @@ impl Generator<'_, '_> {
                         // Many nested groups could fill the workspace, so
                         // the first run only counts.
                         if self.lengthrun {
-                            *lengthptr += 1 + IMM2_SIZE;
+                            *lengthptr += 1 + U::IMM2_SIZE;
                         } else {
                             self.emit(&mut b, OP_CLOSE);
                             self.emit_imm2(&mut b, number);
@@ -732,24 +736,24 @@ impl Generator<'_, '_> {
                     for _ in 0..verbarglen {
                         b.pptr += 1;
                         let c = self.at(b.pptr);
-                        let mut mcbuffer = [0u8; 6];
+                        let mut mcbuffer = [U::default(); 6];
                         let mclength = if utf {
                             ord2utf(c, &mut mcbuffer)
                         } else {
-                            mcbuffer[0] = c as u8;
+                            mcbuffer[0] = U::from_u32(c);
                             1
                         };
                         if self.lengthrun {
                             *lengthptr += mclength;
                         } else {
                             for &unit in &mcbuffer[..mclength] {
-                                self.emit(&mut b, unit);
+                                self.emit(&mut b, unit.to_u32());
                             }
                             verbculen += mclength;
                         }
                     }
                     self.put(lengthindex, verbculen as u8);
-                    self.emit(&mut b, 0);
+                    self.emit(&mut b, 0u8);
                 }
 
                 // A callout with a number has the offset of the next item
@@ -757,10 +761,10 @@ impl Generator<'_, '_> {
                 META_CALLOUT_NUMBER => {
                     self.put(b.code, OP_CALLOUT);
                     self.put_link(b.code + 1, self.at(b.pptr + 1));
-                    self.put_link(b.code + 1 + LINK_SIZE, self.at(b.pptr + 2));
-                    self.put(b.code + 1 + 2 * LINK_SIZE, self.at(b.pptr + 3) as u8);
+                    self.put_link(b.code + 1 + U::LINK_SIZE, self.at(b.pptr + 2));
+                    self.put(b.code + 1 + 2 * U::LINK_SIZE, self.at(b.pptr + 3) as u8);
                     b.pptr += 3;
-                    b.code += OP_LENGTHS[usize::from(OP_CALLOUT)];
+                    b.code += U::OP_LENGTHS[usize::from(OP_CALLOUT)];
                 }
 
                 // A callout with a string. The first run only counts. The
@@ -768,7 +772,7 @@ impl Generator<'_, '_> {
                 // twice, which is more than the code needs.
                 META_CALLOUT_STRING => {
                     if self.lengthrun {
-                        *lengthptr += self.at(b.pptr + 3) as usize + 1 + 4 * LINK_SIZE;
+                        *lengthptr += self.at(b.pptr + 3) as usize + 1 + 4 * U::LINK_SIZE;
                         b.pptr += 3 + SIZEOFFSET;
                     } else {
                         self.callout_string(&mut b);
@@ -849,26 +853,30 @@ impl Generator<'_, '_> {
     /// inside becomes one.
     fn callout_string(&mut self, b: &mut Branch) {
         let start = b.code;
-        let mut out = start + 1 + 4 * LINK_SIZE;
+        let mut out = start + 1 + 4 * U::LINK_SIZE;
         let mut length = self.at(b.pptr + 3);
         self.put(start, OP_CALLOUT_STR);
         self.put_link(start + 1, self.at(b.pptr + 1));
-        self.put_link(start + 1 + LINK_SIZE, self.at(b.pptr + 2));
+        self.put_link(start + 1 + U::LINK_SIZE, self.at(b.pptr + 2));
         b.pptr += 3;
         b.offset = self.offset_after(b.pptr);
         b.pptr += SIZEOFFSET;
 
-        let pattern = self.cb.pattern;
-        let unit = |index: usize| pattern.get(index).copied().unwrap_or(0);
+        let pattern = self.cb.upattern;
+        let unit = |index: usize| reader::unit(pattern, index);
         let mut pp = b.offset;
         let opening = unit(pp);
         pp += 1;
         self.put(out, opening);
         out += 1;
-        let delimiter = if opening == b'{' { b'}' } else { opening };
+        let delimiter = if opening == u32::from(b'{') {
+            u32::from(b'}')
+        } else {
+            opening
+        };
 
         // The offset of the string after its delimiter.
-        self.put_link(start + 1 + 3 * LINK_SIZE, (b.offset + 1) as u32);
+        self.put_link(start + 1 + 3 * U::LINK_SIZE, (b.offset + 1) as u32);
 
         // The length has both delimiters. The opening one is done, and the
         // closing one is not copied.
@@ -885,11 +893,11 @@ impl Generator<'_, '_> {
             out += 1;
             length = length.saturating_sub(1);
         }
-        self.put(out, 0);
+        self.put(out, 0u8);
         out += 1;
 
         // The length of the whole item.
-        self.put_link(start + 1 + 2 * LINK_SIZE, (out - start) as u32);
+        self.put_link(start + 1 + 2 * U::LINK_SIZE, (out - start) as u32);
         b.code = out;
     }
 
@@ -922,7 +930,7 @@ impl Generator<'_, '_> {
             match meta_code(self.at(b.pptr)) {
                 META_OFFSET => b.pptr += 1 + SIZEOFFSET,
                 META_CAPTURE_NAME => {
-                    let pattern = self.cb.pattern;
+                    let pattern = self.cb.upattern;
                     let entry_size = usize::from(self.cb.name_entry_size);
                     let found = self
                         .cb
@@ -941,8 +949,8 @@ impl Generator<'_, '_> {
                     }
                     self.put(b.code, OP_DNCREF);
                     self.put_imm2(b.code + 1, index as u32);
-                    self.put_imm2(b.code + 1 + IMM2_SIZE, numbers.len() as u32);
-                    b.code += 1 + 2 * IMM2_SIZE;
+                    self.put_imm2(b.code + 1 + U::IMM2_SIZE, numbers.len() as u32);
+                    b.code += 1 + 2 * U::IMM2_SIZE;
                 }
                 META_CAPTURE_NUMBER => {
                     let number = self.at(b.pptr + 1);
@@ -950,7 +958,7 @@ impl Generator<'_, '_> {
                     if number != 0 {
                         self.put(b.code, OP_CREF);
                         self.put_imm2(b.code + 1, number);
-                        b.code += 1 + IMM2_SIZE;
+                        b.code += 1 + U::IMM2_SIZE;
                     }
                 }
                 _ => break,
@@ -994,7 +1002,7 @@ impl Generator<'_, '_> {
         b.offset = self.offset_after(b.pptr + 1);
         b.pptr += 1 + SIZEOFFSET;
         let offset = b.offset;
-        let pattern = self.cb.pattern;
+        let pattern = self.cb.upattern;
         let name = pattern.get(offset..offset.saturating_add(length));
         let found = name
             .and_then(|name| find_named_group(pattern, &self.cb.named_groups, name))
@@ -1061,17 +1069,17 @@ impl Generator<'_, '_> {
     ) -> Result<(), i32> {
         self.put(b.code, OP_RECURSE);
         self.put_link(b.code + 1, number);
-        b.code += 1 + LINK_SIZE;
+        b.code += 1 + U::LINK_SIZE;
 
         // A quantifier needs the length of the call in the first run.
-        b.length_prevgroup = 1 + LINK_SIZE;
+        b.length_prevgroup = 1 + U::LINK_SIZE;
 
         let next = meta_code(self.at(b.pptr + 1));
         if next == META_OFFSET || next == META_CAPTURE_NAME || next == META_CAPTURE_NUMBER {
             let (count, skip_size) = if self.lengthrun {
                 let args = self.parse_recurse_args(b.pptr, b.offset)?;
                 let sizes = (args.captures.len(), args.skip_size);
-                *lengthptr += sizes.0 * (1 + IMM2_SIZE);
+                *lengthptr += sizes.0 * (1 + U::IMM2_SIZE);
                 self.cb.recurse_args.push_back(args);
                 sizes
             } else {
@@ -1079,11 +1087,11 @@ impl Generator<'_, '_> {
                 for &group in &args.captures {
                     self.put(b.code, OP_CREF);
                     self.put_imm2(b.code + 1, u32::from(group));
-                    b.code += 1 + IMM2_SIZE;
+                    b.code += 1 + U::IMM2_SIZE;
                 }
                 (args.captures.len(), args.skip_size)
             };
-            b.length_prevgroup += count * (1 + IMM2_SIZE);
+            b.length_prevgroup += count * (1 + U::IMM2_SIZE);
             b.pptr += skip_size;
         }
 
@@ -1133,14 +1141,14 @@ impl Generator<'_, '_> {
                 } else {
                     OP_RREF
                 };
-                self.put(b.code + 1 + LINK_SIZE, op);
-                self.put_imm2(b.code + 2 + LINK_SIZE, data);
-                return Ok(1 + IMM2_SIZE);
+                self.put(b.code + 1 + U::LINK_SIZE, op);
+                self.put_imm2(b.code + 2 + U::LINK_SIZE, data);
+                return Ok(1 + U::IMM2_SIZE);
             }
 
             // A name with duplicates. The condition has the index of its
             // first entry in the table of names and the count of entries.
-            let pattern = self.cb.pattern;
+            let pattern = self.cb.upattern;
             let found = self.cb.named_groups.get(data as usize).and_then(|ng| {
                 let name = pattern.get(ng.name..ng.name + usize::from(ng.length))?;
                 let entry_size = usize::from(self.cb.name_entry_size);
@@ -1159,10 +1167,13 @@ impl Generator<'_, '_> {
             } else {
                 OP_DNCREF
             };
-            self.put(b.code + 1 + LINK_SIZE, op);
-            self.put_imm2(b.code + 2 + LINK_SIZE, index as u32);
-            self.put_imm2(b.code + 2 + LINK_SIZE + IMM2_SIZE, numbers.len() as u32);
-            return Ok(1 + 2 * IMM2_SIZE);
+            self.put(b.code + 1 + U::LINK_SIZE, op);
+            self.put_imm2(b.code + 2 + U::LINK_SIZE, index as u32);
+            self.put_imm2(
+                b.code + 2 + U::LINK_SIZE + U::IMM2_SIZE,
+                numbers.len() as u32,
+            );
+            return Ok(1 + 2 * U::IMM2_SIZE);
         }
 
         let start_pptr = b.pptr;
@@ -1170,7 +1181,7 @@ impl Generator<'_, '_> {
         b.offset = self.offset_after(b.pptr + 1);
         b.pptr += 1 + SIZEOFFSET;
         let offset = b.offset;
-        let pattern = self.cb.pattern;
+        let pattern = self.cb.upattern;
         let name = pattern.get(offset..offset.saturating_add(length));
         let found = name
             .and_then(|name| find_named_group(pattern, &self.cb.named_groups, name))
@@ -1182,7 +1193,7 @@ impl Generator<'_, '_> {
             let mut groupnumber: u32 = 0;
             if meta == META_COND_RNUMBER {
                 for (i, &digit) in name.unwrap_or_default().iter().enumerate().skip(1) {
-                    groupnumber = groupnumber * 10 + u32::from(digit.wrapping_sub(b'0'));
+                    groupnumber = groupnumber * 10 + digit.to_u32().wrapping_sub(u32::from(b'0'));
                     if groupnumber > MAX_GROUP_NUMBER {
                         self.cb.erroroffset = offset + i;
                         return Err(ERR61);
@@ -1199,7 +1210,7 @@ impl Generator<'_, '_> {
                 groupnumber = RREF_ANY;
             }
             self.set_parsed(start_pptr + 1, groupnumber);
-            return Ok(1 + IMM2_SIZE);
+            return Ok(1 + U::IMM2_SIZE);
         };
 
         // There is a group of that name, so R with digits is a name too.
@@ -1212,7 +1223,7 @@ impl Generator<'_, '_> {
             self.cb.top_backref = self.cb.top_backref.max(ng.number);
             self.set_parsed(start_pptr, meta);
             self.set_parsed(start_pptr + 1, ng.number);
-            return Ok(1 + IMM2_SIZE);
+            return Ok(1 + U::IMM2_SIZE);
         }
         let index = self
             .cb
@@ -1222,7 +1233,7 @@ impl Generator<'_, '_> {
             .unwrap_or(0);
         self.set_parsed(start_pptr, meta | 1);
         self.set_parsed(start_pptr + 1, index as u32);
-        Ok(1 + 2 * IMM2_SIZE)
+        Ok(1 + 2 * U::IMM2_SIZE)
     }
 
     /// Compiles an assertion, which counts as open while its contents are
@@ -1296,14 +1307,14 @@ impl Generator<'_, '_> {
                 }
             }
 
-            if self.get(b.code + LINK_SIZE + 1) == OP_DEFINE {
+            if self.get(b.code + U::LINK_SIZE + 1) == OP_DEFINE {
                 // A DEFINE group is never run in place. Its condition is
                 // false, and the code units of its contents do not count.
                 if condcount > 1 {
                     self.cb.erroroffset = b.offset;
                     return Err(ERR54);
                 }
-                self.put(b.code + LINK_SIZE + 1, OP_FALSE);
+                self.put(b.code + U::LINK_SIZE + 1, OP_FALSE);
                 bravalue = OP_DEFINE;
             } else {
                 if condcount > 2 {
@@ -1325,15 +1336,15 @@ impl Generator<'_, '_> {
         // its start and its end. What stays in the workspace is an empty
         // group, so that a quantifier that copies it needs little room.
         if self.lengthrun {
-            let inside = b.length_prevgroup.saturating_sub(2 + 2 * LINK_SIZE);
+            let inside = b.length_prevgroup.saturating_sub(2 + 2 * U::LINK_SIZE);
             if OFLOW_MAX.saturating_sub(*lengthptr) < inside {
                 return Err(ERR20);
             }
             *lengthptr += inside;
-            self.put_link(b.code + 1, (1 + LINK_SIZE) as u32);
-            self.put(b.code + 1 + LINK_SIZE, OP_KET);
-            self.put_link(b.code + 2 + LINK_SIZE, (1 + LINK_SIZE) as u32);
-            b.code += 2 + 2 * LINK_SIZE;
+            self.put_link(b.code + 1, (1 + U::LINK_SIZE) as u32);
+            self.put(b.code + 1 + U::LINK_SIZE, OP_KET);
+            self.put_link(b.code + 2 + U::LINK_SIZE, (1 + U::LINK_SIZE) as u32);
+            b.code += 2 + 2 * U::LINK_SIZE;
             return Ok(());
         }
 
@@ -1385,7 +1396,7 @@ impl Generator<'_, '_> {
     }
 
     /// Adds a code unit to the code of a branch.
-    pub(super) fn emit(&mut self, b: &mut Branch, value: u8) {
+    pub(super) fn emit(&mut self, b: &mut Branch, value: impl Into<u32>) {
         self.put(b.code, value);
         b.code += 1;
     }
@@ -1393,20 +1404,20 @@ impl Generator<'_, '_> {
     /// Adds a value of `IMM2_SIZE` code units to the code of a branch.
     pub(super) fn emit_imm2(&mut self, b: &mut Branch, value: u32) {
         self.put_imm2(b.code, value);
-        b.code += IMM2_SIZE;
+        b.code += U::IMM2_SIZE;
     }
 
     /// Adds a link to the code of a branch, `PUTINC`.
     pub(super) fn emit_link(&mut self, b: &mut Branch, value: u32) {
         self.put_link(b.code, value);
-        b.code += LINK_SIZE;
+        b.code += U::LINK_SIZE;
     }
 
     /// Copies a part of the code to another place, which may overlap it.
     pub(super) fn copy_code(&mut self, from: usize, to: usize, length: usize) {
         let end = from.max(to) + length;
         if end > self.code.len() {
-            self.code.resize(end, 0);
+            self.code.resize(end, U::default());
         }
         self.code.copy_within(from..from + length, to);
     }
@@ -1414,8 +1425,8 @@ impl Generator<'_, '_> {
     /// Adds a class that matches nothing.
     fn emit_empty_class(&mut self, b: &mut Branch) {
         self.emit(b, OP_CLASS);
-        for _ in 0..CLASS_MAP_SIZE {
-            self.emit(b, 0);
+        for _ in 0..U::CLASS_MAP_SIZE {
+            self.emit(b, 0u8);
         }
     }
 
@@ -1497,13 +1508,13 @@ impl Generator<'_, '_> {
 
             self.emit(b, if caseless { OP_NOTI } else { OP_NOT });
             if utf && c > 127 {
-                let mut buffer = [0u8; 6];
+                let mut buffer = [U::default(); 6];
                 let length = ord2utf(c, &mut buffer);
                 for &unit in &buffer[..length] {
-                    self.emit(b, unit);
+                    self.emit(b, unit.to_u32());
                 }
             } else {
-                self.emit(b, c as u8);
+                self.emit(b, c);
             }
             return Ok(());
         }
@@ -1689,11 +1700,11 @@ impl Generator<'_, '_> {
     /// other case at most. `CLASS_CASELESS_CHAR` of the original.
     fn single_char(&mut self, b: &mut Branch, c: u32, utf: bool) {
         // The code units of the character.
-        let mut mcbuffer = [0u8; 6];
+        let mut mcbuffer = [U::default(); 6];
         let mclength = if utf {
             ord2utf(c, &mut mcbuffer)
         } else {
-            mcbuffer[0] = c as u8;
+            mcbuffer[0] = U::from_u32(c);
             1
         };
 
@@ -1704,12 +1715,12 @@ impl Generator<'_, '_> {
         };
         self.emit(b, op);
         for &unit in &mcbuffer[..mclength] {
-            self.emit(b, unit);
+            self.emit(b, unit.to_u32());
         }
-        let last = u32::from(mcbuffer[mclength - 1]);
+        let last = mcbuffer[mclength - 1].to_u32();
 
         // Remember that \r or \n was seen.
-        if mcbuffer[0] == b'\r' || mcbuffer[0] == b'\n' {
+        if mcbuffer[0].to_u32() == 0x0d || mcbuffer[0].to_u32() == 0x0a {
             self.cb.external_flags |= PCRE2_HASCRORLF;
         }
 
@@ -1723,7 +1734,7 @@ impl Generator<'_, '_> {
             // A character of more than one code unit gives a first code
             // unit only when it is matched casefully.
             if mclength == 1 || b.req_caseopt == 0 {
-                b.cu.firstcu = u32::from(mcbuffer[0]);
+                b.cu.firstcu = mcbuffer[0].to_u32();
                 b.cu.firstcuflags = b.req_caseopt;
                 if mclength != 1 {
                     b.cu.reqcu = last;

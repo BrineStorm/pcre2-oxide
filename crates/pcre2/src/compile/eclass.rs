@@ -15,7 +15,7 @@ use super::errors::ERR89;
 use super::generate::Generator;
 use super::meta::*;
 use super::parse_class::CLASS_IS_ECLASS;
-use crate::config::LINK_SIZE;
+use crate::code_unit::CodeUnit;
 use crate::internal::*;
 
 /// What the parts of one class share. `eclass_context` of the original.
@@ -56,7 +56,7 @@ fn is_operator(item: u32) -> bool {
     (META_ECLASS_AND..=META_ECLASS_NOT).contains(&item)
 }
 
-impl Generator<'_, '_> {
+impl<U: CodeUnit> Generator<'_, '_, U> {
     /// Compiles a class with set operators at `*pptr` into one item, which
     /// is left at `*pptr` with its end at `*pcode`. `*pptr` is left at the
     /// end of the class. `_pcre2_compile_class_nested()` of the original.
@@ -75,11 +75,11 @@ impl Generator<'_, '_> {
         };
         let previous_length = *lengthptr;
         let previous = *pcode;
-        let header = 2 + LINK_SIZE;
+        let header = 2 + U::LINK_SIZE;
 
         // The operands go after the opcode, the link and the flags.
         self.put(previous, OP_ECLASS);
-        self.put(previous + 1 + LINK_SIZE, 0);
+        self.put(previous + 1 + U::LINK_SIZE, 0u8);
         let mut code = previous + header;
         let info = self.compile_eclass_nested(&mut context, false, pptr, &mut code, lengthptr)?;
         if self.lengthrun {
@@ -126,7 +126,7 @@ impl Generator<'_, '_> {
             // One extended class. Its map goes back in.
             ECL_XCLASS => {
                 let map = if context.needs_bitmap {
-                    CLASS_MAP_SIZE
+                    U::CLASS_MAP_SIZE
                 } else {
                     0
                 };
@@ -135,17 +135,17 @@ impl Generator<'_, '_> {
                     reserve(lengthptr, required, header);
                     self.put(code, OP_XCLASS);
                     self.put_link(code + 1, header as u32);
-                    self.put(code + 1 + LINK_SIZE, 0);
+                    self.put(code + 1 + U::LINK_SIZE, 0u8);
                     code += header;
                 } else {
                     let rest = info.code_start + header;
                     let rest_len = info.code_start + info.length - rest;
-                    let flags = self.get(info.code_start + 1 + LINK_SIZE);
+                    let flags = self.get(info.code_start + 1 + U::LINK_SIZE);
                     self.copy_code(rest, code + header + map, rest_len);
                     self.put(code, OP_XCLASS);
                     self.put_link(code + 1, required as u32);
                     let map_flag = if map > 0 { XCL_MAP } else { 0 };
-                    self.put(code + 1 + LINK_SIZE, flags | map_flag);
+                    self.put(code + 1 + U::LINK_SIZE, flags | map_flag);
                     code += header;
                     if map > 0 {
                         for (i, &bits) in info.bits.iter().enumerate() {
@@ -160,7 +160,7 @@ impl Generator<'_, '_> {
             // goes after the flags.
             _ => {
                 let map = if context.needs_bitmap {
-                    CLASS_MAP_SIZE
+                    U::CLASS_MAP_SIZE
                 } else {
                     0
                 };
@@ -169,14 +169,14 @@ impl Generator<'_, '_> {
                     reserve(lengthptr, required, header);
                     self.put(code, OP_ECLASS);
                     self.put_link(code + 1, header as u32);
-                    self.put(code + 1 + LINK_SIZE, 0);
+                    self.put(code + 1 + U::LINK_SIZE, 0u8);
                     code += header;
                 } else {
                     code = info.code_start + info.length;
                     if map > 0 {
                         let map_start = previous + header;
-                        let flags = self.get(previous + 1 + LINK_SIZE);
-                        self.put(previous + 1 + LINK_SIZE, flags | ECL_MAP);
+                        let flags = self.get(previous + 1 + U::LINK_SIZE);
+                        self.put(previous + 1 + U::LINK_SIZE, flags | ECL_MAP);
                         self.copy_code(map_start, map_start + map, code - map_start);
                         for (i, &bits) in info.bits.iter().enumerate() {
                             self.put(map_start + i, bits);
@@ -476,7 +476,7 @@ impl Generator<'_, '_> {
             }
             _ => {
                 if !self.lengthrun {
-                    let flags = info.code_start + 1 + LINK_SIZE;
+                    let flags = info.code_start + 1 + U::LINK_SIZE;
                     self.put(flags, self.get(flags) ^ XCL_NOT);
                 }
             }

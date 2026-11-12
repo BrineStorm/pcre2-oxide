@@ -13,9 +13,10 @@ use super::escape::{
 use super::meta::*;
 use super::parse::Parser;
 use super::parse_ucp::{PosixSubstitute, POSIX_SUBSTITUTES};
+use crate::code_unit::get_char_inc;
+use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::internal::PT_WORD;
-use crate::utf::get_char_inc;
 
 // The states of a class for the analysis of ranges. The two OK values are
 // the last ones.
@@ -113,7 +114,7 @@ struct ClassState {
     op_used: [u8; ECLASS_NEST_LIMIT],
 }
 
-impl Parser<'_, '_> {
+impl<U: CodeUnit> Parser<'_, '_, U> {
     /// Marks the class that is being read as an extended class.
     fn mark_eclass(&mut self, state: &mut ClassState) {
         if let Some(start) = state.class_start.take() {
@@ -266,7 +267,7 @@ impl Parser<'_, '_> {
                             },
                         );
                     }
-                    c = get_char_inc(pattern, &mut self.ptr, self.utf);
+                    c = get_char_inc(self.upattern, &mut self.ptr, self.utf);
                 }
                 ClassStep::Loaded(next) => c = next,
                 ClassStep::End => return Ok(()),
@@ -423,7 +424,7 @@ impl Parser<'_, '_> {
                 if self.ptr >= end {
                     return Err(if is(start_c, b'(') { ERR14 } else { ERR6 });
                 }
-                c = get_char_inc(pattern, &mut self.ptr, self.utf);
+                c = get_char_inc(self.upattern, &mut self.ptr, self.utf);
                 if new_mode_state == CLASS_MODE_PERL_EXT {
                     break;
                 } else if is(c, b'\\') {
@@ -617,6 +618,7 @@ impl Parser<'_, '_> {
             let after_backslash = self.ptr;
             let (escape, c) = match check_escape(
                 pattern,
+                self.upattern,
                 &mut self.ptr,
                 self.options,
                 self.xoptions,
@@ -636,7 +638,7 @@ impl Parser<'_, '_> {
                     let c = if self.ptr >= end {
                         u32::from(b'\\')
                     } else {
-                        get_char_inc(pattern, &mut self.ptr, self.utf)
+                        get_char_inc(self.upattern, &mut self.ptr, self.utf)
                     };
                     (0, c)
                 }

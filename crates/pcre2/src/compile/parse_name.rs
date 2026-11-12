@@ -8,11 +8,11 @@ use super::errors::*;
 use super::escape::MAX_GROUP_NUMBER;
 use super::meta::*;
 use super::parse::Parser;
+use crate::code_unit::CodeUnit;
 use crate::config::MAX_NAME_COUNT;
 use crate::consts::PCRE2_DUPNAMES;
-use crate::internal::IMM2_SIZE;
 
-impl Parser<'_, '_> {
+impl<U: CodeUnit> Parser<'_, '_, U> {
     /// Starts a group with a name, `(?<name>`, `(?'name'` or `(?P<name>`.
     /// The position is at the character before the name.
     ///
@@ -42,7 +42,7 @@ impl Parser<'_, '_> {
 
         // An entry of the name table has room for the longest name, the
         // number of the group and a zero at the end.
-        let entry_size = (length + IMM2_SIZE + 1) as u16;
+        let entry_size = (length + U::IMM2_SIZE + 1) as u16;
         if entry_size > self.cb.name_entry_size {
             self.cb.name_entry_size = entry_size;
         }

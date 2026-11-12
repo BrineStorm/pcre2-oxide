@@ -7,7 +7,7 @@ use super::generate::Generator;
 use super::meta::{
     meta_code, meta_data, META_CAPTURE_NAME, META_CAPTURE_NUMBER, META_OFFSET, SIZEOFFSET,
 };
-use crate::internal::IMM2_SIZE;
+use crate::code_unit::CodeUnit;
 use crate::name_table::NameTable;
 
 /// The groups of a list after a call, `recurse_arguments` of the original.
@@ -43,18 +43,18 @@ pub(crate) struct NamedGroup {
 /// The hash of a name, which must not be empty. It is made of the first and
 /// the last code unit and has 15 bits. `_pcre2_compile_get_hash_from_name()`
 /// of the original.
-pub(crate) fn get_hash_from_name(name: &[u8]) -> u16 {
-    let first = name.first().copied().unwrap_or(0);
-    let last = name.last().copied().unwrap_or(0);
-    u16::from(first & 0x7f) | (u16::from(last) << 7)
+pub(crate) fn get_hash_from_name<U: CodeUnit>(name: &[U]) -> u16 {
+    let first = name.first().map_or(0, |unit| unit.to_u32());
+    let last = name.last().map_or(0, |unit| unit.to_u32());
+    ((first & 0x7f) | ((last & 0xff) << 7)) as u16
 }
 
 /// Finds a name in the list of groups with names. The entry is the first
 /// one for the name. `_pcre2_compile_find_named_group()` of the original.
-pub(crate) fn find_named_group<'g>(
-    pattern: &[u8],
+pub(crate) fn find_named_group<'g, U: CodeUnit>(
+    pattern: &[U],
     groups: &'g [NamedGroup],
-    name: &[u8],
+    name: &[U],
 ) -> Option<&'g NamedGroup> {
     if name.is_empty() {
         return None;
@@ -71,9 +71,9 @@ pub(crate) fn find_named_group<'g>(
 /// Returns the index of the first one and their count, together with the
 /// numbers of their groups. `_pcre2_compile_find_dupname_details()` of the
 /// original, which notes the numbers as back references itself.
-pub(crate) fn find_dupname_details(
-    name: &[u8],
-    table: &[u8],
+pub(crate) fn find_dupname_details<U: CodeUnit>(
+    name: &[U],
+    table: &[U],
     entry_size: usize,
 ) -> Option<(usize, Vec<u32>)> {
     let table = NameTable::new(table, entry_size);
@@ -94,11 +94,11 @@ pub(crate) fn find_dupname_details(
 /// the group in two code units and the name with zeros up to its size.
 /// `tablecount` is the count of entries in the table so far. Returns the
 /// new count.
-pub(crate) fn add_name_to_table(
-    pattern: &[u8],
+pub(crate) fn add_name_to_table<U: CodeUnit>(
+    pattern: &[U],
     groups: &[NamedGroup],
     index: usize,
-    table: &mut [u8],
+    table: &mut [U],
     entry_size: usize,
     tablecount: usize,
 ) -> usize {
@@ -119,9 +119,9 @@ pub(crate) fn add_name_to_table(
     // start of a longer one stands before it.
     let mut slot = 0;
     for i in 0..tablecount {
-        let entry = &table[slot + IMM2_SIZE..slot + entry_size];
+        let entry = &table[slot + U::IMM2_SIZE..slot + entry_size];
         let mut order = name.cmp(&entry[..length]);
-        if order.is_eq() && entry[length] != 0 {
+        if order.is_eq() && entry[length] != U::default() {
             order = std::cmp::Ordering::Less;
         }
         if order.is_lt() {
@@ -141,16 +141,20 @@ pub(crate) fn add_name_to_table(
     );
     for number in numbers {
         let entry = &mut table[slot..slot + entry_size];
-        entry[0] = (number >> 8) as u8;
-        entry[1] = number as u8;
-        entry[IMM2_SIZE..IMM2_SIZE + length].copy_from_slice(name);
-        entry[IMM2_SIZE + length..].fill(0);
+        if U::IMM2_SIZE == 2 {
+            entry[0] = U::from_u32(number >> 8);
+            entry[1] = U::from_u32(number & 0xff);
+        } else {
+            entry[0] = U::from_u32(number);
+        }
+        entry[U::IMM2_SIZE..U::IMM2_SIZE + length].copy_from_slice(name);
+        entry[U::IMM2_SIZE + length..].fill(U::default());
         slot += entry_size;
     }
     tablecount + duplicates + 1
 }
 
-impl Generator<'_, '_> {
+impl<U: CodeUnit> Generator<'_, '_, U> {
     /// Checks the list of groups after a call or in a scan of a substring,
     /// which starts after the element at `pptr`, and counts its groups. A
     /// name of one group becomes its number in the parsed pattern, a name
@@ -176,7 +180,7 @@ impl Generator<'_, '_> {
                     offset = offset.wrapping_add(meta_data(item) as usize);
                     pptr += 1;
                     let length = self.at(pptr) as usize;
-                    let pattern = self.cb.pattern;
+                    let pattern = self.cb.upattern;
                     let groups = &self.cb.named_groups;
                     let index = pattern
                         .get(offset..offset.saturating_add(length))
@@ -251,7 +255,7 @@ impl Generator<'_, '_> {
                         }
                     }
                     if !all_found {
-                        *lengthptr += 1 + 2 * IMM2_SIZE;
+                        *lengthptr += 1 + 2 * U::IMM2_SIZE;
                         continue;
                     }
                     self.set_parsed(pptr - 2, META_CAPTURE_NUMBER);
@@ -266,7 +270,7 @@ impl Generator<'_, '_> {
                         continue;
                     }
                     *found = true;
-                    *lengthptr += 1 + IMM2_SIZE;
+                    *lengthptr += 1 + U::IMM2_SIZE;
                 }
                 _ => break,
             }

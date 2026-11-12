@@ -15,6 +15,7 @@ use super::errors::*;
 use super::escape::{ESC_b, ESC_p, ESC_C, ESC_P, ESC_R, ESC_X, ESC_Z, REPEAT_UNLIMITED};
 use super::meta::*;
 use super::CompileBlock;
+use crate::code_unit::CodeUnit;
 use crate::consts::{PCRE2_MATCH_UNSET_BACKREF, PCRE2_UNSET, PCRE2_UTF};
 use crate::internal::PCRE2_DUPCAPUSED;
 
@@ -139,8 +140,8 @@ struct Lengths {
     min: i32,
 }
 
-struct Checker<'a, 'b> {
-    cb: &'b mut CompileBlock<'a>,
+struct Checker<'a, 'b, U: CodeUnit = u8> {
+    cb: &'b mut CompileBlock<'a, U>,
     /// Two elements for each capture group. The first has the flags and
     /// the greatest length of the group, the second its least length.
     groupinfo: Vec<u32>,
@@ -150,7 +151,7 @@ struct Checker<'a, 'b> {
 
 /// Sets the lengths of all lookbehinds of the parsed pattern. On an error
 /// its number is returned and `cb.erroroffset` is set.
-pub(crate) fn check_lookbehinds(cb: &mut CompileBlock) -> Result<(), i32> {
+pub(crate) fn check_lookbehinds<U: CodeUnit>(cb: &mut CompileBlock<U>) -> Result<(), i32> {
     let groupinfo = vec![0; 2 * (cb.bracount as usize + 1)];
     let mut checker = Checker {
         cb,
@@ -160,7 +161,7 @@ pub(crate) fn check_lookbehinds(cb: &mut CompileBlock) -> Result<(), i32> {
     checker.check(0, None).map(|_| ())
 }
 
-impl Checker<'_, '_> {
+impl<U: CodeUnit> Checker<'_, '_, U> {
     /// The element of the parsed pattern at an index. Past the end it is
     /// the code that ends a parsed pattern.
     fn at(&self, index: usize) -> u32 {

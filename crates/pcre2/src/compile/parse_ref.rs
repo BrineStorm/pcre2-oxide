@@ -5,9 +5,10 @@ use super::errors::*;
 use super::escape::{read_number, ESC_g, ESC_k, Number, MAX_GROUP_NUMBER};
 use super::meta::*;
 use super::parse::Parser;
-use crate::utf::forward_char;
+use crate::code_unit::forward_char;
+use crate::code_unit::CodeUnit;
 
-impl Parser<'_, '_> {
+impl<U: CodeUnit> Parser<'_, '_, U> {
     /// Handles \g and \k that `check_escape()` leaves to the parser. The
     /// position is after the letter, and `after_backslash` is the position
     /// after the backslash.
@@ -93,7 +94,7 @@ impl Parser<'_, '_> {
                 Ok(())
             }
             Some(_) => {
-                self.ptr = forward_char(pattern, self.ptr + 1, self.utf);
+                self.ptr = forward_char(self.upattern, self.ptr + 1, self.utf);
                 Err(ERR41)
             }
         }
@@ -119,7 +120,7 @@ impl Parser<'_, '_> {
                 Err(ERR14)
             }
             Some(next) if !next.is_ascii_digit() => {
-                self.ptr = forward_char(pattern, self.ptr + 2, self.utf);
+                self.ptr = forward_char(self.upattern, self.ptr + 2, self.utf);
                 Err(ERR29)
             }
             Some(_) => self.recurse_by_number(),

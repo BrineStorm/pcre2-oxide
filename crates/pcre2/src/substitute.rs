@@ -436,6 +436,7 @@ fn find_text_end(code: &Code, text: &[u8], ptrptr: &mut usize, last: bool) -> i3
             let re = &code.re;
             let escape = check_escape(
                 text,
+                text,
                 &mut ptr,
                 re.overall_options,
                 re.extra_options,
@@ -928,6 +929,7 @@ impl<'a> Substitution<'a> {
         *ptr += 1;
         let re = &code.re;
         let escape = check_escape(
+            text,
             text,
             ptr,
             re.overall_options,

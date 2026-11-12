@@ -6,7 +6,8 @@ use super::errors::*;
 use super::escape::{read_number, Number, MAX_GROUP_NUMBER};
 use super::meta::*;
 use super::parse::{Parser, NSF_ATOMICSR, NSF_CONDASSERT};
-use crate::utf::forward_char;
+use crate::code_unit::forward_char;
+use crate::code_unit::CodeUnit;
 
 /// The alphabetic assertions, `alasnames` and `alasmeta` of the original.
 const ALPHA_ASSERTIONS: [(&[u8], u32); 19] = [
@@ -31,7 +32,7 @@ const ALPHA_ASSERTIONS: [(&[u8], u32); 19] = [
     (b"atomic_script_run", META_ATOMIC_SCRIPT_RUN),
 ];
 
-impl Parser<'_, '_> {
+impl<U: CodeUnit> Parser<'_, '_, U> {
     /// Starts an atomic group. The position is at the last character of
     /// what introduces it.
     pub(super) fn atomic_group(&mut self) -> Result<(), i32> {
@@ -82,7 +83,7 @@ impl Parser<'_, '_> {
         }
         if pattern[self.ptr] != b':' {
             // The error is after the character that should be a colon.
-            self.ptr = forward_char(pattern, self.ptr + 1, self.utf);
+            self.ptr = forward_char(self.upattern, self.ptr + 1, self.utf);
             return Err(ERR95);
         }
         let name = &pattern[name..name + length];

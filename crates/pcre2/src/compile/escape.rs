@@ -7,9 +7,10 @@
 #![allow(non_upper_case_globals)]
 
 use super::errors::*;
+use crate::code_unit::CodeUnit;
+use crate::code_unit::{forward_char, get_char_inc};
 use crate::consts::*;
 use crate::internal::PCRE2_HASBKPORX;
-use crate::utf::{forward_char, get_char_inc};
 
 // The values that `check_escape` returns for the escapes that are no data
 // characters. Starting from 1, they correspond in order to the opcodes up to
@@ -381,8 +382,10 @@ fn braced_hex(pattern: &[u8], mut ptr: usize, utf: bool, xoptions: u32) -> Brace
 /// them the call is for a replacement string, in which only the escapes
 /// that give a data character and `\g<...>` are recognized. `bracount` is
 /// the count of capture groups so far.
-pub(crate) fn check_escape(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn check_escape<U: CodeUnit>(
     pattern: &[u8],
+    upattern: &[U],
     ptrptr: &mut usize,
     options: u32,
     xoptions: u32,
@@ -401,7 +404,7 @@ pub(crate) fn check_escape(
         return Err(ERR1);
     }
 
-    let mut c = get_char_inc(pattern, &mut ptr, utf);
+    let mut c = get_char_inc(upattern, &mut ptr, utf);
     let mut escape = 0;
     let mut error = 0;
     // Some errors refer to the character at the position.
@@ -852,7 +855,7 @@ pub(crate) fn check_escape(
     }
 
     if forward {
-        ptr = forward_char(pattern, ptr + 1, utf);
+        ptr = forward_char(upattern, ptr + 1, utf);
     }
     *ptrptr = ptr;
     if error != 0 {
@@ -878,6 +881,7 @@ mod tests {
         let mut ptr = 0;
         let mut flags = 0;
         let result = check_escape(
+            text,
             text,
             &mut ptr,
             options,
@@ -1035,7 +1039,7 @@ mod tests {
         for (text, noted) in [(&b"p"[..], true), (b"P", true), (b"X", true), (b"d", false)] {
             let mut ptr = 0;
             let mut flags = 0;
-            check_escape(text, &mut ptr, 0, 0, 0, false, Some(&mut flags)).unwrap();
+            check_escape(text, text, &mut ptr, 0, 0, 0, false, Some(&mut flags)).unwrap();
             assert_eq!(flags == PCRE2_HASBKPORX, noted);
         }
     }
@@ -1363,7 +1367,7 @@ mod tests {
     fn replacement_strings_take_few_escapes() {
         let in_replacement = |text: &[u8]| {
             let mut ptr = 0;
-            let result = check_escape(text, &mut ptr, 0, 0, 0, false, None);
+            let result = check_escape(text, text, &mut ptr, 0, 0, 0, false, None);
             (result, ptr)
         };
         let g = u32::from(b'g');
@@ -1403,7 +1407,7 @@ mod tests {
     fn replacement_strings_ignore_the_javascript_option_and_signs() {
         let in_replacement = |text: &[u8], options, bracount| {
             let mut ptr = 0;
-            let result = check_escape(text, &mut ptr, options, 0, bracount, false, None);
+            let result = check_escape(text, text, &mut ptr, options, 0, bracount, false, None);
             (result, ptr)
         };
         assert_eq!(in_replacement(b"x4", PCRE2_ALT_BSUX, 0), data(4, 2));

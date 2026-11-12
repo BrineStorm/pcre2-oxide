@@ -20,8 +20,10 @@ pub(super) const C: u32 = b'c' as u32;
 
 /// A compile block for a pattern with the default settings.
 pub(super) fn block(pattern: &[u8], newline: Newline) -> CompileBlock<'_> {
+    // For 8-bit code units the pattern is its own view.
     CompileBlock {
         pattern,
+        upattern: pattern,
         ctypes: &DEFAULT_TABLES[CTYPES_OFFSET..],
         fcc: &DEFAULT_TABLES[FCC_OFFSET..],
         cbits: &DEFAULT_TABLES[CBITS_OFFSET..],

@@ -17,10 +17,10 @@ use super::escape::{
 };
 use super::generate::{Generator, MAX_PATTERN_SIZE};
 use super::meta::*;
-use crate::config::LINK_SIZE;
+use crate::code_unit::ord2utf;
+use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::internal::*;
-use crate::utf::ord2utf;
 
 /// An extended class is needed.
 const XCLASS_REQUIRED: u32 = 0x1;
@@ -134,7 +134,7 @@ pub(super) fn update_classbits(ptype: u32, pdata: u32, negated: bool, classbits:
     }
 }
 
-impl Generator<'_, '_> {
+impl<U: CodeUnit> Generator<'_, '_, U> {
     /// Adds a range of characters to the map of the class that is being
     /// built. `add_to_class()` of the original. In caseless matching the
     /// other cases below 256 are added as well.
@@ -291,7 +291,7 @@ impl Generator<'_, '_> {
         let size = cranges.char_lists.len();
         if self.lengthrun {
             let size = size.next_multiple_of(4);
-            *lengthptr += 2 + LINK_SIZE;
+            *lengthptr += 2 + U::LINK_SIZE;
             if size > MAX_PATTERN_SIZE || self.cb.char_lists_size > MAX_PATTERN_SIZE - size {
                 return Err(ERR20);
             }
@@ -319,7 +319,7 @@ impl Generator<'_, '_> {
         self.cb.char_lists_size = aligned;
 
         self.put_link(code, (total >> 1) as u32);
-        Ok(code + LINK_SIZE)
+        Ok(code + U::LINK_SIZE)
     }
 
     /// The work of `compile_class_not_nested()`. `cranges` has the ranges
@@ -358,7 +358,7 @@ impl Generator<'_, '_> {
             }
         }
         // Where the items of an extended class go.
-        let mut class_uchardata = code + LINK_SIZE + 2;
+        let mut class_uchardata = code + U::LINK_SIZE + 2;
 
         // The map is built apart, because a class with one character does
         // not use it.
@@ -404,7 +404,7 @@ impl Generator<'_, '_> {
                                 let item = if local_negate { XCL_NOTPROP } else { XCL_PROP };
                                 self.put(class_uchardata, item);
                                 self.put(class_uchardata + 1, ptype);
-                                self.put(class_uchardata + 2, 0);
+                                self.put(class_uchardata + 2, 0u8);
                                 class_uchardata += 3;
                             }
                             xclass_props |= XCLASS_REQUIRED | XCLASS_HAS_PROPS;
@@ -608,14 +608,25 @@ impl Generator<'_, '_> {
                 for &(start, end) in ranges.get(range..).unwrap_or(&[]) {
                     xclass_props |= XCLASS_REQUIRED;
                     let start = start.max(256);
-                    let mut first = [0; 6];
-                    let mut last = [0; 6];
+                    // The characters are in UTF-8 in every mode of the 8-bit
+                    // library, and in one code unit outside UTF mode in the
+                    // others.
+                    let mut first = [U::default(); 6];
+                    let mut last = [U::default(); 6];
+                    let write = |c: u32, buffer: &mut [U; 6]| {
+                        if U::WIDTH == 8 || utf {
+                            ord2utf(c, buffer)
+                        } else {
+                            buffer[0] = U::from_u32(c);
+                            1
+                        }
+                    };
                     let first_length = if start < end {
-                        ord2utf(start, &mut first)
+                        write(start, &mut first)
                     } else {
                         0
                     };
-                    let last_length = ord2utf(end, &mut last);
+                    let last_length = write(end, &mut last);
 
                     if self.lengthrun {
                         *lengthptr += 1 + first_length + last_length;
@@ -625,7 +636,7 @@ impl Generator<'_, '_> {
                     self.put(class_uchardata, item);
                     class_uchardata += 1;
                     for &unit in first[..first_length].iter().chain(&last[..last_length]) {
-                        self.put(class_uchardata, unit);
+                        self.put(class_uchardata, unit.to_u32());
                         class_uchardata += 1;
                     }
                 }
@@ -643,7 +654,7 @@ impl Generator<'_, '_> {
                 class_uchardata += 1;
             }
             self.put(code, OP_XCLASS);
-            code += 1 + LINK_SIZE;
+            code += 1 + U::LINK_SIZE;
             let mut flags = if negate_class { XCL_NOT } else { 0 };
             if xclass_props & XCLASS_HAS_PROPS != 0 {
                 flags |= XCL_HASPROP;
@@ -668,11 +679,11 @@ impl Generator<'_, '_> {
                     // The list moves up to make room for the map.
                     self.put(code, flags | XCL_MAP);
                     code += 1;
-                    self.copy_code(code, code + CLASS_MAP_SIZE, class_uchardata - code);
-                    for i in 0..CLASS_MAP_SIZE {
+                    self.copy_code(code, code + U::CLASS_MAP_SIZE, class_uchardata - code);
+                    for i in 0..U::CLASS_MAP_SIZE {
                         self.put(code + i, self.classbits[i]);
                     }
-                    code = class_uchardata + CLASS_MAP_SIZE;
+                    code = class_uchardata + U::CLASS_MAP_SIZE;
                 }
             } else {
                 self.put(code, flags);
@@ -712,10 +723,10 @@ impl Generator<'_, '_> {
             OP_NCLASS
         };
         self.put(code, op);
-        for i in 0..CLASS_MAP_SIZE {
+        for i in 0..U::CLASS_MAP_SIZE {
             self.put(code + 1 + i, self.classbits[i]);
         }
-        *pcode = code + 1 + CLASS_MAP_SIZE;
+        *pcode = code + 1 + U::CLASS_MAP_SIZE;
         Ok(pptr - 1)
     }
 }

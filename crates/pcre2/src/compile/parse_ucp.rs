@@ -9,13 +9,14 @@ use super::errors::*;
 use super::escape::{ESC_d, ESC_p, ESC_s, ESC_D, ESC_P, ESC_S};
 use super::meta::META_ESCAPE;
 use super::parse::Parser;
+use crate::code_unit::get_char_inc;
+use crate::code_unit::CodeUnit;
 use crate::consts::PCRE2_CASELESS;
 use crate::internal::{
     utt_search, PT_ALNUM, PT_GC, PT_LAMP, PT_NOTSCRIPT, PT_PC, PT_PXGRAPH, PT_PXPRINT, PT_PXPUNCT,
     PT_PXSPACE, PT_PXXDIGIT, PT_SC, PT_SCX, PT_SPACE, PT_WORD, UCP_CC, UCP_L, UCP_LL, UCP_LT,
     UCP_LU, UCP_ND,
 };
-use crate::utf::get_char_inc;
 
 /// The longest name of a property with its value, in characters that
 /// count. The original reads the name into a buffer of 50 code units.
@@ -62,7 +63,7 @@ pub(super) struct Property {
     pub pdata: u16,
 }
 
-impl Parser<'_, '_> {
+impl<U: CodeUnit> Parser<'_, '_, U> {
     /// Adds a `\p` or `\P` item with the type and the value of a property.
     pub(super) fn push_property(&mut self, escape: i32, ptype: u16, pdata: u16) {
         self.parsed.push(META_ESCAPE + escape as u32);
@@ -143,7 +144,7 @@ impl Parser<'_, '_> {
         if ptr >= end {
             malformed!();
         }
-        let c = get_char_inc(pattern, &mut ptr, self.utf);
+        let c = get_char_inc(self.upattern, &mut ptr, self.utf);
 
         if c == u32::from(b'{') {
             let mut closed = false;
@@ -151,7 +152,7 @@ impl Parser<'_, '_> {
                 if ptr >= end {
                     malformed!();
                 }
-                let c = get_char_inc(pattern, &mut ptr, self.utf);
+                let c = get_char_inc(self.upattern, &mut ptr, self.utf);
 
                 // What loose matching ignores.
                 if c == u32::from(b'_')

@@ -18,9 +18,10 @@ use super::escape::{
 use super::meta::*;
 use super::parse_class::CLASS_MODE_PERL_EXT;
 use super::CompileBlock;
+use crate::code_unit::CodeUnit;
+use crate::code_unit::{forward_char, get_char_inc};
 use crate::consts::*;
 use crate::internal::{CTYPE_LCLETTER, CTYPE_SPACE, PCRE2_DUPCAPUSED, PCRE2_JCHANGED};
-use crate::utf::{forward_char, get_char_inc};
 
 /// The character NEL, which is white space in a pattern in extended mode.
 pub(super) const CHAR_NEL: u32 = 0x85;
@@ -69,9 +70,12 @@ struct NestSave {
 }
 
 /// The state of the pass over a pattern.
-pub(super) struct Parser<'a, 'b> {
-    pub(super) cb: &'b mut CompileBlock<'a>,
+pub(super) struct Parser<'a, 'b, U: CodeUnit = u8> {
+    pub(super) cb: &'b mut CompileBlock<'a, U>,
+    /// The pattern as code units below 256, `CompileBlock::pattern`.
     pub(super) pattern: &'a [u8],
+    /// The pattern itself, from which characters are read.
+    pub(super) upattern: &'a [U],
     /// The position in the pattern.
     pub(super) ptr: usize,
     pub(super) options: u32,
@@ -116,7 +120,7 @@ pub(super) struct Parser<'a, 'b> {
     pub(super) prev_expect_cond_assert: i32,
 }
 
-impl Parser<'_, '_> {
+impl<U: CodeUnit> Parser<'_, '_, U> {
     /// Adds a literal character, which can be quantified.
     pub(super) fn literal(&mut self, c: u32) {
         self.parsed.push(c);
@@ -194,7 +198,7 @@ impl Parser<'_, '_> {
         let c = if self.ptr >= self.pattern.len() {
             u32::from(b'\\')
         } else {
-            get_char_inc(self.pattern, &mut self.ptr, self.utf)
+            get_char_inc(self.upattern, &mut self.ptr, self.utf)
         };
         self.literal(c);
         Ok(())
@@ -206,6 +210,7 @@ impl Parser<'_, '_> {
         let after_backslash = self.ptr;
         let (escape, c) = match check_escape(
             self.pattern,
+            self.upattern,
             &mut self.ptr,
             self.options,
             self.xoptions,
@@ -603,7 +608,7 @@ impl Parser<'_, '_> {
     fn parse_literal(&mut self) {
         while self.ptr < self.pattern.len() {
             let thisptr = self.ptr;
-            let c = get_char_inc(self.pattern, &mut self.ptr, self.utf);
+            let c = get_char_inc(self.upattern, &mut self.ptr, self.utf);
             if self.auto_callout {
                 self.manage_callouts(thisptr);
             }
@@ -637,7 +642,7 @@ impl Parser<'_, '_> {
 
             // Get the next character and keep its position for callouts.
             let thisptr = self.ptr;
-            let c = get_char_inc(pattern, &mut self.ptr, self.utf);
+            let c = get_char_inc(self.upattern, &mut self.ptr, self.utf);
 
             // Copy quoted literals until \E. In the name of a verb they get
             // no callouts and do not change whether a quantifier may follow.
@@ -701,7 +706,7 @@ impl Parser<'_, '_> {
                             self.ptr = (self.ptr + length).min(end);
                             break;
                         }
-                        self.ptr = forward_char(pattern, self.ptr + 1, self.utf);
+                        self.ptr = forward_char(self.upattern, self.ptr + 1, self.utf);
                     }
                     continue;
                 }
@@ -841,14 +846,15 @@ impl Parser<'_, '_> {
 }
 
 /// Makes the state for a pass over the pattern of a compile block.
-pub(super) fn new_parser<'a, 'b>(
+pub(super) fn new_parser<'a, 'b, U: CodeUnit>(
     ptr: usize,
     options: u32,
     xoptions: u32,
-    cb: &'b mut CompileBlock<'a>,
-) -> Parser<'a, 'b> {
+    cb: &'b mut CompileBlock<'a, U>,
+) -> Parser<'a, 'b, U> {
     Parser {
         pattern: cb.pattern,
+        upattern: cb.upattern,
         ptr,
         options,
         xoptions,
@@ -877,11 +883,11 @@ pub(super) fn new_parser<'a, 'b>(
 
 /// Parses a pattern from the given position into `cb.parsed_pattern`. On an
 /// error its number is returned and `cb.erroroffset` is set.
-pub(crate) fn parse_regex(
+pub(crate) fn parse_regex<U: CodeUnit>(
     ptr: usize,
     options: u32,
     xoptions: u32,
-    cb: &mut CompileBlock,
+    cb: &mut CompileBlock<U>,
 ) -> Result<(), i32> {
     let mut parser = new_parser(ptr, options, xoptions, cb);
 

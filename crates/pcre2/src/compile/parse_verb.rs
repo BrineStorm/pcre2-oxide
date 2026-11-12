@@ -10,10 +10,11 @@ use super::errors::*;
 use super::escape::{check_escape, skip_blanks, ESC_ub, ESC_E, ESC_Q};
 use super::meta::*;
 use super::parse::{Parser, CHAR_NEL};
+use crate::code_unit::get_char_inc;
+use crate::code_unit::CodeUnit;
 use crate::config::MAX_NAME_SIZE;
 use crate::consts::*;
 use crate::internal::{ucd_chartype, CTYPE_SPACE, CTYPE_WORD, UCP_GENTYPE, UCP_L, UCP_ND};
-use crate::utf::get_char_inc;
 
 /// The longest name of a verb in code units, `MAX_MARK` of the original.
 const MAX_MARK: usize = 255;
@@ -51,7 +52,7 @@ const fn verb(name: &'static [u8], meta: u32, has_arg: i32) -> Verb {
     }
 }
 
-impl Parser<'_, '_> {
+impl<U: CodeUnit> Parser<'_, '_, U> {
     /// Reads the name of a group, a verb or an assertion. `read_name()` of
     /// the original.
     ///
@@ -84,7 +85,7 @@ impl Parser<'_, '_> {
             // the decimal digits of Unicode and of underscores. It must not
             // start with a digit.
             let mut next = ptr;
-            let mut c = get_char_inc(pattern, &mut next, true);
+            let mut c = get_char_inc(self.upattern, &mut next, true);
             let mut chartype = ucd_chartype(c);
             if chartype == UCP_ND {
                 self.ptr = next;
@@ -98,7 +99,7 @@ impl Parser<'_, '_> {
                 if next >= end {
                     break;
                 }
-                c = get_char_inc(pattern, &mut next, true);
+                c = get_char_inc(self.upattern, &mut next, true);
                 chartype = ucd_chartype(c);
             }
         } else {
@@ -239,6 +240,7 @@ impl Parser<'_, '_> {
                 let (escape, c) = if self.options & PCRE2_ALT_VERBNAMES != 0 {
                     check_escape(
                         self.pattern,
+                        self.upattern,
                         &mut self.ptr,
                         self.options,
                         self.xoptions,

@@ -5,9 +5,10 @@ use super::errors::*;
 use super::escape::{read_number, Number, MAX_GROUP_NUMBER};
 use super::meta::*;
 use super::parse::Parser;
+use crate::code_unit::CodeUnit;
+use crate::code_unit::{back_char, forward_char};
 use crate::consts::PCRE2_EXTRA_NEVER_CALLOUT;
 use crate::internal::CTYPE_LCLETTER;
-use crate::utf::{back_char, forward_char};
 
 /// The delimiter that ends a callout string that starts with the given
 /// one. `callout_start_delims` and `callout_end_delims` of pcre2_tables.c.
@@ -19,11 +20,11 @@ fn callout_end_delimiter(start: u8) -> Option<u8> {
     }
 }
 
-impl Parser<'_, '_> {
+impl<U: CodeUnit> Parser<'_, '_, U> {
     /// Moves the position after the next character, for an error that
     /// refers to it. `FAILED_FORWARD` of the original.
     fn skip_char(&mut self) {
-        self.ptr = forward_char(self.pattern, self.ptr + 1, self.utf);
+        self.ptr = forward_char(self.upattern, self.ptr + 1, self.utf);
     }
 
     /// Moves the position to the start of the character before it, for an
@@ -31,7 +32,7 @@ impl Parser<'_, '_> {
     fn back_char(&mut self) {
         self.ptr = self.ptr.saturating_sub(1);
         if self.utf {
-            self.ptr = back_char(self.pattern, self.ptr);
+            self.ptr = back_char(self.upattern, self.ptr);
         }
     }
 

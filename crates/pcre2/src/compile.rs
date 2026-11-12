@@ -23,9 +23,8 @@ mod repeat;
 mod test_support;
 
 use self::errors::*;
-use self::generate::{Generator, COMPILE_WORK_SIZE, MAX_PATTERN_SIZE};
+use self::generate::{compile_work_size, Generator, MAX_PATTERN_SIZE};
 use crate::code_unit::CodeUnit;
-use crate::config::LINK_SIZE;
 use crate::consts::*;
 use crate::context::CompileContext;
 use crate::find_bracket::{find_bracket, find_recurse};
@@ -37,9 +36,9 @@ use crate::internal::{
     PCRE2_OPTIM_START_OPTIMIZE, PCRE2_STARTLINE,
 };
 use crate::newline::Newline;
+use crate::reader;
 use crate::tables::Tables;
 use crate::ucd::ucd_othercase;
-use crate::utf::valid_utf;
 
 /// The option bits that are allowed together with `PCRE2_LITERAL`.
 const PUBLIC_LITERAL_COMPILE_OPTIONS: u32 = PCRE2_ANCHORED
@@ -256,8 +255,12 @@ pub struct RealCode<U: CodeUnit = u8> {
 
 /// The data that the passes over a pattern share, `compile_block` of the
 /// original.
-pub(crate) struct CompileBlock<'a> {
+pub(crate) struct CompileBlock<'a, U: CodeUnit = u8> {
+    /// The pattern as the parser compares it with ASCII characters,
+    /// where a code unit above 255 stands as 0x80. See `byte_view`.
     pub pattern: &'a [u8],
+    /// The pattern itself, from which the characters are read.
+    pub upattern: &'a [U],
     /// The table of character types.
     pub ctypes: &'a [u8],
     /// The table that flips the case of a character.
@@ -293,7 +296,7 @@ pub(crate) struct CompileBlock<'a> {
     pub backref_map: u32,
     /// The table of names, which is made between the two runs of the code
     /// generator.
-    pub name_table: Vec<u8>,
+    pub name_table: Vec<U>,
     /// `REQ_VARY` after an item of variable length, for the flags of a
     /// required code unit.
     pub req_varyopt: u32,
@@ -364,11 +367,13 @@ struct Start {
 
 /// The first part of `pcre2_compile()`. Checks the options and reads the
 /// items at the start of the pattern.
-fn pattern_start(
-    pattern: &[u8],
+fn pattern_start<U: CodeUnit>(
+    upattern: &[U],
     mut options: u32,
     ccontext: &CompileContext,
 ) -> Result<Start, CompileError> {
+    let view = byte_view(upattern);
+    let pattern = &view[..];
     // PCRE2_MATCH_INVALID_UTF implies UTF.
     if options & PCRE2_MATCH_INVALID_UTF != 0 {
         options |= PCRE2_UTF;
@@ -486,7 +491,7 @@ fn pattern_start(
     // A UTF pattern must be a valid UTF string. The error has the offset
     // of the bad character.
     if utf && options & PCRE2_NO_UTF_CHECK == 0 {
-        if let Err(error) = valid_utf(pattern) {
+        if let Err(error) = U::valid_utf(upattern) {
             return Err(CompileError::new(error.code, error.offset));
         }
     }
@@ -542,7 +547,7 @@ fn pattern_start(
 /// a group with many calls is found once. The search for a group starts at
 /// a kept group with a lower number, because a group with a higher number
 /// starts to the right of it.
-fn set_recursion_offsets(code: &mut [u8], utf: bool) -> Result<(), i32> {
+fn set_recursion_offsets<U: CodeUnit>(code: &mut [U], utf: bool) -> Result<(), i32> {
     const RSCAN_CACHE_SIZE: usize = 8;
     let mut cache = [(0u32, 0usize); RSCAN_CACHE_SIZE];
     let mut ccount = 0;
@@ -550,7 +555,7 @@ fn set_recursion_offsets(code: &mut [u8], utf: bool) -> Result<(), i32> {
 
     let mut next = find_recurse(code, 0, utf);
     while let Some(rcode) = next {
-        let groupnumber = (u32::from(code[rcode + 1]) << 8) | u32::from(code[rcode + 2]);
+        let groupnumber = reader::link(code, rcode + 1) as u32;
         let mut rgroup = 0;
         if groupnumber != 0 {
             let mut search_from = 0;
@@ -579,24 +584,42 @@ fn set_recursion_offsets(code: &mut [u8], utf: bool) -> Result<(), i32> {
                 }
             };
         }
-        code[rcode + 1] = (rgroup >> 8) as u8;
-        code[rcode + 2] = rgroup as u8;
-        next = find_recurse(code, rcode + 1 + LINK_SIZE, utf);
+        if U::LINK_SIZE == 2 {
+            code[rcode + 1] = U::from_u32((rgroup >> 8) as u32);
+            code[rcode + 2] = U::from_u32((rgroup & 0xff) as u32);
+        } else {
+            code[rcode + 1] = U::from_u32(rgroup as u32);
+        }
+        next = find_recurse(code, rcode + 1 + U::LINK_SIZE, utf);
     }
     Ok(())
 }
 
+/// The pattern as code units below 256, for the parts of the compiler that
+/// compare them with ASCII characters. A code unit above 255 stands as 0x80,
+/// which is no ASCII character and has no character type, as `MAX_255`
+/// keeps such units out of the tables in the original. Characters are read
+/// from the pattern itself.
+fn byte_view<U: CodeUnit>(pattern: &[U]) -> Vec<u8> {
+    pattern
+        .iter()
+        .map(|unit| u8::try_from(unit.to_u32()).unwrap_or(0x80))
+        .collect()
+}
+
 /// `pcre2_compile()`. Compiles a pattern with the given `PCRE2_` options.
 /// Without a context the default settings apply.
-pub fn compile(
-    pattern: &[u8],
+pub fn compile<U: CodeUnit>(
+    upattern: &[U],
     options: u32,
     ccontext: Option<&CompileContext>,
-) -> Result<Code, CompileError> {
+) -> Result<Code<U>, CompileError> {
     let default_context = CompileContext::new();
     let ccontext = ccontext.unwrap_or(&default_context);
 
-    let start = pattern_start(pattern, options, ccontext)?;
+    let start = pattern_start(upattern, options, ccontext)?;
+    let view = byte_view(upattern);
+    let pattern = &view[..];
 
     // Put the newline convention into the form that the code tests. A
     // context accepts no other convention.
@@ -606,6 +629,7 @@ pub fn compile(
     let tables = ccontext.character_tables();
     let mut cb = CompileBlock {
         pattern,
+        upattern,
         ctypes: &tables[CTYPES_OFFSET..],
         fcc: &tables[FCC_OFFSET..],
         cbits: &tables[CBITS_OFFSET..],
@@ -666,7 +690,7 @@ pub fn compile(
     };
     // The code generator cannot go deeper than its workspace has room for
     // the starts of nested groups.
-    let nesting = nesting.min(COMPILE_WORK_SIZE / (1 + LINK_SIZE));
+    let nesting = nesting.min(compile_work_size(U::LINK_SIZE) / (1 + U::LINK_SIZE));
     with_stack(nesting.max(measuring), || {
         finish_compile(&mut cb, &start, ccontext)
     })
@@ -712,12 +736,12 @@ fn with_stack<T: Send>(depth: usize, work: impl FnOnce() -> T + Send) -> Option<
 /// The part of `pcre2_compile()` after the first pass. It sets the lengths
 /// of the lookbehinds, runs the code generator twice and makes the
 /// compiled pattern.
-fn finish_compile(
-    cb: &mut CompileBlock,
+fn finish_compile<U: CodeUnit>(
+    cb: &mut CompileBlock<U>,
     start: &Start,
     ccontext: &CompileContext,
-) -> Result<Code, CompileError> {
-    let pattern = cb.pattern;
+) -> Result<Code<U>, CompileError> {
+    let pattern = cb.upattern;
 
     // The branches of the lookbehinds get their lengths. A reference or a
     // call inside one is measured by the group it refers to.
@@ -732,7 +756,7 @@ fn finish_compile(
     cb.erroroffset = pattern.len();
     let mut generator = Generator {
         cb: &mut *cb,
-        code: vec![0; COMPILE_WORK_SIZE],
+        code: vec![U::default(); compile_work_size(U::LINK_SIZE)],
         lengthrun: true,
         open_caps: Vec::new(),
         classbits: [0; 32],
@@ -771,7 +795,7 @@ fn finish_compile(
     if before_code + length > ccontext.max_pattern_compiled_length() {
         return Err(CompileError::new(ERR101, 0));
     }
-    let mut name_table = vec![0; names * entry_size];
+    let mut name_table = vec![U::default(); names * entry_size];
     let mut tablecount = 0;
     for index in 0..names {
         // A later entry of a name was added with the first one.
@@ -797,7 +821,7 @@ fn finish_compile(
     generator.cb.char_lists_size = 0;
     generator.cb.char_lists = vec![0; lists_size];
     generator.open_caps.clear();
-    generator.code = vec![0; length];
+    generator.code = vec![U::default(); length];
     generator.lengthrun = false;
     generator.put(0, OP_BRA);
     let mut code = 0;
@@ -974,7 +998,7 @@ fn finish_compile(
         // deeper than the nesting of the pattern, as for a chain of calls
         // or a group that a repeat copies into itself. Each level stands on
         // an opcode with a link, so the code limits the depth.
-        let depth = (re.code.len() / (1 + LINK_SIZE)).min(STUDY_DEPTH_LIMIT);
+        let depth = (re.code.len() / (1 + U::LINK_SIZE)).min(STUDY_DEPTH_LIMIT);
         match with_stack(depth, || crate::study::study(&mut re)) {
             Some(Ok(())) => {}
             Some(Err(_)) => return Err(CompileError::new(ERR31, 0)),

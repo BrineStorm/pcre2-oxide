@@ -5,10 +5,9 @@ use super::errors::*;
 use super::escape::REPEAT_UNLIMITED;
 use super::generate::{Branch, Generator, OFLOW_MAX, REQ_CASELESS, REQ_NONE, REQ_VARY};
 use super::meta::*;
-use crate::config::LINK_SIZE;
+use crate::code_unit::CodeUnit;
 use crate::consts::PCRE2_UNGREEDY;
 use crate::internal::*;
-use crate::utf::{extra_units, not_first_cu};
 
 /// What to add to a repeat opcode of a character for the caseless one, the
 /// negated one and the negated caseless one. `chartypeoffset` of the
@@ -69,7 +68,7 @@ fn copies_length(count: u32, length: usize) -> Result<usize, i32> {
     Ok(product as usize)
 }
 
-impl Generator<'_, '_> {
+impl<U: CodeUnit> Generator<'_, '_, U> {
     /// Applies a quantifier to the item before it. `meta` is its code in
     /// the parsed pattern, which tells whether it is greedy, lazy or
     /// possessive.
@@ -125,15 +124,15 @@ impl Generator<'_, '_> {
                         break 'end_repeat;
                     }
                     let op_type = CHARTYPEOFFSET[usize::from(op_previous - OP_CHAR)];
-                    let last = self.get(b.code.saturating_sub(1));
+                    let last = self.code[b.code.saturating_sub(1)];
 
-                    let character: Vec<u8> = if utf && not_first_cu(last) {
+                    let character: Vec<U> = if utf && U::not_first_cu(last) {
                         // A character of more than one code unit.
                         let mut lastchar = b.code - 1;
-                        while lastchar > previous && not_first_cu(self.get(lastchar)) {
+                        while lastchar > previous && U::not_first_cu(self.code[lastchar]) {
                             lastchar -= 1;
                         }
-                        (lastchar..b.code).map(|index| self.get(index)).collect()
+                        self.code[lastchar..b.code].to_vec()
                     } else {
                         // With a minimum above one the character is a
                         // required code unit. It may not be one yet when it
@@ -141,7 +140,7 @@ impl Generator<'_, '_> {
                         // flag comes from the opcode, because a class like
                         // [Aa] is caseless for one character only.
                         if op_previous <= OP_CHARI && repeat_min > 1 {
-                            b.cu.reqcu = u32::from(last);
+                            b.cu.reqcu = last.to_u32();
                             b.cu.reqcuflags = self.cb.req_varyopt;
                             if op_previous == OP_CHARI {
                                 b.cu.reqcuflags |= REQ_CASELESS;
@@ -239,21 +238,21 @@ impl Generator<'_, '_> {
                         // like any other. Such a group may match nothing.
                         if !fixed_calls {
                             let length = if self.lengthrun {
-                                1 + LINK_SIZE
+                                1 + U::LINK_SIZE
                             } else {
                                 b.length_prevgroup
                             };
-                            self.copy_code(previous, previous + 1 + LINK_SIZE, length);
+                            self.copy_code(previous, previous + 1 + U::LINK_SIZE, length);
                             op_previous = OP_BRA;
                             self.put(previous, OP_BRA);
-                            self.put_link(previous + 1, (1 + LINK_SIZE + length) as u32);
-                            self.put(previous + 1 + LINK_SIZE + length, OP_KET);
+                            self.put_link(previous + 1, (1 + U::LINK_SIZE + length) as u32);
+                            self.put(previous + 1 + U::LINK_SIZE + length, OP_KET);
                             self.put_link(
-                                previous + 2 + LINK_SIZE + length,
-                                (1 + LINK_SIZE + length) as u32,
+                                previous + 2 + U::LINK_SIZE + length,
+                                (1 + U::LINK_SIZE + length) as u32,
                             );
-                            b.code += 2 + 2 * LINK_SIZE;
-                            b.length_prevgroup += 2 + 2 * LINK_SIZE;
+                            b.code += 2 + 2 * U::LINK_SIZE;
+                            b.length_prevgroup += 2 + 2 * U::LINK_SIZE;
                             b.group_return = -1;
                         }
                     }
@@ -308,8 +307,8 @@ impl Generator<'_, '_> {
                 let first = self.get(tempcode);
                 match first {
                     OP_TYPEEXACT => {
-                        let item = self.get(tempcode + 1 + IMM2_SIZE);
-                        tempcode += OP_LENGTHS[usize::from(first)];
+                        let item = self.get(tempcode + 1 + U::IMM2_SIZE);
+                        tempcode += U::OP_LENGTHS[usize::from(first)];
                         if item == OP_PROP || item == OP_NOTPROP {
                             tempcode += 2;
                         }
@@ -318,17 +317,17 @@ impl Generator<'_, '_> {
                     // A character alone is an exact repeat of one.
                     OP_CHAR | OP_CHARI | OP_NOT | OP_NOTI | OP_EXACT | OP_EXACTI | OP_NOTEXACT
                     | OP_NOTEXACTI => {
-                        tempcode += OP_LENGTHS[usize::from(first)];
+                        tempcode += U::OP_LENGTHS[usize::from(first)];
                         if utf {
-                            tempcode += extra_units(self.get(tempcode - 1));
+                            tempcode += U::extra_units(self.code[tempcode - 1]);
                         }
                     }
 
                     // The repeat of a class stands at its end.
-                    OP_CLASS | OP_NCLASS => tempcode += 1 + CLASS_MAP_SIZE,
+                    OP_CLASS | OP_NCLASS => tempcode += 1 + U::CLASS_MAP_SIZE,
                     OP_XCLASS | OP_ECLASS => tempcode += self.get_link(tempcode + 1) as usize,
                     OP_REF | OP_REFI | OP_DNREF | OP_DNREFI => {
-                        tempcode += OP_LENGTHS[usize::from(first)];
+                        tempcode += U::OP_LENGTHS[usize::from(first)];
                     }
                     _ => {}
                 }
@@ -344,9 +343,9 @@ impl Generator<'_, '_> {
                     if possessive > 0 {
                         self.put(tempcode, possessive);
                     } else {
-                        self.copy_code(tempcode, tempcode + 1 + LINK_SIZE, len);
-                        b.code += 1 + LINK_SIZE;
-                        len += 1 + LINK_SIZE;
+                        self.copy_code(tempcode, tempcode + 1 + U::LINK_SIZE, len);
+                        b.code += 1 + U::LINK_SIZE;
+                        len += 1 + U::LINK_SIZE;
                         self.put(tempcode, OP_ONCE);
                         self.emit(b, OP_KET);
                         self.emit_link(b, len as u32);
@@ -373,7 +372,7 @@ impl Generator<'_, '_> {
         previous: usize,
         op_previous: u8,
         op_type: u8,
-        character: &[u8],
+        character: &[U],
         repeat_min: u32,
         mut repeat_max: u32,
         repeat_type: u8,
@@ -447,7 +446,7 @@ impl Generator<'_, '_> {
         &mut self,
         b: &mut Branch,
         op_previous: u8,
-        character: &[u8],
+        character: &[U],
         property: Option<(u8, u8)>,
     ) {
         if character.is_empty() {
@@ -458,7 +457,7 @@ impl Generator<'_, '_> {
             }
         } else {
             for &unit in character {
-                self.emit(b, unit);
+                self.emit(b, unit.to_u32());
             }
         }
     }
@@ -495,7 +494,7 @@ impl Generator<'_, '_> {
         // A repeat of a DEFINE group, or of a group with a false condition
         // and one branch, is pointless. Perl allows it, so it is ignored.
         if op_previous == OP_COND
-            && self.get(previous + LINK_SIZE + 1) == OP_FALSE
+            && self.get(previous + U::LINK_SIZE + 1) == OP_FALSE
             && self.get(previous + self.get_link(previous + 1) as usize) != OP_ALT
         {
             return Ok(true);
@@ -526,14 +525,14 @@ impl Generator<'_, '_> {
                 // With a limited maximum above one the copies are nested,
                 // and this is the first of them. The link of the new group
                 // is filled in at its end.
-                self.copy_code(previous, previous + 2 + LINK_SIZE, len);
-                b.code += 2 + LINK_SIZE;
+                self.copy_code(previous, previous + 2 + U::LINK_SIZE, len);
+                b.code += 2 + U::LINK_SIZE;
                 self.put(previous, OP_BRAZERO + repeat_type);
                 self.put(previous + 1, OP_BRA);
                 previous += 2;
                 bralink = Some(previous);
                 self.put_link(previous, 0);
-                previous += LINK_SIZE;
+                previous += U::LINK_SIZE;
             }
             if repeat_max != REPEAT_UNLIMITED {
                 repeat_max -= 1;
@@ -569,7 +568,7 @@ impl Generator<'_, '_> {
             // The optional copies. Each has an opcode in front, and all but
             // the last one start a nested group.
             if self.lengthrun && repeat_max > 0 {
-                let nesting = 2 + 2 * LINK_SIZE;
+                let nesting = 2 + 2 * U::LINK_SIZE;
                 let delta = copies_length(repeat_max, b.length_prevgroup + 1 + nesting)?;
                 if (OFLOW_MAX + nesting).saturating_sub(*lengthptr) < delta {
                     return Err(ERR20);
@@ -605,7 +604,7 @@ impl Generator<'_, '_> {
         }
 
         // Without a maximum the closing of the last copy loops back.
-        let ketcode = b.code - 1 - LINK_SIZE;
+        let ketcode = b.code - 1 - U::LINK_SIZE;
         let bracode = ketcode.saturating_sub(self.get_link(ketcode + 1) as usize);
 
         // A possessive repeat of an atomic group is the same as one of a
@@ -643,9 +642,9 @@ impl Generator<'_, '_> {
             // The conditions have no possessive form. The whole group is
             // wrapped in a possessive group without capture.
             let mut nlen = b.code - bracode;
-            self.copy_code(bracode, bracode + 1 + LINK_SIZE, nlen);
-            b.code += 1 + LINK_SIZE;
-            nlen += 1 + LINK_SIZE;
+            self.copy_code(bracode, bracode + 1 + U::LINK_SIZE, nlen);
+            b.code += 1 + U::LINK_SIZE;
+            nlen += 1 + U::LINK_SIZE;
             self.put(
                 bracode,
                 if opcode == OP_COND {

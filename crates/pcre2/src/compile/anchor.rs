@@ -8,13 +8,13 @@
 //! the stack that `compile()` sets up for the depth of the pattern.
 
 use super::generate::{REQ_CASELESS, REQ_NONE};
-use crate::config::LINK_SIZE;
+use crate::code_unit::CodeUnit;
 use crate::internal::*;
 use crate::reader;
 
 /// What the passes need from the compiled pattern besides its code.
-pub(super) struct AnchorInfo<'c> {
-    pub code: &'c [u8],
+pub(super) struct AnchorInfo<'c, U: CodeUnit = u8> {
+    pub code: &'c [U],
     /// A bit for each group below 32 that a back reference refers to. The
     /// lowest bit stands for the higher groups.
     pub backref_map: u32,
@@ -25,7 +25,7 @@ pub(super) struct AnchorInfo<'c> {
     pub dotstar_anchor: bool,
 }
 
-impl AnchorInfo<'_> {
+impl<U: CodeUnit> AnchorInfo<'_, U> {
     fn op(&self, at: usize) -> u8 {
         reader::op(self.code, at)
     }
@@ -45,7 +45,7 @@ impl AnchorInfo<'_> {
 
     /// The length of an opcode from the table.
     fn length(&self, at: usize) -> usize {
-        OP_LENGTHS[usize::from(self.op(at))]
+        U::OP_LENGTHS[usize::from(self.op(at))]
     }
 
     /// Skips the items at the start of a group that do not decide where a
@@ -74,15 +74,16 @@ impl AnchorInfo<'_> {
                 OP_CALLOUT | OP_CREF | OP_DNCREF | OP_RREF | OP_DNRREF | OP_FALSE | OP_TRUE => {
                     at += self.length(at);
                 }
-                OP_CALLOUT_STR => at += self.link(at + 1 + 2 * LINK_SIZE),
-                OP_SKIPZERO => at += 2 + self.link(at + 2) + LINK_SIZE,
+                OP_CALLOUT_STR => at += self.link(at + 1 + 2 * U::LINK_SIZE),
+                OP_SKIPZERO => at += 2 + self.link(at + 2) + U::LINK_SIZE,
                 OP_COND | OP_SCOND => {
                     // Only a DEFINE group of one branch is skipped.
                     let length = self.link(at + 1);
-                    if self.op(at + 1 + LINK_SIZE) != OP_FALSE || self.op(at + length) != OP_KET {
+                    if self.op(at + 1 + U::LINK_SIZE) != OP_FALSE || self.op(at + length) != OP_KET
+                    {
                         return at;
                     }
-                    at += length + 1 + LINK_SIZE;
+                    at += length + 1 + U::LINK_SIZE;
                 }
                 OP_MARK | OP_COMMIT_ARG | OP_PRUNE_ARG | OP_SKIP_ARG | OP_THEN_ARG => {
                     at += usize::from(self.op(at + 1)) + self.length(at);
@@ -94,7 +95,7 @@ impl AnchorInfo<'_> {
 
     /// The map of the groups that a group is inside, with this group.
     fn with_group(&self, at: usize, bracket_map: u32) -> u32 {
-        let number = self.imm2(at + 1 + LINK_SIZE);
+        let number = self.imm2(at + 1 + U::LINK_SIZE);
         bracket_map | if number < 32 { 1 << number } else { 1 }
     }
 
@@ -171,10 +172,10 @@ impl AnchorInfo<'_> {
             let mut op = self.op(scode);
 
             if op == OP_COND {
-                scode += 1 + LINK_SIZE;
+                scode += 1 + U::LINK_SIZE;
                 match self.op(scode) {
-                    OP_CALLOUT => scode += OP_LENGTHS[usize::from(OP_CALLOUT)],
-                    OP_CALLOUT_STR => scode += self.link(scode + 1 + 2 * LINK_SIZE),
+                    OP_CALLOUT => scode += U::OP_LENGTHS[usize::from(OP_CALLOUT)],
+                    OP_CALLOUT_STR => scode += self.link(scode + 1 + 2 * U::LINK_SIZE),
                     _ => {}
                 }
                 match self.op(scode) {
@@ -185,7 +186,7 @@ impl AnchorInfo<'_> {
                         if !self.is_startline(scode, bracket_map, atomcount, true) {
                             return false;
                         }
-                        scode = self.group_end(scode) + 1 + LINK_SIZE;
+                        scode = self.group_end(scode) + 1 + U::LINK_SIZE;
                     }
                 }
                 scode = self.first_significant_code(scode, false);
@@ -232,11 +233,11 @@ impl AnchorInfo<'_> {
         loop {
             let op = self.op(code);
             let xl = if matches!(op, OP_CBRA | OP_SCBRA | OP_CBRAPOS | OP_SCBRAPOS) {
-                IMM2_SIZE
+                U::IMM2_SIZE
             } else {
                 0
             };
-            let mut scode = self.first_significant_code(code + 1 + LINK_SIZE + xl, true);
+            let mut scode = self.first_significant_code(code + 1 + U::LINK_SIZE + xl, true);
             let op = self.op(scode);
             match op {
                 OP_BRA | OP_BRAPOS | OP_CBRA | OP_SCBRA | OP_CBRAPOS | OP_SCBRAPOS | OP_ASSERT
@@ -254,7 +255,7 @@ impl AnchorInfo<'_> {
                 }
                 OP_EXACT | OP_CHAR | OP_PLUS | OP_MINPLUS | OP_POSPLUS => {
                     if op == OP_EXACT {
-                        scode += IMM2_SIZE;
+                        scode += U::IMM2_SIZE;
                     }
                     if inassert == 0 {
                         return NONE;
@@ -268,7 +269,7 @@ impl AnchorInfo<'_> {
                 }
                 OP_EXACTI | OP_CHARI | OP_PLUSI | OP_MINPLUSI | OP_POSPLUSI => {
                     if op == OP_EXACTI {
-                        scode += IMM2_SIZE;
+                        scode += U::IMM2_SIZE;
                     }
                     if inassert == 0 {
                         return NONE;
