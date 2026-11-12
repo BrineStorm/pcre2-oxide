@@ -50,6 +50,7 @@ pub(crate) const RM7: u8 = 7;
 pub(crate) const RM8: u8 = 8;
 pub(crate) const RM9: u8 = 9;
 pub(crate) const RM10: u8 = 10;
+pub(crate) const RM11: u8 = 11;
 pub(crate) const RM12: u8 = 12;
 pub(crate) const RM13: u8 = 13;
 pub(crate) const RM14: u8 = 14;
@@ -559,6 +560,11 @@ impl Matcher<'_> {
             }
             OP_ONCE | OP_SCRIPT_RUN | OP_SBRA => Ok(self.group_loop(GF_NOCAPTURE)),
             OP_ALT => Ok(self.alt()),
+            OP_RECURSE => self.recursion(),
+            // The list of groups after a call is read at the end of the
+            // call. (*ACCEPT) in the call goes on at the list instead, for
+            // which the original has no case.
+            OP_CREF => Err(PCRE2_ERROR_INTERNAL),
             OP_ASSERT | OP_ASSERTBACK | OP_ASSERT_NA | OP_ASSERTBACK_NA => Ok(self.assert()),
             OP_ASSERT_NOT | OP_ASSERTBACK_NOT => Ok(self.assert_not()),
             OP_COND | OP_SCOND => self.cond(),
@@ -606,6 +612,7 @@ impl Matcher<'_> {
             RM8 => Ok(self.brapos_resume(rrc)),
             RM9 => Ok(self.brazero_resume(rrc)),
             RM10 => Ok(self.braminzero_resume(rrc)),
+            RM11 => Ok(self.recursion_resume(rrc)),
             RM12 => Ok(self.mark_resume(rrc)),
             RM13..=RM19 | RM36 => Ok(self.verb_resume(rm, rrc)),
             RM20 => self.ref_min_resume(rrc),

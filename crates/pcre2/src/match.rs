@@ -5,6 +5,7 @@
 mod assert;
 pub(crate) mod engine;
 mod groups;
+mod recurse;
 mod reference;
 mod repeat_char;
 mod repeat_class;
@@ -636,7 +637,267 @@ mod tests {
     }
 
     #[test]
+    fn calls_of_groups_match_like_the_original() {
+        assert_eq!(found(b"(a)(?1)", b"aa"), (2, vec![0, 2, 0, 1], (0, 2)));
+        assert_eq!(found(b"(a|b(?1))c", b"bbac"), (2, vec![0, 4, 0, 3], (0, 4)));
+        assert_eq!(
+            found(b"\\((?:[^()]|(?R))*\\)", b"x(a(b)c)y"),
+            (1, vec![1, 8], (1, 8))
+        );
+        // The anchors of the whole pattern apply in a call of it too.
+        assert_eq!(rc(b"^(?:a|\\[(?R)\\])$", b"[[a]]", 0), PCRE2_ERROR_NOMATCH);
+        assert_eq!(
+            found(b"(?<n>a|b(?&n))x", b"bbax"),
+            (2, vec![0, 4, 0, 3], (0, 4))
+        );
+        assert_eq!(
+            found(b"(a(?1)?b)+", b"aabbab"),
+            (2, vec![0, 6, 4, 6], (0, 6))
+        );
+        assert_eq!(
+            found(b"(?|(a)|(b))(?1)", b"ba"),
+            (2, vec![0, 2, 0, 1], (0, 2))
+        );
+        assert_eq!(
+            found(b"(a|b\\K(?1))", b"bba"),
+            (2, vec![2, 3, 0, 3], (0, 3))
+        );
+
+        // The captures of a call are dropped at its end.
+        assert_eq!(
+            found(b"(?&n)(?<n>a(b)?)", b"abab"),
+            (3, vec![0, 4, 2, 4, 3, 4], (0, 4))
+        );
+    }
+
+    /// A pattern as the original compiles it without the optimizations
+    /// after the code generator, for syntax that the compiler does not have
+    /// yet. The code is in hex.
+    fn original(
+        flags: u32,
+        overall_options: u32,
+        top_bracket: u16,
+        top_backref: u16,
+        code: &str,
+    ) -> Code {
+        let code = (0..code.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&code[i..i + 2], 16).unwrap())
+            .collect();
+        Code::from_real_code(RealCode {
+            tables: &DEFAULT_TABLES,
+            start_bitmap: [0; 32],
+            compile_options: 0,
+            overall_options,
+            extra_options: 0,
+            flags,
+            limit_heap: u32::MAX,
+            limit_match: u32::MAX,
+            limit_depth: u32::MAX,
+            first_codeunit: 0,
+            last_codeunit: 0,
+            bsr_convention: PCRE2_BSR_UNICODE as u16,
+            newline_convention: PCRE2_NEWLINE_LF as u16,
+            max_lookbehind: 0,
+            minlength: 0,
+            top_bracket,
+            top_backref,
+            name_entry_size: 0,
+            name_count: 0,
+            optimization_flags: 0,
+            name_table: Vec::new(),
+            code,
+        })
+    }
+
+    fn found_in(code: &Code, subject: &[u8]) -> Found {
+        let mut data = MatchData::from_pattern(code);
+        let rc = match_pattern(code, subject, 0, 0, &mut data, None);
+        (
+            rc,
+            data.ovector().to_vec(),
+            (data.leftchar(), data.rightchar()),
+        )
+    }
+
+    #[test]
+    fn calls_with_a_list_of_groups_return_their_captures() {
+        // ^(?1(2))\2(?(DEFINE)(a(.)b(.)c))
+        let one = original(
+            0x2001,
+            0x8001_c000,
+            3,
+            2,
+            "8900341b7600119300027200028d0024978b001d00011d618b000600020c7a00061d628b00060003\
+             0c7a00061d637a001d7a00247a003400",
+        );
+        assert_eq!(
+            found_in(&one, b"axbycx"),
+            (3, vec![0, 6, U, U, 1, 2, U, U], (0, 6))
+        );
+        assert_eq!(found_in(&one, b"axbycy").0, PCRE2_ERROR_NOMATCH);
+
+        // ^(?1(3,2))\2\3(?(DEFINE)(a(.)b(.)c))
+        let two = original(
+            0x2001,
+            0x8001_c000,
+            3,
+            3,
+            "89003a1b7600179300029300037200027200038d0024978b001d00011d618b000600020c7a00061d\
+             628b000600030c7a00061d637a001d7a00247a003a00",
+        );
+        assert_eq!(
+            found_in(&two, b"axbycxy"),
+            (4, vec![0, 7, U, U, 1, 2, 3, 4], (0, 7))
+        );
+
+        // ^(.)(?2(3))(?(DEFINE)(a(.)?b))\1, where the call leaves the
+        // listed group unset.
+        let unset = original(
+            1,
+            0x8001_c000,
+            3,
+            3,
+            "8900331b8b000600010c7a00067600179300038d001a978b001300021d61998b000600030c7a0006\
+             1d627a00137a001a7200017a003300",
+        );
+        assert_eq!(
+            found_in(&unset, b"xabx"),
+            (2, vec![0, 4, 0, 1, U, U, U, U], (0, 4))
+        );
+
+        // ^(?1(1,2)){2,4}(?(DEFINE)((..)#))xx#
+        let repeated = original(
+            1,
+            0x8001_c000,
+            2,
+            2,
+            "89005d1b7600409300019300027600409300019300029989002289000c7600409300019300027a00\
+             0c9989000c7600409300019300027a000c7a00228d0018978b001100018b000700020c0c7a00071d\
+             237a00117a00181d781d781d237a005d00",
+        );
+        assert_eq!(
+            found_in(&repeated, b"ab#cd#xx#"),
+            (3, vec![0, 9, U, U, 3, 5], (0, 9))
+        );
+        // The frames are the frames of the original.
+        let limited = |match_limit: u32, depth_limit: u32| {
+            let mut context = MatchContext::new();
+            context.set_match_limit(match_limit);
+            context.set_depth_limit(depth_limit);
+            let mut data = MatchData::from_pattern(&repeated);
+            match_pattern(&repeated, b"ab#cd#xx#", 0, 0, &mut data, Some(&context))
+        };
+        assert_eq!(limited(12, 12), 3);
+        assert_eq!(limited(11, 12), PCRE2_ERROR_MATCHLIMIT);
+        assert_eq!(limited(12, 11), PCRE2_ERROR_DEPTHLIMIT);
+
+        // (.)(?:(?R(1))|y)\1, a call of the whole pattern.
+        let whole = original(
+            1,
+            0x0001_c000,
+            1,
+            1,
+            "8900208b000600010c7a00068900097600009300017900051d797a000e7200017a002000",
+        );
+        assert_eq!(found_in(&whole, b"abyba"), (2, vec![1, 4, 1, 2], (1, 5)));
+        assert_eq!(found_in(&whole, b"abybb"), (2, vec![0, 5, 1, 2], (0, 5)));
+
+        // ^(?R(1))?(.)x\1 calls itself at the same place for ever.
+        let endless = original(
+            1,
+            0x8001_c000,
+            1,
+            1,
+            "89001f1b998900097600009300017a00098b000600010c7a00061d787200017a001f00",
+        );
+        assert_eq!(found_in(&endless, b"axaxa").0, PCRE2_ERROR_RECURSELOOP);
+
+        // ^(?1(2))\2(?(DEFINE)(a(.)(*ACCEPT)b)). After (*ACCEPT) the
+        // original runs into the list of the call.
+        let accept = original(
+            0x0080_2001,
+            0x8001_c000,
+            2,
+            2,
+            "89002d1b7600119300027200028d001d978b001600011d618b000600020c7a0006a80001a61d627a\
+             00167a001d7a002d00",
+        );
+        assert_eq!(found_in(&accept, b"axx").0, PCRE2_ERROR_INTERNAL);
+    }
+
+    #[test]
+    fn accept_and_verbs_in_a_call_work_like_in_the_original() {
+        // (*ACCEPT) ends the innermost call, and the match goes on after it.
+        assert_eq!(
+            found(b"^(?1)\\d(?(DEFINE)(a(*ACCEPT)b))", b"a1"),
+            (1, vec![0, 2, U, U], (0, 2))
+        );
+        assert_eq!(
+            found(b"^(?1)(?(DEFINE)((?2)x)(a(*ACCEPT)b))", b"ax"),
+            (1, vec![0, 2, U, U, U, U], (0, 2))
+        );
+        assert_eq!(
+            found(b"^(?1)c(?(DEFINE)(a\\Kb(*ACCEPT)x))", b"abc"),
+            (1, vec![1, 3, U, U], (0, 3))
+        );
+        let code = compile(b"^(?1)c(?(DEFINE)(a(*MARK:m)(*ACCEPT)x))", 0, None).unwrap();
+        let mut data = MatchData::from_pattern(&code);
+        assert_eq!(match_pattern(&code, b"ac", 0, 0, &mut data, None), 1);
+        assert_eq!(data.mark(), Some(&b"m"[..]));
+
+        // A verb in a call fails the call and nothing more.
+        assert_eq!(
+            found(b"(?:(?1)|ac)(?(DEFINE)(a(*COMMIT)b))", b"ac"),
+            (1, vec![0, 2, U, U], (0, 2))
+        );
+        assert_eq!(
+            found(b"(?:(?1)|ac)(?(DEFINE)(a(*THEN)b|a(*PRUNE)d))", b"ac"),
+            (1, vec![0, 2, U, U], (0, 2))
+        );
+        assert_eq!(
+            found(b"(?1)(?(DEFINE)(a(*THEN)b|ac))", b"ac"),
+            (1, vec![0, 2, U, U], (0, 2))
+        );
+        assert_eq!(
+            found(b"(a(*THEN)b|a)(?1)c", b"aac"),
+            (2, vec![0, 3, 0, 1], (0, 3))
+        );
+        // A verb after the end of a call acts as usual.
+        assert_eq!(
+            rc(b"^(?:(?1)(*COMMIT)x|ac)(?(DEFINE)(a))", b"ac", 0),
+            PCRE2_ERROR_NOMATCH
+        );
+        assert_eq!(rc(b"(a(*COMMIT)b|a)(?1)", b"aba", 0), PCRE2_ERROR_NOMATCH);
+    }
+
+    #[test]
+    fn calls_that_loop_are_errors_like_in_the_original() {
+        assert_eq!(rc(b"((?2))((?1))", b"a", 0), PCRE2_ERROR_RECURSELOOP);
+        assert_eq!(rc(b"(a|(?1)b)", b"b", 0), PCRE2_ERROR_RECURSELOOP);
+        assert_eq!(rc(b"^(a|(?=(?1))b)", b"b", 0), PCRE2_ERROR_RECURSELOOP);
+
+        // Without the check the limits of the match stop the loop.
+        let mut context = MatchContext::new();
+        context.set_match_limit(1000);
+        let mut data = MatchData::new(3);
+        let unchecked = PCRE2_DISABLE_RECURSELOOP_CHECK;
+        assert_eq!(
+            run_with(
+                b"((?2))((?1))",
+                b"a",
+                unchecked,
+                0,
+                &mut data,
+                Some(&context)
+            )
+            .0,
+            PCRE2_ERROR_MATCHLIMIT
+        );
+    }
+
+    #[test]
     fn opcodes_that_are_not_ported_are_reported() {
-        assert_eq!(rc(b"(a)(?1)", b"aa", 0), ERROR_MATCH_NOT_IMPLEMENTED);
+        assert_eq!(rc(b"a(?C1)b", b"ab", 0), ERROR_MATCH_NOT_IMPLEMENTED);
     }
 }

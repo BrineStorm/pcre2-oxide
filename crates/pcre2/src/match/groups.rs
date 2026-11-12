@@ -10,7 +10,7 @@ use crate::internal::*;
 impl Matcher<'_> {
     /// The frame before the frame that started the innermost open group.
     /// `n` is the index of that frame, from `last_group_offset`.
-    fn group_start(n: usize) -> Result<usize, i32> {
+    pub(super) fn group_start(n: usize) -> Result<usize, i32> {
         if n == PCRE2_UNSET {
             return Err(PCRE2_ERROR_INTERNAL);
         }
@@ -64,7 +64,7 @@ impl Matcher<'_> {
             return Ok(Step::Return(MATCH_ACCEPT));
         }
         if op == OP_ACCEPT && frame.current_recurse != RECURSE_UNSET {
-            return Err(ERROR_MATCH_NOT_IMPLEMENTED);
+            return self.accept_in_recursion();
         }
 
         // An empty match may be refused, everywhere or at the start.
@@ -402,10 +402,15 @@ impl Matcher<'_> {
         }
 
         match bra {
-            // The end of a recursion of the whole pattern.
+            // The whole pattern is called as group 0, but it stands in
+            // `OP_BRA`, which has no frame of its own. Its call ends at the
+            // closing before `OP_END`.
             OP_BRA => {
                 if self.fr().current_recurse == 0 && self.op_at(ecode + 1 + LINK_SIZE) == OP_END {
-                    return Err(ERROR_MATCH_NOT_IMPLEMENTED);
+                    let start = Self::group_start(self.fr().last_group_offset)?;
+                    self.fm().last_group_offset = self.frames[start].last_group_offset;
+                    self.recursion_end(start);
+                    return Ok(Step::Next);
                 }
             }
             OP_ASSERT_NA | OP_ASSERTBACK_NA | OP_ASSERT | OP_ASSERTBACK | OP_ONCE => {
@@ -458,11 +463,13 @@ impl Matcher<'_> {
             }
             OP_CBRA | OP_CBRAPOS | OP_SCBRA | OP_SCBRAPOS => {
                 let number = self.imm2(bracode + 1 + LINK_SIZE);
+                let start = p.ok_or(PCRE2_ERROR_INTERNAL)?;
+                // A called group does not capture.
                 if self.fr().current_recurse == number {
-                    return Err(ERROR_MATCH_NOT_IMPLEMENTED);
+                    self.recursion_end(start);
+                    return Ok(Step::Next);
                 }
-                let start = self.frames[p.ok_or(PCRE2_ERROR_INTERNAL)?].eptr;
-                self.capture(number, start);
+                self.capture(number, self.frames[start].eptr);
             }
             _ => {}
         }
