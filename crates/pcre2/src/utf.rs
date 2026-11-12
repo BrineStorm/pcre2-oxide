@@ -185,24 +185,6 @@ pub(crate) fn not_first_cu(unit: u8) -> bool {
     unit & 0xc0 == 0x80
 }
 
-/// Moves a position to the start of the next character in UTF mode.
-pub(crate) fn forward_char(text: &[u8], mut ptr: usize, utf: bool) -> usize {
-    if utf {
-        while ptr < text.len() && text[ptr] & 0xc0 == 0x80 {
-            ptr += 1;
-        }
-    }
-    ptr
-}
-
-/// Reads the character at a position without a move and tells its length
-/// in bytes, `GETCHARLEN`. Without UTF mode the character is one byte.
-pub(crate) fn get_char_len(text: &[u8], ptr: usize, utf: bool) -> (u32, usize) {
-    let mut end = ptr;
-    let c = get_char_inc(text, &mut end, utf);
-    (c, end - ptr)
-}
-
 /// Moves a position back to the first byte of its character, `BACKCHAR`.
 /// It is for UTF mode alone. The start of the string stops the move.
 pub(crate) fn back_char(text: &[u8], mut ptr: usize) -> usize {
@@ -215,6 +197,7 @@ pub(crate) fn back_char(text: &[u8], mut ptr: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::code_unit::{forward_char, get_char_len};
 
     #[test]
     fn characters_are_read_by_the_mode() {

@@ -600,7 +600,7 @@ fn set_recursion_offsets<U: CodeUnit>(code: &mut [U], utf: bool) -> Result<(), i
 /// which is no ASCII character and has no character type, as `MAX_255`
 /// keeps such units out of the tables in the original. Characters are read
 /// from the pattern itself.
-fn byte_view<U: CodeUnit>(pattern: &[U]) -> Vec<u8> {
+pub(crate) fn byte_view<U: CodeUnit>(pattern: &[U]) -> Vec<u8> {
     pattern
         .iter()
         .map(|unit| u8::try_from(unit.to_u32()).unwrap_or(0x80))

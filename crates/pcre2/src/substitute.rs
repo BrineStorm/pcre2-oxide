@@ -10,6 +10,9 @@
 // letter is the case of the escape.
 #![allow(non_upper_case_globals)]
 
+use crate::code_unit::CodeUnit;
+use crate::code_unit::{forward_char, get_char_inc, get_char_len, ord2utf};
+use crate::compile::byte_view;
 use crate::compile::escape::{check_escape, ESC_b, ESC_g, ESC_v, ESC_E, ESC_Q};
 use crate::compile::Code;
 use crate::config::MAX_NAME_SIZE;
@@ -24,7 +27,6 @@ use crate::name_table::NameTable;
 use crate::r#match::match_pattern;
 use crate::substring::{substring_length_bynumber, substring_nametable_scan};
 use crate::ucd::{ucd_chartype, ucd_othercase, UCP_GENTYPE, UCP_L, UCP_LL, UCP_LU, UCP_ND};
-use crate::utf::{forward_char, get_char_inc, get_char_len, ord2utf, valid_utf};
 use std::sync::Arc;
 
 /// The most texts of `${n:+text}` and its like that can be nested, half of
@@ -44,13 +46,13 @@ const SUBSTITUTE_OPTIONS: u32 = PCRE2_SUBSTITUTE_EXTENDED
 /// What a substitute callout function gets,
 /// `pcre2_substitute_callout_block` of the original.
 #[derive(Debug, Clone, Copy)]
-pub struct SubstituteCalloutBlock<'a> {
+pub struct SubstituteCalloutBlock<'a, U: CodeUnit = u8> {
     /// The version of the block, which is 0.
     pub version: u32,
     /// The subject.
-    pub input: &'a [u8],
+    pub input: &'a [U],
     /// The buffer of the result.
-    pub output: &'a [u8],
+    pub output: &'a [U],
     /// The start and the end of the new text in the buffer.
     pub output_offsets: [usize; 2],
     /// The offsets of the match and of its groups, two for each.
@@ -64,7 +66,10 @@ pub struct SubstituteCalloutBlock<'a> {
 /// A function that is called after each substitution. A result that is not
 /// zero puts the matched text back in place of the new one, and a negative
 /// result also makes this the last substitution.
-pub type SubstituteCallout = Arc<dyn Fn(&SubstituteCalloutBlock) -> i32 + Send + Sync>;
+pub type SubstituteCallout<U = u8> = Arc<SubstituteCalloutFn<U>>;
+
+/// The function behind a `SubstituteCallout`.
+pub type SubstituteCalloutFn<U = u8> = dyn Fn(&SubstituteCalloutBlock<U>) -> i32 + Send + Sync;
 
 /// A function that changes the case of a text for `\U`, `\L` and `\u` in a
 /// replacement, in place of the simple change that is built in. It gets
@@ -73,13 +78,13 @@ pub type SubstituteCallout = Arc<dyn Fn(&SubstituteCalloutBlock) -> i32 + Send +
 /// which can be more than the buffer has room for, or `usize::MAX` for an
 /// error. The original passes the text and the buffer at one address. Here
 /// the text is a copy.
-pub type SubstituteCaseCallout = Arc<CaseCalloutFn>;
+pub type SubstituteCaseCallout<U = u8> = Arc<CaseCalloutFn<U>>;
 
 /// What a case callout is, with the text, the buffer and the wanted case.
-pub(crate) type CaseCalloutFn = dyn Fn(&[u8], &mut [u8], i32) -> usize + Send + Sync;
+pub(crate) type CaseCalloutFn<U = u8> = dyn Fn(&[U], &mut [U], i32) -> usize + Send + Sync;
 
 /// A case callout as the substitution uses it.
-type CaseCallout<'a> = &'a CaseCalloutFn;
+type CaseCallout<'a, U> = &'a CaseCalloutFn<U>;
 
 /// No case is forced, `PCRE2_SUBSTITUTE_CASE_NONE`.
 const CASE_NONE: i32 = 0;
@@ -105,7 +110,12 @@ const NO_CASE: CaseState = CaseState {
 /// writes the text into the output as far as there is room and gives the
 /// length of the whole result. The state moves on, as a title has its
 /// upper case in the first character alone.
-fn default_case_copy(input: &[u8], output: &mut [u8], state: &mut CaseState, code: &Code) -> usize {
+fn default_case_copy<U: CodeUnit>(
+    input: &[U],
+    output: &mut [U],
+    state: &mut CaseState,
+    code: &Code<U>,
+) -> usize {
     let re = &code.re;
     let utf = re.overall_options & PCRE2_UTF != 0;
     let ucp = re.overall_options & PCRE2_UCP != 0;
@@ -156,13 +166,13 @@ fn default_case_copy(input: &[u8], output: &mut [u8], state: &mut CaseState, cod
             }
         }
 
-        // Without UTF the other case of a character can be above 255, of
-        // which the low byte is written, as in the original.
-        let mut temp = [0u8; 6];
+        // Without UTF the other case of a character can be beyond a code
+        // unit, of which the low bits are written, as in the original.
+        let mut temp = [U::default(); 6];
         let chlen = if utf {
             ord2utf(ch, &mut temp)
         } else {
-            temp[0] = ch as u8;
+            temp[0] = U::from_u32(ch);
             1
         };
         if !overflow && chlen <= output.len() - filled {
@@ -197,12 +207,12 @@ fn default_case_copy(input: &[u8], output: &mut [u8], state: &mut CaseState, cod
 /// The callout knows lower case, upper case and titles. A change of the
 /// first character alone, and a lower case first character before upper
 /// case, are made of calls for the first character and for the rest.
-fn do_case_copy(
-    buffer: &mut [u8],
+fn do_case_copy<U: CodeUnit>(
+    buffer: &mut [U],
     input_len: usize,
     state: &mut CaseState,
     utf: bool,
-    callout: CaseCallout,
+    callout: CaseCallout<U>,
 ) -> usize {
     // The original changes the text in place. A callout cannot get its
     // text and its buffer at one address here, so it works from a copy.
@@ -259,7 +269,7 @@ fn do_case_copy(
         state.to_case = CASE_NONE;
         rest.len()
     } else {
-        let room: &mut [u8] = if ch1_overflow {
+        let room: &mut [U] = if ch1_overflow {
             &mut []
         } else {
             &mut buffer[length1..]
@@ -310,15 +320,19 @@ fn bad(ptr: usize) -> Failure {
 /// A part of the subject. Offsets that make no part give an empty one, so
 /// that offsets of a match data that was changed after its match do no
 /// harm.
-fn span(subject: &[u8], start: usize, end: usize) -> &[u8] {
+fn span<U: CodeUnit>(subject: &[U], start: usize, end: usize) -> &[U] {
     subject.get(start..end).unwrap_or_default()
 }
 
 /// The group that a part of the replacement refers to.
-enum Group<'a> {
+enum Group<'a, U: CodeUnit> {
     Number(u32),
-    Name(&'a [u8]),
+    Name(&'a [U]),
 }
+
+/// A reference to a group in the replacement, with the condition that
+/// may come with it, or nothing for an item that is done.
+type Reference<'a, U> = Option<(Group<'a, U>, Option<Condition>)>;
 
 /// The texts of `${group:+set:unset}` and `${group:-default}`, as their
 /// starts and ends in the replacement.
@@ -340,8 +354,8 @@ enum Next {
 /// The buffer of the result with its fill. After an overflow with
 /// `PCRE2_SUBSTITUTE_OVERFLOW_LENGTH` nothing more is written and the
 /// missing length is added up.
-struct Output<'a> {
-    buffer: &'a mut [u8],
+struct Output<'a, U: CodeUnit> {
+    buffer: &'a mut [U],
     /// The length of the result so far, `buff_offset`.
     offset: usize,
     overflowed: bool,
@@ -350,14 +364,14 @@ struct Output<'a> {
     compute_length: bool,
 }
 
-impl Output<'_> {
+impl<U: CodeUnit> Output<'_, U> {
     /// The room that is left, `lengthleft`.
     fn left(&self) -> usize {
         self.buffer.len() - self.offset
     }
 
     /// Appends a text when there is room for it, `CHECKMEMCPY`.
-    fn copy(&mut self, from: &[u8]) -> Result<(), i32> {
+    fn copy(&mut self, from: &[U]) -> Result<(), i32> {
         let length = from.len();
         if self.overflowed {
             self.extra_needed = self
@@ -399,7 +413,13 @@ impl Output<'_> {
 /// is set for the last text, which only `}` ends. The position moves to
 /// the end character, or to where an error was found. `text` is the
 /// replacement up to its current end. Returns 0 or an error code.
-fn find_text_end(code: &Code, text: &[u8], ptrptr: &mut usize, last: bool) -> i32 {
+fn find_text_end<U: CodeUnit>(
+    code: &Code<U>,
+    view: &[u8],
+    text: &[U],
+    ptrptr: &mut usize,
+    last: bool,
+) -> i32 {
     let end = text.len();
     let mut nestlevel = 0u32;
     let mut literal = false;
@@ -408,9 +428,9 @@ fn find_text_end(code: &Code, text: &[u8], ptrptr: &mut usize, last: bool) -> i3
         if ptr >= end {
             break PCRE2_ERROR_REPMISSINGBRACE;
         }
-        let c = text[ptr];
+        let c = view[ptr];
         if literal {
-            if c == b'\\' && ptr + 1 < end && text[ptr + 1] == b'E' {
+            if c == b'\\' && ptr + 1 < end && view[ptr + 1] == b'E' {
                 literal = false;
                 ptr += 1;
             }
@@ -422,20 +442,20 @@ fn find_text_end(code: &Code, text: &[u8], ptrptr: &mut usize, last: bool) -> i3
         } else if c == b':' && !last && nestlevel == 0 {
             break 0;
         } else if c == b'$' {
-            if ptr + 1 < end && text[ptr + 1] == b'{' {
+            if ptr + 1 < end && view[ptr + 1] == b'{' {
                 nestlevel = nestlevel.wrapping_add(1);
                 ptr += 1;
             }
         } else if c == b'\\' {
             // The escapes that force a case are unknown to the compiler.
-            if ptr + 1 < end && matches!(text[ptr + 1], b'L' | b'l' | b'U' | b'u') {
+            if ptr + 1 < end && matches!(view[ptr + 1], b'L' | b'l' | b'U' | b'u') {
                 ptr += 2;
                 continue;
             }
             ptr += 1;
             let re = &code.re;
             let escape = check_escape(
-                text,
+                &view[..end],
                 text,
                 &mut ptr,
                 re.overall_options,
@@ -465,7 +485,7 @@ fn find_text_end(code: &Code, text: &[u8], ptrptr: &mut usize, last: bool) -> i3
 /// is not empty and has at most `MAX_NAME_SIZE` code units. The position
 /// moves after the characters that can be in a name, also for a name that
 /// is refused. `text` is the replacement up to its current end.
-fn read_name_subst(text: &[u8], ptrptr: &mut usize, utf: bool, ctypes: &[u8]) -> bool {
+fn read_name_subst<U: CodeUnit>(text: &[U], ptrptr: &mut usize, utf: bool, ctypes: &[u8]) -> bool {
     let start = *ptrptr;
     let end = text.len();
     let mut ptr = start;
@@ -482,7 +502,11 @@ fn read_name_subst(text: &[u8], ptrptr: &mut usize, utf: bool, ctypes: &[u8]) ->
             ptr = forward_char(text, ptr + 1, true);
         }
     } else {
-        while ptr < end && ctypes[usize::from(text[ptr])] & CTYPE_WORD != 0 {
+        let word = |unit: U| {
+            let c = unit.to_u32() as usize;
+            c < 256 && ctypes[c] & CTYPE_WORD != 0
+        };
+        while ptr < end && word(text[ptr]) {
             ptr += 1;
         }
     }
@@ -491,19 +515,22 @@ fn read_name_subst(text: &[u8], ptrptr: &mut usize, utf: bool, ctypes: &[u8]) ->
 }
 
 /// The state of one call of `substitute()`.
-struct Substitution<'a> {
-    code: &'a Code,
-    subject: &'a [u8],
-    replacement: &'a [u8],
+struct Substitution<'a, U: CodeUnit> {
+    code: &'a Code<U>,
+    subject: &'a [U],
+    replacement: &'a [U],
+    /// The replacement as code units below 256 for the comparisons with
+    /// ASCII characters, as the compiler has its pattern.
+    rview: &'a [u8],
     /// The options of the substitution without the ones of the match.
     suboptions: u32,
     partial: bool,
     utf: bool,
-    out: Output<'a>,
+    out: Output<'a, U>,
     /// `\Q` was seen and no `\E` after it. As in the original, this stays
     /// from the replacement of one match to that of the next.
     escaped_literal: bool,
-    case_callout: Option<CaseCallout<'a>>,
+    case_callout: Option<CaseCallout<'a, U>>,
     /// The case that `\U`, `\L`, `\u` and `\l` force on what follows in
     /// the replacement of one match.
     forcecase: CaseState,
@@ -514,7 +541,7 @@ struct Substitution<'a> {
     casestart_extra_needed: usize,
 }
 
-impl<'a> Substitution<'a> {
+impl<'a, U: CodeUnit> Substitution<'a, U> {
     fn option(&self, bit: u32) -> bool {
         self.suboptions & bit != 0
     }
@@ -522,7 +549,7 @@ impl<'a> Substitution<'a> {
     /// Appends a text of the result. The built-in change of case is done
     /// at once, `CHECKCASECPY_DEFAULT`. For a case callout the text is
     /// copied and changed later.
-    fn put(&mut self, from: &[u8]) -> Result<(), Failure> {
+    fn put(&mut self, from: &[U]) -> Result<(), Failure> {
         if self.forcecase.to_case == CASE_NONE || self.case_callout.is_some() {
             return Ok(self.out.copy(from)?);
         }
@@ -607,8 +634,8 @@ impl<'a> Substitution<'a> {
     /// reference, which an error passes back.
     fn group_substitute(
         &mut self,
-        match_data: &MatchData,
-        group: &Group,
+        match_data: &MatchData<U>,
+        group: &Group<U>,
         condition: Option<&Condition>,
         ptr: usize,
     ) -> Result<Next, Failure> {
@@ -688,12 +715,13 @@ impl<'a> Substitution<'a> {
     /// to, or nothing when the item is done.
     fn dollar(
         &mut self,
-        match_data: &MatchData,
+        match_data: &MatchData<U>,
         ptr: &mut usize,
         repend: usize,
-    ) -> Result<Option<(Group<'a>, Option<Condition>)>, Failure> {
+    ) -> Result<Reference<'a, U>, Failure> {
         let code = self.code;
-        let replacement = self.replacement;
+        let replacement = self.rview;
+        let units = self.replacement;
         let subject = self.subject;
         let top_bracket = u32::from(code.re.top_bracket);
         let digit = |at: usize| at < repend && replacement[at].is_ascii_digit();
@@ -807,10 +835,10 @@ impl<'a> Substitution<'a> {
         } else {
             let start = *ptr;
             let ctypes = &code.re.tables[CTYPES_OFFSET..];
-            if !read_name_subst(&replacement[..repend], ptr, self.utf, ctypes) {
+            if !read_name_subst(&units[..repend], ptr, self.utf, ctypes) {
                 return Err(bad(*ptr));
             }
-            Group::Name(&replacement[start..*ptr])
+            Group::Name(&units[start..*ptr])
         };
 
         // The extended syntax has `${name:+set text:unset text}` and
@@ -827,10 +855,10 @@ impl<'a> Substitution<'a> {
                 if special != b'+' && special != b'-' {
                     return Err(at(PCRE2_ERROR_BADSUBSTITUTION, *ptr));
                 }
-                let text = &replacement[..repend];
+                let (view, text) = (&replacement[..repend], &units[..repend]);
                 *ptr += 1;
                 let start = *ptr;
-                let rc = find_text_end(code, text, ptr, special == b'-');
+                let rc = find_text_end(code, view, text, ptr, special == b'-');
                 if rc != 0 {
                     return Err(at(rc, *ptr));
                 }
@@ -839,7 +867,7 @@ impl<'a> Substitution<'a> {
                 if special == b'+' && replacement[*ptr] == b':' {
                     *ptr += 1;
                     let start = *ptr;
-                    let rc = find_text_end(code, text, ptr, true);
+                    let rc = find_text_end(code, view, text, ptr, true);
                     if rc != 0 {
                         return Err(at(rc, *ptr));
                     }
@@ -864,7 +892,14 @@ impl<'a> Substitution<'a> {
 
         // Of the names with a star only `*MARK` is known.
         if star {
-            if !matches!(group, Group::Name(b"MARK")) {
+            let is_mark = match group {
+                Group::Name(name) => name
+                    .iter()
+                    .map(|unit| unit.to_u32())
+                    .eq(b"MARK".map(u32::from)),
+                Group::Number(_) => false,
+            };
+            if !is_mark {
                 return Err(bad(*ptr));
             }
             if let Some(mark) = match_data.mark() {
@@ -880,14 +915,11 @@ impl<'a> Substitution<'a> {
     /// escape refers to, or nothing when the escape is done. The escapes
     /// of the compiler give `\Q`, `\E`, `\c`, `\o`, `\x`, `\g` and a
     /// backslash before a character that is no letter or digit.
-    fn backslash(
-        &mut self,
-        ptr: &mut usize,
-        repend: usize,
-    ) -> Result<Option<(Group<'a>, Option<Condition>)>, Failure> {
+    fn backslash(&mut self, ptr: &mut usize, repend: usize) -> Result<Reference<'a, U>, Failure> {
         let code = self.code;
-        let replacement = self.replacement;
-        let text = &replacement[..repend];
+        let replacement = self.rview;
+        let units = self.replacement;
+        let text = &units[..repend];
         let bad_escape = |ptr: usize| at(PCRE2_ERROR_BADREPESCAPE, ptr);
 
         // The escapes that force a case are unknown to the compiler. \l\U
@@ -929,7 +961,7 @@ impl<'a> Substitution<'a> {
         *ptr += 1;
         let re = &code.re;
         let escape = check_escape(
-            text,
+            &replacement[..repend],
             text,
             ptr,
             re.overall_options,
@@ -958,11 +990,11 @@ impl<'a> Substitution<'a> {
                     ESC_v => 0x0b,
                     _ => ch,
                 };
-                let mut temp = [0u8; 6];
+                let mut temp = [U::default(); 6];
                 let length = if self.utf {
                     ord2utf(ch, &mut temp)
                 } else {
-                    temp[0] = ch as u8;
+                    temp[0] = U::from_u32(ch);
                     1
                 };
                 self.put(&temp[..length])?;
@@ -979,7 +1011,7 @@ impl<'a> Substitution<'a> {
                 if !read_name_subst(text, ptr, self.utf, ctypes) {
                     return Err(bad_escape(*ptr));
                 }
-                let name = &replacement[start..*ptr];
+                let name = &units[start..*ptr];
                 if *ptr >= repend || replacement[*ptr] != b'>' {
                     return Err(bad_escape(*ptr));
                 }
@@ -994,11 +1026,11 @@ impl<'a> Substitution<'a> {
     /// Appends the replacement for the match in the match data. An
     /// extended replacement can have nested texts, which are processed
     /// like the replacement itself.
-    fn expand(&mut self, match_data: &MatchData) -> Result<(), Failure> {
-        let replacement = self.replacement;
+    fn expand(&mut self, match_data: &MatchData<U>) -> Result<(), Failure> {
+        let replacement = self.rview;
         self.forcecase = NO_CASE;
         if self.option(PCRE2_SUBSTITUTE_LITERAL) {
-            return self.put(replacement);
+            return self.put(self.replacement);
         }
 
         let mut ptr = 0;
@@ -1059,15 +1091,15 @@ impl<'a> Substitution<'a> {
         mut start_offset: usize,
         mut options: u32,
         mut use_existing_match: bool,
-        match_data: &mut MatchData,
-        mcontext: Option<&MatchContext>,
+        match_data: &mut MatchData<U>,
+        mcontext: Option<&MatchContext<U>>,
     ) -> Result<(i32, usize), Failure> {
         let code = self.code;
         let subject = self.subject;
         let replacement_only = self.option(PCRE2_SUBSTITUTE_REPLACEMENT_ONLY);
 
         if self.utf && options & PCRE2_NO_UTF_CHECK == 0 {
-            if let Err(error) = valid_utf(self.replacement) {
+            if let Err(error) = U::valid_utf(self.replacement) {
                 match_data.startchar = error.offset;
                 match_data.leftchar = 0;
                 return Err(error.code.into());
@@ -1204,7 +1236,7 @@ impl<'a> Substitution<'a> {
         if !replacement_only {
             self.out.copy(span(subject, start_offset, subject.len()))?;
         }
-        self.out.copy(&[0])?;
+        self.out.copy(&[U::default()])?;
         if self.out.overflowed {
             let needed = self
                 .out
@@ -1225,12 +1257,12 @@ impl<'a> Substitution<'a> {
 /// subject, start offset and options as the substitution has. The subject
 /// can be compared by its text only when the match kept a copy of it.
 /// Otherwise the address and the length must be the same.
-fn check_existing_match(
-    code: &Code,
-    subject: &[u8],
+fn check_existing_match<U: CodeUnit>(
+    code: &Code<U>,
+    subject: &[U],
     start_offset: usize,
     options: u32,
-    match_data: &MatchData,
+    match_data: &MatchData<U>,
 ) -> Result<(), i32> {
     // A failed match may have left the rest of the match data unset.
     if match_data.rc < 0 && match_data.rc != PCRE2_ERROR_NOMATCH {
@@ -1275,15 +1307,15 @@ fn check_existing_match(
 /// data is left as it is. Any other match data gets the result of the
 /// last match, and the return code of the substitution.
 #[allow(clippy::too_many_arguments)]
-pub fn substitute(
-    code: &Code,
-    subject: &[u8],
+pub fn substitute<U: CodeUnit>(
+    code: &Code<U>,
+    subject: &[U],
     start_offset: usize,
     options: u32,
-    match_data: Option<&mut MatchData>,
-    mcontext: Option<&MatchContext>,
-    replacement: &[u8],
-    buffer: &mut [u8],
+    match_data: Option<&mut MatchData<U>>,
+    mcontext: Option<&MatchContext<U>>,
+    replacement: &[U],
+    buffer: &mut [U],
     blength: &mut usize,
 ) -> i32 {
     *blength = PCRE2_UNSET;
@@ -1323,10 +1355,12 @@ pub fn substitute(
     }
 
     let suboptions = options & SUBSTITUTE_OPTIONS;
+    let rview = byte_view(replacement);
     let mut substitution = Substitution {
         code,
         subject,
         replacement,
+        rview: &rview,
         suboptions,
         partial,
         utf: code.re.overall_options & PCRE2_UTF != 0,

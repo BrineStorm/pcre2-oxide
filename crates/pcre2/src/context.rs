@@ -19,7 +19,7 @@ use crate::consts::{
 use crate::internal::{DEFAULT_TABLES, PCRE2_OPTIMIZATION_ALL};
 use crate::r#match::callout::{Callout, CalloutFn};
 use crate::substitute::{
-    CaseCalloutFn, SubstituteCallout, SubstituteCalloutBlock, SubstituteCaseCallout,
+    CaseCalloutFn, SubstituteCallout, SubstituteCalloutFn, SubstituteCaseCallout,
 };
 use crate::tables::Tables;
 use std::fmt;
@@ -246,8 +246,8 @@ pub struct MatchContext<U: CodeUnit = u8> {
     match_limit: u32,
     depth_limit: u32,
     callout: Option<Callout<U>>,
-    substitute_callout: Option<SubstituteCallout>,
-    substitute_case_callout: Option<SubstituteCaseCallout>,
+    substitute_callout: Option<SubstituteCallout<U>>,
+    substitute_case_callout: Option<SubstituteCaseCallout<U>>,
 }
 
 impl<U: CodeUnit> fmt::Debug for MatchContext<U> {
@@ -304,27 +304,28 @@ impl<U: CodeUnit> MatchContext<U> {
 
     /// `pcre2_set_substitute_callout()`. `None` removes the function,
     /// which is called after each substitution and can cancel it.
-    pub fn set_substitute_callout(&mut self, callout: Option<SubstituteCallout>) -> i32 {
+    pub fn set_substitute_callout(&mut self, callout: Option<SubstituteCallout<U>>) -> i32 {
         self.substitute_callout = callout;
         0
     }
 
     /// The substitute callout function, if one is set.
-    pub(crate) fn substitute_callout(
-        &self,
-    ) -> Option<&(dyn Fn(&SubstituteCalloutBlock) -> i32 + Send + Sync)> {
+    pub(crate) fn substitute_callout(&self) -> Option<&SubstituteCalloutFn<U>> {
         self.substitute_callout.as_deref()
     }
 
     /// `pcre2_set_substitute_case_callout()`. `None` removes the function,
     /// which changes the case of a text in a replacement.
-    pub fn set_substitute_case_callout(&mut self, callout: Option<SubstituteCaseCallout>) -> i32 {
+    pub fn set_substitute_case_callout(
+        &mut self,
+        callout: Option<SubstituteCaseCallout<U>>,
+    ) -> i32 {
         self.substitute_case_callout = callout;
         0
     }
 
     /// The case callout function of a substitution, if one is set.
-    pub(crate) fn substitute_case_callout(&self) -> Option<&CaseCalloutFn> {
+    pub(crate) fn substitute_case_callout(&self) -> Option<&CaseCalloutFn<U>> {
         self.substitute_case_callout.as_deref()
     }
 
