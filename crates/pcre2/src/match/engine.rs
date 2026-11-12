@@ -13,6 +13,7 @@ use crate::config::LINK_SIZE;
 use crate::consts::*;
 use crate::internal::*;
 use crate::newline::{Newline, NLTYPE_FIXED};
+use crate::reader;
 
 /// The results of `match()` and of its inner steps. The negative ones pass
 /// a backtracking verb up to the level that handles it.
@@ -332,17 +333,17 @@ impl Matcher<'_> {
 
     /// The code unit at a position of the code.
     pub fn op_at(&self, pos: usize) -> u8 {
-        self.code[pos]
+        reader::op(self.code, pos)
     }
 
-    /// An offset of `LINK_SIZE` bytes in the code, `GET`.
+    /// A link in the code, `GET`.
     pub fn link(&self, pos: usize) -> usize {
-        usize::from(self.code[pos]) << 8 | usize::from(self.code[pos + 1])
+        reader::link(self.code, pos)
     }
 
-    /// A number of `IMM2_SIZE` bytes in the code, `GET2`.
+    /// A number of `IMM2_SIZE` code units in the code, `GET2`.
     pub fn imm2(&self, pos: usize) -> u32 {
-        u32::from(self.code[pos]) << 8 | u32::from(self.code[pos + 1])
+        reader::imm2(self.code, pos)
     }
 
     /// The tables of the pattern.

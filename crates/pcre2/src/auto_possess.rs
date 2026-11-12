@@ -3,6 +3,7 @@
 
 use crate::config::LINK_SIZE;
 use crate::internal::*;
+use crate::reader;
 use crate::utf::get_char_inc;
 use crate::xclass::{is_hspace, is_vspace};
 
@@ -269,32 +270,21 @@ impl Scan<'_> {
     /// The code unit at an index. Past the end it is the opcode that ends
     /// the code.
     fn op(&self, index: usize) -> u8 {
-        self.code.get(index).copied().unwrap_or(OP_END)
+        reader::op(self.code, index)
     }
 
-    /// An offset in the code, `GET`.
     fn get(&self, index: usize) -> usize {
-        (0..LINK_SIZE).fold(0, |value, i| (value << 8) | usize::from(self.op(index + i)))
+        reader::link(self.code, index)
     }
 
-    /// A count in the code, `GET2`.
     fn get2(&self, index: usize) -> usize {
-        (0..IMM2_SIZE).fold(0, |value, i| (value << 8) | usize::from(self.op(index + i)))
+        reader::imm2(self.code, index) as usize
     }
 
     /// Steps over the branches of a group, from the end of one branch to
     /// the end of the group. A link of zero is damaged code.
-    fn skip_branches(&self, mut code: usize) -> Option<usize> {
-        loop {
-            let link = self.get(code + 1);
-            if link == 0 {
-                return None;
-            }
-            code += link;
-            if self.op(code) != OP_ALT {
-                return Some(code);
-            }
-        }
+    fn skip_branches(&self, code: usize) -> Option<usize> {
+        reader::group_end(self.code, code)
     }
 
     /// Reads the item at an index, if it is one that can take part in the

@@ -16,6 +16,7 @@ use crate::config::LINK_SIZE;
 use crate::consts::*;
 use crate::internal::*;
 use crate::newline::NLTYPE_FIXED;
+use crate::reader;
 use crate::utf::{back_char, get_char_len};
 
 /// The offset of the character that an opcode has after it, to compare
@@ -52,17 +53,17 @@ impl MatchBlock<'_> {
     /// A code unit of the pattern. A place after its end, which only a
     /// damaged workspace of a restart can lead to, reads as `OP_END`.
     pub(super) fn cu(&self, pos: usize) -> u8 {
-        self.code.get(pos).copied().unwrap_or(OP_END)
+        reader::op(self.code, pos)
     }
 
-    /// An offset of `LINK_SIZE` bytes in the code, `GET`.
+    /// A link in the code, `GET`.
     pub(super) fn get(&self, pos: usize) -> usize {
-        usize::from(self.cu(pos)) << 8 | usize::from(self.cu(pos + 1))
+        reader::link(self.code, pos)
     }
 
-    /// A number of `IMM2_SIZE` bytes in the code, `GET2`.
+    /// A number of `IMM2_SIZE` code units in the code, `GET2`.
     pub(super) fn get2(&self, pos: usize) -> i32 {
-        i32::from(self.cu(pos)) << 8 | i32::from(self.cu(pos + 1))
+        reader::imm2(self.code, pos) as i32
     }
 
     /// The place that the link of a bracket or of an alternative leads
@@ -76,13 +77,8 @@ impl MatchBlock<'_> {
     }
 
     /// The place of the closing bracket of a group, after its last branch.
-    pub(super) fn end_of_group(&self, mut pos: usize) -> Res<usize> {
-        loop {
-            pos = self.next_branch(pos)?;
-            if self.cu(pos) != OP_ALT {
-                return Ok(pos);
-            }
-        }
+    pub(super) fn end_of_group(&self, pos: usize) -> Res<usize> {
+        reader::group_end(self.code, pos).ok_or(PCRE2_ERROR_INTERNAL)
     }
 
     /// The length of a newline at a position, `IS_NEWLINE`.

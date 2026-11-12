@@ -8,6 +8,7 @@
 
 use crate::config::LINK_SIZE;
 use crate::internal::*;
+use crate::reader;
 use crate::utf::{get_char_inc, ord2utf};
 use crate::xclass::item as list_item;
 
@@ -44,12 +45,11 @@ pub(super) struct StartBits<'a> {
 
 impl StartBits<'_> {
     fn op(&self, at: usize) -> u8 {
-        self.code[at]
+        reader::op(self.code, at)
     }
 
-    /// An offset of `LINK_SIZE` bytes, `GET`.
     fn link(&self, at: usize) -> usize {
-        usize::from(self.code[at]) << 8 | usize::from(self.code[at + 1])
+        reader::link(self.code, at)
     }
 
     /// `SET_BIT`.
@@ -58,13 +58,9 @@ impl StartBits<'_> {
     }
 
     /// The position after the closing of the group at `at`.
-    fn after_group(&self, mut at: usize) -> usize {
-        loop {
-            at += self.link(at + 1);
-            if self.op(at) != OP_ALT {
-                return at + 1 + LINK_SIZE;
-            }
-        }
+    fn after_group(&self, at: usize) -> usize {
+        // Damaged code goes to the end.
+        reader::group_end(self.code, at).map_or(self.code.len(), |end| end + 1 + LINK_SIZE)
     }
 
     /// Sets the bit of a character in the code, and of its other case when

@@ -10,6 +10,7 @@
 use super::generate::{REQ_CASELESS, REQ_NONE};
 use crate::config::LINK_SIZE;
 use crate::internal::*;
+use crate::reader;
 
 /// What the passes need from the compiled pattern besides its code.
 pub(super) struct AnchorInfo<'c> {
@@ -26,17 +27,20 @@ pub(super) struct AnchorInfo<'c> {
 
 impl AnchorInfo<'_> {
     fn op(&self, at: usize) -> u8 {
-        self.code[at]
+        reader::op(self.code, at)
     }
 
-    /// An offset of `LINK_SIZE` bytes, `GET`.
     fn link(&self, at: usize) -> usize {
-        usize::from(self.code[at]) << 8 | usize::from(self.code[at + 1])
+        reader::link(self.code, at)
     }
 
-    /// A number of `IMM2_SIZE` bytes, `GET2`.
     fn imm2(&self, at: usize) -> u32 {
-        u32::from(self.code[at]) << 8 | u32::from(self.code[at + 1])
+        reader::imm2(self.code, at)
+    }
+
+    /// The closing of the group at `at`. Damaged code goes to the end.
+    fn group_end(&self, at: usize) -> usize {
+        reader::group_end(self.code, at).unwrap_or(self.code.len())
     }
 
     /// The length of an opcode from the table.
@@ -55,12 +59,7 @@ impl AnchorInfo<'_> {
                     if !skipassert {
                         return at;
                     }
-                    loop {
-                        at += self.link(at + 1);
-                        if self.op(at) != OP_ALT {
-                            break;
-                        }
-                    }
+                    at = self.group_end(at);
                     at += self.length(at);
                 }
                 OP_WORD_BOUNDARY
@@ -186,13 +185,7 @@ impl AnchorInfo<'_> {
                         if !self.is_startline(scode, bracket_map, atomcount, true) {
                             return false;
                         }
-                        loop {
-                            scode += self.link(scode + 1);
-                            if self.op(scode) != OP_ALT {
-                                break;
-                            }
-                        }
-                        scode += 1 + LINK_SIZE;
+                        scode = self.group_end(scode) + 1 + LINK_SIZE;
                     }
                 }
                 scode = self.first_significant_code(scode, false);
