@@ -2,6 +2,7 @@
 //! pcre2_match.c. This part checks the arguments and tries the start
 //! positions one after another. `engine` runs the pattern at one of them.
 
+mod assert;
 pub(crate) mod engine;
 mod groups;
 mod repeat_char;
@@ -552,7 +553,28 @@ mod tests {
     }
 
     #[test]
+    fn assertions_and_conditions_match_like_the_original() {
+        // A lookahead counts the characters that it looked at.
+        assert_eq!(found(b"a(?=bc)", b"abc"), (1, vec![0, 1], (0, 3)));
+        assert_eq!(found(b"a(?!b)", b"abac"), (1, vec![2, 3], (2, 4)));
+        assert_eq!(found(b"(?<=ab)c", b"abc"), (1, vec![2, 3], (0, 3)));
+        assert_eq!(found(b"(?<!a)b", b"abcb"), (1, vec![3, 4], (2, 4)));
+        assert_eq!(found(b"(?<=a|bc)d", b"bcd"), (1, vec![2, 3], (0, 3)));
+        assert_eq!(found(b"(?<=\\d{1,3})x", b"12x"), (1, vec![2, 3], (2, 3)));
+        assert_eq!(found(b"(?=(a))a", b"a"), (2, vec![0, 1, 0, 1], (0, 1)));
+        assert_eq!(found(b"(a)?(?(1)b|c)", b"c"), (1, vec![0, 1, U, U], (0, 1)));
+        assert_eq!(
+            found(b"(a)?(?(1)b|c)", b"ab"),
+            (2, vec![0, 2, 0, 1], (0, 2))
+        );
+        assert_eq!(found(b"(?(?=a)ab|cd)", b"cd"), (1, vec![0, 2], (0, 2)));
+        assert_eq!(found(b"(?(?!a)cd|ab)", b"ab"), (1, vec![0, 2], (0, 2)));
+        assert_eq!(found(b"(?=a(*ACCEPT)b)a", b"ac"), (1, vec![0, 1], (0, 1)));
+        assert_eq!(found(b"(?*ab)a", b"ab"), (1, vec![0, 1], (0, 2)));
+    }
+
+    #[test]
     fn opcodes_that_are_not_ported_are_reported() {
-        assert_eq!(rc(b"(?=a)", b"aa", 0), ERROR_MATCH_NOT_IMPLEMENTED);
+        assert_eq!(rc(b"(a)\\1", b"aa", 0), ERROR_MATCH_NOT_IMPLEMENTED);
     }
 }

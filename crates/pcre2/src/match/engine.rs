@@ -42,6 +42,9 @@ pub(crate) const RECURSE_UNSET: u32 = u32::MAX;
 /// the original.
 pub(crate) const RM1: u8 = 1;
 pub(crate) const RM2: u8 = 2;
+pub(crate) const RM3: u8 = 3;
+pub(crate) const RM4: u8 = 4;
+pub(crate) const RM5: u8 = 5;
 pub(crate) const RM6: u8 = 6;
 pub(crate) const RM7: u8 = 7;
 pub(crate) const RM8: u8 = 8;
@@ -59,6 +62,8 @@ pub(crate) const RM31: u8 = 31;
 pub(crate) const RM32: u8 = 32;
 pub(crate) const RM33: u8 = 33;
 pub(crate) const RM34: u8 = 34;
+pub(crate) const RM35: u8 = 35;
+pub(crate) const RM37: u8 = 37;
 pub(crate) const RM200: u8 = 200;
 pub(crate) const RM201: u8 = 201;
 pub(crate) const RM202: u8 = 202;
@@ -86,6 +91,9 @@ pub(crate) struct Locals {
     /// A position in the code, such as the repeated character or the map of
     /// a class.
     pub ptr: usize,
+    /// A length, such as the way to the second branch of a conditional
+    /// group.
+    pub size: usize,
     /// The least and the greatest count of a repeat. A minimizing repeat
     /// counts up in `min`.
     pub min: u32,
@@ -533,6 +541,12 @@ impl Matcher<'_> {
             }
             OP_ONCE | OP_SCRIPT_RUN | OP_SBRA => Ok(self.group_loop(GF_NOCAPTURE)),
             OP_ALT => Ok(self.alt()),
+            OP_ASSERT | OP_ASSERTBACK | OP_ASSERT_NA | OP_ASSERTBACK_NA => Ok(self.assert()),
+            OP_ASSERT_NOT | OP_ASSERTBACK_NOT => Ok(self.assert_not()),
+            OP_COND | OP_SCOND => self.cond(),
+            OP_REVERSE => Ok(self.reverse()),
+            OP_VREVERSE => Ok(self.vreverse()),
+            OP_FAIL => Ok(Step::Return(MATCH_NOMATCH)),
             OP_BRAZERO => Ok(self.brazero()),
             OP_BRAMINZERO => Ok(self.braminzero()),
             OP_SKIPZERO => Ok(self.skipzero()),
@@ -564,6 +578,9 @@ impl Matcher<'_> {
         match rm {
             RM1 => Ok(self.bra_resume(rrc)),
             RM2 => Ok(self.group_loop_resume(rrc)),
+            RM3 => self.assert_resume(rrc),
+            RM4 => Ok(self.assert_not_resume(rrc)),
+            RM5 => self.cond_resume(rrc),
             RM6 | RM7 => Ok(self.ket_resume(rm, rrc)),
             RM8 => Ok(self.brapos_resume(rrc)),
             RM9 => Ok(self.brazero_resume(rrc)),
@@ -576,6 +593,8 @@ impl Matcher<'_> {
             RM30 | RM32 | RM205 | RM207 => Ok(self.not_max_resume(rrc)),
             RM33 => self.type_min_resume(rrc),
             RM34 => Ok(self.type_max_resume(rrc)),
+            RM35 => Ok(self.scond_resume(rrc)),
+            RM37 => Ok(self.vreverse_resume(rrc)),
             RM202 => self.wide_char_min_resume(rrc),
             RM203 => Ok(self.wide_char_max_resume(rrc)),
             _ => Err(PCRE2_ERROR_INTERNAL),

@@ -189,7 +189,7 @@ impl Matcher<'_> {
     }
 
     /// The position after the closing of the group that starts at `ecode`.
-    fn after_group(&self, mut ecode: usize) -> usize {
+    pub(super) fn after_group(&self, mut ecode: usize) -> usize {
         loop {
             ecode += self.link(ecode + 1);
             if self.op_at(ecode) != OP_ALT {
