@@ -10,7 +10,7 @@
 use super::frame::{Frame, Res};
 use super::single::prop_ok;
 use super::MatchBlock;
-use crate::config::LINK_SIZE;
+use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::extuni::extuni;
 use crate::internal::*;
@@ -47,7 +47,7 @@ const POSPLUS: u8 = OP_POSPLUS - OP_STAR;
 const POSQUERY: u8 = OP_POSQUERY - OP_STAR;
 const POSUPTO: u8 = OP_POSUPTO - OP_STAR;
 
-impl MatchBlock<'_> {
+impl<U: CodeUnit> MatchBlock<'_, U> {
     /// Adds the states of a repeat. The item has `item` code units after
     /// the opcode and the count, which the kinds with a limit have. The
     /// state of the repeat counts the matches so far.
@@ -68,7 +68,7 @@ impl MatchBlock<'_> {
     ) -> Res<()> {
         let state_offset = code as i32;
         let after = state_offset + 1 + item;
-        let limited = after + IMM2_SIZE as i32;
+        let limited = after + U::IMM2_SIZE as i32;
 
         // The state for the next character, held back when the item says
         // so.
@@ -184,7 +184,7 @@ impl MatchBlock<'_> {
         let kind = op - OP_TYPESTAR;
         let limit = matches!(kind, EXACT | UPTO | MINUPTO | POSUPTO);
         // The place of the type in the code.
-        let arg = code + 1 + if limit { IMM2_SIZE } else { 0 };
+        let arg = code + 1 + if limit { U::IMM2_SIZE } else { 0 };
         let (c, ptr) = (f.c, f.ptr);
         let at_character = f.clen > 0;
         let yes = |hit: bool| if hit { Hit::Yes } else { Hit::No };
@@ -226,7 +226,8 @@ impl MatchBlock<'_> {
                         }
                         0x0a => Hit::Held(0),
                         0x0d => {
-                            let crlf = ptr + 1 < self.end_subject && self.subject[ptr + 1] == b'\n';
+                            let crlf = ptr + 1 < self.end_subject
+                                && self.subject[ptr + 1].to_u32() == 0x0a;
                             Hit::Held(i32::from(crlf))
                         }
                         _ => Hit::No,
@@ -277,9 +278,9 @@ impl MatchBlock<'_> {
         // The end of the class, where a repeat is if it has one, and
         // whether the character is in the class.
         let (data_start, ecode) = if op == OP_XCLASS || op == OP_ECLASS {
-            (code + 1 + LINK_SIZE, code + self.get(code + 1))
+            (code + 1 + U::LINK_SIZE, code + self.get(code + 1))
         } else {
-            (code + 1, code + 1 + CLASS_MAP_SIZE)
+            (code + 1, code + 1 + U::CLASS_MAP_SIZE)
         };
         let data = self.code.get(data_start..ecode).unwrap_or(&[]);
         let isinclass = clen > 0 && class_matches(op, c, data, &self.re.char_lists, self.utf);
@@ -317,14 +318,14 @@ impl MatchBlock<'_> {
                 }
             }
             OP_CRRANGE | OP_CRMINRANGE | OP_CRPOSRANGE => {
-                let after = next_state_offset + 1 + 2 * IMM2_SIZE as i32;
+                let after = next_state_offset + 1 + 2 * U::IMM2_SIZE as i32;
                 let min = self.get2(ecode + 1);
                 if count >= min {
                     f.add_active(ws, after, 0)?;
                 }
                 if isinclass {
                     // A maximum of zero is no limit.
-                    let max = self.get2(ecode + 1 + IMM2_SIZE);
+                    let max = self.get2(ecode + 1 + U::IMM2_SIZE);
                     if repeat == OP_CRPOSRANGE && count >= min {
                         f.drop_active();
                     }

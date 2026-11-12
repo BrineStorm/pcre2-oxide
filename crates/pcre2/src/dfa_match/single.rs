@@ -3,12 +3,13 @@
 
 use super::frame::{Frame, Res};
 use super::MatchBlock;
+use crate::code_unit::CodeUnit;
+use crate::code_unit::{back_char, forward_char, get_char_len};
 use crate::consts::*;
 use crate::extuni::extuni;
 use crate::internal::*;
 use crate::r#match::property::has_prop;
 use crate::ucd::{ucd_chartype, ucd_othercase, UCP_GENTYPE, UCP_L, UCP_MN, UCP_N, UCP_PC};
-use crate::utf::{back_char, forward_char, get_char_len};
 use crate::xclass::{is_hspace, is_vspace};
 
 /// Tells whether a character below 256 is of the type of an opcode from
@@ -38,7 +39,7 @@ pub(super) fn prop_ok(c: u32, ptype: u8, value: u8) -> Option<bool> {
     }
 }
 
-impl MatchBlock<'_> {
+impl<U: CodeUnit> MatchBlock<'_, U> {
     /// Tells whether a hard partial match stops at the first code unit of
     /// a newline of two that the end of the subject cuts.
     pub(super) fn half_newline(&self, f: &Frame) -> bool {
@@ -220,7 +221,7 @@ impl MatchBlock<'_> {
                                 if self.moptions & PCRE2_PARTIAL_HARD != 0 {
                                     f.reset_could_continue = true;
                                 }
-                            } else if self.subject[ptr + 1] == b'\n' {
+                            } else if self.subject[ptr + 1].to_u32() == 0x0a {
                                 f.add_new_data(ws, -(state_offset + 1), 0, 1)?;
                             } else {
                                 f.add_new(ws, state_offset + 1, 0)?;

@@ -81,6 +81,17 @@ pub(crate) fn back_char<U: CodeUnit>(text: &[U], ptr: usize) -> usize {
     U::back_char(text, ptr)
 }
 
+/// Moves a position in UTF mode to the start of the next character,
+/// `FORWARDCHARTEST` up to the end of the text.
+pub(crate) fn forward_char<U: CodeUnit>(text: &[U], mut ptr: usize, utf: bool) -> usize {
+    if utf {
+        while ptr < text.len() && U::not_first_cu(text[ptr]) {
+            ptr += 1;
+        }
+    }
+    ptr
+}
+
 /// Moves a position over the code units that continue a character, but not
 /// to `end` or beyond.
 pub(crate) fn skip_continuation<U: CodeUnit>(text: &[U], mut ptr: usize, end: usize) -> usize {

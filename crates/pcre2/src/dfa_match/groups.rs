@@ -5,11 +5,10 @@
 
 use super::frame::{Flow, Frame, Pending, Res, Store, RWS_RSIZE};
 use super::MatchBlock;
-use crate::config::LINK_SIZE;
+use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::internal::*;
 use crate::r#match::callout::CalloutBlock;
-use crate::utf::not_first_cu;
 
 /// The integers that an offset takes in a 64-bit build of the original,
 /// `OVEC_UNIT`. The heap limit counts with it.
@@ -51,7 +50,7 @@ pub(crate) struct RecursionInfo {
     last_used_ptr: usize,
 }
 
-impl MatchBlock<'_> {
+impl<U: CodeUnit> MatchBlock<'_, U> {
     /// Moves to the next block of workspace for nested calls, which is
     /// twice as large as this one unless the heap limit cuts it,
     /// `more_workspace()`.
@@ -154,7 +153,7 @@ impl MatchBlock<'_> {
         let endasscode = self.end_of_group(code)?;
         f.pending = Pending::Assert {
             wanted: op == OP_ASSERT || op == OP_ASSERTBACK,
-            matched: (endasscode + LINK_SIZE + 1) as i32,
+            matched: (endasscode + U::LINK_SIZE + 1) as i32,
             failed: None,
         };
         self.call(f, code, f.ptr, RWS_OVEC_OSIZE)
@@ -171,13 +170,16 @@ impl MatchBlock<'_> {
     ) -> Res<Flow> {
         let state_offset = code as i32;
         let codelink = self.get(code + 1) as i32;
-        let no_branch = state_offset + codelink + LINK_SIZE as i32 + 1;
+        let no_branch = state_offset + codelink + U::LINK_SIZE as i32 + 1;
         let mut code = code;
 
         // An automatic callout is between OP_COND and a condition that is
         // an assertion.
-        if matches!(self.cu(code + LINK_SIZE + 1), OP_CALLOUT | OP_CALLOUT_STR) {
-            let (rrc, length) = self.do_callout(f, ov, code, 1 + LINK_SIZE);
+        if matches!(
+            self.cu(code + U::LINK_SIZE + 1),
+            OP_CALLOUT | OP_CALLOUT_STR
+        ) {
+            let (rrc, length) = self.do_callout(f, ov, code, 1 + U::LINK_SIZE);
             if rrc < 0 {
                 return Err(rrc);
             }
@@ -187,7 +189,7 @@ impl MatchBlock<'_> {
             code += length;
         }
 
-        let condcode = self.cu(code + LINK_SIZE + 1);
+        let condcode = self.cu(code + U::LINK_SIZE + 1);
         match condcode {
             OP_CREF | OP_DNCREF | OP_DNRREF => return Err(PCRE2_ERROR_DFA_UCOND),
 
@@ -195,27 +197,31 @@ impl MatchBlock<'_> {
             // (?!) is compiled to OP_FAIL.
             OP_FALSE | OP_FAIL => f.add_active(ws, no_branch, 0)?,
 
-            OP_TRUE => f.add_active(ws, state_offset + LINK_SIZE as i32 + 2, 0)?,
+            OP_TRUE => f.add_active(ws, state_offset + U::LINK_SIZE as i32 + 2, 0)?,
 
             // Only the test for any call of a group is supported.
             OP_RREF => {
-                if self.get2(code + LINK_SIZE + 2) != RREF_ANY as i32 {
+                if self.get2(code + U::LINK_SIZE + 2) != RREF_ANY as i32 {
                     return Err(PCRE2_ERROR_DFA_UCOND);
                 }
                 if self.recursive.is_empty() {
                     f.add_active(ws, no_branch, 0)?;
                 } else {
-                    f.add_active(ws, state_offset + (LINK_SIZE + 2 + IMM2_SIZE) as i32, 0)?;
+                    f.add_active(
+                        ws,
+                        state_offset + (U::LINK_SIZE + 2 + U::IMM2_SIZE) as i32,
+                        0,
+                    )?;
                 }
             }
 
             // The condition is an assertion.
             _ => {
-                let asscode = code + LINK_SIZE + 1;
+                let asscode = code + U::LINK_SIZE + 1;
                 let endasscode = self.end_of_group(asscode)?;
                 f.pending = Pending::Assert {
                     wanted: condcode == OP_ASSERT || condcode == OP_ASSERTBACK,
-                    matched: (endasscode + LINK_SIZE + 1) as i32,
+                    matched: (endasscode + U::LINK_SIZE + 1) as i32,
                     failed: Some(no_branch),
                 };
                 return self.call(f, asscode, f.ptr, RWS_OVEC_OSIZE);
@@ -231,9 +237,9 @@ impl MatchBlock<'_> {
         let recno = if callpat == 0 {
             0
         } else {
-            self.get2(callpat + 1 + LINK_SIZE) as u32
+            self.get2(callpat + 1 + U::LINK_SIZE) as u32
         };
-        if self.cu(code + 1 + LINK_SIZE) == OP_CREF {
+        if self.cu(code + 1 + U::LINK_SIZE) == OP_CREF {
             return Err(PCRE2_ERROR_DFA_UITEM);
         }
 
@@ -288,7 +294,7 @@ impl MatchBlock<'_> {
     fn characters(&self, start: usize, end: usize) -> i32 {
         let part = self.subject.get(start..end).unwrap_or(&[]);
         let count = if self.utf {
-            part.iter().filter(|&&unit| !not_first_cu(unit)).count()
+            part.iter().filter(|&&unit| !U::not_first_cu(unit)).count()
         } else {
             part.len()
         };
@@ -338,7 +344,7 @@ impl MatchBlock<'_> {
                 }
                 // Each match gives a state that waits for the characters
                 // of the match to pass, the shortest match first.
-                let next = state_offset + LINK_SIZE as i32 + 1;
+                let next = state_offset + U::LINK_SIZE as i32 + 1;
                 for pair in offsets[..2 * rc as usize].chunks(2).rev() {
                     let charcount = self.characters(pair[0], pair[1]);
                     if charcount > 0 {
@@ -377,7 +383,7 @@ impl MatchBlock<'_> {
 
                 if matched_count > 0 || allow_zero {
                     let end_subpattern = self.end_of_group(code)?;
-                    let next_state_offset = (end_subpattern + LINK_SIZE + 1) as i32;
+                    let next_state_offset = (end_subpattern + U::LINK_SIZE + 1) as i32;
                     // With no other state left, the subject is skipped
                     // right here. Otherwise the next state waits for the
                     // end of the matched part.
@@ -402,7 +408,7 @@ impl MatchBlock<'_> {
                 }
                 let (start, end) = (offsets[0], offsets[1]);
                 let end_subpattern = self.end_of_group(code)?;
-                let next_state_offset = (end_subpattern + LINK_SIZE + 1) as i32;
+                let next_state_offset = (end_subpattern + U::LINK_SIZE + 1) as i32;
 
                 // A group that repeats gets the state of its start too.
                 let repeats = matches!(self.cu(end_subpattern), OP_KETRMAX | OP_KETRMIN);
@@ -452,22 +458,22 @@ impl MatchBlock<'_> {
         let at = code + extracode;
         let numbered = self.cu(at) == OP_CALLOUT;
         let length = if numbered {
-            OP_LENGTHS[usize::from(OP_CALLOUT)]
+            U::OP_LENGTHS[usize::from(OP_CALLOUT)]
         } else {
-            self.get(at + 1 + 2 * LINK_SIZE)
+            self.get(at + 1 + 2 * U::LINK_SIZE)
         };
         let Some(callout) = self.callout else {
             return (0, length);
         };
 
         let (callout_number, string_offset, string, delimiter) = if numbered {
-            (u32::from(self.cu(at + 1 + 2 * LINK_SIZE)), 0, None, 0)
+            (u32::from(self.cu(at + 1 + 2 * U::LINK_SIZE)), 0, None, 0)
         } else {
-            let start = at + 1 + 4 * LINK_SIZE;
-            let string_length = length.saturating_sub(1 + 4 * LINK_SIZE + 2);
+            let start = at + 1 + 4 * U::LINK_SIZE;
+            let string_length = length.saturating_sub(1 + 4 * U::LINK_SIZE + 2);
             (
                 0,
-                self.get(at + 1 + 3 * LINK_SIZE),
+                self.get(at + 1 + 3 * U::LINK_SIZE),
                 self.code.get(start + 1..start + 1 + string_length),
                 self.cu(start),
             )
@@ -484,7 +490,7 @@ impl MatchBlock<'_> {
             start_match: f.current_subject,
             current_position: f.ptr,
             pattern_position: self.get(at + 1),
-            next_item_length: self.get(at + 1 + LINK_SIZE),
+            next_item_length: self.get(at + 1 + U::LINK_SIZE),
             callout_string_offset: string_offset,
             callout_string: string,
             callout_string_delimiter: delimiter,

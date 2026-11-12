@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::compile::compile;
+use crate::r#match::callout::CalloutBlock;
 
 /// The result of a DFA match: the return code and the offsets of the
 /// matches, or of the part that a partial match has.

@@ -12,22 +12,22 @@
 
 use super::frame::{Flow, Frame, Res, Store, RWS_RSIZE};
 use super::{MatchBlock, INTS_PER_STATEBLOCK};
-use crate::config::LINK_SIZE;
+use crate::code_unit::CodeUnit;
+use crate::code_unit::{back_char, get_char_len};
 use crate::consts::*;
 use crate::internal::*;
 use crate::newline::NLTYPE_FIXED;
 use crate::reader;
-use crate::utf::{back_char, get_char_len};
 
 /// The offset of the character that an opcode has after it, to compare
 /// with the one of the subject, or 0. `coptable` of the original.
-fn coptable(op: u8) -> usize {
+fn coptable<U: CodeUnit>(op: u8) -> usize {
     match op {
         OP_CHAR..=OP_NOTI => 1,
         OP_STAR..=OP_TYPEPOSUPTO => {
             let kind = (op - OP_STAR) % (OP_STARI - OP_STAR);
             if matches!(kind + OP_STAR, OP_UPTO | OP_MINUPTO | OP_EXACT | OP_POSUPTO) {
-                1 + IMM2_SIZE
+                1 + U::IMM2_SIZE
             } else {
                 1
             }
@@ -49,7 +49,7 @@ fn poptable(op: u8) -> bool {
     )
 }
 
-impl MatchBlock<'_> {
+impl<U: CodeUnit> MatchBlock<'_, U> {
     /// A code unit of the pattern. A place after its end, which only a
     /// damaged workspace of a restart can lead to, reads as `OP_END`.
     pub(super) fn cu(&self, pos: usize) -> u8 {
@@ -255,7 +255,7 @@ impl MatchBlock<'_> {
             let mut max_back = 0;
             let mut end_code = start;
             loop {
-                max_back = max_back.max(self.get2(end_code + 2 + LINK_SIZE) as usize);
+                max_back = max_back.max(self.get2(end_code + 2 + U::LINK_SIZE) as usize);
                 end_code = self.next_branch(end_code)?;
                 if self.cu(end_code) != OP_ALT {
                     break;
@@ -280,14 +280,17 @@ impl MatchBlock<'_> {
             // A branch starts with OP_REVERSE, unless its length is zero.
             let mut end_code = start;
             loop {
-                let reverse = self.cu(end_code + 1 + LINK_SIZE) == OP_REVERSE;
+                let reverse = self.cu(end_code + 1 + U::LINK_SIZE) == OP_REVERSE;
                 let (revlen, back) = if reverse {
-                    (1 + IMM2_SIZE, self.get2(end_code + 2 + LINK_SIZE) as usize)
+                    (
+                        1 + U::IMM2_SIZE,
+                        self.get2(end_code + 2 + U::LINK_SIZE) as usize,
+                    )
                 } else {
                     (0, 0)
                 };
                 if back <= gone_back {
-                    let bstate = (end_code + 1 + LINK_SIZE + revlen) as i32;
+                    let bstate = (end_code + 1 + U::LINK_SIZE + revlen) as i32;
                     f.add_new_data(ws, -bstate, 0, (gone_back - back) as i32)?;
                 }
                 end_code = self.next_branch(end_code)?;
@@ -308,12 +311,12 @@ impl MatchBlock<'_> {
             }
         } else {
             let capture = matches!(op, OP_CBRA | OP_SCBRA | OP_CBRAPOS | OP_SCBRAPOS);
-            let mut length = 1 + LINK_SIZE + if capture { IMM2_SIZE } else { 0 };
+            let mut length = 1 + U::LINK_SIZE + if capture { U::IMM2_SIZE } else { 0 };
             let mut end_code = start;
             loop {
                 f.add_new(ws, (end_code + length) as i32, 0)?;
                 end_code = self.next_branch(end_code)?;
-                length = 1 + LINK_SIZE;
+                length = 1 + U::LINK_SIZE;
                 if self.cu(end_code) != OP_ALT {
                     break;
                 }
@@ -397,7 +400,7 @@ impl MatchBlock<'_> {
         if code >= self.code.len() {
             return Err(PCRE2_ERROR_DFA_BADRESTART);
         }
-        let op = self.code[code];
+        let op = self.cu(code);
         let (clen, ptr) = (f.clen, f.ptr);
         let end_subject = self.end_subject;
 
@@ -406,7 +409,7 @@ impl MatchBlock<'_> {
         }
 
         // The character or the type after the opcode, when it has one.
-        let cop = coptable(op);
+        let cop = coptable::<U>(op);
         let (d, dlen) = if cop == 0 {
             (NOTACHAR, 0)
         } else if self.utf && code + cop < self.code.len() {
@@ -424,7 +427,7 @@ impl MatchBlock<'_> {
             // longest one is first.
             OP_KET | OP_KETRMIN | OP_KETRMAX | OP_KETRPOS => {
                 if code != f.end_code {
-                    f.add_active(ws, state_offset + 1 + LINK_SIZE as i32, 0)?;
+                    f.add_active(ws, state_offset + 1 + U::LINK_SIZE as i32, 0)?;
                     if op != OP_KET {
                         f.add_active(ws, state_offset - self.get(code + 1) as i32, 0)?;
                     }
@@ -468,12 +471,12 @@ impl MatchBlock<'_> {
 
             OP_BRA | OP_SBRA | OP_CBRA | OP_SCBRA => {
                 let capture = op == OP_CBRA || op == OP_SCBRA;
-                let mut length = 1 + LINK_SIZE + if capture { IMM2_SIZE } else { 0 };
+                let mut length = 1 + U::LINK_SIZE + if capture { U::IMM2_SIZE } else { 0 };
                 let mut branch = code;
                 loop {
                     f.add_active(ws, (branch + length) as i32, 0)?;
                     branch = self.next_branch(branch)?;
-                    length = 1 + LINK_SIZE;
+                    length = 1 + U::LINK_SIZE;
                     if self.cu(branch) != OP_ALT {
                         break;
                     }
@@ -485,7 +488,7 @@ impl MatchBlock<'_> {
                     f.add_active(ws, state_offset + 1, 0)?;
                 }
                 let end = self.end_of_group(code + 1)?;
-                f.add_active(ws, (end + 1 + LINK_SIZE) as i32, 0)?;
+                f.add_active(ws, (end + 1 + U::LINK_SIZE) as i32, 0)?;
             }
 
             OP_CIRC => {

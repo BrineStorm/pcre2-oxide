@@ -11,15 +11,16 @@ mod single;
 #[cfg(test)]
 mod tests;
 
+use crate::code_unit::CodeUnit;
+use crate::code_unit::{back_char, skip_continuation};
 use crate::compile::{Code, RealCode};
 use crate::consts::*;
 use crate::context::MatchContext;
 use crate::internal::*;
 use crate::match_data::MatchData;
 use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF};
-use crate::r#match::callout::CalloutBlock;
+use crate::r#match::callout::CalloutFn;
 use crate::r#match::{StartSubject, StartUnits};
-use crate::utf::{back_char, not_first_cu, skip_continuation, valid_utf};
 use frame::Frame;
 use groups::{RecursionInfo, RwsBlock};
 
@@ -43,11 +44,11 @@ const INTS_PER_STATEBLOCK: usize = 3;
 
 /// The data of a match that does not change from one start position to
 /// the next, `dfa_match_block` of the original.
-pub(crate) struct MatchBlock<'a> {
-    re: &'a RealCode,
-    code: &'a [u8],
+pub(crate) struct MatchBlock<'a, U: CodeUnit = u8> {
+    re: &'a RealCode<U>,
+    code: &'a [U],
     /// The subject. Its start is the start of the processed string.
-    subject: &'a [u8],
+    subject: &'a [U],
     end_subject: usize,
     /// The offset at which the search started.
     start_offset: usize,
@@ -70,7 +71,7 @@ pub(crate) struct MatchBlock<'a> {
     /// A partial match may be empty, as the pattern has a lookbehind or
     /// can match an empty string.
     allowemptypartial: bool,
-    callout: Option<&'a (dyn Fn(&CalloutBlock) -> i32 + Send + Sync)>,
+    callout: Option<&'a CalloutFn<U>>,
     /// The calls of groups that are running, the innermost one last.
     recursive: Vec<RecursionInfo>,
     /// The blocks of workspace for nested calls, as the original chains
@@ -93,13 +94,13 @@ pub(crate) struct MatchBlock<'a> {
 ///
 /// The workspace takes the states of the match. After a partial match it
 /// has what a later call with `PCRE2_DFA_RESTART` goes on from.
-pub fn dfa_match(
-    code: &Code,
-    subject: &[u8],
+pub fn dfa_match<U: CodeUnit>(
+    code: &Code<U>,
+    subject: &[U],
     start_offset: usize,
     options: u32,
-    match_data: &mut MatchData,
-    mcontext: Option<&MatchContext>,
+    match_data: &mut MatchData<U>,
+    mcontext: Option<&MatchContext<U>>,
     workspace: &mut [i32],
 ) -> i32 {
     let rc = run_dfa_match(
@@ -117,13 +118,13 @@ pub fn dfa_match(
 
 /// The body of `pcre2_dfa_match()`. Every result goes into the match data
 /// as its return code.
-fn run_dfa_match(
-    code: &Code,
-    subject: &[u8],
+fn run_dfa_match<U: CodeUnit>(
+    code: &Code<U>,
+    subject: &[U],
     start_offset: usize,
     options: u32,
-    match_data: &mut MatchData,
-    mcontext: Option<&MatchContext>,
+    match_data: &mut MatchData<U>,
+    mcontext: Option<&MatchContext<U>>,
     workspace: &mut [i32],
 ) -> i32 {
     let re = &code.re;
@@ -194,7 +195,7 @@ fn run_dfa_match(
     if utf && options & PCRE2_NO_UTF_CHECK == 0 {
         let mut check_subject = start_match;
         if start_offset > 0 {
-            if start_match < end_subject && not_first_cu(subject[start_match]) {
+            if start_match < end_subject && U::not_first_cu(subject[start_match]) {
                 return PCRE2_ERROR_BADUTFOFFSET;
             }
             for _ in 0..re.max_lookbehind {
@@ -204,7 +205,7 @@ fn run_dfa_match(
                 check_subject = back_char(subject, check_subject - 1);
             }
         }
-        if let Err(error) = valid_utf(&subject[check_subject..]) {
+        if let Err(error) = U::valid_utf(&subject[check_subject..]) {
             match_data.startchar = check_subject + error.offset;
             return error.code;
         }
@@ -317,9 +318,9 @@ fn run_dfa_match(
 
         // A start after CR goes past the LF of a CRLF, unless the pattern
         // has an explicit CR or LF.
-        if subject[start_match - 1] == b'\r'
+        if subject[start_match - 1].to_u32() == 0x0d
             && start_match < end_subject
-            && subject[start_match] == b'\n'
+            && subject[start_match].to_u32() == 0x0a
             && re.flags & PCRE2_HASCRORLF == 0
             && (newline.nltype == NLTYPE_ANY
                 || newline.nltype == NLTYPE_ANYCRLF
