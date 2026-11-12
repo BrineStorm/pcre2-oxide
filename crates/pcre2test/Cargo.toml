@@ -17,6 +17,12 @@ name = "pcre2test"
 path = "src/main.rs"
 test = false
 
+# Runs cases for maint/fuzz.py, which compares them with the original.
+[[bin]]
+name = "pcre2fuzz"
+path = "src/fuzz_main.rs"
+test = false
+
 [[test]]
 name = "main"
 path = "tests/main.rs"

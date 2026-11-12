@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""Compares the port with the original on random patterns and subjects.
+
+Usage: fuzz.py <libpcre2-8 shared library> [--batches N] [--seed S]
+
+Each batch has random cases. A case is a pattern with compile options and a
+subject with match options. The original compiles and matches it through
+its shared library, with pcre2_match() and with pcre2_dfa_match(). The port
+does the same in the program pcre2fuzz, which the script copies from
+target/debug to target/fuzz first, so that a new build can replace the
+original file while the script runs.
+
+Differences, panics, crashes and cases that take too long go to
+target/fuzz/findings.txt, with the case in the input format of pcre2fuzz.
+A summary of each batch goes to target/fuzz/log.txt.
+
+The script does not work from midnight to 10 in the morning. In that time
+it waits.
+"""
+
+import ctypes
+import datetime
+import os
+import pathlib
+import random
+import shutil
+import subprocess
+import sys
+import time
+
+sys.dont_write_bytecode = True
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+OUT = ROOT / "target" / "fuzz"
+BUILT = ROOT / "target" / "debug" / "pcre2fuzz.exe"
+PROGRAM = OUT / "pcre2fuzz.exe"
+BATCH = 400
+TIMEOUT = 120
+LIMIT = 100_000
+DFA_WORKSPACE = 1000
+QUIET_HOURS = (0, 10)
+
+UTF = 0x00080000
+UCP = 0x00020000
+COMPILE_OPTIONS = [
+    0x00000008,  # caseless
+    0x00000400,  # multiline
+    0x00000020,  # dotall
+    0x00000080,  # extended
+    0x00040000,  # ungreedy
+    0x00000200,  # match_unset_backref
+    0x00002000,  # no_auto_capture
+    0x00000010,  # dollar_endonly
+    0x00004000,  # no_auto_possess
+    0x00010000,  # no_start_optimize
+    0x00008000,  # no_dotstar_anchor
+]
+MATCH_OPTIONS = [
+    0x00000001,  # notbol
+    0x00000002,  # noteol
+    0x00000004,  # notempty
+    0x00000008,  # notempty_atstart
+    0x80000000,  # anchored
+    0x20000000,  # endanchored
+    0x00000010,  # partial_soft
+    0x00000020,  # partial_hard
+]
+
+# Items that a quantifier may follow, and items that stand alone.
+ATOMS = [
+    "a", "b", "c", "x", "a", "b", ".", "\\d", "\\D", "\\w", "\\W", "\\s", "\\S", "\\h", "\\v",
+    "\\R", "[abc]", "[^a]", "[a-c]", "[[:alpha:]]", "[\\d_]", "\\n", "\\x{e9}", "\\1", "\\2",
+    "(?1)", "\\C",
+]
+LONE_ATOMS = [
+    "\\b", "\\B", "^", "$", "\\A", "\\z", "\\Z", "\\G", "\\K", "(*SKIP)", "(*PRUNE)",
+    "(*COMMIT)", "(*THEN)", "(*FAIL)", "(*ACCEPT)", "(*MARK:m)", "(?R)",
+]
+UNICODE_ATOMS = [
+    "\\p{L}", "\\P{Lu}", "\\p{Greek}", "\\X", "[\\x{100}-\\x{200}]", "[^\\x{e9}\\x{100}]",
+    "\\x{1f600}", "\\N{U+3B1}", "[\\p{N}a]", "\\p{Xwd}",
+]
+QUANTIFIERS = ["", "", "", "*", "+", "?", "{2}", "{1,3}", "{0,}", "*?", "+?", "??", "*+", "++"]
+GROUPS = ["(", "(?:", "(?=", "(?!", "(?<=", "(?<!", "(?>", "(?|", "(?i:", "(*sr:", "(?<n>"]
+SUBJECT_UNITS = ["a", "b", "c", "x", "\n", "\r", " ", "1", "_", "é", "Ā", "α", "😀", "́"]
+
+
+def random_pattern(rng, utf, depth=0):
+    """A random pattern, mostly valid, sometimes broken."""
+    atoms = ATOMS + (UNICODE_ATOMS if utf else [])
+    parts = []
+    for _ in range(rng.randint(1, 4 - depth)):
+        if depth < 2 and rng.random() < 0.25:
+            item = rng.choice(GROUPS) + random_pattern(rng, utf, depth + 1)
+            if rng.random() < 0.3:
+                item += "|" + random_pattern(rng, utf, depth + 1)
+            item += ")"
+        elif rng.random() < 0.15:
+            parts.append(rng.choice(LONE_ATOMS))
+            continue
+        else:
+            item = rng.choice(atoms)
+        parts.append(item + rng.choice(QUANTIFIERS))
+    pattern = "".join(parts)
+    if rng.random() < 0.05:
+        # A broken pattern tests the error codes and offsets.
+        cut = rng.randrange(len(pattern) + 1)
+        pattern = pattern[:cut] + rng.choice("()[]{}\\*+?|") + pattern[cut:]
+    return pattern
+
+
+def random_case(rng):
+    utf = rng.random() < 0.4
+    copts = UTF | (UCP if rng.random() < 0.5 else 0) if utf else 0
+    for option in COMPILE_OPTIONS:
+        if rng.random() < 0.1:
+            copts |= option
+    mopts = 0
+    for option in MATCH_OPTIONS:
+        if rng.random() < 0.07:
+            mopts |= option
+    if mopts & 0x30 == 0x30:
+        mopts &= ~0x10
+    pattern = random_pattern(rng, utf).encode("utf-8")
+    units = SUBJECT_UNITS if utf else SUBJECT_UNITS[:9]
+    subject = "".join(rng.choice(units) for _ in range(rng.randint(0, 12))).encode("utf-8")
+    if not utf and rng.random() < 0.2:
+        subject += bytes([rng.randrange(256)])
+    return copts, pattern, mopts, subject
+
+
+class Library:
+    def __init__(self, path):
+        lib = ctypes.CDLL(path)
+        vp, sz, u32 = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32
+        lib.pcre2_compile_8.restype = vp
+        lib.pcre2_compile_8.argtypes = [
+            ctypes.c_char_p, sz, u32, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(sz), vp,
+        ]
+        lib.pcre2_code_free_8.argtypes = [vp]
+        lib.pcre2_match_data_create_from_pattern_8.restype = vp
+        lib.pcre2_match_data_create_from_pattern_8.argtypes = [vp, vp]
+        lib.pcre2_match_data_free_8.argtypes = [vp]
+        lib.pcre2_match_8.argtypes = [vp, ctypes.c_char_p, sz, sz, u32, vp, vp]
+        lib.pcre2_dfa_match_8.argtypes = [
+            vp, ctypes.c_char_p, sz, sz, u32, vp, vp, ctypes.POINTER(ctypes.c_int), sz,
+        ]
+        lib.pcre2_get_ovector_pointer_8.restype = ctypes.POINTER(sz)
+        lib.pcre2_get_ovector_pointer_8.argtypes = [vp]
+        lib.pcre2_get_ovector_count_8.restype = u32
+        lib.pcre2_get_ovector_count_8.argtypes = [vp]
+        lib.pcre2_match_context_create_8.restype = vp
+        lib.pcre2_match_context_create_8.argtypes = [vp]
+        lib.pcre2_set_match_limit_8.argtypes = [vp, u32]
+        lib.pcre2_set_depth_limit_8.argtypes = [vp, u32]
+        self.lib = lib
+        self.context = lib.pcre2_match_context_create_8(None)
+        lib.pcre2_set_match_limit_8(self.context, LIMIT)
+        lib.pcre2_set_depth_limit_8(self.context, LIMIT)
+        self.workspace = (ctypes.c_int * DFA_WORKSPACE)()
+
+    def result(self, rc, data):
+        count = self.lib.pcre2_get_ovector_count_8(data)
+        pairs = 1 if rc == -2 else count if rc == 0 else max(rc, 0)
+        ovector = self.lib.pcre2_get_ovector_pointer_8(data)
+        offsets = ["-" if ovector[i] == 2**64 - 1 else str(ovector[i]) for i in range(2 * pairs)]
+        return " ".join([str(rc)] + offsets)
+
+    def run(self, copts, pattern, mopts, subject):
+        lib = self.lib
+        error, offset = ctypes.c_int(), ctypes.c_size_t()
+        code = lib.pcre2_compile_8(pattern, len(pattern), copts, ctypes.byref(error),
+                                   ctypes.byref(offset), None)
+        if not code:
+            return f"C {error.value} {offset.value}"
+        data = lib.pcre2_match_data_create_from_pattern_8(code, None)
+        rc = lib.pcre2_match_8(code, subject, len(subject), 0, mopts, data, self.context)
+        matched = self.result(rc, data)
+        lib.pcre2_match_data_free_8(data)
+        data = lib.pcre2_match_data_create_from_pattern_8(code, None)
+        rc = lib.pcre2_dfa_match_8(code, subject, len(subject), 0, mopts, data, self.context,
+                                   self.workspace, DFA_WORKSPACE)
+        dfa = self.result(rc, data)
+        lib.pcre2_match_data_free_8(data)
+        lib.pcre2_code_free_8(code)
+        return f"M {matched} ; D {dfa}"
+
+
+def line_of(case):
+    copts, pattern, mopts, subject = case
+    return f"{copts:x} {pattern.hex() or '-'} {mopts:x} {subject.hex() or '-'}"
+
+
+def run_port(cases):
+    """The answers of the port, or None when the program crashed or took
+    too long."""
+    text = "".join(line_of(case) + "\n" for case in cases)
+    try:
+        done = subprocess.run([str(PROGRAM)], input=text.encode(), capture_output=True,
+                              timeout=TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return None
+    answers = done.stdout.decode(errors="replace").splitlines()
+    if done.returncode != 0 or len(answers) != len(cases):
+        return None
+    return answers
+
+
+def culprits(cases):
+    """The cases that crash the port or take too long, found by halving."""
+    if run_port(cases) is not None:
+        return []
+    if len(cases) == 1:
+        return cases
+    middle = len(cases) // 2
+    return culprits(cases[:middle]) + culprits(cases[middle:])
+
+
+def wait_for_working_hours(log):
+    start, end = QUIET_HOURS
+    now = datetime.datetime.now()
+    if start <= now.hour < end:
+        resume = now.replace(hour=end, minute=0, second=0, microsecond=0)
+        log(f"quiet hours, waiting until {resume:%H:%M}")
+        time.sleep((resume - now).total_seconds())
+
+
+def refresh_program():
+    if BUILT.exists() and (not PROGRAM.exists() or BUILT.stat().st_mtime > PROGRAM.stat().st_mtime):
+        shutil.copy2(BUILT, PROGRAM)
+
+
+def main():
+    args = sys.argv[1:]
+    if not args:
+        sys.exit(__doc__)
+    library = Library(args[0])
+    batches = int(args[args.index("--batches") + 1]) if "--batches" in args else None
+    seed = int(args[args.index("--seed") + 1]) if "--seed" in args else int(time.time())
+    rng = random.Random(seed)
+    OUT.mkdir(parents=True, exist_ok=True)
+    findings = (OUT / "findings.txt").open("a", encoding="utf-8")
+
+    def log(text):
+        with (OUT / "log.txt").open("a", encoding="utf-8") as f:
+            f.write(f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S} {text}\n")
+
+    log(f"start, seed {seed}")
+    number = 0
+    while batches is None or number < batches:
+        wait_for_working_hours(log)
+        refresh_program()
+        number += 1
+        cases = [random_case(rng) for _ in range(BATCH)]
+        expected = [library.run(*case) for case in cases]
+        answers = run_port(cases)
+        found = 0
+        if answers is None:
+            bad = culprits(cases)
+            for case in bad:
+                findings.write(f"CRASH OR HANG {case[1]!r} on {case[3]!r}\n  {line_of(case)}\n")
+                found += 1
+            kept = [i for i, case in enumerate(cases) if case not in bad]
+            cases = [cases[i] for i in kept]
+            expected = [expected[i] for i in kept]
+            answers = run_port(cases) or []
+        for case, theirs, ours in zip(cases, expected, answers):
+            if theirs != ours:
+                findings.write(f"DIFF {case[1]!r} on {case[3]!r}\n  {line_of(case)}\n"
+                               f"  theirs: {theirs}\n  ours:   {ours}\n")
+                found += 1
+        findings.flush()
+        log(f"batch {number}: {len(cases)} cases, {found} findings")
+
+
+if __name__ == "__main__":
+    main()
