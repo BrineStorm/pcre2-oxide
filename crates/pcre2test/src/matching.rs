@@ -2,7 +2,6 @@
 //! `process_data()` in pcre2test_inc.h, from the setup of the match data to
 //! the end of the loop for global matching.
 
-use pcre2_rs::internal::ERROR_MATCH_NOT_IMPLEMENTED;
 use pcre2_rs::{
     dfa_match, match_pattern, next_match, substring_copy_byname, substring_copy_bynumber,
     substring_get_byname, substring_get_bynumber, substring_length_byname,
@@ -142,9 +141,6 @@ impl Session<'_> {
                 for (error, what) in limits.into_iter().skip(skip_heap) {
                     capcount =
                         self.check_match_limit(&code, matched_text, offset, options, error, what);
-                    if capcount == ERROR_MATCH_NOT_IMPLEMENTED {
-                        break;
-                    }
                 }
                 if capcount == 0 {
                     self.print("Matched, but offsets vector is too small to show all matches\n");
@@ -194,11 +190,6 @@ impl Session<'_> {
                     capcount = oveccount as i32;
                 }
             }
-            if capcount == ERROR_MATCH_NOT_IMPLEMENTED {
-                self.not_implemented("matching");
-                return Outcome::Ok;
-            }
-
             if capcount >= 0 {
                 if capcount as usize > oveccount {
                     self.print(&format!(

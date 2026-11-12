@@ -1,6 +1,6 @@
 //! Pattern lines. After `process_pattern()` in pcre2test_inc.h.
 
-use pcre2_rs::internal::{ERROR_NOT_IMPLEMENTED, PCRE2_HASBKPORX, PCRE2_NL_SET};
+use pcre2_rs::internal::{PCRE2_HASBKPORX, PCRE2_NL_SET};
 use pcre2_rs::{
     callout_enumerate, compile, pattern_convert, pattern_convert_into, serialize_encode, Code,
     CompileError, ConvertContext, ConvertError, StackGuard, Tables, PCRE2_CONVERT_NO_UTF_CHECK,
@@ -299,10 +299,6 @@ impl Session<'_> {
         };
 
         match compiled {
-            Err(error) if error.code == ERROR_NOT_IMPLEMENTED => {
-                self.not_implemented("pattern compilation");
-                Ok(Outcome::Skip)
-            }
             Err(error) => Ok(self.compile_failed(error, utf)),
             Ok(code) => {
                 // This build has no JIT, so the JIT compilation fails as in

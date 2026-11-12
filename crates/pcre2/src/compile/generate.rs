@@ -5,9 +5,6 @@
 //! the length of the code. It writes each item into a workspace and
 //! forgets it once its length is counted. The second run writes the code
 //! into a block of that length.
-//!
-//! The generator is ported in parts. An item that is absent so far ends it
-//! with `ERROR_NOT_IMPLEMENTED`.
 
 // The escapes have the names of the original, in which the case of the last
 // letter is the case of the escape.
@@ -823,8 +820,8 @@ impl Generator<'_, '_> {
                     }
                 }
 
-                // The other items are absent so far.
-                _ if meta >= META_END => return Err(ERROR_NOT_IMPLEMENTED),
+                // The parser writes no other meta code.
+                _ if meta >= META_END => return Err(ERR89),
 
                 // A literal character.
                 _ => self.normal_char(&mut b, item, utf, ucp),

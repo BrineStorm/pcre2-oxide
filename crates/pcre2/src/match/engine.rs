@@ -636,7 +636,8 @@ impl Matcher<'_> {
             | OP_WORD_BOUNDARY
             | OP_NOT_UCP_WORD_BOUNDARY
             | OP_UCP_WORD_BOUNDARY => self.word_boundary(op),
-            _ => Err(ERROR_MATCH_NOT_IMPLEMENTED),
+            // The compiler writes no other opcode.
+            _ => Err(PCRE2_ERROR_INTERNAL),
         }
     }
 

@@ -4,7 +4,7 @@
 //! with a map and a list of items for properties and for characters from
 //! 256 on. Those characters need UTF mode in this library. A class with
 //! many of them has lists of characters, which stand before the code. The
-//! classes with set operators are absent so far.
+//! classes with set operators are in `eclass.rs`.
 
 // The escapes have the names of the original, in which the case of the last
 // letter is the case of the escape.

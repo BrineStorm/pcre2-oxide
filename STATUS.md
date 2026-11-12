@@ -149,12 +149,8 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   `testinput24` and `testinput25` pass in full, and so does every test file of the 8-bit
   library that the RunTest script runs without JIT.
 
-The driver echoes input, handles comments, `#if`, `#endif`, `#forbid_utf`, `#perltest`,
-`#newline_default`, `#pattern` and `#subject`, and passes a prepared pattern to the compiler.
-The compiler parses a whole pattern and generates code for the simple items. A pattern
-with other items is reported as not implemented.
-Everything else prints a `** Not implemented` line, so the affected tests fail in the
-comparison.
+The driver prints a `** Not implemented` line only for the `memory` modifier on a subject
+line, which shows the memory that a match takes in the original. No test file uses it.
 
 ## Next
 
