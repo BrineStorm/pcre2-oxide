@@ -13,7 +13,7 @@ use crate::xclass::has_property;
 /// type and a value. The types that only an extended class has give
 /// nothing, like a damaged type, for which the original reports an
 /// internal error.
-pub(super) fn has_prop(c: u32, ptype: u8, value: u8) -> Option<bool> {
+pub(crate) fn has_prop(c: u32, ptype: u8, value: u8) -> Option<bool> {
     match ptype {
         // A list of the characters that are the same without case, which
         // ends with NOTACHAR, above every character.

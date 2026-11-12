@@ -5,10 +5,12 @@
 
 mod frame;
 mod internal;
+mod repeats;
+mod single;
 #[cfg(test)]
 mod tests;
 
-use crate::compile::Code;
+use crate::compile::{Code, RealCode};
 use crate::consts::*;
 use crate::context::MatchContext;
 use crate::internal::*;
@@ -38,6 +40,7 @@ const INTS_PER_STATEBLOCK: usize = 3;
 /// The data of a match that does not change from one start position to
 /// the next, `dfa_match_block` of the original.
 pub(crate) struct MatchBlock<'a> {
+    re: &'a RealCode,
     code: &'a [u8],
     /// The subject. Its start is the start of the processed string.
     subject: &'a [u8],
@@ -47,7 +50,9 @@ pub(crate) struct MatchBlock<'a> {
     moptions: u32,
     poptions: u32,
     utf: bool,
+    utf_or_ucp: bool,
     newline: Newline,
+    bsr_convention: u16,
     match_limit: u32,
     match_limit_depth: u32,
     match_call_count: u32,
@@ -209,6 +214,7 @@ fn run_dfa_match(
     match_data.options = original_options;
 
     let mut mb = MatchBlock {
+        re,
         code: &re.code,
         subject,
         end_subject,
@@ -216,7 +222,9 @@ fn run_dfa_match(
         moptions: options,
         poptions: re.overall_options,
         utf,
+        utf_or_ucp: utf || ucp,
         newline,
+        bsr_convention: re.bsr_convention,
         match_limit: mcontext.match_limit().min(re.limit_match),
         match_limit_depth: mcontext.depth_limit().min(re.limit_depth),
         match_call_count: 0,

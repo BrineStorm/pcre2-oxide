@@ -131,4 +131,11 @@ impl Frame {
         ws[at + 2] = data;
         Ok(())
     }
+
+    /// Takes back the state that was added last for the current
+    /// character. A possessive repeat does it with the state that stands
+    /// for no further match of its item.
+    pub(super) fn drop_active(&mut self) {
+        self.active_count = self.active_count.saturating_sub(1);
+    }
 }

@@ -13,6 +13,23 @@ use crate::internal::*;
 use crate::newline::NLTYPE_FIXED;
 use crate::utf::{back_char, get_char_len};
 
+/// The offset of the character that an opcode has after it, to compare
+/// with the one of the subject, or 0. `coptable` of the original.
+fn coptable(op: u8) -> usize {
+    match op {
+        OP_CHAR..=OP_NOTI => 1,
+        OP_STAR..=OP_TYPEPOSUPTO => {
+            let kind = (op - OP_STAR) % (OP_STARI - OP_STAR);
+            if matches!(kind + OP_STAR, OP_UPTO | OP_MINUPTO | OP_EXACT | OP_POSUPTO) {
+                1 + IMM2_SIZE
+            } else {
+                1
+            }
+        }
+        _ => 0,
+    }
+}
+
 /// Tells whether an opcode looks at a character of the subject, so that
 /// the end of the subject may have cut a match short. `poptable` of the
 /// original.
@@ -314,6 +331,17 @@ impl MatchBlock<'_> {
             f.could_continue = true;
         }
 
+        // The character or the type after the opcode, when it has one.
+        let cop = coptable(op);
+        let (d, dlen) = if cop == 0 {
+            (NOTACHAR, 0)
+        } else if self.utf && code + cop < self.code.len() {
+            let (d, dlen) = get_char_len(self.code, code + cop, true);
+            (d, dlen as i32)
+        } else {
+            (u32::from(self.cu(code + cop)), 1)
+        };
+
         match op {
             // A closing bracket. Inside the pattern the next opcode goes
             // on, and a repeat adds the start of the group. At the end of
@@ -459,6 +487,24 @@ impl MatchBlock<'_> {
                 } else if op == OP_DOLLM && newline.is_some() {
                     f.add_active(ws, state_offset + 1, 0)?;
                 }
+            }
+
+            // The opcodes that test one character of the subject.
+            OP_NOT_WORD_BOUNDARY..=OP_EXTUNI
+            | OP_CHAR..=OP_NOTI
+            | OP_NOT_UCP_WORD_BOUNDARY
+            | OP_UCP_WORD_BOUNDARY => self.single(f, ws, op, code, d, dlen)?,
+
+            OP_STAR..=OP_NOTPOSUPTOI => {
+                self.char_repeat(f, ws, op, code, d, dlen, current.count)?;
+            }
+
+            OP_TYPESTAR..=OP_TYPEPOSUPTO => {
+                self.type_repeat(f, ws, op, code, d, current.count)?;
+            }
+
+            OP_CLASS | OP_NCLASS | OP_XCLASS | OP_ECLASS => {
+                self.class(f, ws, op, code, current.count)?;
             }
 
             // (?!) is compiled to OP_FAIL. The other backtracking verbs

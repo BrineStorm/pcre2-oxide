@@ -175,3 +175,161 @@ fn groups_and_anchors_match_like_the_original() {
     };
     assert_eq!(one_pair.found(b"(?:|(?:|))", b"x"), (1, vec![0, 0]));
 }
+
+#[test]
+fn all_matches_at_a_position_are_found_the_longest_first() {
+    let plain = compiled_with(PCRE2_NO_AUTO_POSSESS);
+    assert_eq!(
+        plain.found(b"a*", b"aaa"),
+        (4, vec![0, 3, 0, 2, 0, 1, 0, 0])
+    );
+    assert_eq!(
+        plain.found(b"[a-c]{2,3}x?", b"abcx"),
+        (3, vec![0, 4, 0, 3, 0, 2])
+    );
+
+    // A vector that is too small has the longest matches.
+    let three_pairs = Run {
+        pairs: 3,
+        ..compiled_with(PCRE2_NO_AUTO_POSSESS)
+    };
+    assert_eq!(
+        three_pairs.found(b"a*", b"aaaa"),
+        (0, vec![0, 4, 0, 3, 0, 2])
+    );
+
+    // The shortest match ends the search.
+    let shortest = Run {
+        options: PCRE2_DFA_SHORTEST,
+        ..compiled_with(PCRE2_NO_AUTO_POSSESS)
+    };
+    assert_eq!(shortest.found(b"a*", b"aaaa"), (1, vec![0, 0]));
+}
+
+#[test]
+fn characters_types_and_classes_match_like_the_original() {
+    assert_eq!(found(b"(?i)k+", b"Kk"), (1, vec![0, 2]));
+    assert_eq!(found(b"\\w+\\s\\d", b"ab 1"), (1, vec![0, 4]));
+    assert_eq!(found(b"a\\Rb", b"a\r\nb"), (1, vec![0, 4]));
+    assert_eq!(found(b"a\\Cb", b"axb"), (1, vec![0, 3]));
+    assert_eq!(
+        compiled_with(PCRE2_DOTALL).found(b"a.b", b"a\r\nb"),
+        failed(PCRE2_ERROR_NOMATCH)
+    );
+
+    let utf = compiled_with(PCRE2_UTF);
+    assert_eq!(
+        utf.found(b"\\X\\X", "e\u{301}a".as_bytes()),
+        (1, vec![0, 4])
+    );
+    assert_eq!(
+        utf.found(b"\\p{Lu}+", "a\u{c9}\u{c0}b".as_bytes()),
+        (1, vec![1, 5])
+    );
+}
+
+#[test]
+fn items_without_support_are_errors() {
+    assert_eq!(found(b"(a)\\1", b"aa"), failed(PCRE2_ERROR_DFA_UITEM));
+    assert_eq!(found(b"a(*THEN)b", b"ab"), failed(PCRE2_ERROR_DFA_UITEM));
+}
+
+#[test]
+fn partial_matches_go_on_in_a_restart() {
+    let code = compile(b"abc\\d+", 0, None).unwrap();
+    let mut data = MatchData::new(10);
+    let mut workspace = [0; 1000];
+    let mut run = |subject: &[u8], options| {
+        let rc = dfa_match(&code, subject, 0, options, &mut data, None, &mut workspace);
+        (rc, data.ovector()[..2].to_vec())
+    };
+    assert_eq!(
+        run(b"xabc12", PCRE2_PARTIAL_HARD),
+        (PCRE2_ERROR_PARTIAL, vec![1, 6])
+    );
+    assert_eq!(run(b"3x", PCRE2_DFA_RESTART), (1, vec![0, 1]));
+
+    // A soft partial match prefers a complete one.
+    assert_eq!(run(b"xabc12", PCRE2_PARTIAL_SOFT), (1, vec![1, 6]));
+
+    // The first half of a newline of two at the end of the subject is a
+    // partial match.
+    let hard = with_options(PCRE2_PARTIAL_HARD);
+    assert_eq!(hard.found(b"abc$", b"abc\r"), failed(PCRE2_ERROR_NOMATCH));
+    assert_eq!(
+        hard.found(b"(*CRLF)abc$", b"abc\r"),
+        (PCRE2_ERROR_PARTIAL, vec![0, 4])
+    );
+    assert_eq!(
+        hard.found(b"(*CRLF)a.", b"a\r"),
+        (PCRE2_ERROR_PARTIAL, vec![0, 2])
+    );
+}
+
+#[test]
+fn small_workspace_is_an_error() {
+    let run = compiled_with(PCRE2_NO_START_OPTIMIZE);
+    let mut workspace = [0; 20];
+    assert_eq!(
+        run.found_in(b"a|b|c|d", b"d", &mut workspace),
+        failed(PCRE2_ERROR_DFA_WSSIZE)
+    );
+    assert_eq!(
+        run.found_in(b"a|b|c", b"c", &mut workspace),
+        (1, vec![0, 1])
+    );
+}
+
+#[test]
+fn damaged_workspace_of_a_restart_does_not_panic() {
+    // The states of a restart come from the caller. Whatever they are,
+    // the match ends with some result.
+    let patterns: [(u32, &[u8]); 4] = [
+        (0, b"abc\\d+(?=x)|[a-z]{2,}z"),
+        (PCRE2_UTF, b"(?>a+)(b|c)*+\\X\\R"),
+        (0, b"^(a(?1)?b)$|(?(?=a)b|c)"),
+        (PCRE2_UTF, b"z{3,5}\\p{L}+?"),
+    ];
+    let mut seed = 0x2545_f491_u32;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    for (options, pattern) in patterns {
+        let code = compile(pattern, options, None).unwrap();
+        let length = code.re.code.len() as u32;
+        let mut data = MatchData::new(4);
+        for round in 0..2000 {
+            let mut workspace = [0; 200];
+            for unit in workspace.iter_mut() {
+                // Offsets inside the code, around it and far from it.
+                let value = next();
+                *unit = match value % 8 {
+                    0 => value as i32,
+                    1 => -((value >> 8) % (length + 4)).cast_signed(),
+                    2 => i32::MIN + (value % 3).cast_signed(),
+                    _ => ((value >> 8) % (length + 4)).cast_signed(),
+                };
+            }
+            workspace[0] = round & 1;
+            workspace[1] = 1 + (next() % 33).cast_signed();
+            let partial = if round & 2 == 0 {
+                0
+            } else {
+                PCRE2_PARTIAL_HARD
+            };
+            let options = PCRE2_DFA_RESTART | partial;
+            dfa_match(
+                &code,
+                b"ab1\r\nzzab",
+                0,
+                options,
+                &mut data,
+                None,
+                &mut workspace,
+            );
+        }
+    }
+}
