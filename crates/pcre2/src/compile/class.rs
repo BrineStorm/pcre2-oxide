@@ -696,9 +696,8 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                     self.put(code, flags | XCL_MAP);
                     code += 1;
                     self.copy_code(code, code + U::CLASS_MAP_SIZE, class_uchardata - code);
-                    for i in 0..U::CLASS_MAP_SIZE {
-                        self.put(code + i, self.classbits[i]);
-                    }
+                    let bits = self.classbits;
+                    self.put_map(code, &bits);
                     code = class_uchardata + U::CLASS_MAP_SIZE;
                 }
             } else {
@@ -739,9 +738,8 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
             OP_NCLASS
         };
         self.put(code, op);
-        for i in 0..U::CLASS_MAP_SIZE {
-            self.put(code + 1 + i, self.classbits[i]);
-        }
+        let bits = self.classbits;
+        self.put_map(code + 1, &bits);
         *pcode = code + 1 + U::CLASS_MAP_SIZE;
         Ok(pptr - 1)
     }

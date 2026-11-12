@@ -118,10 +118,8 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                         OP_CLASS
                     },
                 );
-                for (i, &bits) in info.bits.iter().enumerate() {
-                    self.put(code + 1 + i, bits);
-                }
-                code += 33;
+                self.put_map(code + 1, &info.bits);
+                code += 1 + U::CLASS_MAP_SIZE;
             }
             // One extended class. Its map goes back in.
             ECL_XCLASS => {
@@ -148,9 +146,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                     self.put(code + 1 + U::LINK_SIZE, flags | map_flag);
                     code += header;
                     if map > 0 {
-                        for (i, &bits) in info.bits.iter().enumerate() {
-                            self.put(code + i, bits);
-                        }
+                        self.put_map(code, &info.bits);
                         code += map;
                     }
                     code += rest_len;
@@ -178,9 +174,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                         let flags = self.get(previous + 1 + U::LINK_SIZE);
                         self.put(previous + 1 + U::LINK_SIZE, flags | ECL_MAP);
                         self.copy_code(map_start, map_start + map, code - map_start);
-                        for (i, &bits) in info.bits.iter().enumerate() {
-                            self.put(map_start + i, bits);
-                        }
+                        self.put_map(map_start, &info.bits);
                         code += map;
                     }
                     self.put_link(previous + 1, (code - previous) as u32);
@@ -408,9 +402,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                         info.length = 1;
                         info.single = if op == OP_CLASS { ECL_NONE } else { ECL_ANY };
                         self.put(code_start, info.single);
-                        for (i, bits) in info.bits.iter_mut().enumerate() {
-                            *bits = self.get(code_start + 1 + i);
-                        }
+                        info.bits = self.get_map(code_start + 1);
                         // The room of the map is still needed for a while.
                         if self.lengthrun {
                             *lengthptr += code - (code_start + 1);

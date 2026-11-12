@@ -70,6 +70,9 @@ pub trait CodeUnit:
     /// A byte of code units in the order of memory, as the original reads
     /// the bitmap of a class through a pointer to bytes.
     fn byte_of(units: &[Self], index: usize) -> Option<u8>;
+    /// The code unit with an index in bytes that lie in the order of
+    /// memory, as the original writes the bitmap of a class.
+    fn unit_of(bytes: &[u8], index: usize) -> Self;
 }
 
 /// Reads the character at a position, `GETCHARINC`.
@@ -153,6 +156,10 @@ impl CodeUnit for u8 {
 
     fn byte_of(units: &[Self], index: usize) -> Option<u8> {
         units.get(index).copied()
+    }
+
+    fn unit_of(bytes: &[u8], index: usize) -> Self {
+        bytes[index]
     }
 
     fn ord2utf(c: u32, buffer: &mut [Self]) -> usize {
@@ -265,6 +272,10 @@ impl CodeUnit for u16 {
             .get(index / 2)
             .map(|unit| unit.to_ne_bytes()[index % 2])
     }
+
+    fn unit_of(bytes: &[u8], index: usize) -> Self {
+        u16::from_ne_bytes([bytes[2 * index], bytes[2 * index + 1]])
+    }
 }
 
 impl CodeUnit for u32 {
@@ -323,6 +334,11 @@ impl CodeUnit for u32 {
         units
             .get(index / 4)
             .map(|unit| unit.to_ne_bytes()[index % 4])
+    }
+
+    fn unit_of(bytes: &[u8], index: usize) -> Self {
+        let at = 4 * index;
+        u32::from_ne_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
     }
 }
 

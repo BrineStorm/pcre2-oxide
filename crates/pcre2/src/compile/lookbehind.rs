@@ -467,7 +467,11 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
                             itemminlength = 1;
                             itemlength = 2;
                         } else if escape > ESC_b && escape < ESC_Z {
-                            if self.cb.external_options & PCRE2_UTF != 0 && escape == ESC_C {
+                            // In UTF-32 \C is one character.
+                            if U::WIDTH != 32
+                                && self.cb.external_options & PCRE2_UTF != 0
+                                && escape == ESC_C
+                            {
                                 return Err(ERR36);
                             }
                             itemlength = 1;

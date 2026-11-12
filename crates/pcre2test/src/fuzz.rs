@@ -18,6 +18,9 @@
 //! convert options, the pattern, the glob separator and the glob escape, all
 //! in hex. The answer is `V <error> <offset>` or `V 0 <converted pattern>`.
 //!
+//! A line that starts with `W16` or `W32` is a case of the first kind in 16
+//! or 32 bits, with four or eight hex digits for each code unit.
+//!
 //! A line that starts with `X` goes through the POSIX interface. Its fields
 //! are the flags of `regcomp()`, the pattern, the flags of `regexec()`, the
 //! subject and the start and end of `REG_STARTEND`. The answer is
@@ -26,8 +29,8 @@
 
 use pcre2_rs::posix::{regcomp, regexec, RegMatch, REG_STARTEND};
 use pcre2_rs::{
-    compile, dfa_match, match_pattern, pattern_convert, Code, ConvertContext, MatchContext,
-    MatchData, PCRE2_ERROR_PARTIAL, PCRE2_UNSET,
+    compile, dfa_match, match_pattern, pattern_convert, Code, CodeUnit, ConvertContext,
+    MatchContext, MatchData, PCRE2_ERROR_PARTIAL, PCRE2_UNSET,
 };
 
 /// The number of entries of `pmatch` in a POSIX case.
@@ -39,17 +42,27 @@ const LIMIT: u32 = 100_000;
 const DFA_WORKSPACE: usize = 1000;
 
 fn bytes(hex: &str) -> Option<Vec<u8>> {
+    units(hex)
+}
+
+/// Code units of a width from hex, with two, four or eight digits for each.
+fn units<U: CodeUnit>(hex: &str) -> Option<Vec<U>> {
     if hex == "-" {
         return Some(Vec::new());
     }
+    let digits = U::WIDTH as usize / 4;
     (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
+        .step_by(digits)
+        .map(|i| {
+            u32::from_str_radix(hex.get(i..i + digits)?, 16)
+                .ok()
+                .map(U::from_u32)
+        })
         .collect()
 }
 
 /// The return code and the offsets that it covers.
-fn result(rc: i32, data: &MatchData) -> String {
+fn result<U: CodeUnit>(rc: i32, data: &MatchData<U>) -> String {
     let pairs = match rc {
         PCRE2_ERROR_PARTIAL => 1,
         0 => data.ovector_count() as usize,
@@ -136,26 +149,32 @@ fn run_posix(fields: &[&str]) -> String {
 pub fn run_case(line: &str) -> String {
     let fields: Vec<&str> = line.split(' ').collect();
     match fields.first() {
-        Some(&"V") => return run_conversion(&fields[1..]),
-        Some(&"X") => return run_posix(&fields[1..]),
-        _ => {}
+        Some(&"V") => run_conversion(&fields[1..]),
+        Some(&"X") => run_posix(&fields[1..]),
+        Some(&"W16") => run_match::<u16>(&fields[1..]),
+        Some(&"W32") => run_match::<u32>(&fields[1..]),
+        _ => run_match::<u8>(&fields),
     }
+}
+
+/// Compiles and matches in a width, for a line of four fields.
+fn run_match<U: CodeUnit>(fields: &[&str]) -> String {
     let [copts, pattern, mopts, subject] = fields[..] else {
         return "E bad line".to_string();
     };
     let (Ok(copts), Some(pattern), Ok(mopts), Some(subject)) = (
         u32::from_str_radix(copts, 16),
-        bytes(pattern),
+        units::<U>(pattern),
         u32::from_str_radix(mopts, 16),
-        bytes(subject),
+        units::<U>(subject),
     ) else {
         return "E bad field".to_string();
     };
-    let code: Code = match compile(&pattern, copts, None) {
+    let code: Code<U> = match compile(&pattern, copts, None) {
         Ok(code) => code,
         Err(error) => return format!("C {} {}", error.code, error.offset),
     };
-    let mut context = MatchContext::new();
+    let mut context = MatchContext::<U>::default();
     context.set_match_limit(LIMIT);
     context.set_depth_limit(LIMIT);
 

@@ -1413,6 +1413,27 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
         b.code += U::LINK_SIZE;
     }
 
+    /// Writes the bitmap of a class, 32 bytes in the code units of the width.
+    pub(super) fn put_map(&mut self, index: usize, bits: &[u8; 32]) {
+        for i in 0..U::CLASS_MAP_SIZE {
+            let unit = U::unit_of(bits, i);
+            self.put(index + i, unit.to_u32());
+        }
+    }
+
+    /// Reads the bitmap of a class that `put_map` wrote.
+    pub(super) fn get_map(&self, index: usize) -> [u8; 32] {
+        let mut bits = [0; 32];
+        let units = self
+            .code
+            .get(index..index + U::CLASS_MAP_SIZE)
+            .unwrap_or_default();
+        for (k, byte) in bits.iter_mut().enumerate() {
+            *byte = U::byte_of(units, k).unwrap_or(0);
+        }
+        bits
+    }
+
     /// Copies a part of the code to another place, which may overlap it.
     pub(super) fn copy_code(&mut self, from: usize, to: usize, length: usize) {
         let end = from.max(to) + length;
@@ -1638,7 +1659,8 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
             // lookbehinds and with the other matching function.
             ESC_C => {
                 self.cb.external_flags |= PCRE2_HASBKC;
-                if !utf {
+                // In 32 bits a code unit is a character also in UTF mode.
+                if !utf || U::WIDTH == 32 {
                     escape = i32::from(OP_ALLANY);
                 }
             }
