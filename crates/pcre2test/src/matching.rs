@@ -460,6 +460,15 @@ impl Session<'_> {
         count
     }
 
+    /// Reports a copy or a get that failed, with the message of the error.
+    /// Returns false when the error has no message.
+    fn substring_failed(&mut self, what: &str, id: &[u8], detail: &str, rc: i32) -> bool {
+        self.print(&format!("{what} substring "));
+        self.out.extend_from_slice(id);
+        self.print(&format!("{detail} failed ({rc}): "));
+        print_error_message(&mut self.out, rc, "", "\n", false)
+    }
+
     /// Shows the captured strings that the copy and get modifiers ask for,
     /// by number, by name and as a list, `copy_and_get()`. Returns false
     /// when an error has no message.
@@ -486,8 +495,7 @@ impl Session<'_> {
             let copied = substring_copy_bynumber(&self.match_data, code, subject, n, &mut buffer);
             match copied {
                 Err(rc) => {
-                    self.print(&format!("Copy substring {n} failed ({rc}): "));
-                    if !print_error_message(&mut self.out, rc, "", "\n", false) {
+                    if !self.substring_failed("Copy", n.to_string().as_bytes(), "", rc) {
                         return false;
                     }
                 }
@@ -499,8 +507,7 @@ impl Session<'_> {
             }
             match substring_length_bynumber(&self.match_data, code, n) {
                 Err(rc) => {
-                    self.print(&format!("Get substring {n} length failed ({rc}): "));
-                    if !print_error_message(&mut self.out, rc, "", "\n", false) {
+                    if !self.substring_failed("Get", n.to_string().as_bytes(), " length", rc) {
                         return false;
                     }
                 }
@@ -514,10 +521,7 @@ impl Session<'_> {
             let copied = substring_copy_byname(&self.match_data, code, subject, &name, &mut buffer);
             match copied {
                 Err(rc) => {
-                    self.print("Copy substring \"");
-                    self.out.extend_from_slice(&name);
-                    self.print(&format!("\" failed ({rc}): "));
-                    if !print_error_message(&mut self.out, rc, "", "\n", false) {
+                    if !self.substring_failed("Copy", &quoted(&name), "", rc) {
                         return false;
                     }
                 }
@@ -530,10 +534,7 @@ impl Session<'_> {
             }
             match substring_length_byname(&self.match_data, code, &name) {
                 Err(rc) => {
-                    self.print("Get substring \"");
-                    self.out.extend_from_slice(&name);
-                    self.print(&format!("\" length failed ({rc}): "));
-                    if !print_error_message(&mut self.out, rc, "", "\n", false) {
+                    if !self.substring_failed("Get", &quoted(&name), " length", rc) {
                         return false;
                     }
                 }
@@ -544,8 +545,7 @@ impl Session<'_> {
         for n in get_numbers {
             match substring_get_bynumber(&self.match_data, code, subject, n) {
                 Err(rc) => {
-                    self.print(&format!("Get substring {n} failed ({rc}): "));
-                    if !print_error_message(&mut self.out, rc, "", "\n", false) {
+                    if !self.substring_failed("Get", n.to_string().as_bytes(), "", rc) {
                         return false;
                     }
                 }
@@ -561,10 +561,7 @@ impl Session<'_> {
             let group = self.group_of_name(code, &name);
             match substring_get_byname(&self.match_data, code, subject, &name) {
                 Err(rc) => {
-                    self.print("Get substring \"");
-                    self.out.extend_from_slice(&name);
-                    self.print(&format!("\" failed ({rc}): "));
-                    if !print_error_message(&mut self.out, rc, "", "\n", false) {
+                    if !self.substring_failed("Get", &quoted(&name), "", rc) {
                         return false;
                     }
                 }
@@ -748,4 +745,9 @@ impl Session<'_> {
             self.print(&format!("{i:2}: {line}\n"));
         }
     }
+}
+
+/// A name in quotes, as the messages about copies and gets show it.
+fn quoted(name: &[u8]) -> Vec<u8> {
+    [b"\"", name, b"\""].concat()
 }

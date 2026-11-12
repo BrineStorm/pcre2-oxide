@@ -104,13 +104,14 @@ impl Matcher<'_> {
         let mut ecode = self.fr().ecode + 1 + LINK_SIZE;
         let mut found = None;
         loop {
-            let numbers = match self.op_at(ecode) {
-                OP_CREF => vec![self.imm2(ecode + 1)],
-                OP_DNCREF => self.named_numbers(ecode),
-                _ => break,
-            };
             if found.is_none() {
-                found = numbers.into_iter().find(|&number| self.is_set(number));
+                found = match self.op_at(ecode) {
+                    OP_CREF => Some(self.imm2(ecode + 1)).filter(|&n| self.is_set(n)),
+                    OP_DNCREF => self.named_numbers(ecode).find(|&n| self.is_set(n)),
+                    _ => break,
+                };
+            } else if !matches!(self.op_at(ecode), OP_CREF | OP_DNCREF) {
+                break;
             }
             ecode += if self.op_at(ecode) == OP_CREF {
                 1 + IMM2_SIZE
@@ -206,16 +207,15 @@ impl Matcher<'_> {
 
     /// The numbers of the groups of a duplicated name, from the entry of
     /// the name table at the code position.
-    fn named_numbers(&self, ecode: usize) -> Vec<u32> {
+    fn named_numbers(&self, ecode: usize) -> impl Iterator<Item = u32> + '_ {
         let entry_size = usize::from(self.re.name_entry_size);
         let first = self.imm2(ecode + 1) as usize * entry_size;
         let count = self.imm2(ecode + 1 + IMM2_SIZE) as usize;
         let table = &self.re.name_table;
         (0..count)
-            .map(|i| first + i * entry_size)
-            .filter(|&slot| slot + 1 < table.len())
-            .map(|slot| u32::from(table[slot]) << 8 | u32::from(table[slot + 1]))
-            .collect()
+            .map(move |i| first + i * entry_size)
+            .filter(move |&slot| slot + 1 < table.len())
+            .map(move |slot| u32::from(table[slot]) << 8 | u32::from(table[slot + 1]))
     }
 
     /// `OP_COND` and `OP_SCOND`. The condition picks the first branch or
@@ -254,13 +254,10 @@ impl Matcher<'_> {
             }
             OP_DNRREF => {
                 current_recurse != RECURSE_UNSET
-                    && self.named_numbers(ecode).contains(&current_recurse)
+                    && self.named_numbers(ecode).any(|n| n == current_recurse)
             }
             OP_CREF => self.is_set(self.imm2(ecode + 1)),
-            OP_DNCREF => self
-                .named_numbers(ecode)
-                .into_iter()
-                .any(|number| self.is_set(number)),
+            OP_DNCREF => self.named_numbers(ecode).any(|number| self.is_set(number)),
             OP_FALSE | OP_FAIL => false,
             OP_TRUE => true,
             assertion => {
