@@ -14,8 +14,6 @@ use pcre2_rs::internal::*;
 pub(crate) const FRAME: &str =
     "------------------------------------------------------------------\n";
 
-/// The number of a group in a condition that tests for any recursion,
-
 /// The number of bytes of the bitmap of a class.
 const MAP_SIZE: usize = 32;
 

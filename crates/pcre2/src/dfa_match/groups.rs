@@ -10,8 +10,6 @@ use crate::consts::*;
 use crate::internal::*;
 use crate::r#match::callout::CalloutBlock;
 
-/// The value of `OP_RREF` that tests for any call of a group,
-
 /// The integers that an offset takes in a 64-bit build of the original,
 /// `OVEC_UNIT`. The heap limit counts with it.
 const OVEC_UNIT: u32 = 2;
