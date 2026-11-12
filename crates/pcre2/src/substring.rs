@@ -90,7 +90,9 @@ pub fn substring_length_bynumber(
     } else if rc < 0 {
         return Err(rc);
     }
-    if number > u32::from(code.re.top_bracket) {
+    // After a DFA match the vector has matches, as many as the return
+    // code says, or a full vector for a return code of zero.
+    if !match_data.matched_by_dfa && number > u32::from(code.re.top_bracket) {
         return Err(PCRE2_ERROR_NOSUBSTRING);
     }
     if number >= u32::from(match_data.oveccount) {
@@ -98,7 +100,12 @@ pub fn substring_length_bynumber(
     }
     let left = match_data.ovector[2 * number as usize];
     let right = match_data.ovector[2 * number as usize + 1];
-    if left == PCRE2_UNSET {
+    let unset = if match_data.matched_by_dfa {
+        rc > 0 && number >= rc as u32
+    } else {
+        left == PCRE2_UNSET
+    };
+    if unset {
         return Err(PCRE2_ERROR_UNSET);
     }
     if left > match_data.subject_length || right > match_data.subject_length {
@@ -151,7 +158,11 @@ pub fn substring_get_bynumber(
 
 /// The number of the first group with a name that is set. Gives
 /// `PCRE2_ERROR_UNSET` when the ones in the vector of offsets are unset.
+/// A DFA match has no groups to find by name.
 fn first_set_number(match_data: &MatchData, code: &Code, name: &[u8]) -> Result<u32, i32> {
+    if match_data.matched_by_dfa {
+        return Err(PCRE2_ERROR_DFA_UFUNC);
+    }
     let (first, last) = substring_nametable_scan(code, name)?;
     let size = usize::from(code.re.name_entry_size);
     let mut failure = PCRE2_ERROR_UNAVAILABLE;

@@ -414,6 +414,7 @@ fn run_match(
     match_data.frame_ovectors = matcher.ovectors;
     match_data.heapframes_size = matcher.heapframes_size;
     match_data.options = original_options;
+    match_data.matched_by_dfa = false;
     match_data.subject_length = length;
     match_data.start_offset = start_offset;
     let mark_name = |mark: Option<usize>| {

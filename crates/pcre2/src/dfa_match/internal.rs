@@ -1,0 +1,472 @@
+//! The run of a pattern, or of a group of it, from one position of the
+//! subject, `internal_dfa_match()` of pcre2_dfa_match.c.
+//!
+//! The states live in the workspace as in the original: two integers of
+//! bookkeeping, then two lists of states of three integers each. That
+//! keeps the size checks and the restart after a partial match the same.
+
+use super::frame::{Frame, Res};
+use super::{MatchBlock, INTS_PER_STATEBLOCK};
+use crate::config::LINK_SIZE;
+use crate::consts::*;
+use crate::internal::*;
+use crate::newline::NLTYPE_FIXED;
+use crate::utf::{back_char, get_char_len};
+
+/// Tells whether an opcode looks at a character of the subject, so that
+/// the end of the subject may have cut a match short. `poptable` of the
+/// original.
+fn poptable(op: u8) -> bool {
+    matches!(
+        op,
+        OP_NOT_WORD_BOUNDARY..=OP_EXTUNI
+            | OP_CHAR..=OP_ECLASS
+            | OP_NOT_UCP_WORD_BOUNDARY
+            | OP_UCP_WORD_BOUNDARY
+    )
+}
+
+impl MatchBlock<'_> {
+    /// A code unit of the pattern. A place after its end, which only a
+    /// damaged workspace of a restart can lead to, reads as `OP_END`.
+    pub(super) fn cu(&self, pos: usize) -> u8 {
+        self.code.get(pos).copied().unwrap_or(OP_END)
+    }
+
+    /// An offset of `LINK_SIZE` bytes in the code, `GET`.
+    pub(super) fn get(&self, pos: usize) -> usize {
+        usize::from(self.cu(pos)) << 8 | usize::from(self.cu(pos + 1))
+    }
+
+    /// A number of `IMM2_SIZE` bytes in the code, `GET2`.
+    pub(super) fn get2(&self, pos: usize) -> i32 {
+        i32::from(self.cu(pos)) << 8 | i32::from(self.cu(pos + 1))
+    }
+
+    /// The place that the link of a bracket or of an alternative leads
+    /// to. A link of zero, which valid code never has, is an error, so
+    /// that no loop over the branches can hang.
+    pub(super) fn next_branch(&self, pos: usize) -> Res<usize> {
+        match self.get(pos + 1) {
+            0 => Err(PCRE2_ERROR_INTERNAL),
+            link => Ok(pos + link),
+        }
+    }
+
+    /// The place of the closing bracket of a group, after its last branch.
+    pub(super) fn end_of_group(&self, mut pos: usize) -> Res<usize> {
+        loop {
+            pos = self.next_branch(pos)?;
+            if self.cu(pos) != OP_ALT {
+                return Ok(pos);
+            }
+        }
+    }
+
+    /// The length of a newline at a position, `IS_NEWLINE`.
+    pub(super) fn is_newline(&self, ptr: usize) -> Option<usize> {
+        let text = &self.subject[..self.end_subject];
+        self.newline.at(text, ptr, self.utf)
+    }
+
+    /// Tells whether the subject ends with the first code unit of a
+    /// newline of two, at the current character.
+    pub(super) fn newline_cut(&self, f: &Frame) -> bool {
+        f.ptr + 1 >= self.end_subject
+            && self.newline.nltype == NLTYPE_FIXED
+            && self.newline.nllen == 2
+            && f.c == u32::from(self.newline.nl[0])
+    }
+
+    /// Runs the pattern from a position of the subject,
+    /// `internal_dfa_match()`.
+    pub(super) fn internal_dfa_match(
+        &mut self,
+        current_subject: usize,
+        start_offset: usize,
+        offsets: &mut [usize],
+        workspace: &mut [i32],
+    ) -> i32 {
+        let workspace_size = workspace.len().min(i32::MAX as usize);
+        let mut f = Frame::new(
+            0,
+            current_subject,
+            start_offset,
+            offsets.len(),
+            workspace_size,
+        );
+        match self.scan(&mut f, workspace, offsets) {
+            Ok(rc) | Err(rc) => rc,
+        }
+    }
+
+    /// Moves along the subject with the states of a call, up to its
+    /// result.
+    fn scan(&mut self, f: &mut Frame, ws: &mut [i32], ov: &mut [usize]) -> Res<i32> {
+        self.enter(f, ws)?;
+        loop {
+            self.next_character(f, ws);
+            while f.i < f.active_count {
+                self.state(f, ws, ov)?;
+                f.i += 1;
+            }
+
+            // The states of this character are done. Without states for
+            // the next one, all the matches are found. A partial match
+            // needs a state that could go on but for the end of the
+            // subject.
+            if f.new_count == 0 {
+                let hard = self.moptions & PCRE2_PARTIAL_HARD != 0;
+                let soft = self.moptions & PCRE2_PARTIAL_SOFT != 0;
+                if f.could_continue
+                    && (hard || (soft && f.match_count < 0))
+                    && (f.partial_newline
+                        || (f.ptr >= self.end_subject
+                            && (f.ptr > self.start_used_ptr || self.allowemptypartial)))
+                {
+                    f.match_count = PCRE2_ERROR_PARTIAL;
+                }
+                break;
+            }
+            f.ptr += f.clen;
+        }
+
+        // With PCRE2_ENDANCHORED a match must end at the end of the
+        // subject.
+        if f.match_count >= 0
+            && (self.moptions | self.poptions) & PCRE2_ENDANCHORED != 0
+            && f.ptr < self.end_subject
+        {
+            f.match_count = PCRE2_ERROR_NOMATCH;
+        }
+        Ok(f.match_count)
+    }
+
+    /// The start of a call: the limits and the first states, one for each
+    /// branch of the group.
+    fn enter(&mut self, f: &mut Frame, ws: &mut [i32]) -> Res<()> {
+        let count = self.match_call_count;
+        self.match_call_count = count.wrapping_add(1);
+        if count >= self.match_limit {
+            return Err(PCRE2_ERROR_MATCHLIMIT);
+        }
+        if f.rlevel > self.match_limit_depth {
+            return Err(PCRE2_ERROR_DEPTHLIMIT);
+        }
+        f.rlevel += 1;
+
+        let start = f.this_start_code;
+        let op = self.cu(start);
+        if op == OP_ASSERTBACK || op == OP_ASSERTBACK_NOT {
+            // A lookbehind moves back by the length of its longest branch,
+            // or as far as it can, and each branch waits for the
+            // characters that it does not need to pass.
+            let mut max_back = 0;
+            let mut end_code = start;
+            loop {
+                max_back = max_back.max(self.get2(end_code + 2 + LINK_SIZE) as usize);
+                end_code = self.next_branch(end_code)?;
+                if self.cu(end_code) != OP_ALT {
+                    break;
+                }
+            }
+
+            let gone_back;
+            if self.utf {
+                let mut count = 0;
+                while count < max_back && f.current_subject > 0 {
+                    f.current_subject -= 1;
+                    f.current_subject = back_char(self.subject, f.current_subject);
+                    count += 1;
+                }
+                gone_back = count;
+            } else {
+                gone_back = f.current_subject.min(max_back);
+                f.current_subject -= gone_back;
+            }
+            self.start_used_ptr = self.start_used_ptr.min(f.current_subject);
+
+            // A branch starts with OP_REVERSE, unless its length is zero.
+            let mut end_code = start;
+            loop {
+                let reverse = self.cu(end_code + 1 + LINK_SIZE) == OP_REVERSE;
+                let (revlen, back) = if reverse {
+                    (1 + IMM2_SIZE, self.get2(end_code + 2 + LINK_SIZE) as usize)
+                } else {
+                    (0, 0)
+                };
+                if back <= gone_back {
+                    let bstate = (end_code + 1 + LINK_SIZE + revlen) as i32;
+                    f.add_new_data(ws, -bstate, 0, (gone_back - back) as i32)?;
+                }
+                end_code = self.next_branch(end_code)?;
+                if self.cu(end_code) != OP_ALT {
+                    break;
+                }
+            }
+            f.end_code = end_code;
+        } else if f.rlevel == 1 && self.moptions & PCRE2_DFA_RESTART != 0 {
+            // A restart goes on from the states that the last match left
+            // as the active ones. They become the new ones.
+            f.end_code = self.end_of_group(start)?;
+            let count = usize::try_from(ws[1]).unwrap_or(0).min(f.wscount);
+            f.new_count = count;
+            if ws[0] == 0 {
+                let from = f.active_states;
+                ws.copy_within(from..from + count * INTS_PER_STATEBLOCK, f.new_states);
+            }
+        } else {
+            let capture = matches!(op, OP_CBRA | OP_SCBRA | OP_CBRAPOS | OP_SCBRAPOS);
+            let mut length = 1 + LINK_SIZE + if capture { IMM2_SIZE } else { 0 };
+            let mut end_code = start;
+            loop {
+                f.add_new(ws, (end_code + length) as i32, 0)?;
+                end_code = self.next_branch(end_code)?;
+                length = 1 + LINK_SIZE;
+                if self.cu(end_code) != OP_ALT {
+                    break;
+                }
+            }
+            f.end_code = end_code;
+        }
+
+        // The bit that tells which list is the current one.
+        ws[0] = 0;
+        f.ptr = f.current_subject;
+        Ok(())
+    }
+
+    /// Makes the new states the active ones for the next character of the
+    /// subject and loads the character.
+    fn next_character(&mut self, f: &mut Frame, ws: &mut [i32]) {
+        f.partial_newline = false;
+        f.could_continue = f.reset_could_continue;
+        f.reset_could_continue = false;
+        self.last_used_ptr = self.last_used_ptr.max(f.ptr);
+
+        std::mem::swap(&mut f.active_states, &mut f.new_states);
+        f.active_count = f.new_count;
+        f.new_count = 0;
+        f.i = 0;
+
+        // The restart reads these two.
+        ws[0] ^= 1;
+        ws[1] = f.active_count as i32;
+
+        if f.ptr < self.end_subject {
+            (f.c, f.clen) = get_char_len(&self.subject[..self.end_subject], f.ptr, self.utf);
+        } else {
+            f.clen = 0;
+            f.c = NOTACHAR;
+        }
+    }
+
+    /// Acts on the state that the scan is at. It can add states for the
+    /// current character, as at a parenthesis, or for the next one.
+    fn state(&mut self, f: &mut Frame, ws: &mut [i32], ov: &mut [usize]) -> Res<()> {
+        let current = f.active(ws, f.i);
+        let mut state_offset = current.offset;
+
+        // A negative offset holds the state back until the characters in
+        // its data have passed.
+        if state_offset < 0 {
+            if current.data > 0 {
+                // At the end of the subject no character passes, and the
+                // state just waits out its count. A valid state has at
+                // most one character to wait for there, which `$` sets
+                // for a newline that the end cuts. A greater count is
+                // from a damaged workspace of a restart and is cut down,
+                // so that the wait ends.
+                let mut wait = current.data - 1;
+                if f.clen == 0 {
+                    wait = wait.min(1);
+                }
+                f.add_new_data(ws, state_offset, current.count, wait)?;
+                if f.could_continue {
+                    f.reset_could_continue = true;
+                }
+                return Ok(());
+            }
+            state_offset = state_offset.checked_neg().unwrap_or(i32::MAX);
+            ws[f.active_states + f.i * INTS_PER_STATEBLOCK] = state_offset;
+        }
+
+        // A state that is there already with the same count is skipped.
+        // This also ends loops over an empty string.
+        for j in 0..f.i {
+            let other = f.active(ws, j);
+            if other.offset == state_offset && other.count == current.count {
+                return Ok(());
+            }
+        }
+
+        // Only the workspace of a restart that the caller has damaged
+        // can have a state outside of the code.
+        let code = state_offset as usize;
+        if code >= self.code.len() {
+            return Err(PCRE2_ERROR_DFA_BADRESTART);
+        }
+        let op = self.code[code];
+        let (clen, ptr) = (f.clen, f.ptr);
+        let end_subject = self.end_subject;
+
+        if clen == 0 && poptable(op) {
+            f.could_continue = true;
+        }
+
+        match op {
+            // A closing bracket. Inside the pattern the next opcode goes
+            // on, and a repeat adds the start of the group. At the end of
+            // the pattern there is a match, unless it is an empty one that
+            // the options forbid. The matches so far move up, so that the
+            // longest one is first.
+            OP_KET | OP_KETRMIN | OP_KETRMAX | OP_KETRPOS => {
+                if code != f.end_code {
+                    f.add_active(ws, state_offset + 1 + LINK_SIZE as i32, 0)?;
+                    if op != OP_KET {
+                        f.add_active(ws, state_offset - self.get(code + 1) as i32, 0)?;
+                    }
+                } else if ptr > f.current_subject
+                    || (self.moptions & PCRE2_NOTEMPTY == 0
+                        && (self.moptions & PCRE2_NOTEMPTY_ATSTART == 0
+                            || f.current_subject > self.start_offset))
+                {
+                    if f.match_count < 0 {
+                        f.match_count = i32::from(f.offsetcount >= 2);
+                    } else if f.match_count > 0 {
+                        f.match_count += 1;
+                        if f.match_count as usize * 2 > f.offsetcount {
+                            f.match_count = 0;
+                        }
+                    }
+                    let filled = if f.match_count == 0 {
+                        f.offsetcount
+                    } else {
+                        f.match_count as usize * 2
+                    };
+                    if filled > 2 {
+                        ov.copy_within(0..filled - 2, 2);
+                    }
+                    if f.offsetcount >= 2 {
+                        ov[0] = f.current_subject;
+                        ov[1] = ptr;
+                    }
+                    if self.moptions & PCRE2_DFA_SHORTEST != 0 {
+                        return Err(f.match_count);
+                    }
+                }
+            }
+
+            // These opcodes add to the states of the current character
+            // without a look at it.
+            OP_ALT => {
+                let end = self.end_of_group(code)?;
+                f.add_active(ws, end as i32, 0)?;
+            }
+
+            OP_BRA | OP_SBRA | OP_CBRA | OP_SCBRA => {
+                let capture = op == OP_CBRA || op == OP_SCBRA;
+                let mut length = 1 + LINK_SIZE + if capture { IMM2_SIZE } else { 0 };
+                let mut branch = code;
+                loop {
+                    f.add_active(ws, (branch + length) as i32, 0)?;
+                    branch = self.next_branch(branch)?;
+                    length = 1 + LINK_SIZE;
+                    if self.cu(branch) != OP_ALT {
+                        break;
+                    }
+                }
+            }
+
+            OP_BRAZERO | OP_BRAMINZERO | OP_SKIPZERO => {
+                if op != OP_SKIPZERO {
+                    f.add_active(ws, state_offset + 1, 0)?;
+                }
+                let end = self.end_of_group(code + 1)?;
+                f.add_active(ws, (end + 1 + LINK_SIZE) as i32, 0)?;
+            }
+
+            OP_CIRC => {
+                if ptr == 0 && self.moptions & PCRE2_NOTBOL == 0 {
+                    f.add_active(ws, state_offset + 1, 0)?;
+                }
+            }
+
+            OP_CIRCM => {
+                if (ptr == 0 && self.moptions & PCRE2_NOTBOL == 0)
+                    || ((ptr != end_subject || self.poptions & PCRE2_ALT_CIRCUMFLEX != 0)
+                        && self.newline.before(self.subject, ptr, self.utf).is_some())
+                {
+                    f.add_active(ws, state_offset + 1, 0)?;
+                }
+            }
+
+            OP_EOD => {
+                if ptr >= end_subject {
+                    if self.moptions & PCRE2_PARTIAL_HARD != 0 {
+                        return Err(PCRE2_ERROR_PARTIAL);
+                    }
+                    f.add_active(ws, state_offset + 1, 0)?;
+                }
+            }
+
+            OP_SOD => {
+                if ptr == 0 {
+                    f.add_active(ws, state_offset + 1, 0)?;
+                }
+            }
+
+            OP_SOM => {
+                if ptr == f.start_offset {
+                    f.add_active(ws, state_offset + 1, 0)?;
+                }
+            }
+
+            OP_EODN => {
+                let last_newline = || {
+                    self.is_newline(ptr)
+                        .is_some_and(|nllen| ptr + nllen == end_subject)
+                };
+                if clen == 0 || last_newline() {
+                    if self.moptions & PCRE2_PARTIAL_HARD != 0 {
+                        return Err(PCRE2_ERROR_PARTIAL);
+                    }
+                    f.add_active(ws, state_offset + 1, 0)?;
+                }
+            }
+
+            OP_DOLL | OP_DOLLM => {
+                let newline = self.is_newline(ptr);
+                if self.moptions & PCRE2_NOTEOL == 0 {
+                    let at_newline = self.poptions & PCRE2_DOLLAR_ENDONLY == 0
+                        && newline
+                            .is_some_and(|nllen| op == OP_DOLLM || ptr + nllen == end_subject);
+                    if clen == 0 && self.moptions & PCRE2_PARTIAL_HARD != 0 {
+                        f.could_continue = true;
+                    } else if clen == 0 || at_newline {
+                        f.add_active(ws, state_offset + 1, 0)?;
+                    } else if self.moptions & (PCRE2_PARTIAL_HARD | PCRE2_PARTIAL_SOFT) != 0
+                        && self.newline_cut(f)
+                    {
+                        if self.moptions & PCRE2_PARTIAL_HARD != 0 {
+                            f.reset_could_continue = true;
+                            f.add_new_data(ws, -(state_offset + 1), 0, 1)?;
+                        } else {
+                            f.could_continue = true;
+                            f.partial_newline = true;
+                        }
+                    }
+                } else if op == OP_DOLLM && newline.is_some() {
+                    f.add_active(ws, state_offset + 1, 0)?;
+                }
+            }
+
+            // (?!) is compiled to OP_FAIL. The other backtracking verbs
+            // are not supported.
+            OP_FAIL => {}
+
+            _ => return Err(PCRE2_ERROR_DFA_UITEM),
+        }
+        Ok(())
+    }
+}
