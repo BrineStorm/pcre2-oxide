@@ -4,8 +4,9 @@
 use crate::compile::RealCode;
 use crate::config::LINK_SIZE;
 use crate::consts::{PCRE2_MATCH_UNSET_BACKREF, PCRE2_UCP, PCRE2_UTF};
-use crate::find_bracket::{at, find_bracket, get2};
+use crate::find_bracket::find_bracket;
 use crate::internal::*;
+use crate::reader::{self, imm2, link, op as at};
 
 mod start_bits;
 
@@ -38,18 +39,9 @@ struct RecurseCheck<'a> {
 
 /// The index of the opcode that closes the group at `index`, after its last
 /// branch.
-fn group_end(code: &[u8], mut index: usize) -> Result<usize, NoLength> {
-    loop {
-        let link = get2(code, index + 1);
-        // No code of the generator has a link of zero. It would loop here.
-        if link == 0 {
-            return Err(NoLength::UnknownOpcode);
-        }
-        index += link;
-        if at(code, index) != OP_ALT {
-            return Ok(index);
-        }
-    }
+fn group_end(code: &[u8], index: usize) -> Result<usize, NoLength> {
+    // No code of the generator has a link of zero.
+    reader::group_end(code, index).ok_or(NoLength::UnknownOpcode)
 }
 
 /// The index after a back reference whose repeat, if it has one, is at
@@ -63,7 +55,7 @@ fn repeated_reference(code: &[u8], cc: usize, d: i32, branchlength: i32) -> (usi
         }
         OP_CRPLUS | OP_CRMINPLUS | OP_CRPOSPLUS => (1, cc + 1),
         OP_CRRANGE | OP_CRMINRANGE | OP_CRPOSRANGE => {
-            (get2(code, cc + 1) as i64, cc + 1 + 2 * IMM2_SIZE)
+            (imm2(code, cc + 1) as i64, cc + 1 + 2 * IMM2_SIZE)
         }
         _ => (1, cc),
     };
@@ -197,7 +189,7 @@ impl MinLength<'_> {
         let mut prev_recurse_d = 0;
         let mut once_fudge = 0;
         let mut had_recurse = false;
-        let mut nextbranch = code + get2(units, code + 1);
+        let mut nextbranch = code + link(units, code + 1);
         let mut cc = code + 1 + LINK_SIZE;
 
         // A group that could be empty has a least length of zero.
@@ -232,7 +224,7 @@ impl MinLength<'_> {
                     // is empty, so the condition adds nothing. This covers
                     // a DEFINE as well.
                     if op == OP_COND || op == OP_SCOND {
-                        let cs = cc + get2(units, cc + 1);
+                        let cs = cc + link(units, cc + 1);
                         if at(units, cs) != OP_ALT {
                             cc = cs + 1 + LINK_SIZE;
                             continue;
@@ -257,7 +249,7 @@ impl MinLength<'_> {
                 // The length of a capture group is remembered for the next
                 // repeat of it. With (?| the groups of one number differ.
                 OP_CBRA | OP_SCBRA | OP_CBRAPOS | OP_SCBRAPOS => {
-                    let recno = get2(units, cc + 1 + LINK_SIZE);
+                    let recno = imm2(units, cc + 1 + LINK_SIZE) as usize;
                     if dupcapused || recno != prev_cap_recno {
                         prev_cap_recno = recno;
                         prev_cap_d = self.find_minlength(cc, recurses)?;
@@ -281,7 +273,7 @@ impl MinLength<'_> {
                     if op != OP_ALT || length == 0 {
                         return Ok(length);
                     }
-                    nextbranch = cc + get2(units, cc + 1);
+                    nextbranch = cc + link(units, cc + 1);
                     cc += 1 + LINK_SIZE;
                     branchlength = 0;
                     had_recurse = false;
@@ -316,7 +308,7 @@ impl MinLength<'_> {
                 | OP_UCP_WORD_BOUNDARY => cc += OP_LENGTHS[usize::from(op)],
 
                 OP_CALLOUT_STR => {
-                    let size = get2(units, cc + 1 + 2 * LINK_SIZE);
+                    let size = link(units, cc + 1 + 2 * LINK_SIZE);
                     if size == 0 {
                         return Err(NoLength::UnknownOpcode);
                     }
@@ -350,13 +342,13 @@ impl MinLength<'_> {
 
                 // An exact count is in characters.
                 OP_EXACT | OP_EXACTI | OP_NOTEXACT | OP_NOTEXACTI => {
-                    branchlength += get2(units, cc + 1) as i32;
+                    branchlength += imm2(units, cc + 1) as i32;
                     cc += 2 + IMM2_SIZE;
                     cc += self.extra_length(cc);
                 }
 
                 OP_TYPEEXACT => {
-                    branchlength += get2(units, cc + 1) as i32;
+                    branchlength += imm2(units, cc + 1) as i32;
                     let item = at(units, cc + 1 + IMM2_SIZE);
                     cc += 2 + IMM2_SIZE;
                     if item == OP_PROP || item == OP_NOTPROP {
@@ -410,7 +402,7 @@ impl MinLength<'_> {
                 // A class with the repeat that may follow it.
                 OP_CLASS | OP_NCLASS | OP_XCLASS | OP_ECLASS => {
                     cc += if op == OP_XCLASS || op == OP_ECLASS {
-                        get2(units, cc + 1)
+                        link(units, cc + 1)
                     } else {
                         OP_LENGTHS[usize::from(OP_CLASS)]
                     };
@@ -422,7 +414,7 @@ impl MinLength<'_> {
                         OP_CRSTAR | OP_CRMINSTAR | OP_CRQUERY | OP_CRMINQUERY | OP_CRPOSSTAR
                         | OP_CRPOSQUERY => cc += 1,
                         OP_CRRANGE | OP_CRMINRANGE | OP_CRPOSRANGE => {
-                            branchlength += get2(units, cc + 1) as i32;
+                            branchlength += imm2(units, cc + 1) as i32;
                             cc += 1 + 2 * IMM2_SIZE;
                         }
                         _ => branchlength += 1,
@@ -435,8 +427,8 @@ impl MinLength<'_> {
                 OP_DNREF | OP_DNREFI => {
                     let mut d = 0;
                     if !dupcapused && re.overall_options & PCRE2_MATCH_UNSET_BACKREF == 0 {
-                        let first = get2(units, cc + 1);
-                        let count = get2(units, cc + 1 + IMM2_SIZE);
+                        let first = imm2(units, cc + 1) as usize;
+                        let count = imm2(units, cc + 1 + IMM2_SIZE) as usize;
                         d = i32::MAX;
                         for recno in NameTable::of(re).numbers(first, count) {
                             let recno = recno as usize;
@@ -454,7 +446,7 @@ impl MinLength<'_> {
 
                 // A back reference by number.
                 OP_REF | OP_REFI => {
-                    let recno = get2(units, cc + 1);
+                    let recno = imm2(units, cc + 1) as usize;
                     let d = self.reference_length(cc, recno, recurses, &mut had_recurse)?;
                     cc += OP_LENGTHS[usize::from(op)];
                     (cc, branchlength) = repeated_reference(units, cc, d, branchlength);
@@ -464,8 +456,8 @@ impl MinLength<'_> {
                 // number, so the length of the last call is good for the
                 // next one of the same group.
                 OP_RECURSE => {
-                    let cs = get2(units, cc + 1);
-                    let recno = get2(units, cs + 1 + LINK_SIZE);
+                    let cs = link(units, cc + 1);
+                    let recno = imm2(units, cs + 1 + LINK_SIZE) as usize;
                     if recno == prev_recurse_recno {
                         branchlength += prev_recurse_d;
                     } else {

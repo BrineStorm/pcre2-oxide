@@ -25,6 +25,7 @@ mod newline;
 mod opcodes;
 mod pattern_info;
 pub mod posix;
+pub mod reader;
 mod script_run;
 mod serialize;
 mod study;
