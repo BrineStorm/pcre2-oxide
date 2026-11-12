@@ -6,6 +6,7 @@ pub(crate) mod engine;
 mod groups;
 mod repeat_char;
 mod repeat_class;
+mod repeat_type;
 mod single;
 
 use crate::compile::Code;
@@ -519,6 +520,20 @@ mod tests {
         assert_eq!(found(b"\xe9*", b"\xe9\xe9x"), (1, vec![0, 2], (0, 2)));
         // A possessive repeat gives nothing back.
         assert_eq!(rc(b"a*+a", b"aaa", 0), PCRE2_ERROR_NOMATCH);
+    }
+
+    #[test]
+    fn repeats_of_character_types_match_like_the_original() {
+        assert_eq!(found(b"\\d+", b"ab123c"), (1, vec![2, 5], (2, 5)));
+        // The newline that stops `.*` counts as looked at.
+        assert_eq!(found(b"a.*c", b"abcbc\nc"), (1, vec![0, 5], (0, 6)));
+        assert_eq!(found(b"\\w*?x", b"abx"), (1, vec![0, 3], (0, 3)));
+        assert_eq!(found(b"\\R{2}", b"\r\n\n"), (1, vec![0, 3], (0, 3)));
+        assert_eq!(found(b"x\\R*y", b"x\r\n\ry"), (1, vec![0, 5], (0, 5)));
+        assert_eq!(found(b"\\s++a", b"  a"), (1, vec![0, 3], (0, 3)));
+        assert_eq!(found(b"(?s).{2,3}", b"ab"), (1, vec![0, 2], (0, 2)));
+        assert_eq!(found(b"\\H+\\h", b"ab c"), (1, vec![0, 3], (0, 3)));
+        assert_eq!(found(b"\\D{2}", b"1ab"), (1, vec![1, 3], (1, 3)));
     }
 
     #[test]

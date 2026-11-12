@@ -323,7 +323,7 @@ impl Matcher<'_> {
     }
 
     /// Notes a partial match when a CR at the end may start a CRLF.
-    fn partial_crlf(&mut self, eptr: usize) -> Result<(), i32> {
+    pub(super) fn partial_crlf(&mut self, eptr: usize) -> Result<(), i32> {
         let nl = self.mb.newline;
         if self.mb.partial != 0
             && eptr + 1 >= self.mb.end_subject

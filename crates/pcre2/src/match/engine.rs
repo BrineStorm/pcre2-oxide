@@ -54,6 +54,8 @@ pub(crate) const RM29: u8 = 29;
 pub(crate) const RM30: u8 = 30;
 pub(crate) const RM31: u8 = 31;
 pub(crate) const RM32: u8 = 32;
+pub(crate) const RM33: u8 = 33;
+pub(crate) const RM34: u8 = 34;
 pub(crate) const RM200: u8 = 200;
 pub(crate) const RM201: u8 = 201;
 pub(crate) const RM202: u8 = 202;
@@ -516,6 +518,7 @@ impl Matcher<'_> {
             OP_NOT | OP_NOTI => self.not(op),
             OP_STAR..=OP_POSUPTOI => self.char_repeat(op),
             OP_NOTSTAR..=OP_NOTPOSUPTOI => self.not_repeat(op),
+            OP_TYPESTAR..=OP_TYPEPOSUPTO => self.type_repeat(op),
             OP_CLASS | OP_NCLASS => self.class(),
             OP_NOT_DIGIT..=OP_WORDCHAR => self.char_type(op),
             OP_ANYNL => self.anynl(),
@@ -559,6 +562,8 @@ impl Matcher<'_> {
             RM26 | RM28 => Ok(self.char_max_resume(rrc)),
             RM29 | RM31 | RM204 | RM206 => self.not_min_resume(rrc),
             RM30 | RM32 | RM205 | RM207 => Ok(self.not_max_resume(rrc)),
+            RM33 => self.type_min_resume(rrc),
+            RM34 => Ok(self.type_max_resume(rrc)),
             RM202 => self.wide_char_min_resume(rrc),
             RM203 => Ok(self.wide_char_max_resume(rrc)),
             _ => Err(PCRE2_ERROR_INTERNAL),
