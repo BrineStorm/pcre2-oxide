@@ -3,3 +3,4 @@ upstream/
 internal/
 CLAUDE.md
 .claude/
+__pycache__/
