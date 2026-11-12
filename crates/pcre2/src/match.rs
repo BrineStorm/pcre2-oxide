@@ -807,9 +807,11 @@ mod tests {
         assert_eq!(mark(b"(*MARK:X)a|b", b"a"), (1, Some(b"X".to_vec())));
         assert_eq!(mark(b"(*MARK:X)a|b", b"b"), (1, None));
         assert_eq!(
-            mark(b"(*MARK:X)a", b"b"),
+            mark(b"(*MARK:X)a\\d", b"ab"),
             (PCRE2_ERROR_NOMATCH, Some(b"X".to_vec()))
         );
+        // Without its first code unit the subject is not tried at all.
+        assert_eq!(mark(b"(*MARK:X)a", b"b"), (PCRE2_ERROR_NOMATCH, None));
     }
 
     #[test]
@@ -1074,43 +1076,80 @@ mod tests {
 
     #[test]
     fn optimizations_of_the_start_skip_where_no_match_can_begin() {
-        // The units that the passes after the code generator find, set by
-        // hand. The results are the ones of the original in testoutput1.
-        let with_units = |pattern: &[u8], flags: u32, first: u8, last: u8| {
-            let mut re = compile(pattern, 0, None).unwrap().re;
-            re.flags |= flags;
-            re.first_codeunit = u32::from(first);
-            re.last_codeunit = u32::from(last);
-            Code { re }
-        };
-        let run = |code: &Code, subject: &[u8]| {
-            let mut data = MatchData::from_pattern(code);
-            let rc = match_pattern(code, subject, 0, 0, &mut data, None);
+        // The results are the ones of the original in testoutput1.
+        let run = |pattern: &[u8], options: u32, subject: &[u8]| {
+            let code = compile(pattern, options, None).unwrap();
+            let mut data = MatchData::from_pattern(&code);
+            let rc = match_pattern(&code, subject, 0, 0, &mut data, None);
             (rc, data.ovector().to_vec(), data.mark().map(<[u8]>::to_vec))
         };
 
         // (*COMMIT) acts only where the first code unit is.
-        let commit = with_units(b"(*COMMIT)ABC", PCRE2_FIRSTSET, b'A', 0);
-        assert_eq!(run(&commit, b"DEFABC"), (1, vec![3, 6], None));
-        let mut plain = commit.clone();
-        plain.re.optimization_flags &= !PCRE2_OPTIM_START_OPTIMIZE;
-        assert_eq!(run(&plain, b"DEFABC").0, PCRE2_ERROR_NOMATCH);
+        assert_eq!(run(b"(*COMMIT)ABC", 0, b"DEFABC"), (1, vec![3, 6], None));
+        assert_eq!(
+            run(b"(*COMMIT)ABC", PCRE2_NO_START_OPTIMIZE, b"DEFABC").0,
+            PCRE2_ERROR_NOMATCH
+        );
 
         // Without the required code unit the match does not run, and no
         // mark comes back.
-        let required = with_units(b"(?=a(*MARK:A)b)..x", PCRE2_LASTSET, 0, b'x');
         assert_eq!(
-            run(&required, b"abpq"),
+            run(b"(?=a(*MARK:A)b)..x", 0, b"abpq"),
             (PCRE2_ERROR_NOMATCH, vec![0, 0], None)
         );
         assert_eq!(
-            run(&required, b"abxy"),
+            run(b"(?=a(*MARK:A)b)..x", 0, b"abxy"),
             (1, vec![0, 3], Some(b"A".to_vec()))
         );
 
         // A caseless first code unit is found in either case.
-        let caseless = with_units(b"(?i)b", PCRE2_FIRSTSET | PCRE2_FIRSTCASELESS, b'b', 0);
-        assert_eq!(run(&caseless, b"aaB").1, vec![2, 3]);
+        assert_eq!(run(b"(?i)b", 0, b"aaB").1, vec![2, 3]);
+    }
+
+    #[test]
+    fn compiled_pattern_knows_where_a_match_can_start() {
+        // The values come from the library of the original.
+        let units = |pattern: &[u8], options: u32| {
+            let re = compile(pattern, options, None).unwrap().re;
+            let flags = re.flags
+                & (PCRE2_FIRSTSET
+                    | PCRE2_FIRSTCASELESS
+                    | PCRE2_LASTSET
+                    | PCRE2_LASTCASELESS
+                    | PCRE2_STARTLINE);
+            let first = (re.flags & PCRE2_FIRSTSET != 0).then_some(re.first_codeunit as u8);
+            let last = (re.flags & PCRE2_LASTSET != 0).then_some(re.last_codeunit as u8);
+            (flags, first, last, re.overall_options & PCRE2_ANCHORED != 0)
+        };
+        const F: u32 = PCRE2_FIRSTSET;
+        const L: u32 = PCRE2_LASTSET;
+        assert_eq!(units(b"abc", 0), (F | L, Some(b'a'), Some(b'c'), false));
+        assert_eq!(units(b"a*b", 0), (L, None, Some(b'b'), false));
+        assert_eq!(units(b"ab|ac", 0), (F, Some(b'a'), None, false));
+        assert_eq!(units(b"(?=ab)c", 0), (F | L, Some(b'c'), Some(b'b'), false));
+        assert_eq!(
+            units(b"(?i:a)b", 0),
+            (F | PCRE2_FIRSTCASELESS | L, Some(b'a'), Some(b'b'), false)
+        );
+        assert_eq!(units(b"(?=x)\\w", 0), (F, Some(b'x'), None, false));
+        assert_eq!(units(b"^abc", 0), (F, Some(b'a'), None, true));
+        assert_eq!(units(b"^a\\d+b", 0), (F | L, Some(b'a'), Some(b'b'), true));
+        assert_eq!(units(b"(?m)^a|^b", 0), (PCRE2_STARTLINE, None, None, false));
+        assert_eq!(
+            units(b".*a", 0),
+            (PCRE2_STARTLINE | L, None, Some(b'a'), false)
+        );
+        assert_eq!(units(b"(?s).*a", 0), (L, None, Some(b'a'), true));
+        assert_eq!(
+            units(b"(.*)a\\1", PCRE2_DOTALL),
+            (L, None, Some(b'a'), false)
+        );
+        assert_eq!(units(b"(?s).*(*PRUNE)a", 0), (L, None, Some(b'a'), false));
+        assert_eq!(units(b"a(*ACCEPT)b", 0), (F, Some(b'a'), None, false));
+        assert_eq!(
+            units(b"abc", PCRE2_NO_START_OPTIMIZE),
+            (0, None, None, false)
+        );
     }
 
     #[test]

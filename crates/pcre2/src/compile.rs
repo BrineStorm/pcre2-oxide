@@ -1,5 +1,6 @@
 //! Compilation of a pattern. After pcre2_compile.c.
 
+mod anchor;
 mod cgroup;
 mod class;
 mod errors;
@@ -27,11 +28,13 @@ use crate::context::CompileContext;
 use crate::find_bracket::{find_bracket, find_recurse};
 use crate::internal::{
     CBITS_OFFSET, CTYPES_OFFSET, DEFAULT_TABLES, FCC_OFFSET, OP_BRA, OP_END, PCRE2_BSR_SET,
-    PCRE2_HASACCEPT, PCRE2_MATCH_EMPTY, PCRE2_MODE8, PCRE2_NE_ATST_SET, PCRE2_NL_SET, PCRE2_NOJIT,
+    PCRE2_FIRSTCASELESS, PCRE2_FIRSTSET, PCRE2_HASACCEPT, PCRE2_LASTCASELESS, PCRE2_LASTSET,
+    PCRE2_MATCH_EMPTY, PCRE2_MODE8, PCRE2_NE_ATST_SET, PCRE2_NL_SET, PCRE2_NOJIT,
     PCRE2_NOTEMPTY_SET, PCRE2_OPTIM_AUTO_POSSESS, PCRE2_OPTIM_DOTSTAR_ANCHOR,
-    PCRE2_OPTIM_START_OPTIMIZE,
+    PCRE2_OPTIM_START_OPTIMIZE, PCRE2_STARTLINE,
 };
 use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF, NLTYPE_FIXED};
+use crate::ucd::ucd_othercase;
 use crate::utf::valid_utf;
 
 /// The option bits that are allowed together with `PCRE2_LITERAL`.
@@ -754,7 +757,7 @@ fn finish_compile(
     generator.lengthrun = false;
     generator.put(0, OP_BRA);
     let mut code = 0;
-    let (nonempty, _units) = match generator.compile_regex(
+    let (nonempty, units) = match generator.compile_regex(
         start.external_options,
         start.xoptions,
         &mut code,
@@ -789,27 +792,104 @@ fn finish_compile(
         flags |= PCRE2_HASACCEPT;
     }
 
-    // What follows in the original is absent so far. It is the automatic
-    // possessification, the check for an anchored pattern, the first and
-    // the required code unit and the study of the pattern. A pattern
-    // matches the same without them.
+    // The automatic possessification and the study of the pattern are
+    // absent so far. A pattern matches the same without them.
+    let info = anchor::AnchorInfo {
+        code: &code,
+        backref_map: cb.backref_map,
+        had_pruneorskip: cb.had_pruneorskip,
+        dotstar_anchor: start.optim_flags & PCRE2_OPTIM_DOTSTAR_ANCHOR != 0,
+    };
+    let mut overall_options = start.external_options;
+    if overall_options & PCRE2_ANCHORED == 0 && info.is_anchored(0, 0, 0, false) {
+        overall_options |= PCRE2_ANCHORED;
+    }
+    let mut first_codeunit = 0;
+    let mut last_codeunit = 0;
+    let mut minlength = 0;
+    if start.optim_flags & PCRE2_OPTIM_START_OPTIMIZE != 0 {
+        let utf = overall_options & PCRE2_UTF != 0;
+        let ucp = overall_options & PCRE2_UCP != 0;
+        // A code unit has another case when the tables or Unicode give it
+        // one.
+        let caseless = |unit: u32| {
+            if unit < 128 || (!utf && !ucp && unit < 255) {
+                u32::from(cb.fcc[unit as usize]) != unit
+            } else {
+                ucp && !utf && ucd_othercase(unit) != unit
+            }
+        };
+        let generate::CodeUnits {
+            mut firstcu,
+            mut firstcuflags,
+            mut reqcu,
+            mut reqcuflags,
+        } = units;
+        // (*ACCEPT) can end a match before the required code unit.
+        if cb.had_accept {
+            reqcu = 0;
+            reqcuflags = generate::REQ_NONE;
+        }
+
+        // A first code unit that an assertion at the start requires is
+        // used, unless it is the required one, as in /(?=a)b?a/.
+        if firstcuflags >= generate::REQ_NONE {
+            let (asserted, assertedflags) = info.find_firstassertedcu(0, 0);
+            if assertedflags < generate::REQ_NONE && asserted != reqcu {
+                (firstcu, firstcuflags) = (asserted, assertedflags);
+            }
+        }
+
+        if firstcuflags < generate::REQ_NONE {
+            first_codeunit = firstcu;
+            flags |= PCRE2_FIRSTSET;
+            minlength += 1;
+            if firstcuflags & generate::REQ_CASELESS != 0 && caseless(firstcu) {
+                flags |= PCRE2_FIRSTCASELESS;
+            }
+        } else if overall_options & PCRE2_ANCHORED == 0 && info.is_startline(0, 0, 0, false) {
+            flags |= PCRE2_STARTLINE;
+        }
+
+        if reqcuflags < generate::REQ_NONE {
+            // In UTF mode a required code unit that continues the first
+            // character adds no character to the least length.
+            if !utf
+                || firstcuflags >= generate::REQ_NONE
+                || firstcu & 0x80 == 0
+                || reqcu & 0x80 == 0
+            {
+                minlength += 1;
+            }
+            // An anchored pattern uses it only after an item of varying
+            // length.
+            if overall_options & PCRE2_ANCHORED == 0 || reqcuflags & generate::REQ_VARY != 0 {
+                last_codeunit = reqcu;
+                flags |= PCRE2_LASTSET;
+                if reqcuflags & generate::REQ_CASELESS != 0 && caseless(reqcu) {
+                    flags |= PCRE2_LASTCASELESS;
+                }
+            }
+        }
+    }
+
     Ok(Code {
         re: RealCode {
             tables: &DEFAULT_TABLES,
             start_bitmap: [0; 32],
             compile_options: start.options,
-            overall_options: start.external_options,
+            overall_options,
             extra_options: start.xoptions,
             flags,
             limit_heap: start.limit_heap,
             limit_match: start.limit_match,
             limit_depth: start.limit_depth,
-            first_codeunit: 0,
-            last_codeunit: 0,
+            first_codeunit,
+            last_codeunit,
             bsr_convention: start.bsr as u16,
             newline_convention: start.newline as u16,
             max_lookbehind: cb.max_lookbehind as u16,
-            minlength: 0,
+            minlength,
             top_bracket: cb.bracount as u16,
             top_backref: cb.top_backref as u16,
             name_entry_size: cb.name_entry_size,

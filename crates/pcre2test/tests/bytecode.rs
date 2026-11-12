@@ -7,10 +7,7 @@
 use std::path::Path;
 
 use pcre2_rs::internal::ERROR_NOT_IMPLEMENTED;
-use pcre2_rs::{
-    compile, PCRE2_ANCHORED, PCRE2_NO_AUTO_POSSESS, PCRE2_NO_DOTSTAR_ANCHOR,
-    PCRE2_NO_START_OPTIMIZE,
-};
+use pcre2_rs::{compile, PCRE2_NO_AUTO_POSSESS, PCRE2_NO_DOTSTAR_ANCHOR, PCRE2_NO_START_OPTIMIZE};
 
 /// The optimizations that run after the code generator. The file was made
 /// without them.
@@ -27,8 +24,6 @@ fn bytes(hex: &str) -> Vec<u8> {
 }
 
 /// What the port gives for a line of the file, in the form of the file.
-/// The anchoring that the original finds after the code generator is
-/// absent so far, so the option for it is left out on both sides.
 fn result_of(options: u32, pattern: &[u8]) -> Option<String> {
     match compile(pattern, options | PLAIN, None) {
         Err(error) if error.code == ERROR_NOT_IMPLEMENTED => None,
@@ -45,7 +40,7 @@ fn result_of(options: u32, pattern: &[u8]) -> Option<String> {
             Some(format!(
                 "C {:08x} {:08x} {} {} {} {} {} {} {}",
                 re.flags,
-                re.overall_options & !PCRE2_ANCHORED,
+                re.overall_options,
                 re.top_bracket,
                 re.top_backref,
                 re.max_lookbehind,
@@ -56,16 +51,6 @@ fn result_of(options: u32, pattern: &[u8]) -> Option<String> {
             ))
         }
     }
-}
-
-/// The result of a line of the file without the option for anchoring.
-fn expected_of(result: &str) -> String {
-    let mut fields: Vec<String> = result.split(' ').map(str::to_string).collect();
-    if fields[0] == "C" {
-        let overall = u32::from_str_radix(&fields[2], 16).expect("hex options");
-        fields[2] = format!("{:08x}", overall & !PCRE2_ANCHORED);
-    }
-    fields.join(" ")
 }
 
 #[test]
@@ -85,11 +70,11 @@ fn code_is_the_code_of_the_original() {
 
         match result_of(options, &pattern) {
             None => absent += 1,
-            Some(ours) if ours == expected_of(result) => same += 1,
+            Some(ours) if ours == result => same += 1,
             Some(ours) => different.push(format!(
                 "{:?} with options {options:#x}\n  ours:   {ours}\n  theirs: {}",
                 String::from_utf8_lossy(&pattern),
-                expected_of(result)
+                result
             )),
         }
     }

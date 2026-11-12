@@ -89,6 +89,8 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   code unit, the start map, the start of a line and the least length. The engine gives
   the results of the original for all subjects of `testinput1`, on the code of the
   original.
+- Stage 1, passes after the code generator, first part. The check for an anchored
+  pattern and for a pattern that starts a line, and the first and the required code unit.
 - The captured strings by number and by name, and the driver modifiers that copy them,
   get them and find the least limits of a match.
 
@@ -103,30 +105,26 @@ comparison.
 
 The order of the steps for `pcre2_match`. Steps marked hard are larger or more intricate.
 
-1. The passes after the code generator for the anchors and the first and the required
-   code unit.
-2. The study of the least length of a match. Hard.
-3. The study of the code units that can start a match. Hard.
-4. The automatic possessification. Hard.
-5. Callouts in the engine and in the driver.
+1. The study of the least length of a match. Hard.
+2. The study of the code units that can start a match. Hard.
+3. The automatic possessification. Hard.
+4. Callouts in the engine and in the driver.
 
 Later, the code generator for classes in UTF mode, classes with set operators, the list of
 groups that a call gives back and the scan of a substring.
 
 ## Known gaps
 
-- Without the first and the required code unit some patterns backtrack until the match
-  limit, where the original finds no match at once, such as `(a+)*b` against a long run
-  of `a`. Verbs such as (*COMMIT) and marks give other results than the original where
-  its optimizations of the start skip positions.
+- Without the study of a pattern the least length of a match and the map of the code units
+  that can start one are absent. A match tries more start positions than the original,
+  which shows in the least limits that `find_limits` reports for some patterns.
 
 - A pattern that nests more than 32 groups is compiled in a thread of its own, with a
   stack for its depth. The original uses the stack of the caller and leaves the check to
   an optional stack guard.
 
-- The passes after the code generator are absent. They are the automatic
-  possessification, the check for an anchored pattern, the first and the required code
-  unit and the study of the pattern. A pattern matches the same without them.
+- The automatic possessification and the study of a pattern are absent. A pattern
+  matches the same without them.
 
 - The driver knows the C locale only. A pattern with another locale is refused the way the
   original refuses a locale that the system lacks.
