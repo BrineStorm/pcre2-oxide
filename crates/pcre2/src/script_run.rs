@@ -74,18 +74,22 @@ fn digit_set(c: u32) -> usize {
 /// significant character is one of those four scripts, the requirement is
 /// known at once. After Han the check waits for a character of another
 /// script.
-pub fn script_run(subject: &[u8], utf: bool) -> bool {
+///
+/// The part of `subject` from `start` to `end` is checked. Like in the
+/// original, a character that starts before `end` is read whole, also when
+/// it goes on after `end`. That happens after `\C` in UTF mode.
+pub fn script_run(subject: &[u8], start: usize, end: usize, utf: bool) -> bool {
     let mut require_state = Required::Unset;
     let mut require_map = [0u32; FULL_MAPSIZE];
     let mut require_digitset = 0;
-    let mut ptr = 0;
+    let mut ptr = start;
 
     // A string of fewer than two characters is a script run.
-    if ptr >= subject.len() {
+    if ptr >= end || ptr >= subject.len() {
         return true;
     }
     let mut c = get_char_inc(subject, &mut ptr, utf);
-    if ptr >= subject.len() {
+    if ptr >= end {
         return true;
     }
 
@@ -213,7 +217,7 @@ pub fn script_run(subject: &[u8], utf: bool) -> bool {
             }
         }
 
-        if ptr >= subject.len() {
+        if ptr >= end || ptr >= subject.len() {
             return true;
         }
         c = get_char_inc(subject, &mut ptr, utf);
@@ -224,8 +228,13 @@ pub fn script_run(subject: &[u8], utf: bool) -> bool {
 mod tests {
     use super::*;
 
+    /// Whether a whole string is a script run.
+    fn whole(subject: &[u8], utf: bool) -> bool {
+        script_run(subject, 0, subject.len(), utf)
+    }
+
     fn run(text: &str) -> bool {
-        script_run(text.as_bytes(), true)
+        whole(text.as_bytes(), true)
     }
 
     #[test]
@@ -362,14 +371,24 @@ mod tests {
 
     #[test]
     fn bytes_are_characters_without_utf_mode() {
-        assert!(script_run(b"ab", false));
-        assert!(script_run(b"a\xe9", false));
-        assert!(script_run(b"\xe9 1", false));
+        assert!(whole(b"ab", false));
+        assert!(whole(b"a\xe9", false));
+        assert!(whole(b"\xe9 1", false));
         // The two bytes of a Greek letter in UTF-8 are two Latin letters.
-        assert!(script_run("aα".as_bytes(), false));
-        assert!(!script_run("aα".as_bytes(), true));
-        assert!(script_run(b"", false));
-        assert!(script_run(b"\xff", false));
+        assert!(whole("aα".as_bytes(), false));
+        assert!(!whole("aα".as_bytes(), true));
+        assert!(whole(b"", false));
+        assert!(whole(b"\xff", false));
+    }
+
+    #[test]
+    fn a_character_cut_by_the_end_is_read_whole() {
+        // The end falls inside the second Greek letter, as after \C. Cut
+        // off, the letter would be an unassigned character.
+        let subject = "βα".as_bytes();
+        assert!(script_run(subject, 0, 3, true));
+        assert!(script_run(subject, 0, 1, true));
+        assert!(script_run(subject, 2, 0, true));
     }
 
     #[test]
@@ -381,11 +400,11 @@ mod tests {
             b"\xfd\xbf\xbf\xbf\xbf\xbf\xfd\xbf\xbf\xbf\xbf\xbf",
             b"a\xff\xfe",
         ] {
-            script_run(subject, true);
-            script_run(subject, false);
+            whole(subject, true);
+            whole(subject, false);
         }
         // A value above the last code point has an unknown script.
-        assert!(!script_run(b"a\xf4\x90\x80\x80", true));
+        assert!(!whole(b"a\xf4\x90\x80\x80", true));
     }
 
     #[test]

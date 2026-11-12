@@ -473,8 +473,7 @@ impl Matcher<'_> {
                 let start = self.frames[p.ok_or(PCRE2_ERROR_INTERNAL)?].eptr;
                 // After \C in UTF mode a repeat can back off to before its
                 // start. The original checks nothing then.
-                let run = self.subject.get(start..eptr).unwrap_or_default();
-                if !script_run(run, self.utf) {
+                if !script_run(self.subject, start, eptr, self.utf) {
                     return Ok(Step::Return(MATCH_NOMATCH));
                 }
             }
