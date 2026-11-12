@@ -82,7 +82,10 @@ fn information_matches_the_original() {
         re.name_count = number(fields[20]);
         re.optimization_flags = hex(fields[21]);
         re.start_bitmap.copy_from_slice(&bytes(fields[22]));
-        re.name_table = bytes(fields[23]);
+        let names_and_lists = bytes(fields[23]);
+        let names = usize::from(re.name_entry_size) * usize::from(re.name_count);
+        re.char_lists = names_and_lists[names..].to_vec();
+        re.name_table = names_and_lists[..names].to_vec();
 
         let modifiers = PatternModifiers {
             options: hex(fields[3]),

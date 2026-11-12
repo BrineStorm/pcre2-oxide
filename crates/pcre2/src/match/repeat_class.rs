@@ -25,7 +25,7 @@ impl Matcher<'_> {
         match frame.op {
             OP_XCLASS | OP_ECLASS => {
                 let data = &self.code[data..data + frame.locals.size];
-                let char_lists = &self.re.name_table;
+                let char_lists = &self.re.char_lists;
                 if frame.op == OP_XCLASS {
                     xclass(fc, data, char_lists)
                 } else {

@@ -746,7 +746,7 @@ mod tests {
         let mut expected = vec![0, 1, b'a', b'b', 0, 0, 0, 0];
         expected.extend(u16s(&[7, 0x401, 0x405, 0x409, 0x40d, 0x411, 0x415, 0x419]));
         expected.extend(u16s(&[0xdead, 6, 0x201, 0x205, 0x209, 0x20d, 0x211, 0x215]));
-        assert_eq!(re.name_table, expected);
+        assert_eq!([&re.name_table[..], &re.char_lists[..]].concat(), expected);
 
         // A class has the distance from its lists to the code in units of
         // two bytes.
@@ -764,11 +764,11 @@ mod tests {
 
         // The function that matches a class finds the lists there.
         let data = |class: usize| &re.code[class + 1 + LINK_SIZE..];
-        assert!(xclass(0x104, data(first), &re.name_table));
-        assert!(!xclass(0x103, data(first), &re.name_table));
-        assert!(!xclass(0x20c, data(first), &re.name_table));
-        assert!(xclass(0x20c, data(second), &re.name_table));
-        assert!(!xclass(0x10a, data(second), &re.name_table));
+        assert!(xclass(0x104, data(first), &re.char_lists));
+        assert!(!xclass(0x103, data(first), &re.char_lists));
+        assert!(!xclass(0x20c, data(first), &re.char_lists));
+        assert!(xclass(0x20c, data(second), &re.char_lists));
+        assert!(!xclass(0x10a, data(second), &re.char_lists));
     }
 
     #[test]

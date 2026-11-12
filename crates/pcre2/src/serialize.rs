@@ -79,7 +79,7 @@ pub fn serialize_encode(codes: &[&Code]) -> Result<Vec<u8>, i32> {
 
 /// Writes the block of one pattern.
 fn encode_code(re: &RealCode, data: &mut Vec<u8>) {
-    let code_start = CODE_HEADER_SIZE + re.name_table.len();
+    let code_start = CODE_HEADER_SIZE + re.name_table.len() + re.char_lists.len();
     let blocksize = code_start + re.code.len();
     let start = data.len();
     data.resize(start + CODE_HEADER_SIZE, 0);
@@ -120,6 +120,7 @@ fn encode_code(re: &RealCode, data: &mut Vec<u8>) {
         .copy_from_slice(&re.optimization_flags.to_le_bytes());
 
     data.extend_from_slice(&re.name_table);
+    data.extend_from_slice(&re.char_lists);
     data.extend_from_slice(&re.code);
 }
 
@@ -241,7 +242,8 @@ fn decode_code(block: &[u8], tables: Tables) -> Result<(RealCode, usize), i32> {
         name_entry_size,
         name_count,
         optimization_flags: word(OPTIMIZATION_FLAGS),
-        name_table: block[CODE_HEADER_SIZE..code_start].to_vec(),
+        name_table: block[CODE_HEADER_SIZE..CODE_HEADER_SIZE + names].to_vec(),
+        char_lists: block[CODE_HEADER_SIZE + names..code_start].to_vec(),
         code: block[code_start..].to_vec(),
     };
     Ok((re, blocksize))

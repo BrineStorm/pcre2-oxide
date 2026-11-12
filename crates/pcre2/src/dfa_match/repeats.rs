@@ -284,7 +284,7 @@ impl MatchBlock<'_> {
                 // The lists of characters of the class end where the code
                 // starts, like the name table of the port does.
                 let data = self.code.get(code + 1 + LINK_SIZE..ecode).unwrap_or(&[]);
-                let char_lists = &self.re.name_table;
+                let char_lists = &self.re.char_lists;
                 if op == OP_XCLASS {
                     xclass(c, data, char_lists)
                 } else {

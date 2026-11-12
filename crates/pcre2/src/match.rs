@@ -950,6 +950,7 @@ mod tests {
             name_count: 0,
             optimization_flags: 0,
             name_table: Vec::new(),
+            char_lists: Vec::new(),
             code,
         })
     }

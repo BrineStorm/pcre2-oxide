@@ -38,6 +38,8 @@ pub(crate) fn code_of(line: &str) -> Code {
     let fields: Vec<&str> = line.split(' ').collect();
     let flag = |i: usize| u32::from_str_radix(fields[i], 16).expect("a hex field");
     let count = |i: usize| fields[i].parse::<u16>().expect("a number");
+    let names_and_lists = bytes(fields[19]);
+    let names = usize::from(count(16)) * usize::from(count(17));
     Code::from_real_code(RealCode {
         tables: Tables::Static(&DEFAULT_TABLES),
         start_bitmap: bytes(fields[18]).try_into().expect("a bitmap of 32 bytes"),
@@ -59,7 +61,9 @@ pub(crate) fn code_of(line: &str) -> Code {
         name_entry_size: count(16),
         name_count: count(17),
         optimization_flags: flag(4),
-        name_table: bytes(fields[19]),
+        // The bytes before the code are the names and then the lists.
+        name_table: names_and_lists[..names].to_vec(),
+        char_lists: names_and_lists[names..].to_vec(),
         code: bytes(fields[20]),
     })
 }

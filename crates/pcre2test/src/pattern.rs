@@ -472,7 +472,8 @@ impl Session<'_> {
         // `show_memory_info()`. The original subtracts the fixed block and
         // the name table from the whole size, which leaves the code.
         if control & CTL_MEMORY != 0 {
-            let code_size = re.code.len();
+            // The lists of characters count as code, as in the original.
+            let code_size = re.code.len() + re.char_lists.len();
             self.print(&format!("Memory allocation - code size : {code_size}\n"));
             if !re.name_table.is_empty() {
                 let data_size = re.name_table.len();
@@ -484,7 +485,7 @@ impl Session<'_> {
                 code: &re.code,
                 name_table: &re.name_table,
                 name_entry_size: usize::from(re.name_entry_size),
-                char_lists: &re.name_table,
+                char_lists: &re.char_lists,
                 utf: re.overall_options & PCRE2_UTF != 0,
             };
             self.print(FRAME);

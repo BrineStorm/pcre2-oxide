@@ -242,12 +242,14 @@ pub struct RealCode {
     pub name_entry_size: u16,
     pub name_count: u16,
     pub optimization_flags: u32,
-    /// Everything between the header and the code of the original. First
-    /// the table of names, in which an entry has the number of a group and
-    /// its name. Then the lists of characters of the extended classes,
-    /// which start at a multiple of four bytes and end where the code
-    /// starts. The code refers to them by their distance from its start.
+    /// The table of names, in which an entry has the number of a group and
+    /// its name. The original keeps it between the header and the code.
     pub name_table: Vec<u8>,
+    /// The lists of characters of the extended classes, which follow the
+    /// table of names in the original. They start at a multiple of four
+    /// bytes after padding and end where the code starts. The code refers
+    /// to them by their distance from that end.
+    pub char_lists: Vec<u8>,
     pub code: Vec<u8>,
 }
 
@@ -817,11 +819,12 @@ fn finish_compile(
     generator.code.truncate(usedlength);
     let mut code = std::mem::take(&mut generator.code);
 
-    // The lists of characters follow the table of names. The original
-    // leaves the bytes of the padding between them as they are.
+    // The lists of characters follow the table of names, after padding.
+    // The original leaves the bytes of the padding as they are.
+    let mut char_lists = Vec::new();
     if lists_size != 0 {
-        cb.name_table.resize(before_code - lists_size, 0);
-        cb.name_table.append(&mut cb.char_lists);
+        char_lists.resize(before_code - lists_size - cb.name_table.len(), 0);
+        char_lists.append(&mut cb.char_lists);
     }
 
     // The calls of groups have the numbers of their groups. Now that the
@@ -850,7 +853,7 @@ fn finish_compile(
             fcc: cb.fcc,
             cbits: cb.cbits,
             ctypes: cb.ctypes,
-            char_lists: &cb.name_table,
+            char_lists: &char_lists,
         };
         if crate::auto_possess::auto_possessify(&mut code, &possess) != 0 {
             return Err(CompileError::new(ERR80, 0));
@@ -959,6 +962,7 @@ fn finish_compile(
         name_count: names as u16,
         optimization_flags: start.optim_flags,
         name_table: std::mem::take(&mut cb.name_table),
+        char_lists,
         code,
     };
 
