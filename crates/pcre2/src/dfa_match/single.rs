@@ -184,7 +184,15 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                             f.add_new(ws, state_offset + dlen + 1, 0)?;
                         }
                     } else {
-                        let lcc = |c: u32| self.re.tables[LCC_OFFSET + (c & 0xff) as usize];
+                        // `TABLE_GET(c, lcc, c)`, a character from 256 on
+                        // has no other case here.
+                        let lcc = |c: u32| {
+                            if c < 256 {
+                                u32::from(self.re.tables[LCC_OFFSET + c as usize])
+                            } else {
+                                c
+                            }
+                        };
                         if lcc(c) == lcc(d) {
                             f.add_new(ws, state_offset + 2, 0)?;
                         }

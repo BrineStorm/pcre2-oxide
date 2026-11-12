@@ -41,6 +41,9 @@ pub trait CodeUnit:
     const MAX_CHAR: u32;
     /// The code units of the bitmap of a class, 32 bytes.
     const CLASS_MAP_SIZE: usize = 32 / (Self::WIDTH as usize / 8);
+    /// The first value of the item of a class that refers to its lists of
+    /// characters, `XCL_LIST`. In 8 bits the item has two code units.
+    const XCL_LIST: u32 = if Self::WIDTH == 8 { 0x10 } else { 0x1000 };
     /// The lengths of the opcodes, `OP_lengths` of this width.
     const OP_LENGTHS: [usize; OP_TABLE_LENGTH] =
         op_lengths(Self::LINK_SIZE, Self::IMM2_SIZE, Self::CLASS_MAP_SIZE);

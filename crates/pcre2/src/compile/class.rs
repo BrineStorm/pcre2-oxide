@@ -307,7 +307,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
         let size = cranges.char_lists.len();
         if self.lengthrun {
             let size = size.next_multiple_of(4);
-            *lengthptr += 2 + U::LINK_SIZE;
+            *lengthptr += if U::WIDTH == 8 { 2 } else { 1 } + U::LINK_SIZE;
             if size > MAX_PATTERN_SIZE || self.cb.char_lists_size > MAX_PATTERN_SIZE - size {
                 return Err(ERR20);
             }
@@ -315,10 +315,15 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
             return Ok(code);
         }
 
-        let types = cranges.char_lists_types;
-        self.put(code, XCL_LIST | (types >> 8) as u8);
-        self.put(code + 1, types as u8);
-        code += 2;
+        let types = u32::from(cranges.char_lists_types);
+        if U::WIDTH == 8 {
+            self.put(code, U::XCL_LIST | (types >> 8));
+            self.put(code + 1, types & 0xff);
+            code += 2;
+        } else {
+            self.put(code, U::XCL_LIST | types);
+            code += 1;
+        }
 
         // The first run found the room for all lists. More than that is
         // an internal error.
@@ -597,12 +602,18 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
         }
 
         if let Some(cranges) = cranges {
-            // The ranges that start below 256 go into the map. They have
-            // the other cases already, so the map adds none.
+            // The ranges that start below 256 go into the map. In UTF and
+            // UCP modes they have the other cases already, so the map adds
+            // none. Otherwise the map adds them from the tables.
+            let map_options = if options & (PCRE2_UTF | PCRE2_UCP) != 0 {
+                options & !PCRE2_CASELESS
+            } else {
+                options
+            };
             let ranges = &cranges.ranges;
             let mut range = 0;
             while let Some(&(start, end)) = ranges.get(range).filter(|pair| pair.0 < 256) {
-                self.add_to_class(options & !PCRE2_CASELESS, xoptions, start, end);
+                self.add_to_class(map_options, xoptions, start, end);
                 if end > 255 {
                     break;
                 }

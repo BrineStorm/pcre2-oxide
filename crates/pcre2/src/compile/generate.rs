@@ -172,20 +172,27 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
         reader::op(&self.code, index)
     }
 
-    /// Writes a link, the high part first, `PUT`.
-    pub(super) fn put_link(&mut self, index: usize, value: u32) {
-        for i in 0..U::LINK_SIZE {
-            let shift = 8 * (U::LINK_SIZE - 1 - i);
-            self.put(index + i, (value >> shift) as u8);
+    /// Writes a number of `count` code units, the high part first. In 16 and
+    /// 32 bits the number has one code unit.
+    fn put_number(&mut self, index: usize, value: u32, count: usize) {
+        if count == 1 {
+            self.put(index, value);
+            return;
+        }
+        for i in 0..count {
+            let shift = 8 * (count - 1 - i);
+            self.put(index + i, (value >> shift) & 0xff);
         }
     }
 
-    /// Writes a value of `IMM2_SIZE` code units, the high part first, `PUT2`.
+    /// Writes a link, `PUT`.
+    pub(super) fn put_link(&mut self, index: usize, value: u32) {
+        self.put_number(index, value, U::LINK_SIZE);
+    }
+
+    /// Writes a value of `IMM2_SIZE` code units, `PUT2`.
     pub(super) fn put_imm2(&mut self, index: usize, value: u32) {
-        for i in 0..U::IMM2_SIZE {
-            let shift = 8 * (U::IMM2_SIZE - 1 - i);
-            self.put(index + i, (value >> shift) as u8);
-        }
+        self.put_number(index, value, U::IMM2_SIZE);
     }
 
     /// Reads a link, `GET`.

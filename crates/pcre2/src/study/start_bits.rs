@@ -133,7 +133,11 @@ impl<U: CodeUnit> StartBits<'_, U> {
     fn set_hspace_bits(&mut self) {
         self.set_bit(0x09);
         self.set_bit(0x20);
-        if self.utf {
+        if U::WIDTH != 8 {
+            // NBSP and every code unit from 255 on, whatever the mode.
+            self.set_bit(0xa0);
+            self.set_bit(0xff);
+        } else if self.utf {
             // The first bytes of U+00A0, U+1680, U+180E, U+2000 to U+205F
             // and U+3000.
             for c in [0xc2, 0xe1, 0xe2, 0xe3] {
@@ -149,7 +153,11 @@ impl<U: CodeUnit> StartBits<'_, U> {
         for c in [0x0a, 0x0b, 0x0c, 0x0d] {
             self.set_bit(c);
         }
-        if self.utf {
+        if U::WIDTH != 8 {
+            // NEL and every code unit from 255 on, whatever the mode.
+            self.set_bit(0x85);
+            self.set_bit(0xff);
+        } else if self.utf {
             // The first bytes of U+0085 and of U+2028 and U+2029.
             self.set_bit(0xc2);
             self.set_bit(0xe2);
@@ -329,7 +337,8 @@ impl<U: CodeUnit> StartBits<'_, U> {
     /// Scans the branches of the group at `code` and sets the bits of the
     /// code units that can start them, `set_start_bits()`.
     pub fn set_start_bits(&mut self, mut code: usize) -> Found {
-        let table_limit = if self.utf { 16 } else { 32 };
+        // In UTF-8 the bytes from 128 on start characters of their own.
+        let table_limit = if U::WIDTH == 8 && self.utf { 16 } else { 32 };
         let mut yield_ = Found::Done;
         self.calls += 1;
         if self.calls > 1000 {

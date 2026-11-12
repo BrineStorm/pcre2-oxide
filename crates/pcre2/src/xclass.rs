@@ -12,8 +12,8 @@ use crate::internal::{
     ECL_AND, ECL_MAP, ECL_NOT, ECL_OR, ECL_XCLASS, ECL_XOR, PT_ALNUM, PT_BIDICL, PT_BOOL, PT_GC,
     PT_LAMP, PT_PC, PT_PXGRAPH, PT_PXPRINT, PT_PXPUNCT, PT_PXSPACE, PT_PXXDIGIT, PT_SC, PT_SCX,
     PT_SPACE, PT_UCNC, PT_WORD, XCL_BEGIN_WITH_RANGE, XCL_CHAR_END, XCL_CHAR_LIST_HIGH_16_START,
-    XCL_CHAR_LIST_LOW_32_START, XCL_CHAR_SHIFT, XCL_END, XCL_ITEM_COUNT_MASK, XCL_LIST, XCL_MAP,
-    XCL_NOT, XCL_NOTPROP, XCL_PROP, XCL_SINGLE, XCL_TYPE_BIT_LEN, XCL_TYPE_MASK,
+    XCL_CHAR_LIST_LOW_32_START, XCL_CHAR_SHIFT, XCL_END, XCL_ITEM_COUNT_MASK, XCL_MAP, XCL_NOT,
+    XCL_NOTPROP, XCL_PROP, XCL_SINGLE, XCL_TYPE_BIT_LEN, XCL_TYPE_MASK,
 };
 use crate::opcodes::{OP_ECLASS, OP_NCLASS, OP_XCLASS};
 use crate::reader;
@@ -225,7 +225,7 @@ fn xclass_positive<U: CodeUnit>(c: u32, data: &[U], char_lists: &[u8], utf: bool
     // first one that is not below the character decides. In UTF mode the
     // characters are in UTF form, and in 8 bits they are in UTF-8 in every
     // mode.
-    if small(data, pos)? < XCL_LIST {
+    if data.get(pos)?.to_u32() < U::XCL_LIST {
         loop {
             let t = small(data, pos)?;
             pos += 1;
