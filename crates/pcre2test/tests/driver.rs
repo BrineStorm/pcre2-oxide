@@ -679,3 +679,34 @@ fn compiled_pattern_reports_jit_newline_and_unicode_items() {
          \x20   abc\n\n/x/\n"
     );
 }
+
+#[test]
+fn a_replacement_substitutes_with_callouts_and_a_size_of_the_buffer() {
+    assert_eq!(
+        output(
+            "/a(.)/g,replace=<$1>,substitute_callout\n    abac\\=substitute_skip=2\n    \
+             abac\\=replace=[x]\n    abac\\=replace=[300]y\n    abac\\=altglobal,replace=[4]$3\n    \
+             ab\\=substitute_matched,substitute_subject=abc\n"
+        ),
+        "/a(.)/g,replace=<$1>,substitute_callout\n    abac\\=substitute_skip=2\n \
+         1(2) Old 0 2 \"ab\" New 0 3 \"<b>\"\n 2(2) Old 2 4 \"ac\" New 3 6 \"<c> SKIPPED\"\n \
+         2: <b>ac\n    abac\\=replace=[x]\n** Bad buffer size in replacement string\n    \
+         abac\\=replace=[300]y\n** Replacement buffer setting (300) is too large (max 256)\n    \
+         abac\\=altglobal,replace=[4]$3\n** Altglobal is not supported with replace: ignored\n\
+         Failed: error -49 at offset 2 in replacement: unknown substring\n        here: $3 |<--|\n    \
+         ab\\=substitute_matched,substitute_subject=abc\n\
+         ** substitute_subject is longer than match subject buffer\n"
+    );
+    // The case callout of the driver has letters that grow in upper case.
+    assert_eq!(
+        output(
+            "/a(.)/substitute_extended,substitute_case_callout\n    \
+             abf\\=replace=\\U$1o\n    ab\\=replace=[3]\\Uf$1,substitute_overflow_length\n    \
+             ab\\=replace=x\\U!\n"
+        ),
+        "/a(.)/substitute_extended,substitute_case_callout\n    abf\\=replace=\\U$1o\n \
+         1: bOOf\n    ab\\=replace=[3]\\Uf$1,substitute_overflow_length\n\
+         Failed: error -48: no more memory: 4 code units are needed\n    ab\\=replace=x\\U!\n\
+         Failed: error -69: error performing replacement case transformation\n"
+    );
+}

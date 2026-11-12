@@ -126,6 +126,8 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   callout, and a substitution that starts from a match made before. A test compares the
   results with the ones of the original, which `maint/original_substitute.py` records in
   `tests/original_substitute.txt`.
+- The driver substitutes for a subject line with a replacement, with the substitute
+  callout and the case callout of the original and the modifiers for a match made before.
 
 The driver echoes input, handles comments, `#if`, `#endif`, `#forbid_utf`, `#perltest`,
 `#newline_default`, `#pattern` and `#subject`, and passes a prepared pattern to the compiler.
@@ -136,15 +138,13 @@ comparison.
 
 ## Next
 
-Stage 2 first, then substitution and stage 3. Steps marked hard are larger or more intricate.
+Stage 2 first, then stage 3. Steps marked hard are larger or more intricate.
 Line numbers are those of the original files.
 
 4. Code generator, classes with set operators and the extended classes of Perl, `OP_ECLASS`
    (`pcre2_compile_class.c` 1889-2779).
 7. Study, a check of the start map and the least length for `OP_ECLASS` against the
    original, once step 4 compiles such classes. `OP_XCLASS` is done.
-12. `pcre2_substitute`, case changes and callouts, and the substitution modifiers of the
-    driver.
 13. hard. `pcre2_dfa_match` (`pcre2_dfa_match.c`), first part. Opens testinput6.
 
 ## Known gaps

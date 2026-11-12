@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 /// The value that an offset keeps when a match does not set it,
 /// `JUNK_OFFSET`.
-const JUNK_OFFSET: usize = 0xdead_beef;
+pub(crate) const JUNK_OFFSET: usize = 0xdead_beef;
 
 /// The size of the buffer for the copy modifiers, in code units.
 const COPY_BUFFER: usize = 256;
@@ -73,10 +73,6 @@ impl Session<'_> {
             self.print("** Ignored for DFA matching: replace\n");
             self.dat_datctl.shared.replacement = None;
         }
-        if self.dat_datctl.shared.replacement.is_some() {
-            self.not_implemented("substitution");
-            return Outcome::Ok;
-        }
         if control & CTL_DFA != 0 {
             self.not_implemented("DFA matching");
             return Outcome::Ok;
@@ -97,6 +93,11 @@ impl Session<'_> {
             self.dat_context.set_callout(Some(callout));
         } else {
             self.dat_context.set_callout(None);
+        }
+
+        // With a replacement the subject is not matched but substituted.
+        if self.dat_datctl.shared.replacement.is_some() {
+            return self.substitute_subject(&code, subject, utf);
         }
 
         let maxcapcount = usize::from(code.real_code().top_bracket);
@@ -325,7 +326,7 @@ impl Session<'_> {
 
     /// The state of the callouts, which a callout function shares with the
     /// driver.
-    fn callouts(&self) -> std::sync::MutexGuard<'_, CalloutState> {
+    pub(crate) fn callouts(&self) -> std::sync::MutexGuard<'_, CalloutState> {
         self.callout_state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -680,7 +681,7 @@ impl Session<'_> {
     }
 
     /// Shows the whole vector of offsets, `show_ovector()`.
-    fn show_ovector(&mut self, ovector: &[usize]) {
+    pub(crate) fn show_ovector(&mut self, ovector: &[usize]) {
         for (i, pair) in ovector.chunks(2).enumerate() {
             let line = match (pair[0], pair[1]) {
                 (PCRE2_UNSET, PCRE2_UNSET) => "<unset>".to_string(),

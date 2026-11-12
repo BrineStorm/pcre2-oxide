@@ -21,6 +21,7 @@ mod matching;
 mod modifiers;
 mod pattern;
 mod printint;
+mod substitute;
 mod tables;
 
 pub use errors::error_list;
