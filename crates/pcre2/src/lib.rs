@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod auto_possess;
+mod code_unit;
 mod compile;
 pub mod config;
 mod consts;
@@ -36,6 +37,7 @@ mod ucd;
 mod utf;
 mod xclass;
 
+pub use code_unit::CodeUnit;
 pub use compile::{compile, Code, CompileError};
 pub use consts::*;
 pub use context::{CompileContext, ConvertContext, MatchContext, StackGuard};
