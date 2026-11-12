@@ -10,6 +10,7 @@ mod repeat_char;
 mod repeat_class;
 mod repeat_type;
 mod single;
+mod verb;
 
 use crate::compile::Code;
 use crate::consts::*;
@@ -214,6 +215,8 @@ fn run_match(
             nomatch_mark: None,
             verb_ecode_ptr: 0,
             verb_skip_ptr: 0,
+            verb_skip_name: 0,
+            verb_current_recurse: 0,
             moptions: 0,
             poptions: re.overall_options,
             skip_arg_count: 0,
@@ -602,6 +605,33 @@ mod tests {
         assert_eq!(
             with_options(b"(?<n>a)|(?<n>b)\\k<n>", PCRE2_DUPNAMES, b"bb"),
             (3, vec![0, 2, U, U, 0, 1])
+        );
+    }
+
+    #[test]
+    fn backtracking_verbs_match_like_the_original() {
+        assert_eq!(rc(b"a(*COMMIT)b|ac", b"ac", 0), PCRE2_ERROR_NOMATCH);
+        assert_eq!(rc(b"a+(*PRUNE)b|a", b"aac", 0), PCRE2_ERROR_NOMATCH);
+        assert_eq!(found(b"a(*SKIP)b|.", b"aac"), (1, vec![2, 3], (2, 3)));
+        assert_eq!(found(b"a(*THEN)b|ac", b"ac"), (1, vec![0, 2], (0, 2)));
+        assert_eq!(found(b"(?:a(*THEN)b|a)c", b"ac"), (1, vec![0, 2], (0, 2)));
+        assert_eq!(
+            found(b"aa(*SKIP:M)b|a(*MARK:M)ac", b"aac"),
+            (1, vec![0, 3], (0, 3))
+        );
+
+        // A match passes back the mark on its way, a failure the last one.
+        let mark = |pattern: &[u8], subject: &[u8]| {
+            let code = compile(pattern, 0, None).unwrap();
+            let mut data = MatchData::from_pattern(&code);
+            let rc = match_pattern(&code, subject, 0, 0, &mut data, None);
+            (rc, data.mark().map(<[u8]>::to_vec))
+        };
+        assert_eq!(mark(b"(*MARK:X)a|b", b"a"), (1, Some(b"X".to_vec())));
+        assert_eq!(mark(b"(*MARK:X)a|b", b"b"), (1, None));
+        assert_eq!(
+            mark(b"(*MARK:X)a", b"b"),
+            (PCRE2_ERROR_NOMATCH, Some(b"X".to_vec()))
         );
     }
 

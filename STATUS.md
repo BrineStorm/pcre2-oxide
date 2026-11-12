@@ -83,6 +83,7 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
 - Stage 1, `pcre2_match`, lookahead and lookbehind assertions, conditional groups and
   the moves back of fixed and varying lookbehinds.
 - Stage 1, `pcre2_match`, back references by number and by name, repeated and caseless.
+- Stage 1, `pcre2_match`, backtracking verbs and marks.
 
 The driver echoes input, handles comments, `#if`, `#endif`, `#forbid_utf`, `#perltest`,
 `#newline_default`, `#pattern` and `#subject`, and passes a prepared pattern to the compiler.
@@ -96,15 +97,14 @@ comparison.
 The order of the steps for `pcre2_match`. Steps marked hard are larger or more intricate.
 
 1. Calls of groups and (*ACCEPT). Hard.
-2. Backtracking verbs, marks and `\K`.
-3. The rest of the outer match function, with the optimizations of the start, partial
+2. The rest of the outer match function, with the optimizations of the start, partial
    matches, the offset limit and the first line.
-4. The passes after the code generator for the anchors and the first and the required
+3. The passes after the code generator for the anchors and the first and the required
    code unit.
-5. The study of the least length of a match. Hard.
-6. The study of the code units that can start a match. Hard.
-7. The automatic possessification. Hard.
-8. Callouts in the engine and in the driver.
+4. The study of the least length of a match. Hard.
+5. The study of the code units that can start a match. Hard.
+6. The automatic possessification. Hard.
+7. Callouts in the engine and in the driver.
 
 Later, the code generator for classes in UTF mode, classes with set operators, the list of
 groups that a call gives back and the scan of a substring.
@@ -113,7 +113,8 @@ groups that a call gives back and the scan of a substring.
 
 - Without the first and the required code unit some patterns backtrack until the match
   limit, where the original finds no match at once, such as `(a+)*b` against a long run
-  of `a`.
+  of `a`. Verbs such as (*COMMIT) and marks give other results than the original where
+  its optimizations of the start skip positions.
 
 - A pattern that nests more than 32 groups is compiled in a thread of its own, with a
   stack for its depth. The original uses the stack of the caller and leaves the check to

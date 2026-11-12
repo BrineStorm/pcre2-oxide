@@ -50,6 +50,14 @@ pub(crate) const RM7: u8 = 7;
 pub(crate) const RM8: u8 = 8;
 pub(crate) const RM9: u8 = 9;
 pub(crate) const RM10: u8 = 10;
+pub(crate) const RM12: u8 = 12;
+pub(crate) const RM13: u8 = 13;
+pub(crate) const RM14: u8 = 14;
+pub(crate) const RM15: u8 = 15;
+pub(crate) const RM16: u8 = 16;
+pub(crate) const RM17: u8 = 17;
+pub(crate) const RM18: u8 = 18;
+pub(crate) const RM19: u8 = 19;
 pub(crate) const RM20: u8 = 20;
 pub(crate) const RM21: u8 = 21;
 pub(crate) const RM22: u8 = 22;
@@ -66,6 +74,7 @@ pub(crate) const RM32: u8 = 32;
 pub(crate) const RM33: u8 = 33;
 pub(crate) const RM34: u8 = 34;
 pub(crate) const RM35: u8 = 35;
+pub(crate) const RM36: u8 = 36;
 pub(crate) const RM37: u8 = 37;
 pub(crate) const RM200: u8 = 200;
 pub(crate) const RM201: u8 = 201;
@@ -223,6 +232,12 @@ pub(crate) struct MatchBlock {
     pub verb_ecode_ptr: usize,
     /// The position in the subject that (*SKIP) passes back.
     pub verb_skip_ptr: usize,
+    /// The position in the code of the name that (*SKIP:NAME) passes back.
+    /// The original keeps it in the same field as the position.
+    pub verb_skip_name: usize,
+    /// The group of the innermost recursion when a verb passed its code
+    /// back.
+    pub verb_current_recurse: u32,
     /// The options of the match and of the pattern.
     pub moptions: u32,
     pub poptions: u32,
@@ -550,6 +565,8 @@ impl Matcher<'_> {
             OP_REVERSE => Ok(self.reverse()),
             OP_VREVERSE => Ok(self.vreverse()),
             OP_FAIL => Ok(Step::Return(MATCH_NOMATCH)),
+            OP_MARK | OP_COMMIT | OP_COMMIT_ARG | OP_PRUNE | OP_PRUNE_ARG | OP_SKIP
+            | OP_SKIP_ARG | OP_THEN | OP_THEN_ARG => Ok(self.verb(op)),
             OP_REF | OP_REFI | OP_DNREF | OP_DNREFI => self.reference(op),
             OP_BRAZERO => Ok(self.brazero()),
             OP_BRAMINZERO => Ok(self.braminzero()),
@@ -589,6 +606,8 @@ impl Matcher<'_> {
             RM8 => Ok(self.brapos_resume(rrc)),
             RM9 => Ok(self.brazero_resume(rrc)),
             RM10 => Ok(self.braminzero_resume(rrc)),
+            RM12 => Ok(self.mark_resume(rrc)),
+            RM13..=RM19 | RM36 => Ok(self.verb_resume(rm, rrc)),
             RM20 => self.ref_min_resume(rrc),
             RM21 => Ok(self.ref_max_resume(rrc)),
             RM22 => Ok(self.ref_lengths_resume(rrc)),
