@@ -6,10 +6,11 @@
 //! maps characters, so its characters above 127 set the bits of their
 //! first bytes.
 
-use crate::config::LINK_SIZE;
+use crate::code_unit::get_char_inc;
+use crate::code_unit::CodeUnit;
 use crate::internal::*;
 use crate::reader;
-use crate::utf::{get_char_inc, not_first_cu, ord2utf};
+use crate::utf::{not_first_cu, ord2utf};
 use crate::xclass::item as list_item;
 
 /// What the scan of a group finds, the `SSB_` values of the original.
@@ -28,8 +29,8 @@ pub(super) enum Found {
 }
 
 /// The scan of the code for the map.
-pub(super) struct StartBits<'a> {
-    pub code: &'a [u8],
+pub(super) struct StartBits<'a, U: CodeUnit> {
+    pub code: &'a [U],
     /// The data before the code, which ends with the lists of characters
     /// of the extended classes.
     pub char_lists: &'a [u8],
@@ -43,7 +44,7 @@ pub(super) struct StartBits<'a> {
     pub calls: u32,
 }
 
-impl StartBits<'_> {
+impl<U: CodeUnit> StartBits<'_, U> {
     fn op(&self, at: usize) -> u8 {
         reader::op(self.code, at)
     }
@@ -60,31 +61,36 @@ impl StartBits<'_> {
     /// The position after the closing of the group at `at`.
     fn after_group(&self, at: usize) -> usize {
         // Damaged code goes to the end.
-        reader::group_end(self.code, at).map_or(self.code.len(), |end| end + 1 + LINK_SIZE)
+        reader::group_end(self.code, at).map_or(self.code.len(), |end| end + 1 + U::LINK_SIZE)
     }
 
     /// Sets the bit of a character in the code, and of its other case when
     /// caseless, `set_table_bit()`. Gives the position after the character.
+    /// In 8 bits a UTF-8 character sets the bit of its first byte. In 16
+    /// and 32 bits a code unit above 255 sets the bit of 255, and only the
+    /// first code unit of a character is read, as in the original.
     fn set_table_bit(&mut self, at: usize, caseless: bool) -> usize {
-        let first = u32::from(self.op(at));
-        self.set_bit(first);
+        let first = reader::unit(self.code, at);
+        self.set_bit(first.min(0xff));
         let mut after = at + 1;
         let mut c = first;
-        if self.utf && first >= 0xc0 {
+        if U::WIDTH == 8 && self.utf && first >= 0xc0 {
             after = at;
             c = get_char_inc(self.code, &mut after, true);
         }
         if caseless {
             if self.utf || self.ucp {
                 let other = ucd_othercase(c);
-                if self.utf {
+                if U::WIDTH != 8 {
+                    self.set_bit(other.min(0xff));
+                } else if self.utf {
                     let mut buffer = [0; 6];
                     ord2utf(other, &mut buffer);
                     self.set_bit(u32::from(buffer[0]));
                 } else if other < 256 {
                     self.set_bit(other);
                 }
-            } else {
+            } else if c < 256 {
                 self.set_bit(u32::from(self.tables[FCC_OFFSET + c as usize]));
             }
         }
@@ -173,13 +179,15 @@ impl StartBits<'_> {
     /// 128 to 255 sets the bit of its first byte, which covers 64
     /// characters.
     fn add_class_map(&mut self, classmap: usize) {
-        if self.utf {
+        let units = self.code.get(classmap..).unwrap_or_default();
+        let byte = |k: usize| U::byte_of(units, k).unwrap_or(0);
+        if U::WIDTH == 8 && self.utf {
             for c in 0..16 {
-                self.map[c] |= self.code[classmap + c];
+                self.map[c] |= byte(c);
             }
             let mut c = 128;
             while c < 256 {
-                if self.code[classmap + c / 8] & (1 << (c & 7)) != 0 {
+                if byte(c / 8) & (1 << (c & 7)) != 0 {
                     self.set_bit(((c >> 6) | 0xc0) as u32);
                     c = (c & 0xc0) + 0x40;
                 } else {
@@ -188,7 +196,7 @@ impl StartBits<'_> {
             }
         } else {
             for c in 0..32 {
-                self.map[c] |= self.code[classmap + c];
+                self.map[c] |= byte(c);
             }
         }
     }
@@ -329,9 +337,9 @@ impl StartBits<'_> {
         }
 
         loop {
-            let mut tcode = code + 1 + LINK_SIZE;
+            let mut tcode = code + 1 + U::LINK_SIZE;
             if matches!(self.op(code), OP_CBRA | OP_SCBRA | OP_CBRAPOS | OP_SCBRAPOS) {
-                tcode += IMM2_SIZE;
+                tcode += U::IMM2_SIZE;
             }
 
             let mut try_next = true;
@@ -357,7 +365,7 @@ impl StartBits<'_> {
 
                     // ^ without multiline stands only at the start of an
                     // anchored branch.
-                    OP_CIRC => tcode += OP_LENGTHS[usize::from(OP_CIRC)],
+                    OP_CIRC => tcode += U::OP_LENGTHS[usize::from(OP_CIRC)],
 
                     // A real property gives no map. The list of the other
                     // cases of a character does.
@@ -424,8 +432,8 @@ impl StartBits<'_> {
                     }
                     OP_KET | OP_KETRMAX | OP_KETRMIN | OP_KETRPOS => return Found::Continue,
 
-                    OP_CALLOUT => tcode += OP_LENGTHS[usize::from(OP_CALLOUT)],
-                    OP_CALLOUT_STR => tcode += self.link(tcode + 1 + 2 * LINK_SIZE),
+                    OP_CALLOUT => tcode += U::OP_LENGTHS[usize::from(OP_CALLOUT)],
+                    OP_CALLOUT_STR => tcode += self.link(tcode + 1 + 2 * U::LINK_SIZE),
 
                     // Lookbehinds, negative lookaheads and scans of
                     // substrings are skipped.
@@ -452,17 +460,17 @@ impl StartBits<'_> {
                     OP_STARI | OP_MINSTARI | OP_POSSTARI | OP_QUERYI | OP_MINQUERYI
                     | OP_POSQUERYI => tcode = self.set_table_bit(tcode + 1, true),
                     OP_UPTO | OP_MINUPTO | OP_POSUPTO => {
-                        tcode = self.set_table_bit(tcode + 1 + IMM2_SIZE, false);
+                        tcode = self.set_table_bit(tcode + 1 + U::IMM2_SIZE, false);
                     }
                     OP_UPTOI | OP_MINUPTOI | OP_POSUPTOI => {
-                        tcode = self.set_table_bit(tcode + 1 + IMM2_SIZE, true);
+                        tcode = self.set_table_bit(tcode + 1 + U::IMM2_SIZE, true);
                     }
 
                     // A character that must be there sets its bit and ends
                     // the branch.
                     OP_EXACT | OP_CHAR | OP_PLUS | OP_MINPLUS | OP_POSPLUS => {
                         let at = if op == OP_EXACT {
-                            tcode + IMM2_SIZE
+                            tcode + U::IMM2_SIZE
                         } else {
                             tcode
                         };
@@ -471,7 +479,7 @@ impl StartBits<'_> {
                     }
                     OP_EXACTI | OP_CHARI | OP_PLUSI | OP_MINPLUSI | OP_POSPLUSI => {
                         let at = if op == OP_EXACTI {
-                            tcode + IMM2_SIZE
+                            tcode + U::IMM2_SIZE
                         } else {
                             tcode
                         };
@@ -488,7 +496,7 @@ impl StartBits<'_> {
                     // A repeat of a type that must be there once moves to the
                     // type itself.
                     OP_TYPEPLUS | OP_TYPEMINPLUS | OP_TYPEPOSPLUS => tcode += 1,
-                    OP_TYPEEXACT => tcode += 1 + IMM2_SIZE,
+                    OP_TYPEEXACT => tcode += 1 + U::IMM2_SIZE,
 
                     // A repeat of a type that may be absent sets the bits of
                     // the type and the scan goes on.
@@ -496,7 +504,7 @@ impl StartBits<'_> {
                     | OP_TYPEMINSTAR | OP_TYPEPOSSTAR | OP_TYPEQUERY | OP_TYPEMINQUERY
                     | OP_TYPEPOSQUERY => {
                         if matches!(op, OP_TYPEUPTO | OP_TYPEMINUPTO | OP_TYPEPOSUPTO) {
-                            tcode += IMM2_SIZE;
+                            tcode += U::IMM2_SIZE;
                         }
                         if !self.set_char_type_bits(self.op(tcode + 1), table_limit) {
                             return Found::Fail;
@@ -507,17 +515,19 @@ impl StartBits<'_> {
                     OP_XCLASS | OP_NCLASS | OP_CLASS => {
                         let mut classmap = None;
                         if op == OP_XCLASS {
-                            let flags = self.op(tcode + 1 + LINK_SIZE);
+                            let flags = self.op(tcode + 1 + U::LINK_SIZE);
                             if flags & XCL_HASPROP != 0 || flags & (XCL_MAP | XCL_NOT) == XCL_NOT {
                                 return Found::Fail;
                             }
                             if flags & XCL_MAP != 0 {
-                                classmap = Some(tcode + 1 + LINK_SIZE + 1);
+                                classmap = Some(tcode + 1 + U::LINK_SIZE + 1);
                             }
-                            if self.utf && flags & XCL_NOT == 0 {
+                            // In UTF-8 the list sets the bits of the first
+                            // bytes of its characters.
+                            if U::WIDTH == 8 && self.utf && flags & XCL_NOT == 0 {
                                 let list = tcode
                                     + 1
-                                    + LINK_SIZE
+                                    + U::LINK_SIZE
                                     + 1
                                     + if classmap.is_some() { 32 } else { 0 };
                                 tcode += self.link(tcode + 1);
@@ -539,17 +549,22 @@ impl StartBits<'_> {
                             }
                         }
                         // A negated class in UTF-8 mode can start with the
-                        // first byte of any character above 255.
-                        if op != OP_CLASS && self.utf {
-                            self.map[24] |= 0xf0;
-                            self.map[25..32].fill(0xff);
+                        // first byte of any character above 255. In 16 and
+                        // 32 bits the bit of 255 stands for those code units.
+                        if op != OP_CLASS {
+                            if U::WIDTH != 8 {
+                                self.set_bit(0xff);
+                            } else if self.utf {
+                                self.map[24] |= 0xf0;
+                                self.map[25..32].fill(0xff);
+                            }
                         }
                         if op == OP_XCLASS {
                             tcode += self.link(tcode + 1);
                         } else {
                             tcode += 1;
                             classmap = Some(tcode);
-                            tcode += 32;
+                            tcode += U::CLASS_MAP_SIZE;
                         }
                         if let Some(map) = classmap {
                             self.add_class_map(map);
@@ -592,8 +607,8 @@ impl StartBits<'_> {
                 | OP_NOT_WORD_BOUNDARY
                 | OP_UCP_WORD_BOUNDARY
                 | OP_NOT_UCP_WORD_BOUNDARY => ncode += 1,
-                OP_CALLOUT => ncode += OP_LENGTHS[usize::from(OP_CALLOUT)],
-                OP_CALLOUT_STR => ncode += self.link(ncode + 1 + 2 * LINK_SIZE),
+                OP_CALLOUT => ncode += U::OP_LENGTHS[usize::from(OP_CALLOUT)],
+                OP_CALLOUT_STR => ncode += self.link(ncode + 1 + 2 * U::LINK_SIZE),
                 _ => return ncode,
             }
         }
@@ -609,10 +624,9 @@ impl StartBits<'_> {
                 true
             }
             OP_CRRANGE | OP_CRMINRANGE | OP_CRPOSRANGE => {
-                let min =
-                    usize::from(self.code[*tcode + 1]) << 8 | usize::from(self.code[*tcode + 2]);
+                let min = reader::imm2(self.code, *tcode + 1);
                 if min == 0 {
-                    *tcode += 1 + 2 * IMM2_SIZE;
+                    *tcode += 1 + 2 * U::IMM2_SIZE;
                     true
                 } else {
                     false

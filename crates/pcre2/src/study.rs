@@ -1,13 +1,12 @@
 //! Studies a compiled pattern for what lets a match fail early. After
 //! pcre2_study.c.
 
+use crate::code_unit::CodeUnit;
 use crate::compile::RealCode;
-use crate::config::LINK_SIZE;
 use crate::consts::{PCRE2_MATCH_UNSET_BACKREF, PCRE2_UCP, PCRE2_UTF};
 use crate::find_bracket::find_bracket;
 use crate::internal::*;
 use crate::reader::{self, imm2, link, op as at};
-use crate::utf::extra_units;
 
 mod start_bits;
 
@@ -40,7 +39,7 @@ struct RecurseCheck<'a> {
 
 /// The index of the opcode that closes the group at `index`, after its last
 /// branch.
-fn group_end(code: &[u8], index: usize) -> Result<usize, NoLength> {
+fn group_end<U: CodeUnit>(code: &[U], index: usize) -> Result<usize, NoLength> {
     // No code of the generator has a link of zero.
     reader::group_end(code, index).ok_or(NoLength::UnknownOpcode)
 }
@@ -49,14 +48,19 @@ fn group_end(code: &[u8], index: usize) -> Result<usize, NoLength> {
 /// `cc`, and the length of the branch with the least count of copies of
 /// the `d` characters that the reference matches.
 /// pcre2_study.c, REPEAT_BACK_REFERENCE.
-fn repeated_reference(code: &[u8], cc: usize, d: i32, branchlength: i32) -> (usize, i32) {
+fn repeated_reference<U: CodeUnit>(
+    code: &[U],
+    cc: usize,
+    d: i32,
+    branchlength: i32,
+) -> (usize, i32) {
     let (min, next) = match at(code, cc) {
         OP_CRSTAR | OP_CRMINSTAR | OP_CRQUERY | OP_CRMINQUERY | OP_CRPOSSTAR | OP_CRPOSQUERY => {
             (0, cc + 1)
         }
         OP_CRPLUS | OP_CRMINPLUS | OP_CRPOSPLUS => (1, cc + 1),
         OP_CRRANGE | OP_CRMINRANGE | OP_CRPOSRANGE => {
-            (imm2(code, cc + 1) as i64, cc + 1 + 2 * IMM2_SIZE)
+            (imm2(code, cc + 1) as i64, cc + 1 + 2 * U::IMM2_SIZE)
         }
         _ => (1, cc),
     };
@@ -70,8 +74,8 @@ fn repeated_reference(code: &[u8], cc: usize, d: i32, branchlength: i32) -> (usi
 }
 
 /// What the scans of one pattern share.
-struct MinLength<'a> {
-    re: &'a RealCode,
+struct MinLength<'a, U: CodeUnit> {
+    re: &'a RealCode<U>,
     utf: bool,
     /// The count of groups scanned so far. It limits the time that a large
     /// pattern takes.
@@ -82,12 +86,15 @@ struct MinLength<'a> {
     backref_cache: [i32; MAX_CACHE_BACKREF + 1],
 }
 
-impl MinLength<'_> {
+impl<U: CodeUnit> MinLength<'_, U> {
     /// The count of code units that follow the code unit before `cc`, when
     /// that one starts a character of several code units.
     fn extra_length(&self, cc: usize) -> usize {
         if self.utf {
-            extra_units(at(&self.re.code, cc.saturating_sub(1)))
+            self.re
+                .code
+                .get(cc.saturating_sub(1))
+                .map_or(0, |&last| U::extra_units(last))
         } else {
             0
         }
@@ -190,7 +197,7 @@ impl MinLength<'_> {
         let mut once_fudge = 0;
         let mut had_recurse = false;
         let mut nextbranch = code + link(units, code + 1);
-        let mut cc = code + 1 + LINK_SIZE;
+        let mut cc = code + 1 + U::LINK_SIZE;
 
         // A group that could be empty has a least length of zero.
         let group = at(units, code);
@@ -199,7 +206,7 @@ impl MinLength<'_> {
         }
         // The number of a capture group is skipped.
         if group == OP_CBRA || group == OP_CBRAPOS {
-            cc += IMM2_SIZE;
+            cc += U::IMM2_SIZE;
         }
         // A large pattern can take too long.
         let scanned = self.count;
@@ -226,7 +233,7 @@ impl MinLength<'_> {
                     if op == OP_COND || op == OP_SCOND {
                         let cs = cc + link(units, cc + 1);
                         if at(units, cs) != OP_ALT {
-                            cc = cs + 1 + LINK_SIZE;
+                            cc = cs + 1 + U::LINK_SIZE;
                             continue;
                         }
                     }
@@ -235,27 +242,27 @@ impl MinLength<'_> {
                     // remembered, and the end of the wrapper is skipped
                     // after it.
                     if op == OP_BRA
-                        && at(units, cc + 1 + LINK_SIZE) == OP_RECURSE
-                        && at(units, cc + 2 * (1 + LINK_SIZE)) == OP_KET
+                        && at(units, cc + 1 + U::LINK_SIZE) == OP_RECURSE
+                        && at(units, cc + 2 * (1 + U::LINK_SIZE)) == OP_KET
                     {
-                        once_fudge = 1 + LINK_SIZE;
-                        cc += 1 + LINK_SIZE;
+                        once_fudge = 1 + U::LINK_SIZE;
+                        cc += 1 + U::LINK_SIZE;
                         continue;
                     }
                     branchlength += self.find_minlength(cc, recurses)?;
-                    cc = group_end(units, cc)? + 1 + LINK_SIZE;
+                    cc = group_end(units, cc)? + 1 + U::LINK_SIZE;
                 }
 
                 // The length of a capture group is remembered for the next
                 // repeat of it. With (?| the groups of one number differ.
                 OP_CBRA | OP_SCBRA | OP_CBRAPOS | OP_SCBRAPOS => {
-                    let recno = imm2(units, cc + 1 + LINK_SIZE) as usize;
+                    let recno = imm2(units, cc + 1 + U::LINK_SIZE) as usize;
                     if dupcapused || recno != prev_cap_recno {
                         prev_cap_recno = recno;
                         prev_cap_d = self.find_minlength(cc, recurses)?;
                     }
                     branchlength += prev_cap_d;
-                    cc = group_end(units, cc)? + 1 + LINK_SIZE;
+                    cc = group_end(units, cc)? + 1 + U::LINK_SIZE;
                 }
 
                 // (*ACCEPT) ends a match anywhere. `study` does not scan a
@@ -274,7 +281,7 @@ impl MinLength<'_> {
                         return Ok(length);
                     }
                     nextbranch = cc + link(units, cc + 1);
-                    cc += 1 + LINK_SIZE;
+                    cc += 1 + U::LINK_SIZE;
                     branchlength = 0;
                     had_recurse = false;
                 }
@@ -282,7 +289,7 @@ impl MinLength<'_> {
                 // An assertion matches no characters.
                 OP_ASSERT | OP_ASSERT_NOT | OP_ASSERTBACK | OP_ASSERTBACK_NOT | OP_ASSERT_NA
                 | OP_ASSERT_SCS | OP_ASSERTBACK_NA => {
-                    cc = group_end(units, cc)? + 1 + LINK_SIZE;
+                    cc = group_end(units, cc)? + 1 + U::LINK_SIZE;
                 }
 
                 OP_REVERSE
@@ -305,10 +312,10 @@ impl MinLength<'_> {
                 | OP_NOT_WORD_BOUNDARY
                 | OP_WORD_BOUNDARY
                 | OP_NOT_UCP_WORD_BOUNDARY
-                | OP_UCP_WORD_BOUNDARY => cc += OP_LENGTHS[usize::from(op)],
+                | OP_UCP_WORD_BOUNDARY => cc += U::OP_LENGTHS[usize::from(op)],
 
                 OP_CALLOUT_STR => {
-                    let size = link(units, cc + 1 + 2 * LINK_SIZE);
+                    let size = link(units, cc + 1 + 2 * U::LINK_SIZE);
                     if size == 0 {
                         return Err(NoLength::UnknownOpcode);
                     }
@@ -317,8 +324,8 @@ impl MinLength<'_> {
 
                 // A group that may be skipped adds nothing.
                 OP_BRAZERO | OP_BRAMINZERO | OP_BRAPOSZERO | OP_SKIPZERO => {
-                    cc += OP_LENGTHS[usize::from(op)];
-                    cc = group_end(units, cc)? + 1 + LINK_SIZE;
+                    cc += U::OP_LENGTHS[usize::from(op)];
+                    cc = group_end(units, cc)? + 1 + U::LINK_SIZE;
                 }
 
                 // A character and a repeat of one or more.
@@ -343,14 +350,14 @@ impl MinLength<'_> {
                 // An exact count is in characters.
                 OP_EXACT | OP_EXACTI | OP_NOTEXACT | OP_NOTEXACTI => {
                     branchlength += imm2(units, cc + 1) as i32;
-                    cc += 2 + IMM2_SIZE;
+                    cc += 2 + U::IMM2_SIZE;
                     cc += self.extra_length(cc);
                 }
 
                 OP_TYPEEXACT => {
                     branchlength += imm2(units, cc + 1) as i32;
-                    let item = at(units, cc + 1 + IMM2_SIZE);
-                    cc += 2 + IMM2_SIZE;
+                    let item = at(units, cc + 1 + U::IMM2_SIZE);
+                    cc += 2 + U::IMM2_SIZE;
                     if item == OP_PROP || item == OP_NOTPROP {
                         cc += 2;
                     }
@@ -388,15 +395,15 @@ impl MinLength<'_> {
                     if item == OP_PROP || item == OP_NOTPROP {
                         cc += 2;
                     }
-                    cc += OP_LENGTHS[usize::from(op)];
+                    cc += U::OP_LENGTHS[usize::from(op)];
                 }
 
                 OP_TYPEUPTO | OP_TYPEMINUPTO | OP_TYPEPOSUPTO => {
-                    let item = at(units, cc + 1 + IMM2_SIZE);
+                    let item = at(units, cc + 1 + U::IMM2_SIZE);
                     if item == OP_PROP || item == OP_NOTPROP {
                         cc += 2;
                     }
-                    cc += OP_LENGTHS[usize::from(op)];
+                    cc += U::OP_LENGTHS[usize::from(op)];
                 }
 
                 // A class with the repeat that may follow it.
@@ -404,7 +411,7 @@ impl MinLength<'_> {
                     cc += if op == OP_XCLASS || op == OP_ECLASS {
                         link(units, cc + 1)
                     } else {
-                        OP_LENGTHS[usize::from(OP_CLASS)]
+                        U::OP_LENGTHS[usize::from(OP_CLASS)]
                     };
                     match at(units, cc) {
                         OP_CRPLUS | OP_CRMINPLUS | OP_CRPOSPLUS => {
@@ -415,7 +422,7 @@ impl MinLength<'_> {
                         | OP_CRPOSQUERY => cc += 1,
                         OP_CRRANGE | OP_CRMINRANGE | OP_CRPOSRANGE => {
                             branchlength += imm2(units, cc + 1) as i32;
-                            cc += 1 + 2 * IMM2_SIZE;
+                            cc += 1 + 2 * U::IMM2_SIZE;
                         }
                         _ => branchlength += 1,
                     }
@@ -428,7 +435,7 @@ impl MinLength<'_> {
                     let mut d = 0;
                     if !dupcapused && re.overall_options & PCRE2_MATCH_UNSET_BACKREF == 0 {
                         let first = imm2(units, cc + 1) as usize;
-                        let count = imm2(units, cc + 1 + IMM2_SIZE) as usize;
+                        let count = imm2(units, cc + 1 + U::IMM2_SIZE) as usize;
                         d = i32::MAX;
                         for recno in NameTable::of(re).numbers(first, count) {
                             let recno = recno as usize;
@@ -440,7 +447,7 @@ impl MinLength<'_> {
                             }
                         }
                     }
-                    cc += OP_LENGTHS[usize::from(op)];
+                    cc += U::OP_LENGTHS[usize::from(op)];
                     (cc, branchlength) = repeated_reference(units, cc, d, branchlength);
                 }
 
@@ -448,7 +455,7 @@ impl MinLength<'_> {
                 OP_REF | OP_REFI => {
                     let recno = imm2(units, cc + 1) as usize;
                     let d = self.reference_length(cc, recno, recurses, &mut had_recurse)?;
-                    cc += OP_LENGTHS[usize::from(op)];
+                    cc += U::OP_LENGTHS[usize::from(op)];
                     (cc, branchlength) = repeated_reference(units, cc, d, branchlength);
                 }
 
@@ -457,7 +464,7 @@ impl MinLength<'_> {
                 // next one of the same group.
                 OP_RECURSE => {
                     let cs = link(units, cc + 1);
-                    let recno = imm2(units, cs + 1 + LINK_SIZE) as usize;
+                    let recno = imm2(units, cs + 1 + U::LINK_SIZE) as usize;
                     if recno == prev_recurse_recno {
                         branchlength += prev_recurse_d;
                     } else {
@@ -471,7 +478,7 @@ impl MinLength<'_> {
                             None => had_recurse = true,
                         }
                     }
-                    cc += 1 + LINK_SIZE + once_fudge;
+                    cc += 1 + U::LINK_SIZE + once_fudge;
                     once_fudge = 0;
                 }
 
@@ -483,17 +490,17 @@ impl MinLength<'_> {
                 | OP_NOTPOSSTAR | OP_NOTPOSSTARI | OP_QUERY | OP_QUERYI | OP_NOTQUERY
                 | OP_NOTQUERYI | OP_MINQUERY | OP_MINQUERYI | OP_NOTMINQUERY | OP_NOTMINQUERYI
                 | OP_POSQUERY | OP_POSQUERYI | OP_NOTPOSQUERY | OP_NOTPOSQUERYI => {
-                    cc += OP_LENGTHS[usize::from(op)];
+                    cc += U::OP_LENGTHS[usize::from(op)];
                     cc += self.extra_length(cc);
                 }
 
                 // A verb with a name has the length of the name.
                 OP_MARK | OP_COMMIT_ARG | OP_PRUNE_ARG | OP_SKIP_ARG | OP_THEN_ARG => {
-                    cc += OP_LENGTHS[usize::from(op)] + usize::from(at(units, cc + 1));
+                    cc += U::OP_LENGTHS[usize::from(op)] + usize::from(at(units, cc + 1));
                 }
 
                 OP_CLOSE | OP_COMMIT | OP_FAIL | OP_PRUNE | OP_SET_SOM | OP_SKIP | OP_THEN => {
-                    cc += OP_LENGTHS[usize::from(op)];
+                    cc += U::OP_LENGTHS[usize::from(op)];
                 }
 
                 // Every opcode is listed above, so that a new one is
@@ -507,7 +514,7 @@ impl MinLength<'_> {
 /// Studies a compiled pattern and records the least length of a match.
 /// An error is the internal code of the original for a pattern whose code
 /// is broken. `_pcre2_study()` of the original.
-pub(crate) fn study(re: &mut RealCode) -> Result<(), i32> {
+pub(crate) fn study<U: CodeUnit>(re: &mut RealCode<U>) -> Result<(), i32> {
     let utf = re.overall_options & PCRE2_UTF != 0;
     let ucp = re.overall_options & PCRE2_UCP != 0;
 
@@ -559,7 +566,7 @@ pub(crate) fn study(re: &mut RealCode) -> Result<(), i32> {
 /// the two cases of one character, becomes a first code unit instead. A
 /// required code unit that is the same goes, because its search would start
 /// at the first code unit. C 1950-2042.
-fn use_start_bits(re: &mut RealCode, utf: bool, ucp: bool) {
+fn use_start_bits<U: CodeUnit>(re: &mut RealCode<U>, utf: bool, ucp: bool) {
     let mut first = None;
     let mut other_case = None;
     let only_one = 'scan: {
