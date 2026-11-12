@@ -13,7 +13,8 @@ testinput6 full
 testinput6 5-5270
 testinput7 full
 testinput7 5-2736
-testinput8 10 62 86 128-187
+testinput8 full
+testinput8 10-187
 testinput9 full
 testinput9 4-298
 testinput10 full

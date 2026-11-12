@@ -142,6 +142,8 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
 - Serialization of compiled patterns in the format of the original, copies of a pattern
   with and without its own character tables, and the stack of patterns of the driver with
   `#save`, `#load`, `#pop` and `#popcopy`. `testinput20` passes in full.
+- The driver shows the sizes of the code and of the table of names of a pattern.
+  `testinput8` passes in full.
 
 The driver echoes input, handles comments, `#if`, `#endif`, `#forbid_utf`, `#perltest`,
 `#newline_default`, `#pattern` and `#subject`, and passes a prepared pattern to the compiler.
@@ -155,8 +157,8 @@ comparison.
 Stage 2 first, then stage 3. Steps marked hard are larger or more intricate.
 Line numbers are those of the original files.
 
-The queue is empty. The remaining parts are pattern conversion (`testinput24`,
-`testinput25`) and the failures of `testinput8`.
+The queue is empty. The remaining part is pattern conversion (`testinput24`,
+`testinput25`).
 
 ## Known gaps
 

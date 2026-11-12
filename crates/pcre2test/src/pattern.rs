@@ -382,6 +382,16 @@ impl Session<'_> {
         let control = self.pat_patctl.shared.control;
         let control2 = self.pat_patctl.shared.control2;
         let re = code.real_code();
+        // `show_memory_info()`. The original subtracts the fixed block and
+        // the name table from the whole size, which leaves the code.
+        if control & CTL_MEMORY != 0 {
+            let code_size = re.code.len();
+            self.print(&format!("Memory allocation - code size : {code_size}\n"));
+            if !re.name_table.is_empty() {
+                let data_size = re.name_table.len();
+                self.print(&format!("Memory allocation - data size : {data_size}\n"));
+            }
+        }
         if control & (CTL_BINCODE | CTL_FULLBINCODE) != 0 {
             let listing = Listing {
                 code: &re.code,
