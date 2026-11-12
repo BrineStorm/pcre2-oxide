@@ -4,8 +4,9 @@
 Usage: original_match.py <libpcre2-8 shared library> [output file]
 
 The patterns and subjects are the ones of the test files of the original
-for Perl compatibility and for the API, without and with UTF. Each pattern is compiled by a shared library of the original
-twice, with the default optimizations and without the ones that run after
+for Perl compatibility, for the API and for UTF-8, without and with UTF.
+Each pattern is compiled by a shared library of the original twice, with
+the default optimizations and without the ones that run after
 the code generator. The record keeps the compiled pattern, so that a test
 runs the matching engine of the port on the code of the original. The
 result goes to tests/original_match.txt.
@@ -46,7 +47,7 @@ import original_code  # noqa: E402
 
 ROOT = original_code.ROOT
 TESTDATA = original_code.TESTDATA
-INPUTS = ["testinput1", "testinput2", "testinput4", "testinput5"]
+INPUTS = ["testinput1", "testinput2", "testinput4", "testinput5", "testinput10"]
 
 PCRE2_PARTIAL_SOFT = 0x10
 PCRE2_PARTIAL_HARD = 0x20

@@ -106,35 +106,56 @@ fn run_match(
 
     let mut start_match = start_offset;
     let true_end_subject = length;
-    let end_subject = length;
+    let mut end_subject = length;
+    let mut fragment_options = 0;
 
     // A UTF subject is checked from the start offset, less the longest
     // lookbehind, to its end. A lookbehind cannot go back further than the
-    // check.
+    // check. With PCRE2_MATCH_INVALID_UTF the check is always made, and the
+    // first fragment of valid UTF ends at the first invalid code unit.
     let mut check_subject = 0;
     if utf && (options & PCRE2_NO_UTF_CHECK == 0 || allow_invalid) {
+        let mut skipped_bad_start = false;
         if allow_invalid {
-            return ERROR_MATCH_NOT_IMPLEMENTED;
-        }
-        if start_match < end_subject && subject[start_match] & 0xc0 == 0x80 {
+            while start_match < end_subject && subject[start_match] & 0xc0 == 0x80 {
+                start_match += 1;
+                skipped_bad_start = true;
+            }
+        } else if start_match < end_subject && subject[start_match] & 0xc0 == 0x80 {
             if start_offset > 0 {
                 return PCRE2_ERROR_BADUTFOFFSET;
             }
             return PCRE2_ERROR_UTF8_ERR20;
         }
         check_subject = start_match;
-        for _ in 0..re.max_lookbehind {
-            if check_subject == 0 {
-                break;
-            }
-            check_subject -= 1;
-            while check_subject > 0 && subject[check_subject] & 0xc0 == 0x80 {
+        if !skipped_bad_start {
+            for _ in 0..re.max_lookbehind {
+                if check_subject == 0 {
+                    break;
+                }
                 check_subject -= 1;
+                while check_subject > 0 && subject[check_subject] & 0xc0 == 0x80 {
+                    check_subject -= 1;
+                }
             }
         }
-        if let Err(error) = valid_utf(&subject[check_subject..]) {
+        while let Err(error) = valid_utf(&subject[check_subject..]) {
             match_data.startchar = check_subject + error.offset;
-            return error.code;
+            if !allow_invalid {
+                return error.code;
+            }
+            end_subject = match_data.startchar;
+            if end_subject >= start_match {
+                fragment_options = PCRE2_NOTEOL;
+                break;
+            }
+            // The invalid code unit is in the part before the start that a
+            // lookbehind may look at. The check starts again after it.
+            check_subject = end_subject + 1;
+            while check_subject < start_match && subject[check_subject] & 0xc0 == 0x80 {
+                check_subject += 1;
+            }
+            end_subject = true_end_subject;
         }
     }
 
@@ -238,98 +259,146 @@ fn run_match(
     // of the start skip the ones where no match can begin.
     let units = StartUnits::of(&matcher);
     let mut req_cu_ptr = None;
-    let mut start_partial = None;
-    let mut match_partial = None;
+    let mut start_partial;
+    let mut match_partial;
     let mut rc;
-    loop {
-        if re.optimization_flags & PCRE2_OPTIM_START_OPTIMIZE != 0 {
-            match units.skip(&mut matcher, start_match, start_offset, anchored, firstline) {
-                Some(next) => start_match = next,
-                None => {
+    // With PCRE2_MATCH_INVALID_UTF the subject is matched in fragments of
+    // valid UTF, each up to the next invalid code unit. A partial match
+    // counts at the end of the subject only. FRAGMENT_RESTART of the
+    // original.
+    'fragments: loop {
+        start_partial = None;
+        match_partial = None;
+        matcher.mb.hitend = false;
+        loop {
+            if re.optimization_flags & PCRE2_OPTIM_START_OPTIMIZE != 0 {
+                match units.skip(&mut matcher, start_match, start_offset, anchored, firstline) {
+                    Some(next) => start_match = next,
+                    None => {
+                        rc = MATCH_NOMATCH;
+                        break;
+                    }
+                }
+                if partial == 0
+                    && !units.may_match(&matcher, start_match, anchored, &mut req_cu_ptr)
+                {
                     rc = MATCH_NOMATCH;
                     break;
                 }
             }
-            if partial == 0 && !units.may_match(&matcher, start_match, anchored, &mut req_cu_ptr) {
+            if start_match > bumpalong_limit {
                 rc = MATCH_NOMATCH;
                 break;
             }
-        }
-        if start_match > bumpalong_limit {
-            rc = MATCH_NOMATCH;
-            break;
-        }
 
-        let mb = &mut matcher.mb;
-        mb.callout_flags |= PCRE2_CALLOUT_STARTMATCH;
-        mb.start_used_ptr = start_match;
-        mb.last_used_ptr = start_match;
-        mb.moptions = options;
-        mb.match_call_count = 0;
-        mb.end_offset_top = 0;
-        mb.skip_arg_count = 0;
+            let mb = &mut matcher.mb;
+            mb.callout_flags |= PCRE2_CALLOUT_STARTMATCH;
+            mb.start_used_ptr = start_match;
+            mb.last_used_ptr = start_match;
+            mb.moptions = options | fragment_options;
+            mb.match_call_count = 0;
+            mb.end_offset_top = 0;
+            mb.skip_arg_count = 0;
 
-        matcher.callout_start_match = start_match;
-        rc = matcher.run(start_match);
+            matcher.callout_start_match = start_match;
+            rc = matcher.run(start_match);
 
-        let mb = &mut matcher.mb;
-        if mb.hitend && start_partial.is_none() {
-            start_partial = Some(mb.start_used_ptr);
-            match_partial = Some(start_match);
-        }
-
-        let new_start_match = match rc {
-            // A (*SKIP) with a name whose mark was not found is ignored,
-            // which takes a new try at the same position.
-            MATCH_SKIP_ARG => {
-                mb.ignore_skip_arg = mb.skip_arg_count;
-                start_match
+            let mb = &mut matcher.mb;
+            if mb.hitend && start_partial.is_none() {
+                start_partial = Some(mb.start_used_ptr);
+                match_partial = Some(start_match);
             }
-            MATCH_SKIP if mb.verb_skip_ptr > start_match => mb.verb_skip_ptr,
-            MATCH_SKIP | MATCH_NOMATCH | MATCH_PRUNE | MATCH_THEN => {
-                mb.ignore_skip_arg = 0;
-                let next = start_match + 1;
-                if utf {
-                    let mut next = next;
-                    while next < end_subject && subject[next] & 0xc0 == 0x80 {
-                        next += 1;
-                    }
-                    next
-                } else {
-                    next
+
+            let new_start_match = match rc {
+                // A (*SKIP) with a name whose mark was not found is ignored,
+                // which takes a new try at the same position.
+                MATCH_SKIP_ARG => {
+                    mb.ignore_skip_arg = mb.skip_arg_count;
+                    start_match
                 }
-            }
-            // (*COMMIT) stops the advance of the start.
-            MATCH_COMMIT => {
-                rc = MATCH_NOMATCH;
+                MATCH_SKIP if mb.verb_skip_ptr > start_match => mb.verb_skip_ptr,
+                MATCH_SKIP | MATCH_NOMATCH | MATCH_PRUNE | MATCH_THEN => {
+                    mb.ignore_skip_arg = 0;
+                    let next = start_match + 1;
+                    if utf {
+                        let mut next = next;
+                        while next < end_subject && subject[next] & 0xc0 == 0x80 {
+                            next += 1;
+                        }
+                        next
+                    } else {
+                        next
+                    }
+                }
+                // (*COMMIT) stops the advance of the start.
+                MATCH_COMMIT => {
+                    rc = MATCH_NOMATCH;
+                    break;
+                }
+                _ => break,
+            };
+            rc = MATCH_NOMATCH;
+
+            // With PCRE2_FIRSTLINE a match must start in the first line.
+            if firstline && matcher.is_newline(start_match) {
                 break;
             }
-            _ => break,
-        };
-        rc = MATCH_NOMATCH;
+            start_match = new_start_match;
+            if anchored || start_match > end_subject {
+                break;
+            }
 
-        // With PCRE2_FIRSTLINE a match must start in the first line.
-        if firstline && matcher.is_newline(start_match) {
-            break;
-        }
-        start_match = new_start_match;
-        if anchored || start_match > end_subject {
-            break;
+            // A start after CR goes past the LF of a CRLF, unless the pattern
+            // has an explicit CR or LF.
+            let nl = matcher.mb.newline;
+            if start_match > start_offset
+                && subject[start_match - 1] == b'\r'
+                && start_match < end_subject
+                && subject[start_match] == b'\n'
+                && re.flags & PCRE2_HASCRORLF == 0
+                && (nl.nltype == NLTYPE_ANY || nl.nltype == NLTYPE_ANYCRLF || nl.nllen == 2)
+            {
+                start_match += 1;
+            }
+            matcher.mb.mark = None;
         }
 
-        // A start after CR goes past the LF of a CRLF, unless the pattern
-        // has an explicit CR or LF.
-        let nl = matcher.mb.newline;
-        if start_match > start_offset
-            && subject[start_match - 1] == b'\r'
-            && start_match < end_subject
-            && subject[start_match] == b'\n'
-            && re.flags & PCRE2_HASCRORLF == 0
-            && (nl.nltype == NLTYPE_ANY || nl.nltype == NLTYPE_ANYCRLF || nl.nllen == 2)
+        // A fragment before invalid UTF that gave no match passes the search on
+        // to the next fragment that is not empty, C 8086-8139.
+        if utf
+            && end_subject != true_end_subject
+            && (rc == MATCH_NOMATCH || rc == PCRE2_ERROR_PARTIAL)
         {
-            start_match += 1;
+            loop {
+                start_match = end_subject + 1;
+                while start_match < true_end_subject && subject[start_match] & 0xc0 == 0x80 {
+                    start_match += 1;
+                }
+                if start_match >= true_end_subject {
+                    rc = MATCH_NOMATCH;
+                    match_partial = None;
+                    break 'fragments;
+                }
+                matcher.mb.check_subject = start_match;
+                match valid_utf(&subject[start_match..]) {
+                    Ok(()) => {
+                        end_subject = true_end_subject;
+                        fragment_options = PCRE2_NOTBOL;
+                    }
+                    Err(error) => {
+                        match_data.startchar = start_match + error.offset;
+                        end_subject = match_data.startchar;
+                        if end_subject <= start_match {
+                            continue;
+                        }
+                        fragment_options = PCRE2_NOTBOL | PCRE2_NOTEOL;
+                    }
+                }
+                matcher.mb.end_subject = end_subject;
+                continue 'fragments;
+            }
         }
-        matcher.mb.mark = None;
+        break;
     }
 
     let mb = matcher.mb.clone();

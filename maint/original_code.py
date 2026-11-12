@@ -64,6 +64,7 @@ OPTIONS = {
     "alt_verbnames": 0x00400000,
     "extended_more": 0x01000000,
     "literal": 0x02000000,
+    "match_invalid_utf": 0x04000000,
     "alt_extended_class": 0x08000000,
     "endanchored": 0x20000000,
     "anchored": 0x80000000,
