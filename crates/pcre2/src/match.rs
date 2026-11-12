@@ -1153,6 +1153,108 @@ mod tests {
     }
 
     #[test]
+    fn limits_apply_in_the_order_of_the_original() {
+        let limited = |pattern: &[u8], subject: &[u8], match_limit, depth_limit, heap_limit| {
+            let mut context = MatchContext::new();
+            context.set_match_limit(match_limit);
+            context.set_depth_limit(depth_limit);
+            context.set_heap_limit(heap_limit);
+            let code = compile(pattern, 0, None).unwrap();
+            let mut data = MatchData::from_pattern(&code);
+            let rc = match_pattern(&code, subject, 0, 0, &mut data, Some(&context));
+            (rc, data.heapframes_size())
+        };
+        // The match limit is checked before the depth limit.
+        assert_eq!(
+            limited(b"(a)(b)(c)", b"abc", 4, 4, 1000).0,
+            PCRE2_ERROR_MATCHLIMIT
+        );
+        assert_eq!(
+            limited(b"(a)(b)(c)", b"abc", 5, 4, 1000).0,
+            PCRE2_ERROR_DEPTHLIMIT
+        );
+        // The smaller of the limits of the pattern and of the context counts.
+        assert_eq!(
+            limited(b"(*LIMIT_MATCH=4)(a)(b)(c)", b"abc", 100, 100, 1000).0,
+            PCRE2_ERROR_MATCHLIMIT
+        );
+        // The vector of frames grows up to the heap limit, in KiB.
+        let groups = b"(a)".repeat(200);
+        let subject = b"a".repeat(200);
+        assert_eq!(
+            limited(&groups, &subject, 1000, 1000, 654),
+            (PCRE2_ERROR_HEAPLIMIT, 670_208)
+        );
+        assert_eq!(limited(&groups, &subject, 1000, 1000, 655), (201, 671_232));
+    }
+
+    #[test]
+    fn options_and_conventions_of_lines_match_like_the_original() {
+        assert_eq!(rc(b"^a", b"a", PCRE2_NOTBOL), PCRE2_ERROR_NOMATCH);
+        assert_eq!(rc(b"a$", b"a", PCRE2_NOTEOL), PCRE2_ERROR_NOMATCH);
+        assert_eq!(found(b"a$", b"a\n"), (1, vec![0, 1], (0, 1)));
+        let code = compile(b"a$", PCRE2_DOLLAR_ENDONLY, None).unwrap();
+        let mut data = MatchData::from_pattern(&code);
+        assert_eq!(
+            match_pattern(&code, b"a\n", 0, 0, &mut data, None),
+            PCRE2_ERROR_NOMATCH
+        );
+        // A CRLF newline needs both of its characters.
+        assert_eq!(rc(b"(*CRLF)(?m)^x", b"a\nx", 0), PCRE2_ERROR_NOMATCH);
+        assert_eq!(found(b"(*CRLF)(?m)^x", b"a\r\nx"), (1, vec![3, 4], (3, 4)));
+        assert_eq!(
+            rc(b"(*BSR_ANYCRLF)a\\Rb", b"a\x0bb", 0),
+            PCRE2_ERROR_NOMATCH
+        );
+        assert_eq!(found(b"a\\Rb", b"a\x0bb"), (1, vec![0, 3], (0, 3)));
+    }
+
+    #[test]
+    fn unicode_cases_and_characters_match_like_the_original() {
+        let with = |pattern: &[u8], options: u32, subject: &[u8]| {
+            let code = compile(pattern, options, None).unwrap();
+            let mut data = MatchData::from_pattern(&code);
+            let rc = match_pattern(&code, subject, 0, 0, &mut data, None);
+            (
+                rc,
+                data.ovector()[..2].to_vec(),
+                (data.leftchar(), data.rightchar()),
+            )
+        };
+        // UCP without UTF uses the other case of Unicode above 127.
+        assert_eq!(
+            with(b"(?i)\xe9", PCRE2_UCP, b"\xc9"),
+            (1, vec![0, 1], (0, 1))
+        );
+        assert_eq!(
+            with(b"(?i)[^\xe9]", PCRE2_UCP, b"\xc9").0,
+            PCRE2_ERROR_NOMATCH
+        );
+        assert_eq!(
+            with(b"(*sr:\\w\\w)", PCRE2_UTF, b"a\xce\xb1").0,
+            PCRE2_ERROR_NOMATCH
+        );
+        assert_eq!(with(b"(*sr:..)", PCRE2_UTF, b"ab"), (1, vec![0, 2], (0, 2)));
+        // A character that differs in its last byte counts as looked at.
+        assert_eq!(
+            with(b"(?:\\x{20ac}|)", PCRE2_UTF, "\u{20ad}".as_bytes()),
+            (1, vec![0, 0], (0, 3))
+        );
+        // After \C a word boundary looks past the rest of the character.
+        assert_eq!(
+            with(b"\\C\\B", PCRE2_UTF, b"\xe2\x84\xaa"),
+            (1, vec![0, 1], (0, 3))
+        );
+        // A lone NEL byte without the check of UTF must not end the match.
+        let code = compile(b"(*ANY)$", PCRE2_UTF, None).unwrap();
+        let mut data = MatchData::from_pattern(&code);
+        assert_eq!(
+            match_pattern(&code, b"\x85", 0, PCRE2_NO_UTF_CHECK, &mut data, None),
+            1
+        );
+    }
+
+    #[test]
     fn opcodes_that_are_not_ported_are_reported() {
         assert_eq!(rc(b"a(?C1)b", b"ab", 0), ERROR_MATCH_NOT_IMPLEMENTED);
     }

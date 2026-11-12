@@ -661,7 +661,8 @@ const INLINE_NESTING: usize = 32;
 /// itself. A shallow one runs in place. A deep one runs in a thread of its
 /// own with a stack for its depth, so that the stack of the caller is no
 /// limit. The original leaves that to the caller and to its stack guard.
-/// Returns nothing when the thread cannot be started.
+/// Returns nothing when the thread cannot be started. A panic in the work
+/// goes on in the caller.
 fn with_stack<T: Send>(depth: usize, work: impl FnOnce() -> T + Send) -> Option<T> {
     if depth <= INLINE_NESTING {
         return Some(work());
@@ -671,9 +672,11 @@ fn with_stack<T: Send>(depth: usize, work: impl FnOnce() -> T + Send) -> Option<
         std::thread::Builder::new()
             .stack_size(size)
             .spawn_scoped(scope, work)
-            .ok()?
-            .join()
             .ok()
+            .map(|thread| match thread.join() {
+                Ok(result) => result,
+                Err(payload) => std::panic::resume_unwind(payload),
+            })
     })
 }
 
@@ -1311,6 +1314,18 @@ mod tests {
         assert_eq!(chain(2001, 0), Err(CompileError::new(ERR35, 0)));
         assert_eq!(chain(400, 4), Ok(400));
         assert_eq!(chain(401, 4), Err(CompileError::new(ERR35, 0)));
+    }
+
+    #[test]
+    fn class_with_cr_or_lf_marks_the_pattern() {
+        let flags = |pattern: &[u8]| compile(pattern, 0, None).unwrap().re.flags;
+        // The end of a range counts as well as its start.
+        assert_ne!(flags(b"[\\x01-\\n]") & crate::internal::PCRE2_HASCRORLF, 0);
+        assert_ne!(flags(b"[\\r-\\x20]") & crate::internal::PCRE2_HASCRORLF, 0);
+        assert_eq!(
+            flags(b"[\\x01-\\x09]") & crate::internal::PCRE2_HASCRORLF,
+            0
+        );
     }
 
     #[test]

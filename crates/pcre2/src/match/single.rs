@@ -313,7 +313,7 @@ impl Matcher<'_> {
     fn newline_or_end(&mut self) -> Outcome {
         let eptr = self.fr().eptr;
         let end = self.mb.true_end_subject;
-        if eptr < end && (!self.is_newline(eptr) || eptr != end - self.mb.newline.nllen) {
+        if eptr < end && (!self.is_newline(eptr) || eptr + self.mb.newline.nllen != end) {
             self.partial_crlf(eptr)?;
             return NOMATCH;
         }
@@ -372,8 +372,15 @@ impl Matcher<'_> {
             self.scheck_partial()?;
             false
         } else {
-            let mut nextptr = eptr;
-            let fc = get_char_inc(self.subject, &mut nextptr, self.utf);
+            // After `\C` the position may be inside a character. The next
+            // one starts after the bytes that continue it.
+            let mut nextptr = eptr + 1;
+            if self.utf {
+                while nextptr < self.mb.end_subject && self.subject[nextptr] & 0xc0 == 0x80 {
+                    nextptr += 1;
+                }
+            }
+            let fc = get_char_inc(self.subject, &mut eptr.clone(), self.utf);
             if nextptr > self.mb.last_used_ptr {
                 self.mb.last_used_ptr = nextptr;
             }

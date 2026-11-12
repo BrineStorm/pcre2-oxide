@@ -784,7 +784,7 @@ impl Generator<'_, '_> {
 
                 // A back reference or a call by name.
                 META_BACKREF_BYNAME | META_RECURSE_BYNAME => {
-                    self.named_reference(&mut b, meta, lengthptr)?;
+                    self.named_reference(&mut b, meta)?;
                 }
 
                 // A call of a group by number.
@@ -795,7 +795,7 @@ impl Generator<'_, '_> {
                         self.cb.erroroffset = b.offset;
                         return Err(ERR15);
                     }
-                    self.numerical_recursion(&mut b, meta_arg, lengthptr)?;
+                    self.numerical_recursion(&mut b, meta_arg)?;
                 }
 
                 // The quantifiers. The parser sorted out their kinds.
@@ -917,12 +917,7 @@ impl Generator<'_, '_> {
     /// with duplicates has an opcode of its own, with the index of the
     /// first entry of the name in the table of names and the count of its
     /// entries. The table is there in the second run only.
-    fn named_reference(
-        &mut self,
-        b: &mut Branch,
-        meta: u32,
-        lengthptr: &mut usize,
-    ) -> Result<(), i32> {
+    fn named_reference(&mut self, b: &mut Branch, meta: u32) -> Result<(), i32> {
         let length = self.at(b.pptr + 1) as usize;
         b.offset = self.offset_after(b.pptr + 1);
         b.pptr += 1 + SIZEOFFSET;
@@ -938,7 +933,7 @@ impl Generator<'_, '_> {
         };
 
         if meta == META_RECURSE_BYNAME {
-            return self.numerical_recursion(b, ng.number, lengthptr);
+            return self.numerical_recursion(b, ng.number);
         }
 
         self.note_backref(ng.number);
@@ -981,12 +976,7 @@ impl Generator<'_, '_> {
     /// run the numbers are replaced by the offsets of the groups, which
     /// are not known before, because groups are copied and moved. After a
     /// call at the start there is no first code unit.
-    fn numerical_recursion(
-        &mut self,
-        b: &mut Branch,
-        number: u32,
-        _lengthptr: &mut usize,
-    ) -> Result<(), i32> {
+    fn numerical_recursion(&mut self, b: &mut Branch, number: u32) -> Result<(), i32> {
         self.put(b.code, OP_RECURSE);
         self.put2(b.code + 1, number);
         b.code += 1 + LINK_SIZE;

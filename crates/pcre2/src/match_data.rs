@@ -8,7 +8,7 @@ use crate::compile::Code;
 use crate::r#match::engine::Frame;
 
 /// The results of a match, `pcre2_match_data` of the original.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct MatchData {
     /// The number of pairs in the vector of offsets that a match uses.
     pub(crate) oveccount: u16,
@@ -37,6 +37,21 @@ pub struct MatchData {
     pub(crate) frames: Vec<Frame>,
     /// The vectors of offsets of the frames, one after another.
     pub(crate) frame_ovectors: Vec<usize>,
+}
+
+impl Clone for MatchData {
+    /// A copy of the results. The frames of the last match are working
+    /// memory, which can be large, and the copy starts without them.
+    fn clone(&self) -> Self {
+        MatchData {
+            ovector: self.ovector.clone(),
+            mark: self.mark.clone(),
+            heapframes_size: 0,
+            frames: Vec::new(),
+            frame_ovectors: Vec::new(),
+            ..*self
+        }
+    }
 }
 
 impl MatchData {

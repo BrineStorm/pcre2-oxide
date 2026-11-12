@@ -89,4 +89,13 @@ fn code_is_the_code_of_the_original() {
         different.len(),
         different[..different.len().min(5)].join("\n")
     );
+    // A part that the generator had and lost would only count as absent.
+    assert!(
+        absent <= MOST_ABSENT,
+        "{absent} patterns need absent parts, more than the {MOST_ABSENT} before"
+    );
 }
+
+/// The count of patterns that need parts of the code generator that are
+/// absent. It may only go down.
+const MOST_ABSENT: usize = 599;

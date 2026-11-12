@@ -418,14 +418,15 @@ impl Matcher<'_> {
                 }
                 Step::Return(rrc) => {
                     // RETURN_SWITCH of the original.
-                    let frame = *self.fr();
-                    if frame.eptr > self.mb.last_used_ptr {
-                        self.mb.last_used_ptr = frame.eptr;
+                    let frame = self.fr();
+                    let (eptr, rdepth, back_frame) = (frame.eptr, frame.rdepth, frame.back_frame);
+                    if eptr > self.mb.last_used_ptr {
+                        self.mb.last_used_ptr = eptr;
                     }
-                    if frame.rdepth == 0 {
+                    if rdepth == 0 {
                         return rrc;
                     }
-                    match self.f.checked_sub(frame.back_frame) {
+                    match self.f.checked_sub(back_frame) {
                         Some(f) => self.f = f,
                         None => return PCRE2_ERROR_INTERNAL,
                     }
