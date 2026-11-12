@@ -132,6 +132,10 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   the limits of the original, and the DFA matching of the driver. `tests/original_dfa.txt`,
   written by `maint/original_dfa.py`, checks the matcher on the code of the original for
   the subjects of `testinput6` and `testinput7`.
+- Stage 2, code generator, classes with set operators and the extended classes of Perl.
+  The operands are folded at compile time, so that a class becomes a plain class where it
+  can. The code, the automatic possessification and the study of every pattern in the
+  corpora are the ones of the original.
 
 The driver echoes input, handles comments, `#if`, `#endif`, `#forbid_utf`, `#perltest`,
 `#newline_default`, `#pattern` and `#subject`, and passes a prepared pattern to the compiler.
@@ -145,10 +149,8 @@ comparison.
 Stage 2 first, then stage 3. Steps marked hard are larger or more intricate.
 Line numbers are those of the original files.
 
-4. Code generator, classes with set operators and the extended classes of Perl, `OP_ECLASS`
-   (`pcre2_compile_class.c` 1889-2779).
-7. Study, a check of the start map and the least length for `OP_ECLASS` against the
-   original, once step 4 compiles such classes. `OP_XCLASS` is done.
+The queue is empty. The remaining parts are serialization (`testinput20`), pattern
+conversion (`testinput24`, `testinput25`), the failures of `testinput8` and `#loadtables`.
 
 ## Known gaps
 

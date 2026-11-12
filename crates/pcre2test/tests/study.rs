@@ -17,10 +17,6 @@ use pcre2_rs::internal::ERROR_NOT_IMPLEMENTED;
 const START_FLAGS: u32 = 0x0000_03f0;
 const FIRSTMAPSET: u32 = 0x0000_0040;
 
-/// The count of patterns that need parts of the compiler that are absent.
-/// It may only go down.
-const MOST_ABSENT: usize = 199;
-
 /// What the port finds for a pattern, in the form of the file, or nothing
 /// for a pattern that needs a part of the port that is absent.
 fn result_of(options: u32, pattern: &[u8]) -> Option<String> {
@@ -94,8 +90,5 @@ fn start_of_a_match_is_the_one_of_the_original() {
         different.len(),
         different[..different.len().min(5)].join("\n")
     );
-    assert!(
-        absent <= MOST_ABSENT,
-        "{absent} patterns need absent parts, more than the {MOST_ABSENT} before"
-    );
+    assert_eq!(absent, 0, "patterns need absent parts");
 }

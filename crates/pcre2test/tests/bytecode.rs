@@ -15,10 +15,6 @@ use pcre2_rs::{compile, PCRE2_NO_AUTO_POSSESS, PCRE2_NO_DOTSTAR_ANCHOR, PCRE2_NO
 /// made without them.
 const PLAIN: u32 = PCRE2_NO_AUTO_POSSESS | PCRE2_NO_DOTSTAR_ANCHOR | PCRE2_NO_START_OPTIMIZE;
 
-/// The count of patterns that need parts of the code generator that are
-/// absent. It may only go down.
-const MOST_ABSENT: usize = 199;
-
 fn bytes(hex: &str) -> Vec<u8> {
     if hex == "-" {
         return Vec::new();
@@ -96,10 +92,7 @@ fn compare_with(file: &str, extra: u32) {
         different[..different.len().min(5)].join("\n")
     );
     // A part that the generator had and lost would only count as absent.
-    assert!(
-        absent <= MOST_ABSENT,
-        "{absent} patterns need absent parts, more than the {MOST_ABSENT} before"
-    );
+    assert_eq!(absent, 0, "patterns need absent parts");
 }
 
 #[test]

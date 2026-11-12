@@ -222,6 +222,10 @@ impl Generator<'_, '_> {
     /// `start_ptr` is the index of the first item of the class in the
     /// parsed pattern. Returns the index of the item that ends the class.
     /// `pcode` is the index in the code, which is moved after the item.
+    /// `has_bitmap` is given for an operand of a class with set operators.
+    /// An extended class then leaves its map out, and the flag is set when
+    /// the map has characters.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn compile_class_not_nested(
         &mut self,
         options: u32,
@@ -229,6 +233,7 @@ impl Generator<'_, '_> {
         start_ptr: usize,
         pcode: &mut usize,
         negate_class: bool,
+        has_bitmap: Option<&mut bool>,
         lengthptr: &mut usize,
     ) -> Result<usize, i32> {
         // Only UTF mode has characters from 256 on in this library.
@@ -239,6 +244,7 @@ impl Generator<'_, '_> {
                 start_ptr,
                 pcode,
                 negate_class,
+                has_bitmap,
                 lengthptr,
                 None,
             );
@@ -258,6 +264,7 @@ impl Generator<'_, '_> {
             start_ptr,
             pcode,
             negate_class,
+            has_bitmap,
             lengthptr,
             Some(&cranges),
         );
@@ -326,6 +333,7 @@ impl Generator<'_, '_> {
         start_ptr: usize,
         pcode: &mut usize,
         negate_class: bool,
+        has_bitmap: Option<&mut bool>,
         lengthptr: &mut usize,
         cranges: Option<&ClassRanges>,
     ) -> Result<usize, i32> {
@@ -641,20 +649,31 @@ impl Generator<'_, '_> {
                 flags |= XCL_HASPROP;
             }
 
-            if xclass_props & XCLASS_HAS_8BIT_CHARS != 0 {
+            // In a class with set operators the map stays in
+            // `self.classbits` for the whole class, and `has_bitmap` tells
+            // whether it has characters.
+            if xclass_props & XCLASS_HAS_8BIT_CHARS != 0 || has_bitmap.is_some() {
                 if negate_class {
                     for bits in &mut self.classbits {
                         *bits = !*bits;
                     }
                 }
-                // The list moves up to make room for the map.
-                self.put(code, flags | XCL_MAP);
-                code += 1;
-                self.copy_code(code, code + 32, class_uchardata - code);
-                for i in 0..32 {
-                    self.put(code + i, self.classbits[i]);
+                if let Some(has_bitmap) = has_bitmap {
+                    self.put(code, flags);
+                    code = class_uchardata;
+                    if xclass_props & XCLASS_HAS_8BIT_CHARS != 0 {
+                        *has_bitmap = true;
+                    }
+                } else {
+                    // The list moves up to make room for the map.
+                    self.put(code, flags | XCL_MAP);
+                    code += 1;
+                    self.copy_code(code, code + 32, class_uchardata - code);
+                    for i in 0..32 {
+                        self.put(code + i, self.classbits[i]);
+                    }
+                    code = class_uchardata + 32;
                 }
-                code = class_uchardata + 32;
             } else {
                 self.put(code, flags);
                 code = class_uchardata;

@@ -1,13 +1,15 @@
 # Tests of the original suite that pass, by input file. A number is the input line
 # that starts a test. A range covers every test that starts on its lines. The file
 # is written by the oracle test and only grows.
-testinput1 9-6872 6879 6890-6896 6908 7157-7184
-testinput2 11-4571 4576 4582-4589 4597-5513 5522-6370 6378-7028 7331-7377 7385-7387 7397-7401
-testinput2 7441-7528 7538-7542 7553-8374
-testinput4 10-2990
-testinput5 6-1764 1774-2922 3063-3117 3585-3622
-testinput6 5-5108 5251-5255 5270
-testinput7 5-2678
+testinput1 full
+testinput1 9-7184
+testinput2 11-4571 4576 4582-4589 4597-5513 5522-6370 6378-8374
+testinput4 full
+testinput4 10-3110
+testinput5 6-1764 1774-3622
+testinput6 5-5255 5270
+testinput7 full
+testinput7 5-2736
 testinput8 10 62 86 128-187
 testinput9 full
 testinput9 4-298

@@ -1441,9 +1441,10 @@ impl Generator<'_, '_> {
         let meta = meta_code(item);
         b.matched_char = true;
 
-        // The classes with set operators are absent so far.
         if item & CLASS_IS_ECLASS != 0 {
-            return Err(ERROR_NOT_IMPLEMENTED);
+            self.compile_class_nested(b.options, b.xoptions, &mut b.pptr, &mut b.code, lengthptr)?;
+            Self::class_end(b);
+            return Ok(());
         }
 
         let c = self.at(b.pptr + 1);
@@ -1533,16 +1534,20 @@ impl Generator<'_, '_> {
             b.pptr + 1,
             &mut b.code,
             meta == META_CLASS_NOT,
+            None,
             lengthptr,
         )?;
+        Self::class_end(b);
+        Ok(())
+    }
 
-        // After a class at the start there is no first code unit, whatever
-        // repeat follows. The required code unit stays after any repeat.
+    /// After a class at the start there is no first code unit, whatever
+    /// repeat follows. The required code unit stays after any repeat.
+    fn class_end(b: &mut Branch) {
         if b.cu.firstcuflags == REQ_UNSET {
             b.cu.firstcuflags = REQ_NONE;
         }
         b.zero = b.cu;
-        Ok(())
     }
 
     /// Handles an escape that is left in the parsed pattern, such as `\d`,

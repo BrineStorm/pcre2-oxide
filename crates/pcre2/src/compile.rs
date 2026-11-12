@@ -4,6 +4,7 @@ mod anchor;
 mod cgroup;
 mod class;
 mod class_ranges;
+mod eclass;
 mod errors;
 pub(crate) mod escape;
 mod generate;
