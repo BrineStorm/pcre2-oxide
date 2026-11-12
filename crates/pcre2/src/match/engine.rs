@@ -310,6 +310,9 @@ pub(crate) struct Matcher<'a> {
     pub callout: Option<&'a (dyn Fn(&super::callout::CalloutBlock) -> i32 + Send + Sync)>,
     pub callout_subject_length: usize,
     pub callout_start_match: usize,
+    /// The offsets that a callout gets, kept from one callout to the next
+    /// so that a callout allocates nothing.
+    pub callout_offsets: Vec<usize>,
 }
 
 impl Matcher<'_> {

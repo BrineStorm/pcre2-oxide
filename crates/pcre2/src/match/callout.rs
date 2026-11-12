@@ -11,6 +11,7 @@ use crate::internal::*;
 
 /// What a callout function gets, `pcre2_callout_block` of the original.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct CalloutBlock<'a> {
     /// The version of the block, which is 2.
     pub version: u32,
@@ -71,8 +72,10 @@ impl Matcher<'_> {
         // The offsets start with an unset pair for the whole match, as the
         // original passes its vector of offsets from two places before the
         // vector of the frame.
-        let mut offsets = vec![PCRE2_UNSET; 2 + self.ovec_len];
-        offsets[2..].copy_from_slice(&self.ovectors[self.ovec(self.f)]);
+        let mut offsets = std::mem::take(&mut self.callout_offsets);
+        offsets.clear();
+        offsets.extend_from_slice(&[PCRE2_UNSET; 2]);
+        offsets.extend_from_slice(&self.ovectors[self.ovec(self.f)]);
         let frame = *self.fr();
         let mark = self.mb.nomatch_mark.map(|at| {
             let length = usize::from(self.code[at - 1]);
@@ -109,6 +112,7 @@ impl Matcher<'_> {
         };
         let rc = callout(&block);
         self.mb.callout_flags = 0;
+        self.callout_offsets = offsets;
         (rc, length)
     }
 
@@ -124,5 +128,59 @@ impl Matcher<'_> {
         }
         self.fm().ecode += length;
         Step::Next
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compile::compile;
+    use crate::context::MatchContext;
+    use crate::match_data::MatchData;
+    use crate::r#match::match_pattern;
+    use std::sync::Mutex;
+
+    #[test]
+    fn a_callout_sees_the_captures_so_far_and_why_it_runs() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let record = Arc::clone(&seen);
+        let callout: Callout = Arc::new(move |block: &CalloutBlock| {
+            record.lock().unwrap().push((
+                block.callout_number,
+                block.offset_vector.to_vec(),
+                block.capture_top,
+                block.callout_flags,
+            ));
+            0
+        });
+        let mut context = MatchContext::new();
+        context.set_callout(Some(callout));
+        let code = compile(b"(a)(?C1)b|(a)(?C2)c", 0, None).unwrap();
+        let mut data = MatchData::from_pattern(&code);
+        assert_eq!(
+            match_pattern(&code, b"ac", 0, 0, &mut data, Some(&context)),
+            3
+        );
+
+        // The pair of the whole match is unset. The second callout comes
+        // after a backtrack and no longer starts the try.
+        let unset = PCRE2_UNSET;
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                (
+                    1,
+                    vec![unset, unset, 0, 1, unset, unset],
+                    2,
+                    PCRE2_CALLOUT_STARTMATCH
+                ),
+                (
+                    2,
+                    vec![unset, unset, unset, unset, 0, 1],
+                    3,
+                    PCRE2_CALLOUT_BACKTRACK
+                ),
+            ]
+        );
     }
 }

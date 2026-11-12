@@ -242,6 +242,7 @@ pub fn substring_list_get(match_data: &MatchData, subject: &[u8]) -> Result<Vec<
 mod tests {
     use super::*;
     use crate::compile::compile;
+    use crate::context::CompileContext;
     use crate::r#match::match_pattern;
 
     fn matched(pattern: &[u8], options: u32, subject: &[u8]) -> (Code, MatchData) {
@@ -287,6 +288,81 @@ mod tests {
         assert_eq!(
             substring_list_get(&data, subject),
             Ok(vec![b"ab".to_vec(), b"a".to_vec()])
+        );
+    }
+
+    #[test]
+    fn partial_short_and_failed_matches_limit_the_strings() {
+        // A partial match has the string of the whole match only.
+        let code = compile(b"(a)bc", 0, None).unwrap();
+        let mut data = MatchData::from_pattern(&code);
+        let rc = match_pattern(&code, b"ab", 0, PCRE2_PARTIAL_HARD, &mut data, None);
+        assert_eq!(rc, PCRE2_ERROR_PARTIAL);
+        assert_eq!(
+            substring_get_bynumber(&data, &code, b"ab", 0),
+            Ok(b"ab".to_vec())
+        );
+        assert_eq!(
+            substring_length_bynumber(&data, &code, 1),
+            Err(PCRE2_ERROR_PARTIAL)
+        );
+
+        // A vector too small for the groups gives a return code of zero.
+        let code = compile(b"(a)(?<n>b)", 0, None).unwrap();
+        let mut data = MatchData::new(1);
+        assert_eq!(match_pattern(&code, b"ab", 0, 0, &mut data, None), 0);
+        assert_eq!(
+            substring_length_bynumber(&data, &code, 1),
+            Err(PCRE2_ERROR_UNAVAILABLE)
+        );
+        assert_eq!(
+            substring_length_byname(&data, &code, b"n"),
+            Err(PCRE2_ERROR_UNAVAILABLE)
+        );
+        assert_eq!(substring_list_get(&data, b"ab"), Ok(vec![b"ab".to_vec()]));
+
+        // A failed match passes its error on.
+        let mut data = MatchData::from_pattern(&code);
+        assert_eq!(
+            match_pattern(&code, b"x", 0, 0, &mut data, None),
+            PCRE2_ERROR_NOMATCH
+        );
+        assert_eq!(substring_list_get(&data, b"x"), Err(PCRE2_ERROR_NOMATCH));
+        assert_eq!(
+            substring_get_byname(&data, &code, b"x", b"n"),
+            Err(PCRE2_ERROR_NOMATCH)
+        );
+    }
+
+    #[test]
+    fn a_match_that_starts_after_its_end_is_an_empty_string() {
+        let mut context = CompileContext::new();
+        context.set_compile_extra_options(PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK);
+        let code = compile(b"a(?=b\\K)", 0, Some(&context)).unwrap();
+        let mut data = MatchData::from_pattern(&code);
+        assert_eq!(match_pattern(&code, b"ab", 0, 0, &mut data, None), 1);
+        assert_eq!(&data.ovector()[..2], [2, 1]);
+        assert_eq!(substring_length_bynumber(&data, &code, 0), Ok(0));
+        assert_eq!(
+            substring_get_bynumber(&data, &code, b"ab", 0),
+            Ok(Vec::new())
+        );
+        assert_eq!(substring_list_get(&data, b"ab"), Ok(vec![Vec::new()]));
+    }
+
+    #[test]
+    fn strings_are_copied_by_name() {
+        let subject = b"xb";
+        let (code, data) = matched(b"(?<n>a)|(?<n>b)", PCRE2_DUPNAMES, subject);
+        let mut buffer = [0xff; 2];
+        assert_eq!(
+            substring_copy_byname(&data, &code, subject, b"n", &mut buffer),
+            Ok(1)
+        );
+        assert_eq!(buffer, *b"b\0");
+        assert_eq!(
+            substring_copy_byname(&data, &code, subject, b"n", &mut buffer[..1]),
+            Err(PCRE2_ERROR_NOMEMORY)
         );
     }
 

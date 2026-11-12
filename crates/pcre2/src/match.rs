@@ -255,6 +255,7 @@ fn run_match(
         callout: mcontext.callout(),
         callout_subject_length: end_subject,
         callout_start_match: 0,
+        callout_offsets: Vec::new(),
     };
 
     // The start positions are tried one after another. The optimizations

@@ -173,7 +173,8 @@ enum Step {
 /// the stack.
 enum Resume {
     /// The next branch of a group, after the branch that ends at the index.
-    Branch { end: usize, entered: bool },
+    /// The check of the branches sets `entered` again.
+    Branch { end: usize },
     /// The inside of an optional group, which starts at the index.
     Inside { code: usize, entered: bool },
 }
@@ -811,7 +812,7 @@ impl Scan<'_> {
                 if self.op(end) == OP_ALT {
                     // All but the last branch are checked apart from the
                     // rest, like a call in the original.
-                    pending.push(Resume::Branch { end, entered });
+                    pending.push(Resume::Branch { end });
                     *rec_limit -= 1;
                     if *rec_limit <= 0 {
                         return false;
@@ -839,17 +840,13 @@ impl Scan<'_> {
                 }
                 Step::Pass => match pending.pop() {
                     None => return true,
-                    Some(Resume::Branch {
-                        end,
-                        entered: before,
-                    }) => {
+                    Some(Resume::Branch { end }) => {
                         let link = self.get(end + 1);
                         if link == 0 {
                             return false;
                         }
                         code = end + 1 + LINK_SIZE;
                         branch = Some(end + link);
-                        entered = before;
                     }
                     Some(Resume::Inside {
                         code: inside,
