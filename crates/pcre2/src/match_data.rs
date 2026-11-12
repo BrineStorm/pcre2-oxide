@@ -90,6 +90,14 @@ impl MatchData {
         self.oveccount = count.clamp(1, room) as u16;
     }
 
+    /// Sets every offset that a match can use to a value, which the test
+    /// driver uses to see the offsets that a match leaves alone.
+    #[doc(hidden)]
+    pub fn fill_ovector(&mut self, value: usize) {
+        let count = 2 * usize::from(self.oveccount);
+        self.ovector[..count].fill(value);
+    }
+
     /// The return code of the last match.
     pub fn rc(&self) -> i32 {
         self.rc

@@ -16,6 +16,7 @@ mod display;
 mod errors;
 mod info;
 mod input;
+mod matching;
 mod modifiers;
 mod pattern;
 mod printint;
@@ -23,9 +24,10 @@ mod printint;
 pub use errors::error_list;
 pub use info::{show_info, PatternModifiers};
 use input::{is_space, skip_space, BinaryZero, LineReader};
-use modifiers::{DatCtl, PatCtl};
-use pcre2_rs::{CompileContext, MatchContext};
+use modifiers::{DatCtl, PatCtl, DEFAULT_OVECCOUNT};
+use pcre2_rs::{Code, CompileContext, MatchContext, MatchData};
 pub use printint::{print_code, Listing};
+use std::rc::Rc;
 
 /// The limit on nested parentheses that the driver sets instead of the
 /// default of the library.
@@ -114,6 +116,12 @@ struct Session<'a> {
     pat_patctl: PatCtl,
     def_datctl: DatCtl,
     dat_datctl: DatCtl,
+    /// The pattern that the subject lines are matched against.
+    compiled_code: Option<Rc<Code>>,
+    /// The match data, which lives from one subject line to the next, and
+    /// the count of pairs that it has room for.
+    match_data: MatchData,
+    max_oveccount: u32,
 }
 
 impl<'a> Session<'a> {
@@ -141,6 +149,9 @@ impl<'a> Session<'a> {
             pat_patctl: PatCtl::default(),
             def_datctl: DatCtl::default(),
             dat_datctl: DatCtl::default(),
+            compiled_code: None,
+            match_data: MatchData::new(DEFAULT_OVECCOUNT),
+            max_oveccount: DEFAULT_OVECCOUNT,
         }
     }
 

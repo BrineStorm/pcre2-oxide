@@ -1,0 +1,116 @@
+//! The start of the next match of a global search. After
+//! pcre2_match_next.c.
+//!
+//! The match data of the original points to its pattern and subject. Here
+//! the caller passes both, and they must be the ones of the last match.
+
+use crate::compile::Code;
+use crate::consts::*;
+use crate::match_data::MatchData;
+
+/// Moves an offset on by one character, and past a CRLF when CRLF can be a
+/// newline. The offset is before the end of the subject.
+fn bumpalong(code: &Code, subject: &[u8], offset: usize) -> usize {
+    if subject[offset] == b'\r' && subject.get(offset + 1) == Some(&b'\n') {
+        let newline = u32::from(code.re.newline_convention);
+        if matches!(
+            newline,
+            PCRE2_NEWLINE_CRLF | PCRE2_NEWLINE_ANY | PCRE2_NEWLINE_ANYCRLF
+        ) {
+            return offset + 2;
+        }
+    }
+    let mut next = offset + 1;
+    if code.re.overall_options & PCRE2_UTF != 0 {
+        while next < subject.len() && subject[next] & 0xc0 == 0x80 {
+            next += 1;
+        }
+    }
+    next
+}
+
+/// The start offset and the options for the next match after a successful
+/// one, `pcre2_next_match()`. Gives nothing after a failed match or at the
+/// end of the subject. After an empty match the next one starts at the
+/// same place and must not be empty there.
+pub fn next_match(match_data: &MatchData, code: &Code, subject: &[u8]) -> Option<(usize, u32)> {
+    if match_data.rc < 0 {
+        return None;
+    }
+    let start_offset = match_data.start_offset;
+    let (start, end) = (match_data.ovector[0], match_data.ovector[1]);
+    let length = match_data.subject_length.min(subject.len());
+
+    // `\K` in a lookaround can give a match that ends at the start offset
+    // and is not empty. It makes no progress, so the search moves on.
+    if start != start_offset && end == start_offset {
+        if start_offset >= length {
+            return None;
+        }
+        return Some((bumpalong(code, &subject[..length], end), 0));
+    }
+
+    if start == end {
+        if start >= length {
+            return None;
+        }
+        return Some((end, PCRE2_NOTEMPTY_ATSTART));
+    }
+    Some((end, 0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compile::compile;
+    use crate::r#match::match_pattern;
+
+    /// The matches of a global search, as their offsets.
+    fn all_matches(pattern: &[u8], options: u32, subject: &[u8]) -> Vec<(usize, usize)> {
+        let code = compile(pattern, options, None).unwrap();
+        let mut data = MatchData::from_pattern(&code);
+        let mut found = Vec::new();
+        let (mut offset, mut flags) = (0, 0);
+        loop {
+            if match_pattern(&code, subject, offset, flags, &mut data, None) < 0 {
+                break;
+            }
+            found.push((data.ovector()[0], data.ovector()[1]));
+            match next_match(&data, &code, subject) {
+                Some((next, next_flags)) => (offset, flags) = (next, next_flags),
+                None => break,
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn global_search_finds_every_match_once() {
+        // The values come from the library of the original.
+        assert_eq!(all_matches(b"a", 0, b"aba"), [(0, 1), (2, 3)]);
+        assert_eq!(all_matches(b"", 0, b"ab"), [(0, 0), (1, 1), (2, 2)]);
+        assert_eq!(
+            all_matches(b"|b", 0, b"ab"),
+            [(0, 0), (1, 1), (1, 2), (2, 2)]
+        );
+        assert_eq!(
+            all_matches(b"(*CRLF)", 0, b"a\r\nb"),
+            [(0, 0), (1, 1), (3, 3), (4, 4)]
+        );
+        assert_eq!(
+            all_matches(b"", PCRE2_UTF, "é".as_bytes()),
+            [(0, 0), (2, 2)]
+        );
+    }
+
+    #[test]
+    fn failed_match_has_no_next_one() {
+        let code = compile(b"x", 0, None).unwrap();
+        let mut data = MatchData::from_pattern(&code);
+        assert_eq!(
+            match_pattern(&code, b"ab", 0, 0, &mut data, None),
+            PCRE2_ERROR_NOMATCH
+        );
+        assert_eq!(next_match(&data, &code, b"ab"), None);
+    }
+}

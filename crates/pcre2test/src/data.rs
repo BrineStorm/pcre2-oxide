@@ -481,13 +481,6 @@ impl Session<'_> {
         }
         true
     }
-
-    /// Matches the pattern against a subject and shows the result. The
-    /// library has no matching so far.
-    fn match_subject(&mut self, _subject: &[u8], _utf: bool) -> Outcome {
-        self.not_implemented("matching");
-        Outcome::Ok
-    }
 }
 
 #[cfg(test)]

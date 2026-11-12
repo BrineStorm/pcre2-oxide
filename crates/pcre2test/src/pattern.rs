@@ -5,6 +5,7 @@ use pcre2_rs::{
     compile, CompileError, StackGuard, PCRE2_ERROR_NULL_PATTERN, PCRE2_LITERAL,
     PCRE2_MATCH_INVALID_UTF, PCRE2_NEVER_UCP, PCRE2_NEVER_UTF, PCRE2_UTF,
 };
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::display::{error_direction, ptrunc, utf8_to_ord};
@@ -312,6 +313,7 @@ impl Session<'_> {
                 }
                 // The pattern itself can turn UTF mode on.
                 self.pattern_utf = re.overall_options & PCRE2_UTF != 0;
+                self.compiled_code = Some(Rc::new(code));
                 self.active_pattern = true;
                 Ok(Outcome::Ok)
             }

@@ -16,6 +16,7 @@ mod find_bracket;
 pub mod internal;
 mod r#match;
 mod match_data;
+mod match_next;
 mod newline;
 mod opcodes;
 mod script_run;
@@ -29,6 +30,7 @@ pub use consts::*;
 pub use context::{CompileContext, MatchContext, StackGuard};
 pub use error::{error_message, get_error_message};
 pub use match_data::MatchData;
+pub use match_next::next_match;
 pub use r#match::match_pattern;
 pub use tables::maketables;
 

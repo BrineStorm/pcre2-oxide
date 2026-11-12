@@ -101,7 +101,7 @@ fn subject_lines_are_read_for_a_compiled_pattern() {
             "/abc/\n    abc\n    \\[abc]{0}\n\\= a comment\n    a\\qb\n    abc\\=offset=x\n\n\
              /abc/\n"
         ),
-        "/abc/\n    abc\n** Not implemented: matching\n    \\[abc]{0}\n\
+        "/abc/\n    abc\n 0: abc\n    \\[abc]{0}\n\
          ** Zero or negative repeat not allowed\n\\= a comment\n    a\\qb\n\
          ** Unrecognized escape sequence \"\\q\"\n    abc\\=offset=x\n\
          ** Invalid value in \"offset=x\"\n\n/abc/\n"
@@ -114,7 +114,8 @@ fn subject_lines_are_read_for_a_compiled_pattern() {
         result.output,
         b"/(*UTF)abc/\n    a\xffb\n\
           ** Failed: invalid UTF-8 string cannot be used as input in UTF mode\n    a\\xffb\n\
-          ** Not implemented: matching\n\n/abc/\n    a\xffb\n** Not implemented: matching\n"
+          Failed: error -23: UTF-8 error: illegal byte (0xfe or 0xff) at offset 1\n\n\
+          /abc/\n    a\xffb\nNo match\n"
     );
 }
 
@@ -126,10 +127,7 @@ fn pattern_runs_over_lines_until_the_delimiter() {
     assert_eq!(lines, [1, 2, 3, 4, 5, 6]);
     assert_eq!(result.test_starts, [1, 6]);
     let text = String::from_utf8(result.output).unwrap();
-    assert_eq!(
-        text,
-        "/a\\/b\nc\n d/i\n    data\n** Not implemented: matching\n\n/x/\n"
-    );
+    assert_eq!(text, "/a\\/b\nc\n d/i\n    data\nNo match\n\n/x/\n");
 }
 
 #[test]

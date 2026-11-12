@@ -71,6 +71,9 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   and compares the results, the used part of the subject and the least limits with the
   ones of the original, which `maint/original_match.py` records in
   `tests/original_match.txt`.
+- The driver matches subject lines and shows the captured strings, partial matches, marks
+  and errors, with global matching and the modifiers for the text after and around a
+  match.
 
 The driver echoes input, handles comments, `#if`, `#endif`, `#forbid_utf`, `#perltest`,
 `#newline_default`, `#pattern` and `#subject`, and passes a prepared pattern to the compiler.
@@ -83,22 +86,21 @@ comparison.
 
 The order of the steps for `pcre2_match`. Steps marked hard are larger or more intricate.
 
-1. The driver shows matches, with the modifiers that `testinput1` needs.
-2. Repeats of characters and classes.
-3. Repeats of character types.
-4. Repeats of groups.
-5. Assertions, conditions and lookbehinds.
-6. Back references.
-7. Calls of groups and (*ACCEPT). Hard.
-8. Backtracking verbs, marks and `\K`.
-9. The rest of the outer match function, with the optimizations of the start, partial
+1. Repeats of characters and classes.
+2. Repeats of character types.
+3. Repeats of groups.
+4. Assertions, conditions and lookbehinds.
+5. Back references.
+6. Calls of groups and (*ACCEPT). Hard.
+7. Backtracking verbs, marks and `\K`.
+8. The rest of the outer match function, with the optimizations of the start, partial
    matches, the offset limit and the first line.
-10. The passes after the code generator for the anchors and the first and the required
+9. The passes after the code generator for the anchors and the first and the required
    code unit.
-11. The study of the least length of a match. Hard.
-12. The study of the code units that can start a match. Hard.
-13. The automatic possessification. Hard.
-14. Callouts in the engine and in the driver.
+10. The study of the least length of a match. Hard.
+11. The study of the code units that can start a match. Hard.
+12. The automatic possessification. Hard.
+13. Callouts in the engine and in the driver.
 
 Later, the code generator for classes in UTF mode, classes with set operators, the list of
 groups that a call gives back and the scan of a substring.

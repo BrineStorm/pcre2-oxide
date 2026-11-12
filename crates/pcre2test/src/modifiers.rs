@@ -87,7 +87,7 @@ const NOTPOP_CONTROLS: u32 = CTL_HEXPAT
 pub(crate) const CONVERT_UNSET: u32 = u32::MAX;
 /// The value of an unset `posix_startend`, `callout_fail` or `callout_error`.
 pub(crate) const CFORE_UNSET: u32 = u32::MAX;
-const DEFAULT_OVECCOUNT: u32 = 15;
+pub(crate) const DEFAULT_OVECCOUNT: u32 = 15;
 const LOCALESIZE: u32 = 32;
 const REPLACE_MODSIZE: u32 = 100;
 const SUBSTITUTE_SUBJECT_MODSIZE: u32 = 100;
