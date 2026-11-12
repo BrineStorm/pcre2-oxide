@@ -241,4 +241,15 @@ mod tests {
         assert_eq!(extuni(0x61, b"", 0, 0, true), (0, 0));
         assert_eq!(extuni(u32::MAX, b"\xcc\x81", 0, 0, true), (2, 1));
     }
+
+    #[test]
+    fn clusters_that_the_review_found_untested() {
+        // The values come from the library of the original, as the length
+        // in bytes and in characters.
+        assert_eq!(first_from("\u{1f1e6}\u{600}\u{1f1e7}", 4), (6, 2));
+        assert_eq!(first("\u{1f469}\u{200d}\u{200d}\u{1f469}"), (10, 3));
+        assert_eq!(first("\u{600}\u{301}\u{600}"), (4, 2));
+        // A cluster that ends with a character of one byte at the end.
+        assert_eq!(first("\r\n"), (2, 2));
+    }
 }

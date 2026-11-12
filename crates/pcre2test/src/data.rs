@@ -753,6 +753,31 @@ mod tests {
             dropped(b"\\[a\\[b]{2}]{2}", false),
             "** Nested replication is not supported\n"
         );
+        // The size of the count is checked before its end and its sign.
+        assert_eq!(
+            dropped(b"\\[a]{-2147483649}", false),
+            "** Repeat count too large\n"
+        );
+        assert_eq!(
+            dropped(b"\\[a]{99999999999999999999", false),
+            "** Repeat count too large\n"
+        );
+        assert_eq!(
+            dropped(b"\\[a]{0", false),
+            "** Expected '}' after \\[...]{...\n"
+        );
+    }
+
+    #[test]
+    fn largest_escapes_of_code_points() {
+        // Ten octal digits fit, an eleventh is too many.
+        assert_eq!(subject(b"\\o{4000000000}", true).len(), 6);
+        assert_eq!(
+            dropped(b"\\o{40000000000}", true),
+            "** \\o{ escape too large\n"
+        );
+        // The last code point needs no warning.
+        assert_eq!(subject(b"\\N{U+10ffff}", true), "\u{10ffff}".as_bytes());
     }
 
     #[test]

@@ -1,9 +1,9 @@
 //! Pattern lines. After `process_pattern()` in pcre2test_inc.h.
 
-use pcre2_rs::internal::ERROR_NOT_IMPLEMENTED;
+use pcre2_rs::internal::{ERROR_NOT_IMPLEMENTED, PCRE2_HASBKPORX, PCRE2_NL_SET};
 use pcre2_rs::{
-    compile, CompileError, StackGuard, PCRE2_ERROR_NULL_PATTERN, PCRE2_LITERAL,
-    PCRE2_MATCH_INVALID_UTF, PCRE2_NEVER_UCP, PCRE2_NEVER_UTF, PCRE2_UTF,
+    compile, Code, CompileError, StackGuard, PCRE2_ERROR_JIT_BADOPTION, PCRE2_ERROR_NULL_PATTERN,
+    PCRE2_LITERAL, PCRE2_MATCH_INVALID_UTF, PCRE2_NEVER_UCP, PCRE2_NEVER_UTF, PCRE2_UTF,
 };
 use std::rc::Rc;
 use std::sync::Arc;
@@ -290,8 +290,40 @@ impl Session<'_> {
             }
             Err(error) => Ok(self.compile_failed(error, utf)),
             Ok(code) => {
-                // The pattern is ready for its subject lines. What the
-                // original shows about a compiled pattern is absent so far.
+                // This build has no JIT, so the JIT compilation fails as in
+                // a build of the original without it.
+                if self.pat_patctl.jit != 0 && control & CTL_JITVERIFY != 0 {
+                    self.print("JIT compilation was not successful");
+                    if !print_error_message(
+                        &mut self.out,
+                        PCRE2_ERROR_JIT_BADOPTION,
+                        " (",
+                        ")\n",
+                        false,
+                    ) {
+                        return Ok(Outcome::Abend);
+                    }
+                }
+
+                // After #forbid_utf the Unicode items are refused too.
+                if self.forbid_utf && code.real_code().flags & PCRE2_HASBKPORX != 0 {
+                    self.print(
+                        "** \\P, \\p, and \\X are not allowed after the #forbid_utf command\n",
+                    );
+                    return Ok(Outcome::Skip);
+                }
+
+                // An explicit newline modifier is noted in the pattern, which
+                // shows it with the information.
+                let code = if control2 & CTL2_NL_SET != 0 {
+                    let mut re = code.real_code().clone();
+                    re.flags |= PCRE2_NL_SET;
+                    Code::from_real_code(re)
+                } else {
+                    code
+                };
+
+                // The pattern is ready for its subject lines.
                 let re = code.real_code();
                 if control & (CTL_BINCODE | CTL_FULLBINCODE) != 0 {
                     let listing = Listing {

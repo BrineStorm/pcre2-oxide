@@ -478,4 +478,10 @@ mod tests {
             UTT_NAMES.len()
         );
     }
+
+    #[test]
+    fn last_code_point_has_its_own_record() {
+        // The last code point differs from the record for values above it.
+        assert_eq!(ucd_bidiclass(0x10ffff), crate::ucd::ucp::UCP_BIDI_BN);
+    }
 }

@@ -493,7 +493,7 @@ fn pushed_patterns_report_what_they_ignore() {
         format!(
             "** Ignored when compiled pattern is stacked with 'push': mark\n\
              ** Applies only to compile when pattern is stacked with 'push': jitverify\n\
-             {COMPILED}"
+             JIT compilation was not successful (bad JIT option)\n{COMPILED}"
         )
     );
     assert!(pattern_messages("/a/pushtablescopy,info").starts_with("Capture group count = 0\n"));
@@ -656,5 +656,26 @@ fn perltest_restricts_modifiers() {
         output("#perltest\n#subject mark\n#pattern info\n"),
         "#perltest\n#subject mark\n#pattern info\n\
          ** \"info\" is not allowed in a Perl-compatible test\n"
+    );
+}
+
+#[test]
+fn compiled_pattern_reports_jit_newline_and_unicode_items() {
+    // Without JIT support its compilation fails with a bad option.
+    assert_eq!(
+        output("/abc/I,jit,jitverify\n"),
+        "/abc/I,jit,jitverify\nJIT compilation was not successful (bad JIT option)\n\
+         Capture group count = 0\nFirst code unit = 'a'\nLast code unit = 'c'\n\
+         Subject length lower bound = 3\nJIT support is not available in this version of PCRE2\n"
+    );
+    // A newline modifier shows in the information.
+    assert!(output("/^abc/Im,newline=lf\n").contains("\nForced newline is LF\n"));
+    assert!(!output("/^abc/Im\n").contains("Forced newline"));
+    // After #forbid_utf the Unicode items are refused, and the subject
+    // lines are skipped.
+    assert_eq!(
+        output("#forbid_utf\n/\\X/\n    abc\n\n/x/\n"),
+        "#forbid_utf\n/\\X/\n** \\P, \\p, and \\X are not allowed after the #forbid_utf command\n\
+         \x20   abc\n\n/x/\n"
     );
 }

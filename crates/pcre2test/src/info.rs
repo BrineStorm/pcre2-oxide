@@ -382,3 +382,62 @@ pub fn show_info(out: &mut Vec<u8>, re: &RealCode, modifiers: PatternModifiers) 
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    /// The options that a function of pcre2test.c shows, as the value of
+    /// each option from pcre2.h with its name, in their order.
+    fn shown_options(source: &str, header: &str, function: &str) -> Vec<(u32, String)> {
+        let start = source
+            .find(&format!("\n{function}("))
+            .expect("the function in pcre2test.c");
+        let body = &source[start..start + source[start..].find("\n}\n").expect("its end")];
+        let value = |name: &str| {
+            header
+                .lines()
+                .find_map(|line| {
+                    let rest = line.strip_prefix("#define ")?.strip_prefix(name)?;
+                    if !rest.starts_with(' ') {
+                        return None;
+                    }
+                    let number = rest.split_whitespace().next()?.trim_end_matches('u');
+                    u32::from_str_radix(number.strip_prefix("0x")?, 16).ok()
+                })
+                .unwrap_or_else(|| panic!("{name} is missing from pcre2.h"))
+        };
+        body.lines()
+            .filter_map(|line| {
+                let rest = line.split_once("(options & ")?.1;
+                let (constant, rest) = rest.split_once(')')?;
+                let name = rest.split_once("\" ")?.1.split_once('"')?.0;
+                Some((value(constant), name.to_string()))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn option_names_are_the_ones_of_the_original() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let source = std::fs::read_to_string(root.join("upstream/src/pcre2test.c"))
+            .expect("upstream/src/pcre2test.c is missing");
+        let header = std::fs::read_to_string(root.join("upstream/src/pcre2.h.generic"))
+            .expect("upstream/src/pcre2.h.generic is missing");
+        for (function, table) in [
+            ("show_compile_options", COMPILE_OPTIONS),
+            ("show_compile_extra_options", COMPILE_EXTRA_OPTIONS),
+        ] {
+            let ours: Vec<(u32, String)> = table
+                .iter()
+                .map(|&(bit, name)| (bit, name.to_string()))
+                .collect();
+            assert_eq!(
+                ours,
+                shown_options(&source, &header, function),
+                "{function}"
+            );
+        }
+    }
+}
