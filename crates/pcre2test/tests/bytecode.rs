@@ -17,7 +17,7 @@ const PLAIN: u32 = PCRE2_NO_AUTO_POSSESS | PCRE2_NO_DOTSTAR_ANCHOR | PCRE2_NO_ST
 
 /// The count of patterns that need parts of the code generator that are
 /// absent. It may only go down.
-const MOST_ABSENT: usize = 599;
+const MOST_ABSENT: usize = 579;
 
 fn bytes(hex: &str) -> Vec<u8> {
     if hex == "-" {

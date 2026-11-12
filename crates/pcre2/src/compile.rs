@@ -294,6 +294,9 @@ pub(crate) struct CompileBlock<'a> {
     /// reads the mark in the entries of the list instead.
     pub dupnames: bool,
     pub parsed_pattern: Vec<u32>,
+    /// The lists of groups after calls, which the first run of the code
+    /// generator works out and the second run takes in the same order.
+    pub recurse_args: std::collections::VecDeque<cgroup::RecurseArguments>,
 }
 
 /// What the start of `pcre2_compile()` finds out before the pattern itself
@@ -614,6 +617,7 @@ pub fn compile(
         name_entry_size: 0,
         dupnames: false,
         parsed_pattern: Vec::new(),
+        recurse_args: Default::default(),
     };
 
     // The first pass turns the pattern into its parsed form, with escapes

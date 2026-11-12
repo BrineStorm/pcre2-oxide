@@ -1,7 +1,22 @@
-//! The groups with names. After pcre2_compile_cgroup.c and the definitions
-//! in pcre2_compile.h and pcre2_intmodedep.h.
+//! The groups with names and the lists of groups after a call. After
+//! pcre2_compile_cgroup.c and the definitions in pcre2_compile.h and
+//! pcre2_intmodedep.h.
 
+use super::errors::{ERR15, ERR53};
+use super::generate::Generator;
+use super::meta::{
+    meta_code, meta_data, META_CAPTURE_NAME, META_CAPTURE_NUMBER, META_OFFSET, SIZEOFFSET,
+};
 use crate::internal::IMM2_SIZE;
+
+/// The groups of a list after a call, `recurse_arguments` of the original.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RecurseArguments {
+    /// The numbers of the groups in ascending order, without duplicates.
+    pub captures: Vec<u16>,
+    /// The count of elements of the parsed pattern that the list takes.
+    pub skip_size: usize,
+}
 
 /// The part of `NamedGroup::hash_dup` with the hash of the name.
 pub(crate) const NAMED_GROUP_HASH_MASK: u16 = 0x7fff;
@@ -140,6 +155,120 @@ pub(crate) fn add_name_to_table(
         slot += entry_size;
     }
     tablecount + duplicates + 1
+}
+
+impl Generator<'_, '_> {
+    /// Checks the list of groups after a call or in a scan of a substring,
+    /// which starts after the element at `pptr`, and counts its groups. A
+    /// name of one group becomes its number in the parsed pattern, a name
+    /// with duplicates becomes the index of its first group in the list of
+    /// names. `offset` is the offset of the item in the pattern, from which
+    /// the elements of the list count theirs.
+    /// `_pcre2_compile_process_capture_list()` of the original.
+    pub(super) fn process_capture_list(
+        &mut self,
+        mut pptr: usize,
+        mut offset: usize,
+    ) -> Result<usize, i32> {
+        let mut size = 0;
+        loop {
+            pptr += 1;
+            let item = self.at(pptr);
+            match meta_code(item) {
+                META_OFFSET => {
+                    offset = self.offset_after(pptr);
+                    pptr += SIZEOFFSET;
+                }
+                META_CAPTURE_NAME => {
+                    offset = offset.wrapping_add(meta_data(item) as usize);
+                    pptr += 1;
+                    let length = self.at(pptr) as usize;
+                    let pattern = self.cb.pattern;
+                    let groups = &self.cb.named_groups;
+                    let index = pattern
+                        .get(offset..offset.saturating_add(length))
+                        .and_then(|name| find_named_group(pattern, groups, name))
+                        .and_then(|found| groups.iter().position(|ng| std::ptr::eq(ng, found)));
+                    let Some(index) = index else {
+                        self.cb.erroroffset = offset;
+                        return Err(ERR15);
+                    };
+                    let ng = groups[index];
+                    if ng.hash_dup & NAMED_GROUP_IS_DUPNAME == 0 {
+                        self.set_parsed(pptr - 1, META_CAPTURE_NUMBER);
+                        self.set_parsed(pptr, ng.number);
+                        size += 1;
+                        continue;
+                    }
+                    // The later entries of a name have the offset of the
+                    // first one.
+                    let duplicates = groups[index + 1..]
+                        .iter()
+                        .filter(|later| later.name == ng.name)
+                        .count();
+                    self.set_parsed(pptr - 1, META_CAPTURE_NAME);
+                    self.set_parsed(pptr, index as u32);
+                    size += 1 + duplicates;
+                }
+                META_CAPTURE_NUMBER => {
+                    offset = offset.wrapping_add(meta_data(item) as usize);
+                    pptr += 1;
+                    let number = self.at(pptr);
+                    if number > self.cb.bracount {
+                        self.cb.erroroffset = offset;
+                        return Err(ERR15);
+                    }
+                    self.cb.top_backref = self.cb.top_backref.max(number);
+                    size += 1;
+                }
+                _ => return Ok(size),
+            }
+        }
+    }
+
+    /// Works out the groups of the list after a call, which follows the
+    /// element at `pptr_start`. `_pcre2_compile_parse_recurse_args()` of the
+    /// original, which sorts them by a heap sort of its own.
+    pub(super) fn parse_recurse_args(
+        &mut self,
+        pptr_start: usize,
+        offset: usize,
+    ) -> Result<RecurseArguments, i32> {
+        let size = self.process_capture_list(pptr_start, offset)?;
+        let mut captures = Vec::with_capacity(size);
+        let mut pptr = pptr_start;
+        loop {
+            pptr += 1;
+            match meta_code(self.at(pptr)) {
+                META_OFFSET => pptr += SIZEOFFSET,
+                META_CAPTURE_NAME => {
+                    pptr += 1;
+                    let groups = &self.cb.named_groups;
+                    let index = self.at(pptr) as usize;
+                    let ng = *groups.get(index).ok_or(ERR53)?;
+                    let numbers = std::iter::once(&ng)
+                        .chain(
+                            groups[index + 1..]
+                                .iter()
+                                .filter(|later| later.name == ng.name),
+                        )
+                        .map(|group| group.number as u16);
+                    captures.extend(numbers);
+                }
+                META_CAPTURE_NUMBER => {
+                    pptr += 1;
+                    captures.push(self.at(pptr) as u16);
+                }
+                _ => break,
+            }
+        }
+        captures.sort_unstable();
+        captures.dedup();
+        Ok(RecurseArguments {
+            captures,
+            skip_size: pptr - pptr_start - 1,
+        })
+    }
 }
 
 #[cfg(test)]

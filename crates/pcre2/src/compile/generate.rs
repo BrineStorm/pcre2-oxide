@@ -784,7 +784,7 @@ impl Generator<'_, '_> {
 
                 // A back reference or a call by name.
                 META_BACKREF_BYNAME | META_RECURSE_BYNAME => {
-                    self.named_reference(&mut b, meta)?;
+                    self.named_reference(&mut b, meta, lengthptr)?;
                 }
 
                 // A call of a group by number.
@@ -795,7 +795,7 @@ impl Generator<'_, '_> {
                         self.cb.erroroffset = b.offset;
                         return Err(ERR15);
                     }
-                    self.numerical_recursion(&mut b, meta_arg)?;
+                    self.numerical_recursion(&mut b, meta_arg, lengthptr)?;
                 }
 
                 // The quantifiers. The parser sorted out their kinds.
@@ -917,7 +917,12 @@ impl Generator<'_, '_> {
     /// with duplicates has an opcode of its own, with the index of the
     /// first entry of the name in the table of names and the count of its
     /// entries. The table is there in the second run only.
-    fn named_reference(&mut self, b: &mut Branch, meta: u32) -> Result<(), i32> {
+    fn named_reference(
+        &mut self,
+        b: &mut Branch,
+        meta: u32,
+        lengthptr: &mut usize,
+    ) -> Result<(), i32> {
         let length = self.at(b.pptr + 1) as usize;
         b.offset = self.offset_after(b.pptr + 1);
         b.pptr += 1 + SIZEOFFSET;
@@ -933,7 +938,7 @@ impl Generator<'_, '_> {
         };
 
         if meta == META_RECURSE_BYNAME {
-            return self.numerical_recursion(b, ng.number);
+            return self.numerical_recursion(b, ng.number, lengthptr);
         }
 
         self.note_backref(ng.number);
@@ -976,7 +981,17 @@ impl Generator<'_, '_> {
     /// run the numbers are replaced by the offsets of the groups, which
     /// are not known before, because groups are copied and moved. After a
     /// call at the start there is no first code unit.
-    fn numerical_recursion(&mut self, b: &mut Branch, number: u32) -> Result<(), i32> {
+    ///
+    /// A list of groups after the call names the groups whose captures the
+    /// call gives back. It becomes a row of `OP_CREF` after `OP_RECURSE`.
+    /// The first run works the list out and counts its length, the second
+    /// run takes it from there, as the original does with its compile data.
+    fn numerical_recursion(
+        &mut self,
+        b: &mut Branch,
+        number: u32,
+        lengthptr: &mut usize,
+    ) -> Result<(), i32> {
         self.put(b.code, OP_RECURSE);
         self.put2(b.code + 1, number);
         b.code += 1 + LINK_SIZE;
@@ -984,10 +999,25 @@ impl Generator<'_, '_> {
         // A quantifier needs the length of the call in the first run.
         b.length_prevgroup = 1 + LINK_SIZE;
 
-        // The list of groups that a call gives back is absent so far.
         let next = meta_code(self.at(b.pptr + 1));
         if next == META_OFFSET || next == META_CAPTURE_NAME || next == META_CAPTURE_NUMBER {
-            return Err(ERROR_NOT_IMPLEMENTED);
+            let (count, skip_size) = if self.lengthrun {
+                let args = self.parse_recurse_args(b.pptr, b.offset)?;
+                let sizes = (args.captures.len(), args.skip_size);
+                *lengthptr += sizes.0 * (1 + IMM2_SIZE);
+                self.cb.recurse_args.push_back(args);
+                sizes
+            } else {
+                let args = self.cb.recurse_args.pop_front().ok_or(ERR53)?;
+                for &group in &args.captures {
+                    self.put(b.code, OP_CREF);
+                    self.put2(b.code + 1, u32::from(group));
+                    b.code += 1 + IMM2_SIZE;
+                }
+                (args.captures.len(), args.skip_size)
+            };
+            b.length_prevgroup += count * (1 + IMM2_SIZE);
+            b.pptr += skip_size;
         }
 
         b.groupsetfirstcu = false;
@@ -1002,12 +1032,12 @@ impl Generator<'_, '_> {
 
     /// The offset into the pattern that is stored after an element of
     /// the parsed pattern.
-    fn offset_after(&self, index: usize) -> usize {
+    pub(super) fn offset_after(&self, index: usize) -> usize {
         ((u64::from(self.at(index + 1)) << 32) | u64::from(self.at(index + 2))) as usize
     }
 
     /// Changes an element of the parsed pattern.
-    fn set_parsed(&mut self, index: usize, value: u32) {
+    pub(super) fn set_parsed(&mut self, index: usize, value: u32) {
         if let Some(element) = self.cb.parsed_pattern.get_mut(index) {
             *element = value;
         }

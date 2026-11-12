@@ -50,6 +50,7 @@ pub(super) fn block(pattern: &[u8], newline: Newline) -> CompileBlock<'_> {
         name_entry_size: 0,
         dupnames: false,
         parsed_pattern: Vec::new(),
+        recurse_args: Default::default(),
     }
 }
 
