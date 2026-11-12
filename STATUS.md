@@ -128,6 +128,10 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   `tests/original_substitute.txt`.
 - The driver substitutes for a subject line with a replacement, with the substitute
   callout and the case callout of the original and the modifiers for a match made before.
+- Stage 3, `pcre2_dfa_match`, with the workspace, the restart after a partial match and
+  the limits of the original, and the DFA matching of the driver. `tests/original_dfa.txt`,
+  written by `maint/original_dfa.py`, checks the matcher on the code of the original for
+  the subjects of `testinput6` and `testinput7`.
 
 The driver echoes input, handles comments, `#if`, `#endif`, `#forbid_utf`, `#perltest`,
 `#newline_default`, `#pattern` and `#subject`, and passes a prepared pattern to the compiler.
@@ -145,10 +149,14 @@ Line numbers are those of the original files.
    (`pcre2_compile_class.c` 1889-2779).
 7. Study, a check of the start map and the least length for `OP_ECLASS` against the
    original, once step 4 compiles such classes. `OP_XCLASS` is done.
-13. hard. `pcre2_dfa_match` (`pcre2_dfa_match.c`), first part. Opens testinput6.
 
 ## Known gaps
 
+- A DFA restart whose workspace has more states than one list of states has room for is
+  refused as a bad restart. The original accepts up to twice as many and reads past the
+  list.
+- A DFA match takes no stack for nested assertions and calls of groups. Their memory is
+  on the heap, within the heap limit, where the original also uses its stack.
 - A pattern that nests more than 32 groups is compiled in a thread of its own, with a
   stack for its depth. The original uses the stack of the caller and leaves the check to
   an optional stack guard.
