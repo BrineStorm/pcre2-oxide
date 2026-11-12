@@ -7,6 +7,7 @@ use super::engine::{Matcher, Outcome, Step, MATCH_NOMATCH};
 use crate::consts::*;
 use crate::internal::*;
 use crate::newline::NLTYPE_FIXED;
+use crate::utf::skip_continuation;
 use crate::utf::{get_char_inc, get_char_len};
 use crate::xclass::{is_hspace, is_vspace};
 
@@ -16,11 +17,8 @@ const NOMATCH: Outcome = Ok(Step::Return(MATCH_NOMATCH));
 impl Matcher<'_> {
     /// Moves a position past the bytes that continue a UTF character,
     /// `ACROSSCHAR`.
-    pub(super) fn across_char(&self, mut ptr: usize) -> usize {
-        while ptr < self.mb.end_subject && self.subject[ptr] & 0xc0 == 0x80 {
-            ptr += 1;
-        }
-        ptr
+    pub(super) fn across_char(&self, ptr: usize) -> usize {
+        skip_continuation(self.subject, ptr, self.mb.end_subject)
     }
 
     /// Reads the character at the subject position and moves past it,
@@ -376,9 +374,7 @@ impl Matcher<'_> {
             // one starts after the bytes that continue it.
             let mut nextptr = eptr + 1;
             if self.utf {
-                while nextptr < self.mb.end_subject && self.subject[nextptr] & 0xc0 == 0x80 {
-                    nextptr += 1;
-                }
+                nextptr = self.across_char(nextptr);
             }
             let fc = get_char_inc(self.subject, &mut eptr.clone(), self.utf);
             if nextptr > self.mb.last_used_ptr {

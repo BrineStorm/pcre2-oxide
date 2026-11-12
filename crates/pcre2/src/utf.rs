@@ -169,6 +169,17 @@ pub(crate) fn get_char_inc(text: &[u8], ptr: &mut usize, utf: bool) -> u32 {
     c
 }
 
+/// The number of code units after the first code unit of a character,
+/// `GET_EXTRALEN` where `HAS_EXTRALEN` holds, and zero for a character of
+/// one code unit.
+pub(crate) fn extra_units(first: u8) -> usize {
+    if first >= 0xc0 {
+        usize::from(UTF8_TABLE4[usize::from(first & 0x3f)])
+    } else {
+        0
+    }
+}
+
 /// Whether a code unit continues a character in UTF-8, `NOT_FIRSTCU`.
 pub(crate) fn not_first_cu(unit: u8) -> bool {
     unit & 0xc0 == 0x80

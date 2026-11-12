@@ -9,6 +9,7 @@
 
 use crate::config::LINK_SIZE;
 use crate::internal::*;
+use crate::utf::extra_units;
 
 /// The opcode or code unit at an index of the code.
 pub fn op(code: &[u8], index: usize) -> u8 {
@@ -86,10 +87,7 @@ pub fn next_item(code: &[u8], index: usize, utf: bool) -> usize {
     // followed by a character of several code units. The length in the
     // table is for one.
     if utf && (OP_CHAR..=OP_NOTPOSUPTOI).contains(&c) {
-        let lead = op(code, next.saturating_sub(1));
-        if lead >= 0xc0 {
-            next += usize::from(UTF8_TABLE4[usize::from(lead & 0x3f)]);
-        }
+        next += extra_units(op(code, next.saturating_sub(1)));
     }
     next
 }

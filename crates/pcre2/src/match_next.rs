@@ -7,6 +7,7 @@
 use crate::compile::Code;
 use crate::consts::*;
 use crate::match_data::MatchData;
+use crate::utf::skip_continuation;
 
 /// Moves an offset on by one character, and past a CRLF when CRLF can be a
 /// newline. The offset is before the end of the subject.
@@ -20,13 +21,12 @@ fn bumpalong(code: &Code, subject: &[u8], offset: usize) -> usize {
             return offset + 2;
         }
     }
-    let mut next = offset + 1;
+    let next = offset + 1;
     if code.re.overall_options & PCRE2_UTF != 0 {
-        while next < subject.len() && subject[next] & 0xc0 == 0x80 {
-            next += 1;
-        }
+        skip_continuation(subject, next, subject.len())
+    } else {
+        next
     }
-    next
 }
 
 /// The start offset and the options for the next match after a successful

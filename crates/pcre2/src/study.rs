@@ -7,6 +7,7 @@ use crate::consts::{PCRE2_MATCH_UNSET_BACKREF, PCRE2_UCP, PCRE2_UTF};
 use crate::find_bracket::find_bracket;
 use crate::internal::*;
 use crate::reader::{self, imm2, link, op as at};
+use crate::utf::extra_units;
 
 mod start_bits;
 
@@ -85,9 +86,8 @@ impl MinLength<'_> {
     /// The count of code units that follow the code unit before `cc`, when
     /// that one starts a character of several code units.
     fn extra_length(&self, cc: usize) -> usize {
-        let lead = at(&self.re.code, cc.saturating_sub(1));
-        if self.utf && lead >= 0xc0 {
-            usize::from(UTF8_TABLE4[usize::from(lead & 0x3f)])
+        if self.utf {
+            extra_units(at(&self.re.code, cc.saturating_sub(1)))
         } else {
             0
         }

@@ -398,9 +398,7 @@ impl Matcher<'_> {
         locals.max -= 1;
         let mut eptr = self.fr().eptr + 1;
         if self.utf {
-            while eptr < self.mb.end_subject && self.subject[eptr] & 0xc0 == 0x80 {
-                eptr += 1;
-            }
+            eptr = self.across_char(eptr);
         }
         self.fm().eptr = eptr;
         Step::Recurse {

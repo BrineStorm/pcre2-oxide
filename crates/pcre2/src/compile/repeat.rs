@@ -8,6 +8,7 @@ use super::meta::*;
 use crate::config::LINK_SIZE;
 use crate::consts::PCRE2_UNGREEDY;
 use crate::internal::*;
+use crate::utf::{extra_units, not_first_cu};
 
 /// What to add to a repeat opcode of a character for the caseless one, the
 /// negated one and the negated caseless one. `chartypeoffset` of the
@@ -126,10 +127,10 @@ impl Generator<'_, '_> {
                     let op_type = CHARTYPEOFFSET[usize::from(op_previous - OP_CHAR)];
                     let last = self.get(b.code.saturating_sub(1));
 
-                    let character: Vec<u8> = if utf && last & 0xc0 == 0x80 {
+                    let character: Vec<u8> = if utf && not_first_cu(last) {
                         // A character of more than one code unit.
                         let mut lastchar = b.code - 1;
-                        while lastchar > previous && self.get(lastchar) & 0xc0 == 0x80 {
+                        while lastchar > previous && not_first_cu(self.get(lastchar)) {
                             lastchar -= 1;
                         }
                         (lastchar..b.code).map(|index| self.get(index)).collect()
@@ -318,9 +319,8 @@ impl Generator<'_, '_> {
                     OP_CHAR | OP_CHARI | OP_NOT | OP_NOTI | OP_EXACT | OP_EXACTI | OP_NOTEXACT
                     | OP_NOTEXACTI => {
                         tempcode += OP_LENGTHS[usize::from(first)];
-                        let lead = self.get(tempcode - 1);
-                        if utf && lead >= 0xc0 {
-                            tempcode += usize::from(UTF8_TABLE4[usize::from(lead & 0x3f)]);
+                        if utf {
+                            tempcode += extra_units(self.get(tempcode - 1));
                         }
                     }
 

@@ -9,6 +9,7 @@ use crate::config::LINK_SIZE;
 use crate::consts::*;
 use crate::internal::*;
 use crate::r#match::callout::CalloutBlock;
+use crate::utf::not_first_cu;
 
 /// The integers that an offset takes in a 64-bit build of the original,
 /// `OVEC_UNIT`. The heap limit counts with it.
@@ -287,7 +288,7 @@ impl MatchBlock<'_> {
     fn characters(&self, start: usize, end: usize) -> i32 {
         let part = self.subject.get(start..end).unwrap_or(&[]);
         let count = if self.utf {
-            part.iter().filter(|&&unit| unit & 0xc0 != 0x80).count()
+            part.iter().filter(|&&unit| !not_first_cu(unit)).count()
         } else {
             part.len()
         };

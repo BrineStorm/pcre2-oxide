@@ -9,7 +9,7 @@
 use crate::config::LINK_SIZE;
 use crate::internal::*;
 use crate::reader;
-use crate::utf::{get_char_inc, ord2utf};
+use crate::utf::{get_char_inc, not_first_cu, ord2utf};
 use crate::xclass::item as list_item;
 
 /// What the scan of a group finds, the `SSB_` values of the original.
@@ -203,7 +203,7 @@ impl StartBits<'_> {
                 XCL_SINGLE => {
                     let b = self.op(p);
                     p += 1;
-                    while self.op(p) & 0xc0 == 0x80 {
+                    while not_first_cu(self.op(p)) {
                         p += 1;
                     }
                     self.set_bit(u32::from(b));
@@ -211,12 +211,12 @@ impl StartBits<'_> {
                 XCL_RANGE => {
                     let b = self.op(p);
                     p += 1;
-                    while self.op(p) & 0xc0 == 0x80 {
+                    while not_first_cu(self.op(p)) {
                         p += 1;
                     }
                     let e = self.op(p);
                     p += 1;
-                    while self.op(p) & 0xc0 == 0x80 {
+                    while not_first_cu(self.op(p)) {
                         p += 1;
                     }
                     for c in b..=e {
