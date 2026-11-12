@@ -53,6 +53,7 @@ pub fn match_pattern(
 ) -> i32 {
     let rc = run_match(code, subject, start_offset, options, match_data, mcontext);
     match_data.rc = rc;
+    match_data.record_match(code, subject, options);
     rc
 }
 

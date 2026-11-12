@@ -118,6 +118,9 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   ranges with their other cases, and a class with many ranges from 256 on gets the lists
   of characters of the original, which stand between the names and the code. The automatic
   possessification and the start map read the lists.
+- `pcre2_substitute`, first part. A replacement with references to groups, the extended
+  syntax with conditions and escapes, and a substitution that starts from a match made
+  before.
 
 The driver echoes input, handles comments, `#if`, `#endif`, `#forbid_utf`, `#perltest`,
 `#newline_default`, `#pattern` and `#subject`, and passes a prepared pattern to the compiler.
@@ -135,7 +138,6 @@ Line numbers are those of the original files.
    (`pcre2_compile_class.c` 1889-2779).
 7. Study, a check of the start map and the least length for `OP_ECLASS` against the
    original, once step 4 compiles such classes. `OP_XCLASS` is done.
-11. hard. `pcre2_substitute` (`pcre2_substitute.c`), first part without the case changes.
 12. `pcre2_substitute`, case changes and callouts, and the substitution modifiers of the
     driver.
 13. hard. `pcre2_dfa_match` (`pcre2_dfa_match.c`), first part. Opens testinput6.

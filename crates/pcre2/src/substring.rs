@@ -20,6 +20,15 @@ fn entry_number(entry: &[u8]) -> u32 {
     u32::from(entry[0]) << 8 | u32::from(entry[1])
 }
 
+/// The group number of the entry of the name table with an index.
+pub(crate) fn nametable_number(code: &Code, index: usize) -> u32 {
+    let size = usize::from(code.re.name_entry_size);
+    match code.re.name_table.get(index * size..) {
+        Some(entry) if entry.len() >= IMM2_SIZE => entry_number(entry),
+        _ => 0,
+    }
+}
+
 /// The entries of the name table with a name, as the indexes of the first
 /// and the last one, `pcre2_substring_nametable_scan()`. Gives
 /// `PCRE2_ERROR_NOSUBSTRING` for a name that is absent.

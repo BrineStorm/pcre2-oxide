@@ -5,7 +5,7 @@ mod cgroup;
 mod class;
 mod class_ranges;
 mod errors;
-mod escape;
+pub(crate) mod escape;
 mod generate;
 mod lookbehind;
 mod meta;
@@ -176,6 +176,13 @@ pub struct Code {
 }
 
 impl Code {
+    /// The address of the code, which tells a compiled pattern from every
+    /// other one, also from a copy of it. The original compares the
+    /// pointers to two patterns.
+    pub(crate) fn id(&self) -> usize {
+        self.re.code.as_ptr().addr()
+    }
+
     /// The contents of the compiled pattern, for the test driver.
     #[doc(hidden)]
     pub fn real_code(&self) -> &RealCode {

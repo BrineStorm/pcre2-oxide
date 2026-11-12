@@ -5,6 +5,7 @@
 //! the vector has to grow.
 
 use crate::compile::Code;
+use crate::consts::{PCRE2_COPY_MATCHED_SUBJECT, PCRE2_ERROR_NOMATCH, PCRE2_ERROR_PARTIAL};
 use crate::r#match::engine::Frame;
 
 /// The results of a match, `pcre2_match_data` of the original.
@@ -30,6 +31,20 @@ pub struct MatchData {
     pub(crate) startchar: usize,
     /// The options of the last match.
     pub(crate) options: u32,
+    /// The address of the code of the pattern of the last match, or zero
+    /// before a match. The original keeps a pointer to the pattern, which
+    /// a substitution compares with its own.
+    pub(crate) code_id: usize,
+    /// The address of the subject of the last match, for a match or a
+    /// failure to match that kept no copy. The original keeps the pointer,
+    /// which a substitution compares with its own.
+    pub(crate) subject_id: Option<usize>,
+    /// The copy of the subject that `PCRE2_COPY_MATCHED_SUBJECT` asks for
+    /// after a match.
+    pub(crate) copied_subject: Option<Vec<u8>>,
+    /// The last match was made by the DFA interpreter, whose results a
+    /// substitution cannot use.
+    pub(crate) matched_by_dfa: bool,
     /// The size that the frames would take in the original, in bytes. The
     /// heap limit applies to it.
     pub(crate) heapframes_size: usize,
@@ -46,6 +61,7 @@ impl Clone for MatchData {
         MatchData {
             ovector: self.ovector.clone(),
             mark: self.mark.clone(),
+            copied_subject: self.copied_subject.clone(),
             heapframes_size: 0,
             frames: Vec::new(),
             frame_ovectors: Vec::new(),
@@ -71,6 +87,10 @@ impl MatchData {
             rightchar: 0,
             startchar: 0,
             options: 0,
+            code_id: 0,
+            subject_id: None,
+            copied_subject: None,
+            matched_by_dfa: false,
             heapframes_size: 0,
             frames: Vec::new(),
             frame_ovectors: Vec::new(),
@@ -81,6 +101,23 @@ impl MatchData {
     /// of a pattern, `pcre2_match_data_create_from_pattern()`.
     pub fn from_pattern(code: &Code) -> Self {
         Self::new(u32::from(code.re.top_bracket) + 1)
+    }
+
+    /// Notes the pattern and the subject of a match that `pcre2_match()`
+    /// made, as the end of that function does. A match keeps a copy of the
+    /// subject when the options ask for one. A match and a failure to
+    /// match keep the address of the subject, any other result keeps
+    /// nothing.
+    pub(crate) fn record_match(&mut self, code: &Code, subject: &[u8], options: u32) {
+        self.code_id = code.id();
+        self.matched_by_dfa = false;
+        self.subject_id = None;
+        self.copied_subject = None;
+        if self.rc >= 0 && options & PCRE2_COPY_MATCHED_SUBJECT != 0 {
+            self.copied_subject = Some(subject.to_vec());
+        } else if self.rc >= 0 || matches!(self.rc, PCRE2_ERROR_NOMATCH | PCRE2_ERROR_PARTIAL) {
+            self.subject_id = Some(subject.as_ptr().addr());
+        }
     }
 
     /// The offsets of the match and of the captured strings,
