@@ -16,7 +16,7 @@ use crate::consts::*;
 use crate::context::MatchContext;
 use crate::internal::*;
 use crate::match_data::MatchData;
-use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF, NLTYPE_FIXED};
+use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF};
 use crate::r#match::callout::CalloutBlock;
 use crate::r#match::{StartSubject, StartUnits};
 use crate::utf::{back_char, not_first_cu, skip_continuation, valid_utf};
@@ -185,24 +185,8 @@ fn run_dfa_match(
         limit => limit,
     };
 
-    let fixed = |units: &[u8]| Newline {
-        nltype: NLTYPE_FIXED,
-        nllen: units.len(),
-        nl: [units[0], units.get(1).copied().unwrap_or(0)],
-    };
-    let varying = |nltype| Newline {
-        nltype,
-        nllen: 0,
-        nl: [0, 0],
-    };
-    let newline = match u32::from(re.newline_convention) {
-        PCRE2_NEWLINE_CR => fixed(b"\r"),
-        PCRE2_NEWLINE_LF => fixed(b"\n"),
-        PCRE2_NEWLINE_NUL => fixed(b"\0"),
-        PCRE2_NEWLINE_CRLF => fixed(b"\r\n"),
-        PCRE2_NEWLINE_ANY => varying(NLTYPE_ANY),
-        PCRE2_NEWLINE_ANYCRLF => varying(NLTYPE_ANYCRLF),
-        _ => return PCRE2_ERROR_INTERNAL,
+    let Some(newline) = Newline::from_convention(u32::from(re.newline_convention)) else {
+        return PCRE2_ERROR_INTERNAL;
     };
 
     // A UTF subject is checked from the start offset, less the longest

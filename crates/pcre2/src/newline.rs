@@ -1,6 +1,10 @@
 //! Recognition of newlines. After pcre2_newline.c and the `IS_NEWLINE` macro
 //! of pcre2_internal.h.
 
+use crate::consts::{
+    PCRE2_NEWLINE_ANY, PCRE2_NEWLINE_ANYCRLF, PCRE2_NEWLINE_CR, PCRE2_NEWLINE_CRLF,
+    PCRE2_NEWLINE_LF, PCRE2_NEWLINE_NUL,
+};
 use crate::utf::{back_char, get_char_inc};
 
 /// A newline is a fixed string of one or two code units.
@@ -22,6 +26,32 @@ pub(crate) struct Newline {
 }
 
 impl Newline {
+    /// The form of a newline convention, one of the `PCRE2_NEWLINE_`
+    /// values, or `None` for another value. The setup at the start of
+    /// `pcre2_compile()`, `pcre2_match()` and `pcre2_dfa_match()`.
+    pub(crate) fn from_convention(convention: u32) -> Option<Newline> {
+        let fixed = |units: &[u8]| Newline {
+            nltype: NLTYPE_FIXED,
+            nllen: units.len(),
+            nl: [units[0], units.get(1).copied().unwrap_or(0)],
+        };
+        // A newline of the other kinds has its length found at each one.
+        let varying = |nltype| Newline {
+            nltype,
+            nllen: 0,
+            nl: [0, 0],
+        };
+        Some(match convention {
+            PCRE2_NEWLINE_CR => fixed(b"\r"),
+            PCRE2_NEWLINE_LF => fixed(b"\n"),
+            PCRE2_NEWLINE_NUL => fixed(b"\0"),
+            PCRE2_NEWLINE_CRLF => fixed(b"\r\n"),
+            PCRE2_NEWLINE_ANY => varying(NLTYPE_ANY),
+            PCRE2_NEWLINE_ANYCRLF => varying(NLTYPE_ANYCRLF),
+            _ => return None,
+        })
+    }
+
     /// Tests for a newline at a position. Returns its length in code
     /// units. `IS_NEWLINE` of the original.
     pub(crate) fn at(&self, text: &[u8], ptr: usize, utf: bool) -> Option<usize> {

@@ -35,7 +35,7 @@ use crate::internal::{
     PCRE2_NOTEMPTY_SET, PCRE2_OPTIM_AUTO_POSSESS, PCRE2_OPTIM_DOTSTAR_ANCHOR,
     PCRE2_OPTIM_START_OPTIMIZE, PCRE2_STARTLINE,
 };
-use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF, NLTYPE_FIXED};
+use crate::newline::Newline;
 use crate::tables::Tables;
 use crate::ucd::ucd_othercase;
 use crate::utf::valid_utf;
@@ -595,29 +595,10 @@ pub fn compile(
 
     let start = pattern_start(pattern, options, ccontext)?;
 
-    // Put the newline convention into the form that the code tests.
-    let fixed = |nl: &[u8]| Newline {
-        nltype: NLTYPE_FIXED,
-        nllen: nl.len(),
-        nl: [nl[0], nl.get(1).copied().unwrap_or(0)],
-    };
-    let newline = match start.newline {
-        PCRE2_NEWLINE_CR => fixed(b"\r"),
-        PCRE2_NEWLINE_LF => fixed(b"\n"),
-        PCRE2_NEWLINE_NUL => fixed(b"\0"),
-        PCRE2_NEWLINE_CRLF => fixed(b"\r\n"),
-        PCRE2_NEWLINE_ANY | PCRE2_NEWLINE_ANYCRLF => Newline {
-            nltype: if start.newline == PCRE2_NEWLINE_ANY {
-                NLTYPE_ANY
-            } else {
-                NLTYPE_ANYCRLF
-            },
-            nllen: 0,
-            nl: [0, 0],
-        },
-        // A context accepts no other convention.
-        _ => return Err(CompileError::new(ERR56, start.skipatstart)),
-    };
+    // Put the newline convention into the form that the code tests. A
+    // context accepts no other convention.
+    let newline = Newline::from_convention(start.newline)
+        .ok_or(CompileError::new(ERR56, start.skipatstart))?;
 
     let tables = ccontext.character_tables();
     let mut cb = CompileBlock {

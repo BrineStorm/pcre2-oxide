@@ -21,7 +21,7 @@ use crate::consts::*;
 use crate::context::MatchContext;
 use crate::internal::*;
 use crate::match_data::MatchData;
-use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF, NLTYPE_FIXED};
+use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF};
 use crate::utf::{back_char, not_first_cu, skip_continuation, valid_utf};
 use engine::*;
 
@@ -161,14 +161,8 @@ fn run_match(
         limit => limit,
     };
 
-    let newline = match u32::from(re.newline_convention) {
-        PCRE2_NEWLINE_CR => fixed_newline(b"\r"),
-        PCRE2_NEWLINE_LF => fixed_newline(b"\n"),
-        PCRE2_NEWLINE_NUL => fixed_newline(b"\0"),
-        PCRE2_NEWLINE_CRLF => fixed_newline(b"\r\n"),
-        PCRE2_NEWLINE_ANY => varying_newline(NLTYPE_ANY),
-        PCRE2_NEWLINE_ANYCRLF => varying_newline(NLTYPE_ANYCRLF),
-        _ => return PCRE2_ERROR_INTERNAL,
+    let Some(newline) = Newline::from_convention(u32::from(re.newline_convention)) else {
+        return PCRE2_ERROR_INTERNAL;
     };
 
     // The frames have a fixed part and a vector of offsets, and the vector
@@ -624,25 +618,6 @@ impl StartUnits {
             }
         }
         true
-    }
-}
-
-/// A newline of one or two fixed code units.
-fn fixed_newline(units: &[u8]) -> Newline {
-    Newline {
-        nltype: NLTYPE_FIXED,
-        nllen: units.len(),
-        nl: [units[0], units.get(1).copied().unwrap_or(0)],
-    }
-}
-
-/// A newline of the kinds `NLTYPE_ANY` and `NLTYPE_ANYCRLF`, whose length
-/// is found at each newline.
-fn varying_newline(nltype: u32) -> Newline {
-    Newline {
-        nltype,
-        nllen: 0,
-        nl: [0, 0],
     }
 }
 
