@@ -14,7 +14,7 @@ use pcre2_rs::{
     PCRE2_ERROR_PARTIAL, PCRE2_UNSET,
 };
 
-fn bytes(hex: &str) -> Vec<u8> {
+pub(crate) fn bytes(hex: &str) -> Vec<u8> {
     if hex == "-" {
         return Vec::new();
     }
@@ -33,7 +33,7 @@ fn hex(data: &[u8]) -> String {
 }
 
 /// The compiled pattern of a C line.
-fn code_of(line: &str) -> Code {
+pub(crate) fn code_of(line: &str) -> Code {
     let fields: Vec<&str> = line.split(' ').collect();
     let flag = |i: usize| u32::from_str_radix(fields[i], 16).expect("a hex field");
     let count = |i: usize| fields[i].parse::<u16>().expect("a number");
