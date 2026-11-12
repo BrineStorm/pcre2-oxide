@@ -10,5 +10,6 @@ mod matching;
 mod oracle;
 mod printint;
 mod study;
+mod substitute;
 mod tables;
 mod unicode;

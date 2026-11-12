@@ -37,7 +37,9 @@ pub use match_data::MatchData;
 pub use match_next::next_match;
 pub use r#match::callout::{Callout, CalloutBlock};
 pub use r#match::match_pattern;
-pub use substitute::substitute;
+pub use substitute::{
+    substitute, SubstituteCallout, SubstituteCalloutBlock, SubstituteCaseCallout,
+};
 pub use substring::{
     substring_copy_byname, substring_copy_bynumber, substring_get_byname, substring_get_bynumber,
     substring_length_byname, substring_length_bynumber, substring_list_get,

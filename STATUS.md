@@ -121,6 +121,11 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
 - `pcre2_substitute`, first part. A replacement with references to groups, the extended
   syntax with conditions and escapes, and a substitution that starts from a match made
   before.
+- `pcre2_substitute`. A replacement with references to groups, the extended syntax with
+  conditions, escapes and a forced case of letters, the substitute callout and the case
+  callout, and a substitution that starts from a match made before. A test compares the
+  results with the ones of the original, which `maint/original_substitute.py` records in
+  `tests/original_substitute.txt`.
 
 The driver echoes input, handles comments, `#if`, `#endif`, `#forbid_utf`, `#perltest`,
 `#newline_default`, `#pattern` and `#subject`, and passes a prepared pattern to the compiler.

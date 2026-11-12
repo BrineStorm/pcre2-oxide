@@ -17,6 +17,9 @@ use crate::consts::{
 };
 use crate::internal::{DEFAULT_TABLES, PCRE2_OPTIMIZATION_ALL, TABLES_LENGTH};
 use crate::r#match::callout::{Callout, CalloutBlock};
+use crate::substitute::{
+    CaseCalloutFn, SubstituteCallout, SubstituteCalloutBlock, SubstituteCaseCallout,
+};
 use std::fmt;
 use std::sync::Arc;
 
@@ -238,6 +241,8 @@ pub struct MatchContext {
     match_limit: u32,
     depth_limit: u32,
     callout: Option<Callout>,
+    substitute_callout: Option<SubstituteCallout>,
+    substitute_case_callout: Option<SubstituteCaseCallout>,
 }
 
 impl fmt::Debug for MatchContext {
@@ -248,6 +253,11 @@ impl fmt::Debug for MatchContext {
             .field("match_limit", &self.match_limit)
             .field("depth_limit", &self.depth_limit)
             .field("callout", &self.callout.is_some())
+            .field("substitute_callout", &self.substitute_callout.is_some())
+            .field(
+                "substitute_case_callout",
+                &self.substitute_case_callout.is_some(),
+            )
             .finish()
     }
 }
@@ -261,6 +271,8 @@ impl Default for MatchContext {
             match_limit: MATCH_LIMIT,
             depth_limit: MATCH_LIMIT_DEPTH,
             callout: None,
+            substitute_callout: None,
+            substitute_case_callout: None,
         }
     }
 }
@@ -281,6 +293,32 @@ impl MatchContext {
     /// The callout function, if one is set.
     pub(crate) fn callout(&self) -> Option<&(dyn Fn(&CalloutBlock) -> i32 + Send + Sync)> {
         self.callout.as_deref()
+    }
+
+    /// `pcre2_set_substitute_callout()`. `None` removes the function,
+    /// which is called after each substitution and can cancel it.
+    pub fn set_substitute_callout(&mut self, callout: Option<SubstituteCallout>) -> i32 {
+        self.substitute_callout = callout;
+        0
+    }
+
+    /// The substitute callout function, if one is set.
+    pub(crate) fn substitute_callout(
+        &self,
+    ) -> Option<&(dyn Fn(&SubstituteCalloutBlock) -> i32 + Send + Sync)> {
+        self.substitute_callout.as_deref()
+    }
+
+    /// `pcre2_set_substitute_case_callout()`. `None` removes the function,
+    /// which changes the case of a text in a replacement.
+    pub fn set_substitute_case_callout(&mut self, callout: Option<SubstituteCaseCallout>) -> i32 {
+        self.substitute_case_callout = callout;
+        0
+    }
+
+    /// The case callout function of a substitution, if one is set.
+    pub(crate) fn substitute_case_callout(&self) -> Option<&CaseCalloutFn> {
+        self.substitute_case_callout.as_deref()
     }
 
     /// The greatest offset at which a match may start, or `PCRE2_UNSET`.

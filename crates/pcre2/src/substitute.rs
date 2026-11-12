@@ -15,13 +15,16 @@ use crate::compile::Code;
 use crate::config::MAX_NAME_SIZE;
 use crate::consts::*;
 use crate::context::MatchContext;
-use crate::internal::{CTYPES_OFFSET, CTYPE_WORD};
+use crate::internal::{
+    CBITS_OFFSET, CBIT_LOWER, CBIT_UPPER, CTYPES_OFFSET, CTYPE_WORD, FCC_OFFSET,
+};
 use crate::match_data::MatchData;
 use crate::match_next::next_match;
 use crate::r#match::match_pattern;
 use crate::substring::{nametable_number, substring_length_bynumber, substring_nametable_scan};
-use crate::ucd::{ucd_chartype, UCP_GENTYPE, UCP_L, UCP_ND};
+use crate::ucd::{ucd_chartype, ucd_othercase, UCP_GENTYPE, UCP_L, UCP_LL, UCP_LU, UCP_ND};
 use crate::utf::{forward_char, get_char_inc, get_char_len, ord2utf, valid_utf};
+use std::sync::Arc;
 
 /// The most texts of `${n:+text}` and its like that can be nested, half of
 /// `PTR_STACK_SIZE`, which counts two pointers for each.
@@ -36,6 +39,245 @@ const SUBSTITUTE_OPTIONS: u32 = PCRE2_SUBSTITUTE_EXTENDED
     | PCRE2_SUBSTITUTE_REPLACEMENT_ONLY
     | PCRE2_SUBSTITUTE_UNKNOWN_UNSET
     | PCRE2_SUBSTITUTE_UNSET_EMPTY;
+
+/// What a substitute callout function gets,
+/// `pcre2_substitute_callout_block` of the original.
+#[derive(Debug, Clone, Copy)]
+pub struct SubstituteCalloutBlock<'a> {
+    /// The version of the block, which is 0.
+    pub version: u32,
+    /// The subject.
+    pub input: &'a [u8],
+    /// The buffer of the result.
+    pub output: &'a [u8],
+    /// The start and the end of the new text in the buffer.
+    pub output_offsets: [usize; 2],
+    /// The offsets of the match and of its groups, two for each.
+    pub ovector: &'a [usize],
+    /// The number of pairs of offsets that the match has set.
+    pub oveccount: u32,
+    /// The number of this substitution, from 1.
+    pub subscount: u32,
+}
+
+/// A function that is called after each substitution. A result that is not
+/// zero puts the matched text back in place of the new one, and a negative
+/// result also makes this the last substitution.
+pub type SubstituteCallout = Arc<dyn Fn(&SubstituteCalloutBlock) -> i32 + Send + Sync>;
+
+/// A function that changes the case of a text for `\U`, `\L` and `\u` in a
+/// replacement, in place of the simple change that is built in. It gets
+/// the text, a buffer for the result and one of the
+/// `PCRE2_SUBSTITUTE_CASE_` values. It returns the length of the result,
+/// which can be more than the buffer has room for, or `usize::MAX` for an
+/// error. The original passes the text and the buffer at one address. Here
+/// the text is a copy.
+pub type SubstituteCaseCallout = Arc<CaseCalloutFn>;
+
+/// What a case callout is, with the text, the buffer and the wanted case.
+pub(crate) type CaseCalloutFn = dyn Fn(&[u8], &mut [u8], i32) -> usize + Send + Sync;
+
+/// A case callout as the substitution uses it.
+type CaseCallout<'a> = &'a CaseCalloutFn;
+
+/// No case is forced, `PCRE2_SUBSTITUTE_CASE_NONE`.
+const CASE_NONE: i32 = 0;
+/// The first character in lower case and the rest in upper case, for
+/// `\l\U`. The values between are the public ones for lower case, upper
+/// case and a title.
+const CASE_REVERSE_TITLE_FIRST: i32 = 4;
+
+/// The case that is forced on the text that follows, `case_state`.
+#[derive(Clone, Copy)]
+struct CaseState {
+    to_case: i32,
+    /// The case is for the next character alone.
+    single_char: bool,
+}
+
+const NO_CASE: CaseState = CaseState {
+    to_case: CASE_NONE,
+    single_char: false,
+};
+
+/// The built-in change of case, `default_substitute_case_callout()`. It
+/// writes the text into the output as far as there is room and gives the
+/// length of the whole result. The state moves on, as a title has its
+/// upper case in the first character alone.
+fn default_case_copy(input: &[u8], output: &mut [u8], state: &mut CaseState, code: &Code) -> usize {
+    let re = &code.re;
+    let utf = re.overall_options & PCRE2_UTF != 0;
+    let ucp = re.overall_options & PCRE2_UCP != 0;
+    if input.is_empty() {
+        return 0;
+    }
+    let (mut next_to_upper, rest_to_upper) = match state.to_case {
+        PCRE2_SUBSTITUTE_CASE_LOWER => (false, false),
+        PCRE2_SUBSTITUTE_CASE_UPPER => (true, true),
+        PCRE2_SUBSTITUTE_CASE_TITLE_FIRST => {
+            state.to_case = PCRE2_SUBSTITUTE_CASE_LOWER;
+            (true, false)
+        }
+        CASE_REVERSE_TITLE_FIRST => {
+            state.to_case = PCRE2_SUBSTITUTE_CASE_UPPER;
+            (false, true)
+        }
+        _ => return 0,
+    };
+    let single_char = state.single_char;
+    if single_char {
+        state.to_case = CASE_NONE;
+    }
+
+    let mut written = 0usize;
+    let mut filled = 0;
+    let mut overflow = false;
+    let mut ptr = 0;
+    while ptr < input.len() {
+        let mut ch = get_char_inc(input, &mut ptr, utf);
+        if (utf || ucp) && ch >= 128 {
+            // The other case of a letter that is not in the wanted case.
+            // This knows no special casing and no titles of Unicode.
+            let chartype = ucd_chartype(ch);
+            let wanted = if next_to_upper { UCP_LU } else { UCP_LL };
+            if UCP_GENTYPE[usize::from(chartype)] == UCP_L && chartype != wanted {
+                ch = ucd_othercase(ch);
+            }
+        } else if ch <= 255 {
+            let class = if next_to_upper {
+                CBIT_UPPER
+            } else {
+                CBIT_LOWER
+            };
+            let c = ch as usize;
+            if re.tables[CBITS_OFFSET + class + c / 8] & (1 << (c % 8)) == 0 {
+                ch = u32::from(re.tables[FCC_OFFSET + c]);
+            }
+        }
+
+        // Without UTF the other case of a character can be above 255, of
+        // which the low byte is written, as in the original.
+        let mut temp = [0u8; 6];
+        let chlen = if utf {
+            ord2utf(ch, &mut temp)
+        } else {
+            temp[0] = ch as u8;
+            1
+        };
+        if !overflow && chlen <= output.len() - filled {
+            output[filled..filled + chlen].copy_from_slice(&temp[..chlen]);
+            filled += chlen;
+        } else {
+            overflow = true;
+        }
+        let Some(sum) = written.checked_add(chlen) else {
+            return usize::MAX;
+        };
+        written = sum;
+        next_to_upper = rest_to_upper;
+
+        // The rest is copied when one character alone changes.
+        if single_char {
+            let rest = &input[ptr..];
+            if !overflow && rest.len() <= output.len() - filled {
+                output[filled..filled + rest.len()].copy_from_slice(rest);
+            }
+            return written.saturating_add(rest.len());
+        }
+    }
+    written
+}
+
+/// Changes the case of the text at the start of a buffer by a case
+/// callout, `do_case_copy()`. The result takes the place of the text, as
+/// far as the buffer has room, and its whole length is returned, or
+/// `usize::MAX` for an error of the callout.
+///
+/// The callout knows lower case, upper case and titles. A change of the
+/// first character alone, and a lower case first character before upper
+/// case, are made of calls for the first character and for the rest.
+fn do_case_copy(
+    buffer: &mut [u8],
+    input_len: usize,
+    state: &mut CaseState,
+    utf: bool,
+    callout: CaseCallout,
+) -> usize {
+    // The original changes the text in place. A callout cannot get its
+    // text and its buffer at one address here, so it works from a copy.
+    let input = buffer[..input_len.min(buffer.len())].to_vec();
+    if input.is_empty() {
+        return 0;
+    }
+    let (ch1_to_case, rest_to_case) = match state.to_case {
+        PCRE2_SUBSTITUTE_CASE_LOWER
+        | PCRE2_SUBSTITUTE_CASE_UPPER
+        | PCRE2_SUBSTITUTE_CASE_TITLE_FIRST => {
+            if !state.single_char {
+                let length = callout(&input, buffer, state.to_case);
+                if state.to_case == PCRE2_SUBSTITUTE_CASE_TITLE_FIRST {
+                    state.to_case = PCRE2_SUBSTITUTE_CASE_LOWER;
+                }
+                return length;
+            }
+            (state.to_case, CASE_NONE)
+        }
+        CASE_REVERSE_TITLE_FIRST => (PCRE2_SUBSTITUTE_CASE_LOWER, PCRE2_SUBSTITUTE_CASE_UPPER),
+        _ => return 0,
+    };
+
+    let mut ch1_len = 0;
+    get_char_inc(&input, &mut ch1_len, utf);
+    let (ch1, rest) = input.split_at(ch1_len);
+
+    // The first character. The first try has the room that the character
+    // takes now. A callout that needs more gets it, as long as the rest
+    // still fits behind. The loop ends, as the room grows each time.
+    let max_ch1_cap = buffer.len() - rest.len();
+    let mut ch1_cap = ch1_len;
+    let mut ch1_overflow = false;
+    let length1 = loop {
+        let length = callout(ch1, &mut buffer[..ch1_cap], ch1_to_case);
+        if length == usize::MAX {
+            return length;
+        }
+        if length <= ch1_cap {
+            break length;
+        }
+        if length > max_ch1_cap {
+            ch1_overflow = true;
+            break length;
+        }
+        ch1_cap = length;
+    };
+
+    let length2 = if rest_to_case == CASE_NONE {
+        if !ch1_overflow {
+            buffer[length1..length1 + rest.len()].copy_from_slice(rest);
+        }
+        state.to_case = CASE_NONE;
+        rest.len()
+    } else {
+        let room: &mut [u8] = if ch1_overflow {
+            &mut []
+        } else {
+            &mut buffer[length1..]
+        };
+        let length = callout(rest, room, rest_to_case);
+        if length == usize::MAX {
+            return length;
+        }
+        state.to_case = PCRE2_SUBSTITUTE_CASE_UPPER;
+        // When the first character does not fit, the result must not look
+        // as if it fitted, even if the rest gets shorter.
+        if ch1_overflow {
+            length.max(rest.len())
+        } else {
+            length
+        }
+    };
+    length1.saturating_add(length2)
+}
 
 /// An error of a substitution. An error of the replacement string has the
 /// offset in it, and a buffer that is too small can have the length that
@@ -129,6 +371,22 @@ impl Output<'_> {
             self.extra_needed = length - self.left();
         } else {
             self.buffer[self.offset..self.offset + length].copy_from_slice(from);
+            self.offset += length;
+        }
+        Ok(())
+    }
+
+    /// Counts a text that a change of case wrote behind the fill, or that
+    /// had no room there, the end of `CHECKCASECPY_BASE`.
+    fn advance(&mut self, length: usize) -> Result<(), i32> {
+        let left = self.left();
+        if left < length {
+            if !self.compute_length {
+                return Err(PCRE2_ERROR_NOMEMORY);
+            }
+            self.overflowed = true;
+            self.extra_needed = length - left;
+        } else {
             self.offset += length;
         }
         Ok(())
@@ -243,6 +501,15 @@ struct Substitution<'a> {
     /// `\Q` was seen and no `\E` after it. As in the original, this stays
     /// from the replacement of one match to that of the next.
     escaped_literal: bool,
+    case_callout: Option<CaseCallout<'a>>,
+    /// The case that `\U`, `\L`, `\u` and `\l` force on what follows in
+    /// the replacement of one match.
+    forcecase: CaseState,
+    /// Where the text in the forced case starts in the result, and the
+    /// missing length at that point. A case callout changes the text from
+    /// there when the case changes again.
+    casestart_offset: usize,
+    casestart_extra_needed: usize,
 }
 
 impl<'a> Substitution<'a> {
@@ -250,9 +517,76 @@ impl<'a> Substitution<'a> {
         self.suboptions & bit != 0
     }
 
-    /// Appends a text of the result.
+    /// Appends a text of the result. The built-in change of case is done
+    /// at once, `CHECKCASECPY_DEFAULT`. For a case callout the text is
+    /// copied and changed later.
     fn put(&mut self, from: &[u8]) -> Result<(), Failure> {
-        Ok(self.out.copy(from)?)
+        if self.forcecase.to_case == CASE_NONE || self.case_callout.is_some() {
+            return Ok(self.out.copy(from)?);
+        }
+        let out = &mut self.out;
+        let room = if out.overflowed { 0 } else { out.left() };
+        let length = default_case_copy(
+            from,
+            &mut out.buffer[out.offset..out.offset + room],
+            &mut self.forcecase,
+            self.code,
+        );
+        if out.overflowed {
+            out.extra_needed = out
+                .extra_needed
+                .checked_add(length)
+                .ok_or(PCRE2_ERROR_TOOLARGEREPLACE)?;
+        } else {
+            out.advance(length)?;
+        }
+        Ok(())
+    }
+
+    /// Lets the case callout change the text that was copied since the
+    /// case was set, `DELAYEDFORCECASE`. After an overflow the text is
+    /// gone, and its length is taken as an eighth more plus ten, as a
+    /// change of case seldom makes a text longer.
+    fn delayed_force_case(&mut self) -> Result<(), Failure> {
+        let Some(callout) = self.case_callout else {
+            return Ok(());
+        };
+        if self.forcecase.to_case == CASE_NONE {
+            return Ok(());
+        }
+        let out = &mut self.out;
+        let buffered = out.offset.saturating_sub(self.casestart_offset);
+        let missing = out.extra_needed.saturating_sub(self.casestart_extra_needed);
+        let outstanding = buffered.saturating_add(missing);
+        if outstanding == 0 {
+            return Ok(());
+        }
+        if out.overflowed {
+            let guess = (outstanding >> 3) + 10;
+            out.extra_needed = out
+                .extra_needed
+                .checked_add(guess)
+                .ok_or(PCRE2_ERROR_TOOLARGEREPLACE)?;
+        } else {
+            out.offset -= buffered;
+            let text = &mut out.buffer[out.offset..];
+            let length = do_case_copy(text, outstanding, &mut self.forcecase, self.utf, callout);
+            if length == usize::MAX {
+                return Err(PCRE2_ERROR_REPLACECASE.into());
+            }
+            out.advance(length)?;
+        }
+        Ok(())
+    }
+
+    /// Sets the case for the text that follows, `SETFORCECASE`. A case
+    /// callout first changes the text of the case before.
+    fn set_force_case(&mut self, forcecase: CaseState) -> Result<(), Failure> {
+        self.delayed_force_case()?;
+        self.forcecase = forcecase;
+        self.casestart_offset = self.out.offset;
+        self.casestart_extra_needed = self.out.extra_needed;
+        Ok(())
     }
 
     /// Appends the character of the replacement at a position as it is,
@@ -554,6 +888,42 @@ impl<'a> Substitution<'a> {
         let text = &replacement[..repend];
         let bad_escape = |ptr: usize| at(PCRE2_ERROR_BADREPESCAPE, ptr);
 
+        // The escapes that force a case are unknown to the compiler. \l\U
+        // and \u\L are the pairs of Perl for a first character in the
+        // other case than the rest.
+        let follows = |ptr: usize, letter: u8| {
+            ptr + 2 < repend && replacement[ptr] == b'\\' && replacement[ptr + 1] == letter
+        };
+        let state = |to_case, single_char| CaseState {
+            to_case,
+            single_char,
+        };
+        let letter = if *ptr + 1 < repend {
+            replacement[*ptr + 1]
+        } else {
+            0
+        };
+        let forcecase = match letter {
+            b'L' => Some(state(PCRE2_SUBSTITUTE_CASE_LOWER, false)),
+            b'U' => Some(state(PCRE2_SUBSTITUTE_CASE_UPPER, false)),
+            b'l' if follows(*ptr + 2, b'U') => {
+                *ptr += 2;
+                Some(state(CASE_REVERSE_TITLE_FIRST, false))
+            }
+            b'l' => Some(state(PCRE2_SUBSTITUTE_CASE_LOWER, true)),
+            b'u' if follows(*ptr + 2, b'L') => {
+                *ptr += 2;
+                Some(state(PCRE2_SUBSTITUTE_CASE_TITLE_FIRST, false))
+            }
+            b'u' => Some(state(PCRE2_SUBSTITUTE_CASE_TITLE_FIRST, true)),
+            _ => None,
+        };
+        if let Some(forcecase) = forcecase {
+            *ptr += 2;
+            self.set_force_case(forcecase)?;
+            return Ok(None);
+        }
+
         *ptr += 1;
         let re = &code.re;
         let escape = check_escape(
@@ -569,8 +939,11 @@ impl<'a> Substitution<'a> {
             return Err(bad_escape(*ptr));
         };
         match escape {
-            // An isolated \E is ignored.
-            ESC_E => Ok(None),
+            // \E ends a forced case.
+            ESC_E => {
+                self.set_force_case(NO_CASE)?;
+                Ok(None)
+            }
             ESC_Q => {
                 self.escaped_literal = true;
                 Ok(None)
@@ -620,6 +993,7 @@ impl<'a> Substitution<'a> {
     /// like the replacement itself.
     fn expand(&mut self, match_data: &MatchData) -> Result<(), Failure> {
         let replacement = self.replacement;
+        self.forcecase = NO_CASE;
         if self.option(PCRE2_SUBSTITUTE_LITERAL) {
             return self.put(replacement);
         }
@@ -671,7 +1045,8 @@ impl<'a> Substitution<'a> {
                 }
             }
         }
-        Ok(())
+        // A case callout changes the last text in a forced case.
+        self.delayed_force_case()
     }
 
     /// Matches and replaces, once or for every match. Gives the number of
@@ -756,7 +1131,55 @@ impl<'a> Substitution<'a> {
             if !replacement_only {
                 self.out.copy(span(subject, start_offset, start))?;
             }
+            let output_start = self.out.offset;
+            let extra_needed_start = self.out.extra_needed;
             self.expand(match_data)?;
+
+            if let Some(callout) = mcontext.and_then(MatchContext::substitute_callout) {
+                if !self.out.overflowed {
+                    let block = SubstituteCalloutBlock {
+                        version: 0,
+                        input: subject,
+                        output: self.out.buffer,
+                        output_offsets: [output_start, self.out.offset],
+                        ovector: match_data.ovector(),
+                        oveccount: if rc == 0 {
+                            match_data.ovector_count()
+                        } else {
+                            rc as u32
+                        },
+                        subscount: subs as u32,
+                    };
+                    // A result that is not zero cancels this substitution,
+                    // and the matched text stays. A negative one makes it
+                    // the last.
+                    let rc = callout(&block);
+                    if rc != 0 {
+                        self.out.offset = output_start;
+                        if !replacement_only {
+                            self.out.copy(span(subject, start, end))?;
+                        }
+                        if rc < 0 {
+                            self.suboptions &= !PCRE2_SUBSTITUTE_GLOBAL;
+                        }
+                    }
+                } else {
+                    // The callout cannot be called for a text that is not
+                    // there, so the needed length is the greater one of a
+                    // substitution that is kept and one that is cancelled.
+                    // A caller then finds the length with one call.
+                    let new_length = (self.out.offset - output_start)
+                        .saturating_add(self.out.extra_needed - extra_needed_start);
+                    let old_length = end - start;
+                    if old_length > new_length {
+                        self.out.extra_needed = self
+                            .out
+                            .extra_needed
+                            .checked_add(old_length - new_length)
+                            .ok_or(PCRE2_ERROR_TOOLARGEREPLACE)?;
+                    }
+                }
+            }
 
             if !self.option(PCRE2_SUBSTITUTE_GLOBAL) {
                 start_offset = end;
@@ -912,6 +1335,10 @@ pub fn substitute(
             compute_length: suboptions & PCRE2_SUBSTITUTE_OVERFLOW_LENGTH != 0,
         },
         escaped_literal: false,
+        case_callout: mcontext.and_then(MatchContext::substitute_case_callout),
+        forcecase: NO_CASE,
+        casestart_offset: 0,
+        casestart_extra_needed: 0,
     };
     let result = substitution.run(
         start_offset,
@@ -1307,7 +1734,9 @@ mod tests {
     fn no_replacement_makes_a_panic() {
         let code = compile(b"(?<n>a)|(b)", 0, None).unwrap();
         let utf = compile(b"(?<n>a)|(b)", PCRE2_UTF, None).unwrap();
-        let alphabet = b"${}:+-\\QEg<>*1n\xc3\xa9";
+        let alphabet = b"${}:+\\QEUlug<*1n\xc3\xa9";
+        let mut context = MatchContext::new();
+        context.set_substitute_case_callout(Some(ascii_case_callout()));
         let mut buffer = [0; 12];
         let mut length = 0;
         let mut text = Vec::new();
@@ -1319,12 +1748,12 @@ mod tests {
                 text.push(alphabet[rest % alphabet.len()]);
                 rest /= alphabet.len();
             }
-            for (code, options) in [
-                (&code, GLOBAL | EXTENDED | PCRE2_SUBSTITUTE_OVERFLOW_LENGTH),
-                (
-                    &utf,
-                    EXTENDED | PCRE2_SUBSTITUTE_UNKNOWN_UNSET | PCRE2_NO_UTF_CHECK,
-                ),
+            let overflow = GLOBAL | EXTENDED | PCRE2_SUBSTITUTE_OVERFLOW_LENGTH;
+            let unknown = EXTENDED | PCRE2_SUBSTITUTE_UNKNOWN_UNSET | PCRE2_NO_UTF_CHECK;
+            for (code, options, context) in [
+                (&code, overflow, None),
+                (&utf, unknown, None),
+                (&utf, overflow | PCRE2_NO_UTF_CHECK, Some(&context)),
             ] {
                 let rc = substitute(
                     code,
@@ -1332,7 +1761,7 @@ mod tests {
                     0,
                     options,
                     None,
-                    None,
+                    context,
                     &text,
                     &mut buffer,
                     &mut length,
@@ -1340,5 +1769,194 @@ mod tests {
                 assert!(rc <= 2, "{text:?} gives {rc}");
             }
         }
+    }
+
+    /// A substitution with a match context.
+    fn with_context(
+        pattern: &[u8],
+        subject: &[u8],
+        options: u32,
+        replacement: &[u8],
+        size: usize,
+        context: &MatchContext,
+    ) -> Result<(i32, Vec<u8>), (i32, usize)> {
+        let code = compile(pattern, 0, None).unwrap();
+        let mut buffer = vec![0xcd; size];
+        let mut length = 0;
+        let rc = substitute(
+            &code,
+            subject,
+            0,
+            options,
+            None,
+            Some(context),
+            replacement,
+            &mut buffer,
+            &mut length,
+        );
+        if rc < 0 {
+            return Err((rc, length));
+        }
+        Ok((rc, buffer[..length].to_vec()))
+    }
+
+    #[test]
+    fn letters_take_the_forced_case() {
+        let forced =
+            |replacement: &[u8]| sub(b"(\\w+) (\\w+)", b"hello WORLD", EXTENDED, replacement);
+        assert_eq!(forced(b"\\U$1\\E $1"), done(1, b"HELLO hello"));
+        assert_eq!(forced(b"\\u$1 \\l$2"), done(1, b"Hello wORLD"));
+        assert_eq!(forced(b"\\u\\L$2 \\l\\U$1"), done(1, b"World hELLO"));
+        assert_eq!(forced(b"\\Ua$1\\LB$2\\Ec"), done(1, b"AHELLObworldc"));
+        // \l and \u are for one character, also at the end of a text.
+        assert_eq!(forced(b"${1:+\\u}x \\U"), done(1, b"X "));
+        // The pairs need a character after them.
+        assert_eq!(forced(b"\\l\\U"), done(1, b""));
+        assert_eq!(forced(b"x\\l\\Ua"), done(1, b"xa"));
+    }
+
+    /// A case callout for the letters of ASCII. An upper case `s` takes
+    /// two letters, so that a text can grow.
+    fn ascii_case_callout() -> SubstituteCaseCallout {
+        Arc::new(|input: &[u8], output: &mut [u8], to_case: i32| {
+            let mut result = Vec::new();
+            let mut upper = to_case != PCRE2_SUBSTITUTE_CASE_LOWER;
+            for &c in input {
+                if c == b'!' {
+                    return usize::MAX;
+                }
+                if upper && c == b's' {
+                    result.extend(b"SS");
+                } else if upper {
+                    result.push(c.to_ascii_uppercase());
+                } else {
+                    result.push(c.to_ascii_lowercase());
+                }
+                upper = to_case == PCRE2_SUBSTITUTE_CASE_UPPER;
+            }
+            if result.len() <= output.len() {
+                output[..result.len()].copy_from_slice(&result);
+            } else {
+                output.fill(0xdc);
+            }
+            result.len()
+        })
+    }
+
+    #[test]
+    fn a_case_callout_changes_the_case_in_place_of_the_built_in_change() {
+        let mut context = MatchContext::new();
+        context.set_substitute_case_callout(Some(ascii_case_callout()));
+        let called = |options, replacement: &[u8], size| {
+            let pattern = b"(\\w+) (\\w+)";
+            with_context(
+                pattern,
+                b"hello WORLD abc NO",
+                options,
+                replacement,
+                size,
+                &context,
+            )
+        };
+        // Without the letter that grows, the callout does what the
+        // built-in change does.
+        for replacement in [
+            &b"\\U$1\\E $1"[..],
+            b"\\u$1 \\l$2",
+            b"\\u\\L$2 \\l\\U$1",
+            b"\\Ua$1\\LB$2\\Ec",
+            b"${1:+\\u}x \\U",
+            b"x\\l\\Ua$1\\E\\l\\LA$2",
+            b"\\L${2:+\\U$1:no}Z",
+        ] {
+            let options = GLOBAL | EXTENDED;
+            assert_eq!(
+                called(options, replacement, 64),
+                sub(
+                    b"(\\w+) (\\w+)",
+                    b"hello WORLD abc NO",
+                    options,
+                    replacement
+                ),
+                "{}",
+                String::from_utf8_lossy(replacement)
+            );
+        }
+
+        // A text that grows, as a whole and in its first character.
+        assert_eq!(called(EXTENDED, b"\\Uyes", 64), done(1, b"YESS abc NO"));
+        assert_eq!(called(EXTENDED, b"\\usay", 64), done(1, b"SSay abc NO"));
+        assert_eq!(called(EXTENDED, b"\\u\\Lsay", 64), done(1, b"SSay abc NO"));
+        assert_eq!(called(EXTENDED, b"\\l\\USas", 64), done(1, b"sASS abc NO"));
+        assert_eq!(
+            called(EXTENDED, b"a\\Ub!", 64),
+            Err((PCRE2_ERROR_REPLACECASE, PCRE2_UNSET))
+        );
+
+        // A buffer that is too small is an error, or gives a length that
+        // is enough. Once the text is gone, its length is a guess.
+        let only = EXTENDED | PCRE2_SUBSTITUTE_REPLACEMENT_ONLY;
+        let overflow = only | PCRE2_SUBSTITUTE_OVERFLOW_LENGTH;
+        assert_eq!(called(only, b"\\Uyes", 5), done(1, b"YESS"));
+        assert_eq!(
+            called(only, b"\\Uyes", 4),
+            Err((PCRE2_ERROR_NOMEMORY, PCRE2_UNSET))
+        );
+        assert_eq!(
+            called(overflow, b"\\Uyes", 4),
+            Err((PCRE2_ERROR_NOMEMORY, 5))
+        );
+        assert_eq!(
+            called(overflow, b"\\usay", 3),
+            Err((PCRE2_ERROR_NOMEMORY, 5))
+        );
+        assert_eq!(
+            called(overflow, b"\\Uyes", 2),
+            Err((PCRE2_ERROR_NOMEMORY, 14))
+        );
+    }
+
+    #[test]
+    fn a_substitute_callout_can_cancel_a_substitution_and_stop() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        let mut context = MatchContext::new();
+        context.set_substitute_callout(Some(Arc::new(move |block: &SubstituteCalloutBlock| {
+            let [start, end] = block.output_offsets;
+            log.lock().unwrap().push((
+                block.subscount,
+                block.oveccount,
+                block.input[block.ovector[0]..block.ovector[1]].to_vec(),
+                block.output[start..end].to_vec(),
+            ));
+            match block.subscount {
+                2 => 1,
+                4 => -1,
+                _ => 0,
+            }
+        })));
+        let run =
+            |options, size| with_context(b"a(.)", b"abacadaeaf", options, b"<$1>", size, &context);
+
+        assert_eq!(run(GLOBAL, 64), done(4, b"<b>ac<d>aeaf"));
+        let calls = seen.lock().unwrap().clone();
+        assert_eq!(calls.len(), 4);
+        assert_eq!(calls[1], (2, 2, b"ac".to_vec(), b"<c>".to_vec()));
+        assert_eq!(calls[3], (4, 2, b"ae".to_vec(), b"<e>".to_vec()));
+
+        // Without the texts between the matches a cancelled match leaves
+        // nothing.
+        assert_eq!(
+            run(GLOBAL | PCRE2_SUBSTITUTE_REPLACEMENT_ONLY, 64),
+            done(4, b"<b><d>")
+        );
+        // After an overflow the callout is not called, and the length is
+        // enough for either result of it.
+        seen.lock().unwrap().clear();
+        assert_eq!(
+            run(GLOBAL | PCRE2_SUBSTITUTE_OVERFLOW_LENGTH, 4),
+            Err((PCRE2_ERROR_NOMEMORY, 16))
+        );
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 }
