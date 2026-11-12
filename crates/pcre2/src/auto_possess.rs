@@ -914,41 +914,10 @@ pub(crate) fn auto_possessify(code: &mut [u8], cb: &AutoPossess) -> i32 {
             }
         }
 
-        // Step over the item. Some have more than the length of the table.
-        let scan = Scan { code, cb };
-        let mut next = pos;
-        match c {
-            OP_END => return 0,
-
-            OP_TYPESTAR | OP_TYPEMINSTAR | OP_TYPEPLUS | OP_TYPEMINPLUS | OP_TYPEQUERY
-            | OP_TYPEMINQUERY | OP_TYPEPOSSTAR | OP_TYPEPOSPLUS | OP_TYPEPOSQUERY => {
-                if matches!(scan.op(pos + 1), OP_PROP | OP_NOTPROP) {
-                    next += 2;
-                }
-            }
-            OP_TYPEUPTO | OP_TYPEMINUPTO | OP_TYPEEXACT | OP_TYPEPOSUPTO => {
-                if matches!(scan.op(pos + 1 + IMM2_SIZE), OP_PROP | OP_NOTPROP) {
-                    next += 2;
-                }
-            }
-            OP_CALLOUT_STR => next += scan.get(pos + 1 + 2 * LINK_SIZE),
-            OP_XCLASS | OP_ECLASS => next += scan.get(pos + 1),
-            OP_MARK | OP_COMMIT_ARG | OP_PRUNE_ARG | OP_SKIP_ARG | OP_THEN_ARG => {
-                next += usize::from(scan.op(pos + 1));
-            }
-            _ => {}
+        if c == OP_END {
+            return 0;
         }
-        next += OP_LENGTHS[usize::from(c)];
-
-        // In UTF mode the opcodes for a character and for its repeats may
-        // be followed by a character of several code units. The length in
-        // the table is for one.
-        if cb.utf && (OP_CHAR..=OP_NOTPOSUPTOI).contains(&c) {
-            let lead = scan.op(next - 1);
-            if lead >= 0xc0 {
-                next += usize::from(UTF8_TABLE4[usize::from(lead & 0x3f)]);
-            }
-        }
+        let next = reader::next_item(code, pos, cb.utf);
 
         // Damaged code might not move on.
         if next <= pos {

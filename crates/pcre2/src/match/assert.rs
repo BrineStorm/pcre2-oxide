@@ -307,14 +307,7 @@ impl Matcher<'_> {
         };
         // A true condition goes on after the assertion.
         if condition {
-            let mut ecode = self.fr().ecode;
-            loop {
-                ecode += self.link(ecode + 1);
-                if self.op_at(ecode) != OP_ALT {
-                    break;
-                }
-            }
-            self.fm().ecode = ecode;
+            self.fm().ecode = self.group_end(self.fr().ecode);
         }
         let length = self.fr().locals.size;
         Ok(self.choose_branch(condition, length))

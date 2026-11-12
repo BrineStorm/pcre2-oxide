@@ -6,6 +6,7 @@ use super::engine::*;
 use crate::config::LINK_SIZE;
 use crate::consts::*;
 use crate::internal::*;
+use crate::reader;
 
 impl Matcher<'_> {
     /// The frame before the frame that started the innermost open group.
@@ -202,14 +203,15 @@ impl Matcher<'_> {
         }
     }
 
+    /// The closing of the group whose first branch starts at `ecode`.
+    /// Damaged code goes to its end.
+    pub(super) fn group_end(&self, ecode: usize) -> usize {
+        reader::group_end(self.code, ecode).unwrap_or(self.code.len())
+    }
+
     /// The position after the closing of the group that starts at `ecode`.
-    pub(super) fn after_group(&self, mut ecode: usize) -> usize {
-        loop {
-            ecode += self.link(ecode + 1);
-            if self.op_at(ecode) != OP_ALT {
-                return ecode + 1 + LINK_SIZE;
-            }
-        }
+    pub(super) fn after_group(&self, ecode: usize) -> usize {
+        self.group_end(ecode) + 1 + LINK_SIZE
     }
 
     /// `OP_BRAZERO` before a group that may match zero times. The group is
@@ -302,14 +304,7 @@ impl Matcher<'_> {
             let frame = *self.fr();
             if frame.eptr == frame.locals.start_eptr {
                 // An empty repetition ends the repeat at the closing.
-                let mut ecode = frame.ecode;
-                loop {
-                    ecode += self.link(ecode + 1);
-                    if self.op_at(ecode) != OP_ALT {
-                        break;
-                    }
-                }
-                self.fm().ecode = ecode;
+                self.fm().ecode = self.group_end(frame.ecode);
                 return self.brapos_end();
             }
             self.fm().ecode = frame.locals.ptr;

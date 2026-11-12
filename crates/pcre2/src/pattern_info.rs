@@ -7,7 +7,7 @@ use crate::config::LINK_SIZE;
 use crate::consts::*;
 use crate::internal::*;
 use crate::opcodes::OP_LENGTHS;
-use crate::utf::UTF8_TABLE4;
+use crate::reader::{link, next_item, op};
 
 /// A callout of a compiled pattern. `pcre2_callout_enumerate_block` of the
 /// original.
@@ -41,8 +41,8 @@ where
     let re = code.real_code();
     let utf = re.overall_options & PCRE2_UTF != 0;
     let code = &re.code;
-    let at = |index: usize| code.get(index).copied().unwrap_or(OP_END);
-    let link = |index: usize| (usize::from(at(index)) << 8) | usize::from(at(index + 1));
+    let at = |index: usize| op(code, index);
+    let link = |index: usize| link(code, index);
     let mut cc = 0;
 
     loop {
@@ -52,28 +52,6 @@ where
         };
         match op {
             OP_END => return 0,
-
-            // A character that a repeat may follow has more code units in
-            // UTF mode than its fixed length counts.
-            OP_CHAR..=OP_NOTPOSUPTOI => {
-                cc += length;
-                let last = at(cc - 1);
-                if utf && last >= 0xc0 {
-                    cc += usize::from(UTF8_TABLE4[usize::from(last & 0x3f)]);
-                }
-            }
-            // A repeated property has its type and value after it.
-            OP_TYPESTAR..=OP_TYPEPOSUPTO => {
-                cc += length;
-                let last = at(cc - 1);
-                if last == OP_PROP || last == OP_NOTPROP {
-                    cc += 2;
-                }
-            }
-            OP_XCLASS | OP_ECLASS => cc += link(cc + 1),
-            OP_MARK | OP_COMMIT_ARG | OP_PRUNE_ARG | OP_SKIP_ARG | OP_THEN_ARG => {
-                cc += length + usize::from(at(cc + 1));
-            }
             OP_CALLOUT => {
                 let block = CalloutEnumerateBlock {
                     version: 0,
@@ -112,7 +90,8 @@ where
                 // A broken length must not stop the walk.
                 cc += total.max(1);
             }
-            _ => cc += length.max(1),
+            // A broken length must not stop the walk.
+            _ => cc = next_item(code, cc, utf).max(cc + 1),
         }
     }
 }
