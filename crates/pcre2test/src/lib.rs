@@ -16,6 +16,7 @@
 
 mod callout;
 mod command;
+pub mod config;
 mod data;
 mod display;
 mod errors;

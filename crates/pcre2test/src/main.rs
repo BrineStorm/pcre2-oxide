@@ -4,7 +4,8 @@
 //! the standard input for `-` or no name, and writes to the output file or
 //! the standard output. The library of 8-bit code units is tested unless
 //! `-16` or `-32` selects another one. `pcre2test -error <list>` shows the
-//! messages for error numbers.
+//! messages for error numbers, and `pcre2test -C [name]` how the library is
+//! built.
 
 #![forbid(unsafe_code)]
 
@@ -28,6 +29,16 @@ fn main() -> ExitCode {
             Some("-8") => mode = Mode::Bits8,
             Some("-16") => mode = Mode::Bits16,
             Some("-32") => mode = Mode::Bits32,
+            // The settings of the build end the run, with the options
+            // before it in force.
+            Some("-C") => {
+                let name = arguments.next();
+                let name = name.as_ref().and_then(|name| name.to_str());
+                let config = pcre2test::config::c_option(name, mode);
+                let _ = std::io::stdout().write_all(config.output.as_bytes());
+                eprint!("{}", config.error);
+                return ExitCode::from(config.exit_code);
+            }
             // The list of error numbers is acted on after all options.
             Some("-error") => {
                 let Some(list) = arguments.next() else {

@@ -209,7 +209,7 @@ and fuzzing with the answers of the original.
 - The count of open groups has 16 bits. The original lets it wrap, so that a pattern with
   65536 open groups passes its parser as balanced. The port refuses such a pattern as
   nested too deeply.
-- The `-E` mode, the `-C` option and the version banner of the driver are absent. The test
-  suite runs without them.
+- The `-E` mode and the version banner of the driver are absent. The test suite runs
+  without them.
 - The bytes of padding between the names and the lists of characters are zero. The
   original leaves them as the memory had them.
