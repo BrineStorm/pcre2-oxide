@@ -298,6 +298,33 @@ impl<U: CodeUnit> Matcher<'_, U> {
             return Ok(());
         }
 
+        // `\d`, `\s`, `\w` and their negations without UTF, in a loop of
+        // their own over the subject with the table of types read once. A
+        // code unit above 255 has none of the types.
+        if !utf && (OP_NOT_DIGIT..=OP_WORDCHAR).contains(&ctype) {
+            let bit = type_bit(ctype);
+            let negated = matches!(ctype, OP_NOT_DIGIT | OP_NOT_WHITESPACE | OP_NOT_WORDCHAR);
+            let types = &self.re.tables[CTYPES_OFFSET..CTYPES_OFFSET + 256];
+            let start = self.fr().eptr;
+            let limit = count as usize;
+            let room = (end - start).min(limit);
+            let run = self.subject[start..start + room]
+                .iter()
+                .position(|unit| {
+                    let has = usize::try_from(unit.to_u32())
+                        .ok()
+                        .and_then(|c| types.get(c))
+                        .is_some_and(|&t| t & bit != 0);
+                    has == negated
+                })
+                .unwrap_or(room);
+            self.fm().eptr = start + run;
+            if run == room && start + room >= end && room < limit {
+                self.scheck_partial()?;
+            }
+            return Ok(());
+        }
+
         // The position lives in a local, and the frame gets it before each
         // test that reads it there and at the end.
         let mut eptr = self.fr().eptr;
