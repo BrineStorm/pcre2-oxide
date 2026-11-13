@@ -259,21 +259,29 @@ impl<U: CodeUnit> Session<'_, U> {
             text
         };
 
-        // Sort out the character tables. This build knows the C locale only.
-        // The C locale has the tables that are built in. tables=1 and
-        // tables=2 select the tables of the test program of the original.
-        if let Some(locale) = &self.pat_patctl.locale {
+        // Sort out the character tables. A locale sets the locale of the C
+        // library and makes its tables, which stay until another locale
+        // comes. tables=1 and tables=2 select the tables of the test
+        // program of the original.
+        if let Some(locale) = self.pat_patctl.locale.clone() {
             if self.pat_patctl.tables_id != 0 {
                 self.print("** 'Locale' and 'tables' must not both be set\n");
                 return Ok(Outcome::Skip);
             }
-            if locale != b"C" {
+            let tables = match &self.locale_tables {
+                Some((name, tables)) if *name == locale => Some(tables.clone()),
+                _ => pcre2::tables_for_locale(&locale).map(Arc::new),
+            };
+            let Some(tables) = tables else {
                 let mut message = b"** Failed to set locale \"".to_vec();
-                message.extend_from_slice(locale);
+                message.extend_from_slice(&locale);
                 message.extend_from_slice(b"\"\n");
                 self.out.extend_from_slice(&message);
                 return Ok(Outcome::Skip);
-            }
+            };
+            self.pat_context
+                .set_character_tables(Some(Tables::Shared(tables.clone())));
+            self.locale_tables = Some((locale, tables));
         } else {
             match self.pat_patctl.tables_id {
                 0 => {}

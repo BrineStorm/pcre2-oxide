@@ -28,5 +28,7 @@ mod serialize;
 mod substitute;
 mod substring;
 
+pub use locale::tables_for_locale;
+
 #[cfg(test)]
 mod tests;

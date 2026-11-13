@@ -25,6 +25,7 @@ const FILES: &[(&str, &str)] = &[
     ("testinput1", "testoutput1"),
     // The expected output ends with the messages of `ERROR_LIST`.
     ("testinput2", "testoutput2"),
+    ("testinput3", LOCALE_OUTPUTS),
     ("testinput4", "testoutput4"),
     ("testinput5", "testoutput5"),
     ("testinput6", "testoutput6"),
@@ -55,6 +56,7 @@ const FILES: &[(&str, &str)] = &[
 const WIDE_FILES: &[(&str, &str)] = &[
     ("testinput1", "testoutput1"),
     ("testinput2", "testoutput2"),
+    ("testinput3", LOCALE_OUTPUTS),
     ("testinput4", "testoutput4"),
     ("testinput5", "testoutput5"),
     ("testinput6", "testoutput6"),
@@ -74,6 +76,41 @@ const WIDE_FILES: &[(&str, &str)] = &[
     ("testinput26", "testoutput26"),
     ("testinput27", "testoutput27"),
 ];
+
+/// The expected outputs of the test of a French locale, one of which must
+/// match, as in the RunTest script. They differ where the locales of
+/// systems differ.
+const LOCALE_OUTPUTS: &str = "testoutput3 testoutput3A testoutput3B testoutput3C";
+
+/// The names that the test of a French locale tries, in this order, after
+/// the RunTest script. The first one is the Windows name of the French
+/// locale with the code page ISO 8859-1 of the expected outputs.
+const FRENCH_LOCALES: &[&str] = &["French_France.28591", "fr_FR", "fr_CA", "fr", "french"];
+
+/// The first French locale that the C library has.
+fn french_locale() -> Option<&'static str> {
+    static LOCALE: OnceLock<Option<&str>> = OnceLock::new();
+    *LOCALE.get_or_init(|| {
+        FRENCH_LOCALES
+            .iter()
+            .copied()
+            .find(|name| pcre2::tables_for_locale(name.as_bytes()).is_some())
+    })
+}
+
+/// A file with `fr_FR` replaced by another name of the locale, as the
+/// RunTest script edits the input.
+fn with_locale(text: &[u8], locale: &str) -> Vec<u8> {
+    let mut edited = Vec::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.windows(5).position(|window| window == b"fr_FR") {
+        edited.extend_from_slice(&rest[..at]);
+        edited.extend_from_slice(locale.as_bytes());
+        rest = &rest[at + 5..];
+    }
+    edited.extend_from_slice(rest);
+    edited
+}
 
 /// One run of the driver over a test file.
 struct Suite {
@@ -405,13 +442,35 @@ fn original_test_suite() {
     let mut lost = Vec::new();
     for suite in suites() {
         let name = &suite.name;
-        let input = std::fs::read(testdata.join(suite.input)).unwrap();
-        let expected = std::fs::read(testdata.join(&suite.expected)).unwrap();
+        let mut input = std::fs::read(testdata.join(suite.input)).unwrap();
+        let mut outputs: Vec<Vec<u8>> = suite
+            .expected
+            .split(' ')
+            .map(|file| std::fs::read(testdata.join(file)).unwrap())
+            .collect();
+        if suite.input == "testinput3" {
+            let Some(locale) = french_locale() else {
+                println!("{name}: no French locale, skipped as by RunTest");
+                continue;
+            };
+            input = with_locale(&input, locale);
+            for output in &mut outputs {
+                *output = with_locale(output, locale);
+            }
+        }
         let appended = match suite.input {
             "testinput2" => pcre2test::error_list(ERROR_LIST).0,
             _ => Vec::new(),
         };
-        let result = compare(&input, &appended, &expected, suite.mode);
+        // The expected output that fits best counts.
+        let result = outputs
+            .iter()
+            .map(|expected| compare(&input, &appended, expected, suite.mode))
+            .max_by_key(|result| {
+                let passing = result.tests.iter().filter(|test| test.passes).count();
+                (result.full, passing)
+            })
+            .unwrap();
 
         let passing = result.tests.iter().filter(|test| test.passes).count();
         println!(

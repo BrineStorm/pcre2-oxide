@@ -205,8 +205,9 @@ and fuzzing with the answers of the original.
   stack for its depth. The compile recursion guard is then called in that thread. The
   original uses the stack of the caller and leaves the check to an optional stack guard.
 
-- The driver knows the C locale only. A pattern with another locale is refused the way the
-  original refuses a locale that the system lacks.
+- `testinput3`, the test of a French locale, passes 26 of its 28 tests on Windows. The
+  universal C runtime counts the superscript digits as alphanumeric, unlike the systems of
+  the expected outputs, and the original on that runtime has the same tables as the port.
 - A repeat in an expanded pattern that does not fit into memory ends the run with exit code
   1 and without the message that the original writes to the standard error stream.
 - In an expanded pattern that ends right after `]{` or a repeat count, the original scans
@@ -226,7 +227,7 @@ and fuzzing with the answers of the original.
 - `pcre2_maketables()` of the C interface reads the locale of the universal C runtime on
   Windows, which programs of current compilers use. A program on the older `msvcrt.dll`
   gets the tables of the locale that the universal C runtime has.
-- `pcre2grep` reads files with the C locale alone and without zlib or libbz2. It joins
+- `pcre2grep` reads files without zlib or libbz2. It joins
   paths with `/`, and a directory read as a file gives no data, as on Unix. With `-m` it
   leaves a file on its standard input after the last line it read, where the system lets
   it have the standard input as a file.

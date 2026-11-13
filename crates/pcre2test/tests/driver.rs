@@ -456,8 +456,8 @@ fn character_tables_are_checked() {
         "** 'Locale' and 'tables' must not both be set\n"
     );
     assert_eq!(
-        pattern_messages("/a/locale=fr_FR"),
-        "** Failed to set locale \"fr_FR\"\n"
+        pattern_messages("/a/locale=xx_NOWHERE"),
+        "** Failed to set locale \"xx_NOWHERE\"\n"
     );
     assert_eq!(pattern_messages("/a/locale=C"), COMPILED);
     assert_eq!(pattern_messages("/a/tables=2"), COMPILED);

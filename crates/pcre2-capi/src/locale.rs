@@ -53,7 +53,7 @@ macro_rules! ctype_from {
 
 #[cfg(all(windows, not(miri)))]
 mod crt {
-    use std::ffi::{c_char, c_void, CStr};
+    use std::ffi::{c_char, c_int, c_void, CStr};
 
     use super::{Ctype, CtypeFn};
 
@@ -84,15 +84,30 @@ mod crt {
         };
         ctype_from!(lookup)
     }
+
+    /// Sets the locale for the types of characters, `LC_CTYPE`.
+    pub fn set_ctype_locale(name: &CStr) -> bool {
+        const LC_CTYPE: c_int = 2;
+        type SetLocale = unsafe extern "C" fn(c_int, *const c_char) -> *mut c_char;
+        let Some(address) = function(c"setlocale") else {
+            return false;
+        };
+        // SAFETY: `setlocale` has this type, and the name ends with a zero.
+        unsafe {
+            let setlocale = std::mem::transmute::<*mut c_void, SetLocale>(address);
+            !setlocale(LC_CTYPE, name.as_ptr()).is_null()
+        }
+    }
 }
 
 #[cfg(all(not(windows), not(miri)))]
 mod crt {
-    use std::ffi::{c_int, CStr};
+    use std::ffi::{c_char, c_int, CStr};
 
     use super::{Ctype, CtypeFn};
 
     unsafe extern "C" {
+        fn setlocale(category: c_int, locale: *const c_char) -> *mut c_char;
         fn isalnum(c: c_int) -> c_int;
         fn isalpha(c: c_int) -> c_int;
         fn iscntrl(c: c_int) -> c_int;
@@ -126,6 +141,13 @@ mod crt {
         };
         ctype_from!(lookup)
     }
+
+    /// Sets the locale for the types of characters, `LC_CTYPE`.
+    pub fn set_ctype_locale(name: &CStr) -> bool {
+        const LC_CTYPE: c_int = if cfg!(target_os = "linux") { 0 } else { 2 };
+        // SAFETY: the name ends with a zero.
+        unsafe { !setlocale(LC_CTYPE, name.as_ptr()).is_null() }
+    }
 }
 
 #[cfg(miri)]
@@ -133,6 +155,20 @@ mod crt {
     pub fn ctype() -> Option<super::Ctype> {
         None
     }
+
+    /// The C locale is the only one without the C library.
+    pub fn set_ctype_locale(name: &std::ffi::CStr) -> bool {
+        name == c"C"
+    }
+}
+
+/// The character tables of a locale of the C library, as the test program
+/// of the original makes them for its `locale` modifier. The locale stays
+/// set for the types of characters, as in that program. Gives nothing for
+/// a locale that the C library lacks.
+pub fn tables_for_locale(name: &[u8]) -> Option<[u8; TABLES_LENGTH]> {
+    let name = std::ffi::CString::new(name).ok()?;
+    crt::set_ctype_locale(&name).then(locale_tables)
 }
 
 /// `pcre2_maketables()` for the current locale of the C library.
@@ -200,27 +236,16 @@ pub fn locale_tables() -> [u8; TABLES_LENGTH] {
 
 #[cfg(all(test, windows, not(miri)))]
 mod tests {
-    use std::ffi::{c_char, c_int, CStr};
-
     use super::*;
     use pcre2_rs::internal::DEFAULT_TABLES;
 
     #[test]
     fn tables_follow_the_locale_of_the_c_runtime() {
-        /// `LC_CTYPE` of the universal C runtime.
-        const LC_CTYPE: c_int = 2;
-        type SetLocale = unsafe extern "C" fn(c_int, *const c_char) -> *mut c_char;
-        let address = crt::function(c"setlocale").unwrap();
-        // SAFETY: `setlocale` has this type.
-        let setlocale = unsafe { std::mem::transmute::<*mut std::ffi::c_void, SetLocale>(address) };
-        // SAFETY: the names end with a zero. No other test sets a locale.
-        let set = |name: &CStr| unsafe { !setlocale(LC_CTYPE, name.as_ptr()).is_null() };
-
         // A program starts in the C locale, whose tables are built in.
         assert_eq!(locale_tables(), DEFAULT_TABLES);
-        assert!(set(c"French_France.1252"));
-        let tables = locale_tables();
-        assert!(set(c"C"));
+        let tables = tables_for_locale(b"French_France.1252").unwrap();
+        assert_eq!(tables_for_locale(b"C"), Some(DEFAULT_TABLES));
+        assert_eq!(tables_for_locale(b"no such locale"), None);
         // In code page 1252, 0xc9 is an upper case E with an acute accent
         // and 0xe9 its lower case.
         assert_eq!(tables[LCC_OFFSET + 0xc9], 0xe9);
@@ -229,6 +254,5 @@ mod tests {
             tables[CTYPES_OFFSET + 0xe9] & CTYPE_LCLETTER,
             CTYPE_LCLETTER
         );
-        assert_eq!(locale_tables(), DEFAULT_TABLES);
     }
 }

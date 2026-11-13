@@ -19,11 +19,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use pcre2_rs::{
-    compile, get_error_message, Code, CompileContext, MatchContext, MatchData, PCRE2_CASELESS,
-    PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK, PCRE2_EXTRA_ASCII_BSD, PCRE2_EXTRA_ASCII_DIGIT,
-    PCRE2_EXTRA_CASELESS_RESTRICT, PCRE2_EXTRA_MATCH_LINE, PCRE2_EXTRA_MATCH_WORD, PCRE2_FIRSTLINE,
-    PCRE2_LITERAL, PCRE2_MATCH_INVALID_UTF, PCRE2_MULTILINE, PCRE2_NEWLINE_LF, PCRE2_UCP,
-    PCRE2_UTF,
+    compile, get_error_message, Code, CompileContext, MatchContext, MatchData, Tables,
+    PCRE2_CASELESS, PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK, PCRE2_EXTRA_ASCII_BSD,
+    PCRE2_EXTRA_ASCII_DIGIT, PCRE2_EXTRA_CASELESS_RESTRICT, PCRE2_EXTRA_MATCH_LINE,
+    PCRE2_EXTRA_MATCH_WORD, PCRE2_FIRSTLINE, PCRE2_LITERAL, PCRE2_MATCH_INVALID_UTF,
+    PCRE2_MULTILINE, PCRE2_NEWLINE_LF, PCRE2_UCP, PCRE2_UTF,
 };
 
 use options::{decode_number, find_letter, find_long, help, usage, Id, Item, Kind};
@@ -794,8 +794,7 @@ impl Grep {
             self.match_context.set_depth_limit(self.depth_limit);
         }
 
-        // The C locale is the only one. Another one cannot be set, as on a
-        // system that lacks it.
+        // A locale gives the character tables of the C library for it.
         let (locale, from) = match &self.locale {
             Some(locale) => (Some(locale.clone()), "--locale"),
             None => match std::env::var_os("LC_ALL") {
@@ -804,13 +803,15 @@ impl Grep {
             },
         };
         if let Some(locale) = locale {
-            if !matches!(&locale[..], b"C" | b"POSIX" | b"") {
+            let Some(tables) = pcre2::tables_for_locale(&locale) else {
                 eprintln!(
                     "pcre2grep: Failed to set locale {} (obtained from {from})",
                     String::from_utf8_lossy(&locale)
                 );
                 return 2;
-            }
+            };
+            self.compile_context
+                .set_character_tables(Some(Tables::Shared(std::sync::Arc::new(tables))));
         }
 
         if let Some(option) = self

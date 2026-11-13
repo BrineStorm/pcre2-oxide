@@ -185,6 +185,9 @@ struct Session<'a, U: CodeUnit = u8> {
     /// The character tables that `#loadtables` loaded, `tables3` of the
     /// original.
     tables3: Option<Arc<[u8; TABLES_LENGTH]>>,
+    /// The name of the last locale of a pattern with its tables,
+    /// `locale_name` and `locale_tables` of the original.
+    locale_tables: Option<(Vec<u8>, Arc<[u8; TABLES_LENGTH]>)>,
     /// The size of the input buffers of the original, `pbuffer8_size`. It
     /// limits a converted pattern.
     pbuffer_size: usize,
@@ -237,6 +240,7 @@ impl<'a, U: CodeUnit> Session<'a, U> {
             callout_state: Arc::default(),
             files: files.to_path_buf(),
             tables3: None,
+            locale_tables: None,
             patstack: Vec::new(),
             pbuffer_size: PBUFFER_START_SIZE,
             wide_buffer_size: 0,
