@@ -158,12 +158,18 @@ fn run_dfa_match<U: CodeUnit>(
 
     // A restart goes on from the states that a partial match left in the
     // workspace. The original checks the count against the room of both
-    // lists of states together. The port checks it against the room of one
-    // list, where the states are, so that it never reads past the end.
+    // lists of states together, and then reads that many states from the
+    // start of the second list. A count whose states would end past the
+    // workspace makes the original read outside of it. The port refuses
+    // such a count as a bad restart.
     if options & PCRE2_DFA_RESTART != 0 {
         let room = (wscount - 2) / (2 * INTS_PER_STATEBLOCK);
         let count = workspace[1];
-        if workspace[0] & -2 != 0 || count < 1 || count as usize > room {
+        if workspace[0] & -2 != 0
+            || count < 1
+            || count as usize > (wscount - 2) / INTS_PER_STATEBLOCK
+            || 2 + (room + count as usize) * INTS_PER_STATEBLOCK > wscount
+        {
             return PCRE2_ERROR_DFA_BADRESTART;
         }
     }

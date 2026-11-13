@@ -303,7 +303,9 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
             // A restart goes on from the states that the last match left
             // as the active ones. They become the new ones.
             f.end_code = self.end_of_group(start)?;
-            let count = usize::try_from(ws[1]).unwrap_or(0).min(f.wscount);
+            // The count may be greater than the room of a list, up to
+            // the end of the workspace, which `dfa_match()` has checked.
+            let count = usize::try_from(ws[1]).unwrap_or(0);
             f.new_count = count;
             if ws[0] == 0 {
                 let from = f.active_states;

@@ -236,26 +236,38 @@ impl<U: CodeUnit> Session<'_, U> {
                 }
             }
         } else if control & CTL_EXPAND != 0 {
-            let pattern = match expand_pattern(&text) {
+            let tail = decoded_modifiers(&modifiers);
+            let pattern = match expand_pattern(&text, tail, &mut self.pbuffer_size) {
                 Ok(pattern) => pattern,
                 Err(ExpandError::Message(message)) => {
                     self.print(message);
                     return Ok(Outcome::Skip);
                 }
                 // The original stops when it cannot get the memory.
-                Err(ExpandError::Memory) => return Err(1),
+                Err(ExpandError::Memory(size)) => {
+                    let message = format!("pcre2test: malloc({size}) failed\n");
+                    self.err.extend_from_slice(message.as_bytes());
+                    return Err(1);
+                }
             };
-            // The original doubles its buffers until the expansion fits.
-            while pattern.len() > self.pbuffer_size {
-                self.pbuffer_size *= 2;
-            }
+            // The original prints the pattern as a string, up to a zero.
             if control & CTL_INFO != 0 {
+                let end = pattern
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(pattern.len());
                 self.out.extend_from_slice(b"Expanded: ");
-                self.out.extend_from_slice(&pattern);
+                self.out.extend_from_slice(&pattern[..end]);
                 self.out.push(b'\n');
             }
             pattern
         } else {
+            // The original copies the pattern with strncpy(), which leaves
+            // zeros after a zero in it.
+            let mut text = text;
+            if let Some(zero) = text.iter().position(|&c| c == 0) {
+                text[zero..].fill(0);
+            }
             text
         };
 
@@ -409,7 +421,7 @@ impl<U: CodeUnit> Session<'_, U> {
                 offset: 0,
             })
         } else {
-            compile(&self.pattern, options | forbid_utf, context)
+            compile(self.passed_pattern(control), options | forbid_utf, context)
         };
 
         match compiled {
@@ -539,16 +551,15 @@ impl<U: CodeUnit> Session<'_, U> {
                 offset: 0,
             })
         } else if convert_length != CONVERT_UNSET {
-            let most = 32 * self.pattern.len() + 64;
+            let pattern = self.passed_pattern(control);
+            let most = 32 * pattern.len() + 64;
             let mut buffer = vec![U::default(); (convert_length as usize).min(most)];
-            pattern_convert_into(&self.pattern, options, &mut buffer, Some(&context)).map(
-                |length| {
-                    buffer.truncate(length);
-                    buffer
-                },
-            )
+            pattern_convert_into(pattern, options, &mut buffer, Some(&context)).map(|length| {
+                buffer.truncate(length);
+                buffer
+            })
         } else {
-            pattern_convert(&self.pattern, options, Some(&context))
+            pattern_convert(self.passed_pattern(control), options, Some(&context))
         };
 
         match converted {
@@ -577,6 +588,21 @@ impl<U: CodeUnit> Session<'_, U> {
         }
     }
 
+    /// The part of the pattern that the library gets. The original passes
+    /// the pattern with its length only for a hex pattern and with
+    /// use_length, and otherwise up to its first zero.
+    fn passed_pattern(&self, control: u32) -> &[U] {
+        if control & (CTL_HEXPAT | CTL_USE_LENGTH) != 0 {
+            return &self.pattern;
+        }
+        let end = self
+            .pattern
+            .iter()
+            .position(|&unit| unit.to_u32() == 0)
+            .unwrap_or(self.pattern.len());
+        &self.pattern[..end]
+    }
+
     /// Shows the code and the information that the controls ask for, and
     /// the callouts. `show_pattern_info()` of pcre2test_inc.h.
     pub(crate) fn show_pattern_info(&mut self, code: &Code<U>) {
@@ -593,6 +619,14 @@ impl<U: CodeUnit> Session<'_, U> {
             if !re.name_table.is_empty() {
                 let data_size = re.name_table.len() * unit_bytes;
                 self.print(&format!("Memory allocation - data size : {data_size}\n"));
+            }
+        }
+        // `show_framesize()`.
+        if control2 & CTL2_FRAMESIZE != 0 {
+            if let Ok(pcre2_rs::PatternInfo::Size(size)) =
+                pcre2_rs::pattern_info(code, pcre2_rs::PCRE2_INFO_FRAMESIZE)
+            {
+                self.print(&format!("Frame size for pcre2_match(): {size}\n"));
             }
         }
         if control & (CTL_BINCODE | CTL_FULLBINCODE) != 0 {
@@ -784,29 +818,55 @@ fn hex_pattern(text: &[u8]) -> Result<Vec<u8>, Vec<u8>> {
 enum ExpandError {
     /// The message for an invalid repeat count.
     Message(&'static str),
-    /// The expanded pattern does not fit into memory.
-    Memory,
+    /// The buffer could not grow to this size.
+    Memory(usize),
+}
+
+/// The text after a pattern as the original has it when it expands the
+/// pattern. Its modifier decoder has ended the last modifier with a zero,
+/// right after the modifier and before the white space that follows it.
+fn decoded_modifiers(modifiers: &[u8]) -> &[u8] {
+    let last = modifiers
+        .iter()
+        .rposition(|&c| c == b',')
+        .map_or(0, |comma| comma + 1);
+    let item = &modifiers[last..];
+    match item.iter().rposition(|&c| !c.is_ascii_whitespace()) {
+        Some(end) => &modifiers[..last + end + 1],
+        None => modifiers,
+    }
 }
 
 /// Expands the repeated parts of a pattern. `\[abc]{3}` stands for
 /// `abcabcabc`. A sequence that is no such repeat is copied as it is.
-fn expand_pattern(text: &[u8]) -> Result<Vec<u8>, ExpandError> {
-    let at = |index: usize| text.get(index).copied().unwrap_or(0);
+///
+/// The original keeps the pattern in its line buffer, ended by a zero in
+/// place of the closing delimiter and followed by the modifiers. A count
+/// that ends at the end of the pattern lets its scan step over that zero
+/// and go on in the modifiers, so the expansion takes `tail` into account
+/// in the same way. Its buffer doubles from `buffer_size` as it fills.
+fn expand_pattern(
+    text: &[u8],
+    tail: &[u8],
+    buffer_size: &mut usize,
+) -> Result<Vec<u8>, ExpandError> {
+    let line = [text, &[0], tail, &[0]].concat();
+    let at = |index: usize| line.get(index).copied().unwrap_or(0);
     let mut pattern = Vec::new();
     let mut pp = 0;
-    while pp < text.len() {
+    while at(pp) != 0 {
         // Without a repeat one character is copied.
         let mut start = pp;
         let mut count = 1;
         let mut length = 1;
 
-        if text[pp] == b'\\' && at(pp + 1) == b'[' {
+        if at(pp) == b'\\' && at(pp + 1) == b'[' {
             let mut pe = pp + 2;
-            while pe < text.len() {
-                if text[pe] == b']' && at(pe + 1) == b'{' {
+            while at(pe) != 0 {
+                if at(pe) == b']' && at(pe + 1) == b'{' {
                     let repeated = pe - pp - 2;
                     pe += 2;
-                    let (number, used) = strtoul(&text[pe..]);
+                    let (number, used) = strtoul(line.get(pe..).unwrap_or(&[]));
                     let Ok(number) = u32::try_from(number) else {
                         return Err(ExpandError::Message("** Pattern repeat count too large\n"));
                     };
@@ -822,22 +882,28 @@ fn expand_pattern(text: &[u8]) -> Result<Vec<u8>, ExpandError> {
                         break;
                     }
                 }
-                // When the text ends right after "]{" or a count, the
-                // original steps over the end of the pattern here and scans
-                // on through the modifiers. The port stops at the end.
                 pe += 1;
             }
         }
 
-        let part = &text[start..start + length];
-        let total = count.checked_mul(length).ok_or(ExpandError::Memory)?;
-        pattern
-            .try_reserve(total)
-            .map_err(|_| ExpandError::Memory)?;
-        if !part.is_empty() {
-            for _ in 0..count {
-                pattern.extend_from_slice(part);
+        // The buffer doubles until the copies fit.
+        let total = count
+            .checked_mul(length)
+            .and_then(|total| total.checked_add(pattern.len()))
+            .ok_or(ExpandError::Memory(buffer_size.saturating_mul(2)))?;
+        if total > *buffer_size {
+            let mut size = *buffer_size;
+            while total > size {
+                size = size.saturating_mul(2);
             }
+            if pattern.try_reserve_exact(size - pattern.len()).is_err() {
+                return Err(ExpandError::Memory(size));
+            }
+            *buffer_size = size;
+        }
+        let part = &line[start..start + length];
+        for _ in 0..count {
+            pattern.extend_from_slice(part);
         }
         pp += 1;
     }
@@ -848,7 +914,12 @@ fn expand_pattern(text: &[u8]) -> Result<Vec<u8>, ExpandError> {
 mod tests {
     use pcre2_rs::{CompileError, PCRE2_NEWLINE_CR, PCRE2_NEWLINE_CRLF, PCRE2_NEWLINE_LF};
 
-    use super::{expand_pattern, hex_pattern, ExpandError};
+    use super::{decoded_modifiers, expand_pattern, hex_pattern, ExpandError};
+
+    /// Expands a pattern without modifiers after it.
+    fn expand(text: &[u8]) -> Result<Vec<u8>, ExpandError> {
+        expand_pattern(text, b"", &mut 50_000)
+    }
     use crate::modifiers::{CTL_MARK, JIT_DEFAULT};
     use crate::{Outcome, Session};
 
@@ -1085,19 +1156,19 @@ mod tests {
 
     #[test]
     fn repeats_are_expanded() {
-        assert_eq!(expand_pattern(b"").unwrap(), b"");
-        assert_eq!(expand_pattern(b"abc").unwrap(), b"abc");
-        assert_eq!(expand_pattern(b"x\\[ab]{3}y").unwrap(), b"xabababy");
-        assert_eq!(expand_pattern(b"\\[a]{1}\\[b]{2}").unwrap(), b"abb");
-        assert_eq!(expand_pattern(b"\\[]{5}x").unwrap(), b"x");
-        assert_eq!(expand_pattern(b"\\[a]{ +2}").unwrap(), b"aa");
+        assert_eq!(expand(b"").unwrap(), b"");
+        assert_eq!(expand(b"abc").unwrap(), b"abc");
+        assert_eq!(expand(b"x\\[ab]{3}y").unwrap(), b"xabababy");
+        assert_eq!(expand(b"\\[a]{1}\\[b]{2}").unwrap(), b"abb");
+        assert_eq!(expand(b"\\[]{5}x").unwrap(), b"x");
+        assert_eq!(expand(b"\\[a]{ +2}").unwrap(), b"aa");
         // The first "]{" with a number and a closing brace ends the repeat.
-        assert_eq!(expand_pattern(b"\\[a]{x}b]{2}").unwrap(), b"a]{x}ba]{x}b");
+        assert_eq!(expand(b"\\[a]{x}b]{2}").unwrap(), b"a]{x}ba]{x}b");
         // The character after a count without a closing brace is skipped by
         // the scan, so a "]{" that starts with it is not seen.
-        assert_eq!(expand_pattern(b"\\[a]{ ]{3}").unwrap(), b"a]{ a]{ a]{ ");
+        assert_eq!(expand(b"\\[a]{ ]{3}").unwrap(), b"a]{ a]{ a]{ ");
         for text in [&b"\\[a]{2]{3}"[..], b"\\[]{]{2}"] {
-            assert_eq!(expand_pattern(text).unwrap(), text);
+            assert_eq!(expand(text).unwrap(), text);
         }
     }
 
@@ -1112,29 +1183,55 @@ mod tests {
             b"\\",
             b"a\\",
         ] {
-            assert_eq!(expand_pattern(text).unwrap(), text);
+            assert_eq!(expand(text).unwrap(), text);
         }
     }
 
     #[test]
     fn invalid_repeat_counts_are_reported() {
         assert_eq!(
-            expand_pattern(b"\\[a]{0}"),
+            expand(b"\\[a]{0}"),
             Err(ExpandError::Message("** Zero repeat not allowed\n"))
         );
         assert_eq!(
-            expand_pattern(b"\\[a]{4294967296}"),
+            expand(b"\\[a]{4294967296}"),
             Err(ExpandError::Message("** Pattern repeat count too large\n"))
         );
         assert_eq!(
-            expand_pattern(b"\\[a]{-1}"),
+            expand(b"\\[a]{-1}"),
             Err(ExpandError::Message("** Pattern repeat count too large\n"))
         );
         // The count is checked before the closing brace is looked for.
         assert_eq!(
-            expand_pattern(b"\\[a]{99999999999"),
+            expand(b"\\[a]{99999999999"),
             Err(ExpandError::Message("** Pattern repeat count too large\n"))
         );
+    }
+
+    #[test]
+    fn scan_of_a_count_goes_on_in_the_modifiers() {
+        // The answers of the test program of the original. A pattern that
+        // ends right after "]{" lets the scan go on in the modifiers, past
+        // the zero that ends the pattern.
+        let expand_with = |text: &[u8], modifiers: &[u8]| {
+            expand_pattern(text, decoded_modifiers(modifiers), &mut 50_000).unwrap()
+        };
+        assert_eq!(
+            expand_with(b"a\\[b]{", b"expand,info,replace=]{2}x\n"),
+            b"ab]{\0expand,info,replace=b]{\0expand,info,replace=x"
+        );
+        assert_eq!(expand_with(b"a\\[b]{", b"expand,info\n"), b"a\\[b]{");
+        assert_eq!(
+            expand_with(b"a\\[b]{", b"expand,info,replace=]{2},\n"),
+            b"ab]{\0expand,info,replace=b]{\0expand,info,replace=,\n"
+        );
+    }
+
+    #[test]
+    fn modifiers_end_where_the_decoder_ends_them() {
+        assert_eq!(decoded_modifiers(b"expand,info  \n"), b"expand,info");
+        assert_eq!(decoded_modifiers(b"expand,\n"), b"expand,\n");
+        assert_eq!(decoded_modifiers(b""), b"");
     }
 
     // Other systems may grant the reservation and fail while it is filled.
@@ -1144,6 +1241,6 @@ mod tests {
         let mut text = b"\\[".to_vec();
         text.extend([b'a'; 4096]);
         text.extend_from_slice(b"]{4294967295}");
-        assert_eq!(expand_pattern(&text), Err(ExpandError::Memory));
+        assert!(matches!(expand(&text), Err(ExpandError::Memory(_))));
     }
 }

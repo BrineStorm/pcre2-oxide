@@ -168,7 +168,7 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
         if self.ptr >= end {
             return Err(ERR14);
         }
-        self.enter_group()?;
+        self.enter_group();
 
         // After ? or * an assertion must follow, which a callout may
         // precede. The main loop checks that. The assertion is then marked

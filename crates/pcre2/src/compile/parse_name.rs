@@ -33,7 +33,7 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
         self.cb.bracount += 1;
         let number = self.cb.bracount;
         self.parsed.push(META_CAPTURE | number);
-        self.enter_group()?;
+        self.enter_group();
 
         let count = self.cb.named_groups.len();
         if count >= MAX_NAME_COUNT {

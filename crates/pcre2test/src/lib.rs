@@ -63,6 +63,8 @@ pub struct Echo {
 pub struct Run {
     /// Everything the driver wrote.
     pub output: Vec<u8>,
+    /// What the original writes to its standard error stream.
+    pub errors: Vec<u8>,
     /// The echoed input lines in input order. Lines inside a false `#if` are
     /// absent.
     pub echoes: Vec<Echo>,
@@ -114,6 +116,7 @@ fn run_session<U: CodeUnit>(input: &[u8], files: &Path) -> Run {
     let exit_code = session.main_loop();
     Run {
         output: session.out,
+        errors: session.err,
         echoes: session.echoes,
         test_starts: session.test_starts,
         exit_code,
@@ -136,6 +139,8 @@ enum Outcome {
 struct Session<'a, U: CodeUnit = u8> {
     reader: LineReader<'a>,
     out: Vec<u8>,
+    /// What goes to the standard error stream.
+    err: Vec<u8>,
     echoes: Vec<Echo>,
     test_starts: Vec<usize>,
     /// The current input line. A pattern that runs over several lines
@@ -214,6 +219,7 @@ impl<'a, U: CodeUnit> Session<'a, U> {
         Session {
             reader: LineReader::new(input),
             out: Vec::new(),
+            err: Vec::new(),
             echoes: Vec::new(),
             test_starts: Vec::new(),
             buffer: Vec::new(),

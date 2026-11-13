@@ -202,9 +202,8 @@ and fuzzing with the answers of the original.
   where a fuzzer of damaged patterns found a panic or an endless loop. That fuzzer covered
   the 8-bit library.
 
-- A DFA restart whose workspace has more states than one list of states has room for is
-  refused as a bad restart. The original accepts up to twice as many and reads past the
-  list.
+- A DFA restart with a count of states that ends past the workspace is refused as a bad
+  restart. The original accepts the count and reads past the workspace.
 - A DFA match takes no stack for nested assertions and calls of groups. Their memory is
   on the heap, within the heap limit, where the original also uses its stack.
 - A pattern that nests more than 32 groups, or whose lookbehinds or calls of groups can
@@ -215,20 +214,13 @@ and fuzzing with the answers of the original.
 - `testinput3`, the test of a French locale, passes 26 of its 28 tests on Windows. The
   universal C runtime counts the superscript digits as alphanumeric, unlike the systems of
   the expected outputs, and the original on that runtime has the same tables as the port.
-- A repeat in an expanded pattern that does not fit into memory ends the run with exit code
-  1 and without the message that the original writes to the standard error stream.
-- In an expanded pattern that ends right after `]{` or a repeat count, the original scans
-  on into the modifiers for a closing brace. The driver stops at the end of the pattern.
-- The count of open groups has 16 bits. The original lets it wrap, so that a pattern with
-  65536 open atomic groups or assertions passes its parser as balanced. The port refuses
-  such a pattern as nested too deeply. Capture groups past the limit get the error of the
-  original.
+- A repeat in an expanded pattern that does not fit into memory gives the message of the
+  original with the size that the driver could not get, which depends on the memory of
+  the system.
 - The driver has the options `-q`, `-8`, `-16`, `-32`, `-C` and `-error`. The other options
   of the original are absent, such as `-E`, `-pattern`, `-subject`, `-LM` and `-help`, and so
   are the version banner and the interactive mode. The test files run without them. Test 0 of
   the RunTest script calls some of them.
-- The `framesize` modifier of a pattern prints nothing. Among the test files only
-  `testinputheap` uses it.
 - The bytes of padding between the names and the lists of characters are zero. The
   original leaves them as the memory had them.
 - When a memory function of the caller has no memory for the work of the library, the

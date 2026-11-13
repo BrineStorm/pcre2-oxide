@@ -84,6 +84,7 @@ fn main() -> ExitCode {
     }
 
     let run = pcre2test::run_in_mode(&input, Path::new("."), mode);
+    let _ = std::io::stderr().write_all(&run.errors);
 
     let stdout = std::io::stdout();
     let written = match files.get(1) {

@@ -38,7 +38,8 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
     pub(super) fn atomic_group(&mut self) -> Result<(), i32> {
         self.parsed.push(META_ATOMIC);
         self.ptr += 1;
-        self.enter_group()
+        self.enter_group();
+        Ok(())
     }
 
     /// Opens the group of an assertion, `POST_ASSERTION` of the original.
@@ -46,7 +47,7 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
     /// nest stack, by which its closing parenthesis knows that it takes no
     /// quantifier.
     fn post_assertion(&mut self) -> Result<(), i32> {
-        self.enter_group()?;
+        self.enter_group();
         if self.prev_expect_cond_assert > 0 {
             self.save_nest(NSF_CONDASSERT, 0)?;
         }
@@ -122,7 +123,7 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
             META_SCRIPT_RUN | META_ATOMIC_SCRIPT_RUN => {
                 self.parsed.push(META_SCRIPT_RUN);
                 self.ptr += 1;
-                self.enter_group()?;
+                self.enter_group();
                 if meta == META_ATOMIC_SCRIPT_RUN {
                     self.parsed.push(META_ATOMIC);
                     self.save_nest(NSF_ATOMICSR, 0)?;

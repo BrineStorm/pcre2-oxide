@@ -1495,6 +1495,12 @@ mod tests {
         // More open groups than their count of 16 bits has room for.
         assert_eq!(run(b"(", 65536, 100_000), Err(ERR97));
         assert_eq!(run(b"(?:", 65536, 100_000), Err(ERR84));
+        // The count wraps as in the original, so that 65536 atomic groups
+        // pass the parser as balanced and their closings do not. 65535
+        // fill the workspace of the code generator.
+        assert_eq!(run(b"(?>", 65536, 100_000), Err(ERR22));
+        assert_eq!(run(b"(?>", 65535, 100_000), Err(ERR86));
+        assert_eq!(run(b"(?<=", 65536, 100_000), Err(ERR22));
     }
 
     #[test]

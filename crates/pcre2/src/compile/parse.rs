@@ -320,14 +320,13 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
         Ok(())
     }
 
-    /// Counts one more open group. The count has 16 bits. In the original
-    /// it wraps, and a pattern with that many open groups then passes as
-    /// balanced. Here a group that does not fit is refused as nesting that
-    /// is too deep.
-    pub(super) fn enter_group(&mut self) -> Result<(), i32> {
-        self.nest_depth = self.nest_depth.checked_add(1).ok_or(ERR19)?;
+    /// Counts one more open group. The count has 16 bits and wraps as in
+    /// the original, so that a pattern with 65536 open groups passes this
+    /// pass as balanced and fails in a later one, with the error of the
+    /// original.
+    pub(super) fn enter_group(&mut self) {
+        self.nest_depth = self.nest_depth.wrapping_add(1);
         self.cb.max_nest_depth = self.cb.max_nest_depth.max(self.nest_depth);
-        Ok(())
     }
 
     /// Puts a block for the current group on the nest stack. It keeps the
@@ -369,7 +368,7 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
                 if capture && self.cb.bracount >= MAX_GROUP_NUMBER {
                     return Err(ERR97);
                 }
-                self.enter_group()?;
+                self.enter_group();
                 if capture {
                     self.cb.bracount += 1;
                     self.parsed.push(META_CAPTURE | self.cb.bracount);
@@ -443,7 +442,7 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
 
         // Both need a block on the nest stack, which keeps the options that
         // the closing parenthesis restores.
-        self.enter_group()?;
+        self.enter_group();
         let reset = pattern[self.ptr] == b'|';
         let groups = if reset { self.cb.bracount as u16 } else { 0 };
         self.save_nest(if reset { NSF_RESET } else { 0 }, groups)?;
@@ -1868,14 +1867,13 @@ mod tests {
     }
 
     #[test]
-    fn count_of_open_groups_does_not_wrap() {
+    fn count_of_open_groups_wraps_as_in_the_original() {
         let mut pattern = b"(".repeat(65536);
         pattern.push(b'a');
-        // The count has 16 bits. A group that does not fit is refused.
-        assert_eq!(
-            limited(&pattern, PCRE2_NO_AUTO_CAPTURE, u32::MAX),
-            Err((ERR19, 65536))
-        );
+        // The count has 16 bits. With 65536 open groups it is back at zero,
+        // and the pattern passes as balanced. The original then fails in
+        // the code generator with ERR86 at offset 0.
+        assert!(limited(&pattern, PCRE2_NO_AUTO_CAPTURE, u32::MAX).is_ok());
         assert_eq!(
             limited(&pattern, PCRE2_NO_AUTO_CAPTURE, 65534),
             Err((ERR19, 65535))
@@ -1883,6 +1881,12 @@ mod tests {
         assert_eq!(
             limited(&pattern[1..], PCRE2_NO_AUTO_CAPTURE, u32::MAX),
             Err((ERR14, 65536))
+        );
+        // A closing parenthesis after them has no group to close.
+        pattern.push(b')');
+        assert_eq!(
+            limited(&pattern, PCRE2_NO_AUTO_CAPTURE, u32::MAX),
+            Err((ERR22, 65538))
         );
         let nested = b"(?:".repeat(65536);
         assert_eq!(limited(&nested, 0, u32::MAX), Err((ERR84, 375 * 3 + 2)));

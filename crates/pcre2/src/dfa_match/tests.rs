@@ -268,6 +268,56 @@ fn partial_matches_go_on_in_a_restart() {
 }
 
 #[test]
+fn restart_may_have_more_states_than_a_list_has_room_for() {
+    // The original checks the count of a restart against the room of both
+    // lists together and reads the states from the start of the second
+    // one. In 23 integers each list has room for 3 states, and a fourth
+    // one still ends inside the workspace.
+    let code = compile(b"abcdef", 0, None).unwrap();
+    let mut data = MatchData::new(10);
+    let restart = |workspace: &mut [i32], data: &mut MatchData| {
+        dfa_match(&code, b"def", 0, PCRE2_DFA_RESTART, data, None, workspace)
+    };
+    for (size, count, rc) in [
+        (23, 3, 1),
+        (23, 4, 1),
+        (29, 5, 1),
+        // The values the original reads past the workspace for.
+        (23, 5, PCRE2_ERROR_DFA_BADRESTART),
+        (26, 5, PCRE2_ERROR_DFA_BADRESTART),
+    ] {
+        let mut workspace = vec![0; size];
+        let partial = dfa_match(
+            &code,
+            b"abc",
+            0,
+            PCRE2_PARTIAL_HARD,
+            &mut data,
+            None,
+            &mut workspace,
+        );
+        assert_eq!(
+            (partial, workspace[0], workspace[1]),
+            (PCRE2_ERROR_PARTIAL, 0, 1)
+        );
+        let state = [workspace[2], workspace[3], workspace[4]];
+
+        // The same state, repeated, in the second list.
+        let room = (size - 2) / 6;
+        let mut crafted = vec![0; size];
+        crafted[0] = 1;
+        crafted[1] = count;
+        for k in 0..count as usize {
+            let at = 2 + 3 * (room + k);
+            if at + 3 <= size {
+                crafted[at..at + 3].copy_from_slice(&state);
+            }
+        }
+        assert_eq!(restart(&mut crafted, &mut data), rc, "{size} {count}");
+    }
+}
+
+#[test]
 fn small_workspace_is_an_error() {
     let run = compiled_with(PCRE2_NO_START_OPTIMIZE);
     let mut workspace = [0; 20];
@@ -303,7 +353,8 @@ fn damaged_workspace_of_a_restart_does_not_panic() {
         let length = code.re.code.len() as u32;
         let mut data = MatchData::new(4);
         for round in 0..2000 {
-            let mut workspace = [0; 200];
+            // Room for 33 states in a list and for a 34th one after it.
+            let mut workspace = [0; 203];
             for unit in workspace.iter_mut() {
                 // Offsets inside the code, around it and far from it.
                 let value = next();
@@ -315,7 +366,7 @@ fn damaged_workspace_of_a_restart_does_not_panic() {
                 };
             }
             workspace[0] = round & 1;
-            workspace[1] = 1 + (next() % 33).cast_signed();
+            workspace[1] = 1 + (next() % 40).cast_signed();
             let partial = if round & 2 == 0 {
                 0
             } else {
