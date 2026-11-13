@@ -141,6 +141,7 @@ pub struct RegcompError {
 /// The offsets of a captured string, `regmatch_t`. An unset group has -1 in
 /// both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(C)]
 pub struct RegMatch {
     pub rm_so: i32,
     pub rm_eo: i32,

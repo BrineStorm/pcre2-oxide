@@ -17,6 +17,7 @@ mod match_data;
 mod matcher;
 mod memctl;
 mod misc;
+mod posix;
 mod serialize;
 mod substitute;
 mod substring;

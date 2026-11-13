@@ -743,3 +743,47 @@ pub mod bits16 {
 pub mod bits32 {
     exports!(u32, "32");
 }
+
+/// The POSIX functions, which have no width.
+pub mod posix {
+    use std::ffi::{c_char, c_int};
+
+    use pcre2_rs::posix::RegMatch;
+
+    use crate::posix::{self, RegexT};
+
+    #[export_name = "pcre2_regcomp"]
+    pub unsafe extern "C" fn regcomp(
+        preg: *mut RegexT,
+        pattern: *const c_char,
+        cflags: c_int,
+    ) -> c_int {
+        unsafe { posix::comp(preg, pattern, cflags) }
+    }
+
+    #[export_name = "pcre2_regexec"]
+    pub unsafe extern "C" fn regexec(
+        preg: *const RegexT,
+        string: *const c_char,
+        nmatch: usize,
+        pmatch: *mut RegMatch,
+        eflags: c_int,
+    ) -> c_int {
+        unsafe { posix::exec(preg, string, nmatch, pmatch, eflags) }
+    }
+
+    #[export_name = "pcre2_regerror"]
+    pub unsafe extern "C" fn regerror(
+        errcode: c_int,
+        preg: *const RegexT,
+        errbuf: *mut c_char,
+        errbuf_size: usize,
+    ) -> usize {
+        unsafe { posix::error(errcode, preg, errbuf, errbuf_size) }
+    }
+
+    #[export_name = "pcre2_regfree"]
+    pub unsafe extern "C" fn regfree(preg: *mut RegexT) {
+        unsafe { posix::free(preg) }
+    }
+}

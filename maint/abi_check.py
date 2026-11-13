@@ -6,7 +6,8 @@ libraries of the original, and the results must be the same. The patterns
 of tests/original_code.txt are compiled and serialized, the patterns and
 subjects of tests/original_match.txt matched and the cases of
 tests/original_substitute.txt substituted, in all three widths, with
-random conversions of globs and POSIX patterns from fuzz.py.
+random conversions of globs and POSIX patterns and random cases of the
+POSIX functions from fuzz.py.
 
 Usage: abi_check.py [port library] [directory of the original libraries]
 
@@ -22,7 +23,7 @@ import sys
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from fuzz import random_conversion  # noqa: E402
+from fuzz import POSIX_PAIRS, REG_STARTEND, RegexT, RegMatch, random_conversion, random_posix  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CORPUS = ROOT / "tests" / "original_code.txt"
@@ -484,6 +485,35 @@ class Library:
         return result
 
 
+def posix_run(lib, cflags, pattern, eflags, subject, so, eo):
+    """A POSIX compilation and match with the message of an error."""
+    preg = RegexT()
+    rc = lib.pcre2_regcomp(ctypes.byref(preg), pattern, cflags)
+    message = ctypes.create_string_buffer(40)
+    size = lib.pcre2_regerror(rc, ctypes.byref(preg), message, 40)
+    if rc != 0:
+        return ("compile", rc, preg.erroffset, size, message.value)
+    nsub = preg.nsub
+    pmatch = (RegMatch * POSIX_PAIRS)(*[RegMatch(-2, -2)] * POSIX_PAIRS)
+    if eflags & REG_STARTEND:
+        pmatch[0] = RegMatch(so, eo)
+    rc = lib.pcre2_regexec(ctypes.byref(preg), subject, POSIX_PAIRS, pmatch, eflags)
+    lib.pcre2_regfree(ctypes.byref(preg))
+    return ("match", nsub, rc, [(m.rm_so, m.rm_eo) for m in pmatch] if rc == 0 else None)
+
+
+def posix_library(path):
+    lib = ctypes.CDLL(str(path))
+    lib.pcre2_regcomp.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+    lib.pcre2_regexec.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p,
+                                  ctypes.c_int]
+    lib.pcre2_regerror.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t]
+    lib.pcre2_regerror.restype = ctypes.c_size_t
+    lib.pcre2_regfree.argtypes = [ctypes.c_void_p]
+    lib.pcre2_regfree.restype = None
+    return lib
+
+
 def encode(pattern, options, width):
     """The code units of a pattern from the corpus, which has bytes."""
     if width == 8:
@@ -629,6 +659,12 @@ def main():
             compare(f"{width}-bit convert {options:08x} {pattern!r}",
                     port.run_conversion(options, units, separator, escape),
                     original.run_conversion(options, units, separator, escape), failures)
+    port_posix = posix_library(port_path)
+    original_posix = posix_library(original_dir / "libpcre2-posix-3.dll")
+    rng = random.Random(0)
+    for _ in range(CONVERSIONS):
+        case = random_posix(rng)[1:]
+        compare(f"posix {case}", posix_run(port_posix, *case), posix_run(original_posix, *case), failures)
     print(f"{total} patterns, {matches} subjects, {substitutions} substitutions, "
           f"{len(failures)} differences")
     return 1 if failures else 0
