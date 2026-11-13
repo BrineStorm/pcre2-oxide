@@ -257,6 +257,9 @@ pub(super) struct Generator<'a, 'b, U: CodeUnit = u8> {
     /// The map of the characters below 256 of the class that is being
     /// compiled.
     pub classbits: [u8; 32],
+    /// The second run wrote past the length that the first run found. The
+    /// original would write past its block, and the port gives ERR23.
+    pub overflow: bool,
 }
 
 /// The opcodes of the verbs, in the order of their codes in a parsed
@@ -298,9 +301,10 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
 
     /// Writes a code unit. The code grows when the index is past its end.
     /// The first run keeps inside its workspace by checks between the
-    /// items, and the second run checks the length at the end.
+    /// items. In the second run that is an error, which ends as ERR23.
     pub(super) fn put(&mut self, index: usize, value: impl Into<u32>) {
         if index >= self.code.len() {
+            self.overflow |= !self.lengthrun;
             self.code.resize(index + 1, U::default());
         }
         self.code[index] = U::from_u32(value.into());
@@ -943,19 +947,20 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                     self.cb.had_accept = true;
                     b.had_accept = true;
                     let depth = self.cb.assert_depth;
-                    let open: Vec<u32> = self
+                    let open = self
                         .open_caps
                         .iter()
                         .rev()
                         .take_while(|(_, at_depth)| *at_depth >= depth)
-                        .map(|&(number, _)| number)
-                        .collect();
-                    for number in open {
+                        .count();
+                    for index in (self.open_caps.len() - open..self.open_caps.len()).rev() {
                         // Many nested groups could fill the workspace, so
-                        // the first run only counts.
+                        // the first run only counts. The original counts
+                        // the opcode in bytes, `CU2BYTES(1) + IMM2_SIZE`.
                         if self.lengthrun {
-                            *lengthptr += 1 + U::IMM2_SIZE;
+                            *lengthptr += U::WIDTH as usize / 8 + U::IMM2_SIZE;
                         } else {
+                            let number = self.open_caps[index].0;
                             self.emit(b, OP_CLOSE);
                             self.emit_imm2(b, number);
                         }
@@ -1716,6 +1721,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
     pub(super) fn copy_code(&mut self, from: usize, to: usize, length: usize) {
         let end = from.max(to) + length;
         if end > self.code.len() {
+            self.overflow |= !self.lengthrun;
             self.code.resize(end, U::default());
         }
         self.code.copy_within(from..from + length, to);

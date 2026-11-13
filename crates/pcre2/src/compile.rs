@@ -771,6 +771,7 @@ fn generate_code<U: CodeUnit>(
         lengthrun: true,
         open_caps: Vec::new(),
         classbits: [0; 32],
+        overflow: false,
     };
     let mut length = 1; // The opcode that ends the code.
     let mut ignored = 0;
@@ -850,7 +851,7 @@ fn generate_code<U: CodeUnit>(
     };
     generator.put(code, OP_END);
     let usedlength = code + 1;
-    if usedlength > length {
+    if usedlength > length || generator.overflow {
         return Err(CompileError::new(ERR23, 0));
     }
     generator.code.truncate(usedlength);

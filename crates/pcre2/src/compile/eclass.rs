@@ -107,8 +107,10 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                 code += 1;
             }
             ECL_ANY | ECL_NONE => {
+                // pcre2_compile_class.c reserves the map in code units.
+                let required = 1 + U::CLASS_MAP_SIZE;
                 if self.lengthrun {
-                    reserve(lengthptr, 33, 33);
+                    reserve(lengthptr, required, required);
                 }
                 self.put(
                     code,
