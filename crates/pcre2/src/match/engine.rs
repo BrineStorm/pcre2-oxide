@@ -539,9 +539,11 @@ impl<U: CodeUnit> Matcher<'_, U> {
         frame.copy_tail(parent);
         frame.rdepth = parent.rdepth + 1;
         // The vectors are short, and a loop saves the call of memmove().
-        let (from, to) = (self.f * self.ovec_len, n * self.ovec_len);
-        for i in 0..self.ovec_len {
-            self.ovectors[to + i] = self.ovectors[from + i];
+        let length = self.ovec_len;
+        let (before, after) = self.ovectors.split_at_mut(n * length);
+        let from = &before[self.f * length..][..length];
+        for (to, &value) in after[..length].iter_mut().zip(from) {
+            *to = value;
         }
         self.f = n;
         self.new_frame(ecode, group)
@@ -610,7 +612,10 @@ impl<U: CodeUnit> Matcher<'_, U> {
         Ok(())
     }
 
-    /// Runs the opcode at the code position of the current frame.
+    /// Runs the opcode at the code position of the current frame. It is
+    /// part of the loop of `run()`, as the opcodes of the original are
+    /// cases of one function.
+    #[inline(always)]
     fn execute(&mut self) -> Outcome {
         let op = self.op(self.fr().ecode);
         self.fm().op = op;
@@ -681,6 +686,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// Takes the work of the current frame up again after `RMATCH`, with
     /// the result of the frames after it. The `L_RM` labels of the
     /// original.
+    #[inline(always)]
     fn resume(&mut self, rm: u8, rrc: i32) -> Outcome {
         match rm {
             RM1 => Ok(self.bra_resume(rrc)),

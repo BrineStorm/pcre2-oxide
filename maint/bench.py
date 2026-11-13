@@ -2,14 +2,20 @@
 """Measures the speed of a PCRE2 library through ctypes.
 
 Usage: bench.py <library> [name filter]
+       bench.py --compare <library A> <library B> [name filter]
 
 The library is pcre2.dll of the port or libpcre2-8-0.dll of the original.
 Each case compiles a pattern once and matches it against a subject many
 times, and prints the time of one call. Run each library in a process of
 its own, as a second library loaded into a process runs slower.
+
+--compare runs each case for both libraries in turn, in processes of their
+own, three times, and prints the best times and their ratio, so that a
+busy moment of the machine counts for neither.
 """
 
 import ctypes
+import subprocess
 import sys
 import time
 
@@ -80,7 +86,7 @@ def measure(library, pattern, options, subject, dfa):
         for _ in range(count):
             call()
         elapsed = time.perf_counter() - start
-    count = max(1, int(count * 0.5 / elapsed))
+    count = max(1, int(count * 0.2 / elapsed))
     best = None
     for _ in range(3):
         start = time.perf_counter()
@@ -91,9 +97,29 @@ def measure(library, pattern, options, subject, dfa):
     return best, rc
 
 
+def compare(first, second, wanted):
+    def run(library, name):
+        output = subprocess.run([sys.executable, "-I", __file__, library, name],
+                                capture_output=True, text=True).stdout
+        line = next(line for line in output.splitlines() if line.split()[0] == name)
+        return float(line.split()[1])
+
+    for name, *_ in CASES:
+        if wanted not in name:
+            continue
+        a = b = float("inf")
+        for _ in range(3):
+            a = min(a, run(first, name))
+            b = min(b, run(second, name))
+        print(f"{name:16} {a:9.2f} us {b:9.2f} us  x{b / a:.2f}")
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
+    if sys.argv[1] == "--compare":
+        compare(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else "")
+        return
     library = Library(sys.argv[1])
     wanted = sys.argv[2] if len(sys.argv) > 2 else ""
     for name, pattern, options, subject, dfa in CASES:

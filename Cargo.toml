@@ -9,3 +9,10 @@ publish = false
 
 [profile.dev]
 debug = "line-tables-only"
+
+# One unit of code generation with link-time optimization lets the
+# compiler inline the engine across the crates, which the speed of
+# matching depends on.
+[profile.release]
+codegen-units = 1
+lto = true
