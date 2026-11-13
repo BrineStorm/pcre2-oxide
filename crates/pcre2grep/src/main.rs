@@ -7,8 +7,10 @@
 
 #![forbid(unsafe_code)]
 
+mod bzip2;
 mod files;
 mod grep;
+mod gzip;
 mod lines;
 mod options;
 mod output;

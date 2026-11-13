@@ -475,7 +475,7 @@ pub fn usage(rc: i32) -> i32 {
 }
 
 /// The text of `help()`, as the original writes it in a build without JIT,
-/// callouts that run programs and compressed files.
+/// with callouts that run programs and with zlib and libbz2.
 pub fn help() -> String {
     let mut text = String::from(
         "Usage: pcre2grep [OPTION]... [PATTERN] [FILE1 FILE2 ...]\n\
@@ -483,7 +483,9 @@ pub fn help() -> String {
          PATTERN must be present if neither -e nor -f is used.\n\
          All callout scripts in patterns are supported.\n\
          \"-\" can be used as a file name to mean STDIN.\n\
-         All files are read as plain files, without any interpretation.\n\n\
+         Files whose names end in .gz are read using zlib.\n\
+         Files whose names end in .bz2 are read using bzlib2.\n\
+         Other files and the standard input are read as plain files.\n\n\
          Example: pcre2grep -i 'hello.*world' menu.h main.c\n\n\
          Options:\n",
     );

@@ -15,12 +15,27 @@ use pcre2_rs::{
     PCRE2_ERROR_UTF8_ERR21, PCRE2_NEWLINE_NUL, PCRE2_NOTEMPTY,
 };
 
+use crate::bzip2::{BzError, BzReader};
+use crate::gzip::GzReader;
 use crate::lines::{end_of_line, final_newline, previous_line};
 use crate::{exit, note_resource_error, out, BinaryFiles, FileNames, Grep};
 
+/// Where the data of a file comes from, `frtype` of the original.
+pub enum Source<'a> {
+    /// A plain file or the standard input, read with `fread()`.
+    Plain(Box<dyn Read + 'a>),
+    /// A file with a name that ends with `.gz`, read with `gzread()`.
+    Gzip(Box<GzReader<std::fs::File>>),
+    /// A file with a name that ends with `.bz2`, read with `BZ2_bzread()`.
+    Bzip2(Box<BzReader<std::fs::File>>),
+}
+
 /// The data of a file, read the way `fill_buffer()` reads it.
 pub struct Input<'a> {
-    reader: Box<dyn Read + 'a>,
+    pub source: Source<'a>,
+    /// The error of the read of a `.bz2` file that failed, which
+    /// `BZ2_bzerror()` gives in the original.
+    pub bzip2_error: Option<BzError>,
     /// Read one line at a time, as for a terminal.
     pub line_buffered: bool,
     at_end: bool,
@@ -32,18 +47,32 @@ pub struct Input<'a> {
 impl<'a> Input<'a> {
     pub fn new(reader: Box<dyn Read + 'a>, line_buffered: bool) -> Self {
         Input {
-            reader,
             line_buffered,
+            ..Input::from(Source::Plain(reader))
+        }
+    }
+
+    /// The data of a file from a source. A compressed file is never read
+    /// line by line.
+    pub fn from(source: Source<'a>) -> Self {
+        Input {
+            source,
+            bzip2_error: None,
+            line_buffered: false,
             at_end: false,
             seek_back: None,
         }
     }
 
-    /// Reads one byte, or nothing at the end or after an error.
+    /// Reads one byte of a plain file, or nothing at the end or after an
+    /// error.
     fn byte(&mut self) -> Option<u8> {
+        let Source::Plain(reader) = &mut self.source else {
+            return None;
+        };
         let mut byte = [0];
         loop {
-            match self.reader.read(&mut byte) {
+            match reader.read(&mut byte) {
                 Ok(1) => return Some(byte[0]),
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                 _ => {
@@ -69,21 +98,31 @@ impl<'a> Input<'a> {
     }
 
     /// `fill_buffer()`. Reads a line in line mode, otherwise until the
-    /// buffer is full or the data ends, like `fread()`.
-    fn fill(&mut self, buffer: &mut [u8]) -> usize {
-        if self.line_buffered {
-            return self.read_one_line(buffer);
-        }
+    /// buffer is full or the data ends, like `fread()`. A compressed file
+    /// is read with one call of its library, and nothing comes back when
+    /// that fails.
+    fn fill(&mut self, buffer: &mut [u8]) -> Option<usize> {
+        let reader = match &mut self.source {
+            Source::Gzip(reader) => return reader.read(buffer).ok(),
+            Source::Bzip2(reader) => {
+                return reader
+                    .read(buffer)
+                    .map_err(|error| self.bzip2_error = Some(error))
+                    .ok();
+            }
+            Source::Plain(_) if self.line_buffered => return Some(self.read_one_line(buffer)),
+            Source::Plain(reader) => reader,
+        };
         let mut n = 0;
         while n < buffer.len() && !self.at_end {
-            match self.reader.read(&mut buffer[n..]) {
+            match reader.read(&mut buffer[n..]) {
                 Ok(0) => self.at_end = true,
                 Ok(k) => n += k,
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(_) => self.at_end = true,
             }
         }
-        n
+        Some(n)
     }
 }
 
@@ -312,7 +351,11 @@ impl Grep {
         if buffer.len() < bufsize {
             buffer.resize(bufsize, 0);
         }
-        let mut bufflength = input.fill(&mut buffer[..bufsize]);
+        // A read of a compressed file that fails ends the search with 3,
+        // which the caller reports.
+        let Some(mut bufflength) = input.fill(&mut buffer[..bufsize]) else {
+            return 3;
+        };
         let mut endptr = bufflength;
 
         // A binary zero near the start makes a binary file, as in GNU grep,
@@ -361,7 +404,9 @@ impl Grep {
                     self.bufthird = (2 * self.bufthird).min(self.max_bufthird);
                     bufsize = 3 * self.bufthird;
                     buffer.resize(bufsize, 0);
-                    let more = input.fill(&mut buffer[bufflength..bufsize]);
+                    let Some(more) = input.fill(&mut buffer[bufflength..bufsize]) else {
+                        return 3;
+                    };
                     bufflength += more;
                     endptr = bufflength;
                     continue;
@@ -572,7 +617,9 @@ impl Grep {
                 }
                 buffer.copy_within(third..3 * third, 0);
                 ptr -= third;
-                let more = input.fill(&mut buffer[2 * third..3 * third]);
+                let Some(more) = input.fill(&mut buffer[2 * third..3 * third]) else {
+                    return 3;
+                };
                 bufflength = 2 * third + more;
                 endptr = bufflength;
                 if lastmatchnumber > 0 {

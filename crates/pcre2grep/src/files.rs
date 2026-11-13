@@ -1,14 +1,18 @@
 //! Files and directories. After `test_incexc()`, `read_one_line()`,
 //! `read_pattern()` and `grep_or_recurse()` of pcre2grep.c.
 //!
-//! Paths are joined with `/`, as in the original built for Unix.
+//! Paths are joined with `/`, as in the original built for Unix. Files with
+//! names that end with `.gz` or `.bz2` are decompressed, as in a build of the
+//! original with zlib and libbz2.
 
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 
 use pcre2_rs::{match_pattern, MatchData};
 
-use crate::grep::Input;
+use crate::bzip2::{BzError, BzReader};
+use crate::grep::{Input, Source};
+use crate::gzip::{GzError, GzReader};
 use crate::{Directories, FileNames, Grep, Pattern};
 
 /// A path of the command line or of a directory as a path of the system.
@@ -254,9 +258,6 @@ impl Grep {
         self.grep_file(&mut input, &name, printname)
     }
 
-    /// `grep_or_recurse()`. Searches a file, or the files of a directory
-    /// when recursing. Returns -1 for a file that is skipped, 0 after a
-    /// match, 1 without one and 2 after an error.
     /// Reports a file that cannot be opened, with the text of the C library
     /// for the reason where it is at hand.
     fn open_failed(&self, pathname: &[u8], path: &Path, error: Option<&std::io::Error>) -> i32 {
@@ -272,6 +273,9 @@ impl Grep {
         2
     }
 
+    /// `grep_or_recurse()`. Searches a file, or the files of a directory
+    /// when recursing. Returns -1 for a file that is skipped, 0 after a
+    /// match, 1 without one and 2 after an error.
     pub fn grep_or_recurse(&mut self, pathname: &[u8], only_one_at_top: bool) -> i32 {
         if pathname == b"-" {
             let name = self.stdin_name.clone();
@@ -375,9 +379,60 @@ impl Grep {
             Ok(file) => file,
             Err(error) => return self.open_failed(pathname, &path, Some(&error)),
         };
+        let printname = self.printname(pathname, only_one_at_top);
+        let name = String::from_utf8_lossy(pathname);
+
+        // A name that ends with .gz is read with zlib, which reads a file
+        // without a gzip header as it is.
+        if pathname.len() > 3 && pathname.ends_with(b".gz") {
+            let mut input = Input::from(Source::Gzip(Box::new(GzReader::new(file))));
+            let rc = self.grep_file(&mut input, pathname, printname);
+            if rc != 3 {
+                return rc;
+            }
+            if !self.silent {
+                // zlib puts the name of the file before its message.
+                let message = match &input.source {
+                    Source::Gzip(reader) => match reader.error() {
+                        Some(GzError::Message(text)) => (*text).to_string(),
+                        Some(GzError::Io(error)) => strerror(error),
+                        None => String::new(),
+                    },
+                    _ => String::new(),
+                };
+                eprintln!("pcre2grep: Failed to read {name} using zlib: {name}: {message}");
+            }
+            return 2;
+        }
+
+        // A name that ends with .bz2 is read with bzlib2. When the first
+        // read finds no bzip2 file, the file is read again as a plain one.
+        let file = if pathname.len() > 4 && pathname.ends_with(b".bz2") {
+            let mut input = Input::from(Source::Bzip2(Box::new(BzReader::new(file))));
+            let rc = self.grep_file(&mut input, pathname, printname);
+            if rc != 3 {
+                return rc;
+            }
+            match input.bzip2_error {
+                Some(BzError::DataMagic) => {}
+                error => {
+                    if !self.silent {
+                        let text = error.map_or("", BzError::name);
+                        eprintln!("pcre2grep: Failed to read {name} using bzlib: {text}");
+                    }
+                    return 2;
+                }
+            }
+            match std::fs::File::open(&path) {
+                Ok(file) => file,
+                Err(error) => return self.open_failed(pathname, &path, Some(&error)),
+            }
+        } else {
+            file
+        };
+
         let line_buffered = self.line_buffered || file.is_terminal();
         let mut input = Input::new(Box::new(file), line_buffered);
-        let printname = self.printname(pathname, only_one_at_top);
         self.grep_file(&mut input, pathname, printname)
     }
 }
