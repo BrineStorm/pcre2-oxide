@@ -391,3 +391,302 @@ fn callout_may_change_its_own_context() {
         bits8::code_free(code);
     }
 }
+
+/// The memory functions of the sweep, which count the live blocks.
+mod counted {
+    use std::alloc::{alloc, dealloc, Layout};
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicIsize, Ordering};
+
+    pub static LIVE: AtomicIsize = AtomicIsize::new(0);
+
+    pub unsafe extern "C" fn malloc(size: usize, _: *mut c_void) -> *mut c_void {
+        LIVE.fetch_add(1, Ordering::SeqCst);
+        // SAFETY: an ordinary allocation with its size in front.
+        unsafe {
+            let block = alloc(Layout::from_size_align(size + 16, 16).unwrap());
+            block.cast::<usize>().write(size);
+            block.add(16).cast()
+        }
+    }
+
+    pub unsafe extern "C" fn free(block: *mut c_void, _: *mut c_void) {
+        if block.is_null() {
+            return;
+        }
+        LIVE.fetch_sub(1, Ordering::SeqCst);
+        // SAFETY: the block comes from `malloc`.
+        unsafe {
+            let block = block.cast::<u8>().sub(16);
+            let size = block.cast::<usize>().read();
+            dealloc(block, Layout::from_size_align(size + 16, 16).unwrap());
+        }
+    }
+}
+
+/// A string of 16-bit units with its zero.
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+/// Calls the functions that the other tests leave out, with the memory
+/// functions of a caller, so that Miri sees each of them once.
+#[test]
+fn every_function_works_with_memory_of_the_caller() {
+    use std::ffi::c_void;
+    unsafe extern "C" fn enumerate(
+        block: *mut crate::compile::CalloutEnumerateBlock<u16>,
+        data: *mut c_void,
+    ) -> c_int {
+        // SAFETY: the block comes from the enumeration, the data is the
+        // count of the test.
+        unsafe {
+            *data.cast::<u32>() += 1;
+            let block = &*block;
+            if !block.callout_string.is_null() {
+                assert_eq!(*block.callout_string.sub(1), u16::from(b'"'));
+                assert_eq!(*block.callout_string.add(block.callout_string_length), 0);
+            }
+        }
+        0
+    }
+    unsafe extern "C" fn upper(
+        input: *const u16,
+        length: usize,
+        output: *mut u16,
+        room: usize,
+        _: c_int,
+        _: *mut c_void,
+    ) -> usize {
+        for i in 0..length.min(room) {
+            // SAFETY: the substitution promises the input and the room.
+            unsafe {
+                let unit = *input.add(i);
+                *output.add(i) = if (0x61..=0x7a).contains(&unit) {
+                    unit - 0x20
+                } else {
+                    unit
+                };
+            }
+        }
+        length
+    }
+    let (mut error, mut offset) = (0, 0);
+    // SAFETY: every pointer is live where it is used, and each block is
+    // freed once.
+    unsafe {
+        let general = bits16::general_context_create(
+            Some(counted::malloc),
+            Some(counted::free),
+            ptr::null_mut(),
+        );
+        let general_copy = bits16::general_context_copy(general);
+        let compile_context = bits16::compile_context_create(general_copy);
+        let compile_copy = bits16::compile_context_copy(compile_context);
+        let tables = bits16::maketables(general);
+        assert_eq!(bits16::set_character_tables(compile_copy, tables), 0);
+        assert_eq!(bits16::set_newline(compile_copy, PCRE2_NEWLINE_ANY), 0);
+        assert_eq!(
+            bits16::set_optimize(compile_copy, PCRE2_AUTO_POSSESS_OFF),
+            0
+        );
+        let pattern = wide("(?<n>a+)(?C1)(?C\"s\")(?<m>b)?");
+        let code = bits16::compile(
+            pattern.as_ptr(),
+            PCRE2_ZERO_TERMINATED,
+            PCRE2_USE_OFFSET_LIMIT,
+            &mut error,
+            &mut offset,
+            compile_copy,
+        );
+        assert!(!code.is_null());
+        let copy = bits16::code_copy_with_tables(code);
+        let mut count = 0u32;
+        assert_eq!(
+            bits16::callout_enumerate(copy, Some(enumerate), (&raw mut count).cast()),
+            0
+        );
+        assert_eq!(count, 2);
+        assert_eq!(
+            bits16::jit_compile(copy, PCRE2_JIT_COMPLETE),
+            PCRE2_ERROR_JIT_BADOPTION
+        );
+
+        let match_context = bits16::match_context_create(general);
+        let context = bits16::match_context_copy(match_context);
+        assert!(bits16::jit_stack_create(1, 2, general).is_null());
+        bits16::jit_stack_assign(context, ptr::null_mut(), ptr::null_mut());
+        bits16::jit_free_unused_memory(general);
+        bits16::jit_stack_free(ptr::null_mut());
+        assert_eq!(bits16::set_offset_limit(context, 100), 0);
+        assert_eq!(bits16::set_match_limit(context, 1000), 0);
+        assert_eq!(bits16::set_depth_limit(context, 1000), 0);
+        assert_eq!(bits16::set_heap_limit(context, 1000), 0);
+        assert_eq!(
+            bits16::set_recursion_memory_management(context, None, None, ptr::null_mut()),
+            0
+        );
+
+        let data = bits16::match_data_create_from_pattern(copy, general);
+        let subject = wide("xaab");
+        assert_eq!(
+            bits16::jit_match(copy, subject.as_ptr(), 4, 0, 0, data, context),
+            PCRE2_ERROR_JIT_BADOPTION
+        );
+        assert_eq!(
+            bits16::match_(copy, subject.as_ptr(), 4, 0, 0, data, context),
+            3
+        );
+        assert_eq!(bits16::get_startchar(data), 1);
+        assert!(bits16::get_match_data_size(data) > 0);
+        assert!(bits16::get_match_data_heapframes_size(data) > 0);
+
+        let n = wide("n");
+        let m = wide("m");
+        let mut length = 0;
+        assert_eq!(bits16::substring_length_bynumber(data, 1, &mut length), 0);
+        assert_eq!(length, 2);
+        assert_eq!(
+            bits16::substring_length_byname(data, m.as_ptr(), &mut length),
+            0
+        );
+        assert_eq!(length, 1);
+        let mut buffer = [0u16; 8];
+        let mut size = buffer.len();
+        assert_eq!(
+            bits16::substring_copy_bynumber(data, 2, buffer.as_mut_ptr(), &mut size),
+            0
+        );
+        assert_eq!(buffer[..2], [u16::from(b'b'), 0]);
+        let mut string = ptr::null_mut();
+        assert_eq!(
+            bits16::substring_get_bynumber(data, 1, &mut string, &mut length),
+            0
+        );
+        assert_eq!(std::slice::from_raw_parts(string, 3), wide("aa"));
+        bits16::substring_free(string);
+        assert_eq!(
+            bits16::substring_get_byname(data, n.as_ptr(), &mut string, &mut length),
+            0
+        );
+        bits16::substring_free(string);
+        assert_eq!(bits16::substring_number_from_name(copy, n.as_ptr()), 1);
+        let (mut first, mut last) = (ptr::null(), ptr::null());
+        assert_eq!(
+            bits16::substring_nametable_scan(copy, n.as_ptr(), &mut first, &mut last),
+            3
+        );
+        // The result is the size of an entry, which has the number of the group, the name and a zero.
+        assert_eq!(
+            std::slice::from_raw_parts(first, 3),
+            [1, u16::from(b'n'), 0]
+        );
+        assert_eq!(first, last);
+        let (mut list, mut lengths) = (ptr::null_mut(), ptr::null_mut());
+        assert_eq!(bits16::substring_list_get(data, &mut list, &mut lengths), 0);
+        bits16::substring_list_free(list);
+
+        let mut workspace = [0 as c_int; 100];
+        assert!(
+            bits16::dfa_match(
+                copy,
+                subject.as_ptr(),
+                4,
+                0,
+                0,
+                data,
+                context,
+                workspace.as_mut_ptr(),
+                workspace.len(),
+            ) > 0
+        );
+
+        assert_eq!(
+            bits16::set_substitute_case_callout(context, Some(upper), ptr::null_mut()),
+            0
+        );
+        let replacement = wide("\\U$1");
+        let mut output = [0u16; 16];
+        let mut length = output.len();
+        assert_eq!(
+            bits16::substitute(
+                copy,
+                subject.as_ptr(),
+                4,
+                0,
+                PCRE2_SUBSTITUTE_EXTENDED,
+                data,
+                context,
+                replacement.as_ptr(),
+                PCRE2_ZERO_TERMINATED,
+                output.as_mut_ptr(),
+                &mut length,
+            ),
+            1
+        );
+        assert_eq!(output[..length + 1], *wide("xAA"));
+
+        let mut message = [0u16; 64];
+        assert!(bits16::get_error_message(PCRE2_ERROR_NOMATCH, message.as_mut_ptr(), 64) > 0);
+
+        let convert_context = bits16::convert_context_create(general);
+        let convert_copy = bits16::convert_context_copy(convert_context);
+        assert_eq!(bits16::set_glob_escape(convert_copy, u32::from(b'\\')), 0);
+        assert_eq!(bits16::set_glob_separator(convert_copy, u32::from(b'/')), 0);
+        let glob = wide("*.c");
+        let (mut converted, mut converted_length) = (ptr::null_mut(), 0);
+        assert_eq!(
+            bits16::pattern_convert(
+                glob.as_ptr(),
+                PCRE2_ZERO_TERMINATED,
+                PCRE2_CONVERT_GLOB,
+                &mut converted,
+                &mut converted_length,
+                convert_copy,
+            ),
+            0
+        );
+        assert_eq!(*converted.add(converted_length), 0);
+        bits16::converted_pattern_free(converted);
+
+        bits16::convert_context_free(convert_copy);
+        bits16::convert_context_free(convert_context);
+        bits16::match_data_free(data);
+        bits16::match_context_free(context);
+        bits16::match_context_free(match_context);
+        bits16::code_free(copy);
+        bits16::code_free(code);
+        bits16::maketables_free(general, tables);
+        bits16::compile_context_free(compile_copy);
+        bits16::compile_context_free(compile_context);
+        bits16::general_context_free(general_copy);
+        bits16::general_context_free(general);
+    }
+    assert_eq!(counted::LIVE.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[test]
+fn posix_functions_match_and_report() {
+    use crate::exports::posix;
+    use crate::posix::RegexT;
+    use pcre2_rs::posix::REG_NOMATCH;
+    // SAFETY: the block lives through the test and is freed once.
+    unsafe {
+        let mut regex: RegexT = std::mem::zeroed();
+        assert_eq!(posix::regcomp(&mut regex, c"a(b)c".as_ptr(), 0), 0);
+        assert_eq!(regex.re_nsub, 1);
+        let mut matches = [pcre2_rs::posix::RegMatch { rm_so: 0, rm_eo: 0 }; 2];
+        assert_eq!(
+            posix::regexec(&regex, c"xabc".as_ptr(), 2, matches.as_mut_ptr(), 0),
+            0
+        );
+        assert_eq!((matches[1].rm_so, matches[1].rm_eo), (2, 3));
+        assert_eq!(
+            posix::regexec(&regex, c"xyz".as_ptr(), 0, ptr::null_mut(), 0),
+            REG_NOMATCH
+        );
+        let mut message = [0 as std::ffi::c_char; 64];
+        assert!(posix::regerror(REG_NOMATCH, &regex, message.as_mut_ptr(), 64) > 1);
+        posix::regfree(&mut regex);
+    }
+}

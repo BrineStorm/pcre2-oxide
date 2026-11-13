@@ -53,9 +53,9 @@ pub unsafe fn convert<U: CodeUnit>(
             if let Some(buffer) = buffer {
                 let memctl = match context {
                     // SAFETY: the context is a block of the interface.
-                    Some(context) => unsafe {
-                        memctl::memctl_of(std::ptr::from_ref(context).cast())
-                    },
+                    // The header lies before the context, out of the
+                    // reach of a reference to it.
+                    Some(_) => unsafe { memctl::memctl_of(cvcontext.cast()) },
                     None => Memctl::DEFAULT,
                 };
                 *buffer = memctl::new_string(&memctl, &converted);

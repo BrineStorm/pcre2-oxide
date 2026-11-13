@@ -115,11 +115,11 @@ pub unsafe fn memctl_from(gcontext: *const GeneralContext) -> Memctl {
 pub unsafe fn copy<T: Clone>(context: *const T) -> *mut T {
     // SAFETY: the caller promises a live context.
     match unsafe { context.as_ref() } {
-        // SAFETY: as above.
-        Some(context) => memctl::new_object(
-            &unsafe { memctl::memctl_of(context as *const T as *const u8) },
-            context.clone(),
-        ),
+        // SAFETY: as above. The header lies before the context, out of
+        // the reach of a reference to it.
+        Some(value) => {
+            memctl::new_object(&unsafe { memctl::memctl_of(context.cast()) }, value.clone())
+        }
         None => std::ptr::null_mut(),
     }
 }

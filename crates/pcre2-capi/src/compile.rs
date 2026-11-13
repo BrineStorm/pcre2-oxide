@@ -136,8 +136,9 @@ pub unsafe fn compile_pattern<U: CodeUnit>(
     match compile(pattern, options, inner.as_ref()) {
         Ok(code) => {
             let memctl = match context {
-                // SAFETY: the context is a block of the interface.
-                Some(context) => unsafe { memctl::memctl_of(ptr::from_ref(context).cast()) },
+                // SAFETY: the context is a block of the interface. The
+                // header lies before it, out of the reach of a reference.
+                Some(_) => unsafe { memctl::memctl_of(ccontext.cast()) },
                 None => Memctl::DEFAULT,
             };
             let block = memctl::new_object(&memctl, CodeBlock::new(code));
