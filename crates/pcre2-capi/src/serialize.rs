@@ -3,6 +3,7 @@
 
 use std::ffi::c_int;
 use std::ptr;
+use std::sync::Arc;
 
 use pcre2_rs::internal::TABLES_LENGTH;
 use pcre2_rs::{
@@ -11,7 +12,7 @@ use pcre2_rs::{
 };
 
 use crate::allocator::with_memctl_checked;
-use crate::compile::{code_ref, CodeBlock};
+use crate::compile::{code_ref, CodeBlock, SharedTables};
 use crate::context::{memctl_from, GeneralContext};
 use crate::memctl;
 
@@ -147,9 +148,20 @@ pub unsafe fn decode<U: CodeUnit>(
         Ok(patterns) => patterns,
         Err(error) => return error,
     };
+    // The tables come first, as in the original, in one block that the
+    // patterns share.
+    let tables = data
+        .get(DATA_HEADER_SIZE..DATA_HEADER_SIZE + TABLES_LENGTH)
+        .unwrap_or_default();
+    let Some(tables) = SharedTables::new(&memctl, tables) else {
+        return PCRE2_ERROR_NOMEMORY;
+    };
+    let tables = Arc::new(tables);
     let count = patterns.len();
     for (i, pattern) in patterns.into_iter().enumerate() {
-        let block = memctl::new_object(&memctl, || CodeBlock::new(pattern));
+        let block = memctl::new_object(&memctl, || {
+            CodeBlock::with_tables(pattern, Some(Arc::clone(&tables)))
+        });
         if block.is_null() {
             for j in 0..i {
                 // SAFETY: the patterns before were made here.

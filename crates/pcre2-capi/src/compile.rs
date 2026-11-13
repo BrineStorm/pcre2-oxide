@@ -4,6 +4,7 @@
 
 use std::ffi::{c_int, c_void};
 use std::ptr;
+use std::sync::Arc;
 
 use pcre2_rs::internal::{COMPILE_ERROR_BASE, MAGIC_NUMBER};
 use pcre2_rs::{
@@ -26,6 +27,9 @@ pub struct CodeBlock<U: CodeUnit> {
     magic_number: u32,
     mode: u32,
     pub code: Code<U>,
+    /// The block of the character tables that the patterns of one
+    /// deserialization share, freed with the last of them.
+    pub shared_tables: Option<Arc<SharedTables>>,
 }
 
 impl<U: CodeUnit> CodeBlock<U> {
@@ -34,9 +38,50 @@ impl<U: CodeUnit> CodeBlock<U> {
             magic_number: MAGIC_NUMBER,
             mode: U::WIDTH / 8,
             code,
+            shared_tables: None,
+        }
+    }
+
+    /// A pattern that shares a block of tables with others.
+    pub fn with_tables(code: Code<U>, shared_tables: Option<Arc<SharedTables>>) -> Self {
+        CodeBlock {
+            shared_tables,
+            ..CodeBlock::new(code)
         }
     }
 }
+
+/// The character tables of deserialized patterns in a block of the memory
+/// functions of the general context. The original gets them before the
+/// patterns and frees them when the count of patterns that use them drops
+/// to zero, pcre2_serialize.c and `pcre2_code_free()`.
+pub struct SharedTables(*mut u8);
+
+impl SharedTables {
+    /// A block of the size that the original asks for, the tables with the
+    /// count of references after them. Nothing when there is no memory.
+    pub fn new(memctl: &memctl::Memctl, tables: &[u8]) -> Option<SharedTables> {
+        let block = memctl::malloc(memctl, tables.len() + size_of::<usize>());
+        if block.is_null() {
+            return None;
+        }
+        // SAFETY: the block has room for the tables.
+        unsafe { ptr::copy_nonoverlapping(tables.as_ptr(), block, tables.len()) };
+        Some(SharedTables(block))
+    }
+}
+
+impl Drop for SharedTables {
+    fn drop(&mut self) {
+        // SAFETY: the block came from `memctl::malloc` and only this frees it.
+        unsafe { memctl::free(self.0) }
+    }
+}
+
+// SAFETY: the block is never written after it is made, and freeing it goes
+// through the functions that its header names.
+unsafe impl Send for SharedTables {}
+unsafe impl Sync for SharedTables {}
 
 /// The pattern of a pointer of the caller, after the checks of the
 /// original for null, for the magic number and for the width.
@@ -149,12 +194,15 @@ pub unsafe fn code_copy<U: CodeUnit>(
     // SAFETY: the pattern is a block of the interface.
     let memctl = unsafe { memctl::memctl_of(code.cast()) };
     let (block, no_memory) = with_memctl_checked(memctl, || {
-        let copy = if with_tables {
-            source.copy_with_tables()
+        let (copy, shared_tables) = if with_tables {
+            (source.copy_with_tables(), None)
         } else {
-            source.clone()
+            // A copy shares the tables of a deserialized pattern, whose
+            // count of references the original raises.
+            // SAFETY: the pattern was checked above.
+            (source.clone(), unsafe { (*code).shared_tables.clone() })
         };
-        memctl::new_object(&memctl, || CodeBlock::new(copy))
+        memctl::new_object(&memctl, || CodeBlock::with_tables(copy, shared_tables))
     });
     if no_memory {
         // SAFETY: the block is null or was made above.

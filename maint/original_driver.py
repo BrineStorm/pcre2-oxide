@@ -88,6 +88,9 @@ CASES = [
     (["-LP"], b""),
     (["-LS"], b""),
     (["-16", "-LS"], b""),
+    (["-unittest"], b""),
+    (["-16", "-unittest"], b""),
+    (["-32", "-unittest"], b""),
     # Numbers in modifiers, which the C library reads into a long.
     (["-q"], b"/a/\n    a\\=ovector=4294967295\n    a\\=ovector=4294967294\n"
              b"    a\\=offset=4294967295\n    a\\=offset=-2\n"

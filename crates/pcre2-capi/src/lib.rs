@@ -30,6 +30,7 @@ mod serialize;
 mod strings;
 mod substitute;
 mod substring;
+mod unittest;
 
 pub use allocator::Allocator;
 pub use libc::{
@@ -37,6 +38,7 @@ pub use libc::{
     find_files, fopen_error, set_console_attribute,
 };
 pub use locale::tables_for_locale;
+pub use unittest::unittest;
 
 #[cfg(test)]
 mod tests;

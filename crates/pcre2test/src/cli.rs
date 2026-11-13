@@ -179,7 +179,23 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
                 streams.stdout(text.as_bytes());
                 return 0;
             }
-            b"-unittest" | b"-malloc" => {
+            b"-unittest" => {
+                let width = match settings.mode {
+                    Mode::Bits8 => 8,
+                    Mode::Bits16 => 16,
+                    Mode::Bits32 => 32,
+                };
+                if let Err(failure) = pcre2_capi::unittest(width) {
+                    let text = format!(
+                        "pcre2test: Unit test error in {failure}
+"
+                    );
+                    test_error(streams, colour, text.as_bytes());
+                    return 1;
+                }
+                return 0;
+            }
+            b"-malloc" => {
                 test_error(streams, colour, not_implemented(bytes).as_bytes());
                 return 1;
             }
