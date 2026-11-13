@@ -402,7 +402,7 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
             // ordinary class, in a mode of its own.
             b'[' => {
                 self.ptr += 1;
-                self.parse_class(CLASS_MODE_PERL_EXT)
+                self.parse_class_in_regex(CLASS_MODE_PERL_EXT)
             }
             b'>' => self.atomic_group(),
             b'=' => self.lookahead(META_LOOKAHEAD),

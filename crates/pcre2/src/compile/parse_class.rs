@@ -226,13 +226,13 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
         } else {
             CLASS_MODE_NORMAL
         };
-        self.parse_class(mode_state)
+        self.parse_class_in_regex(mode_state)
     }
 
     /// The pass over a class, from its opening bracket, which is before the
     /// position, to its end. Classes can be nested with
     /// PCRE2_ALT_EXTENDED_CLASS and in the form `(?[...])`.
-    pub(super) fn parse_class(&mut self, mode_state: u8) -> Result<(), i32> {
+    pub(super) fn parse_class_in_regex(&mut self, mode_state: u8) -> Result<(), i32> {
         let pattern = self.pattern;
         let end = pattern.len();
         self.okquantifier = true;
@@ -251,8 +251,8 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
         // The loop starts with the opening bracket as its character.
         let mut c = u32::from(b'[');
         loop {
-            // What `class_item` reads ahead is the next character.
-            match self.class_item(&mut state, c)? {
+            // What `parse_class_element` reads ahead is the next character.
+            match self.parse_class_element(&mut state, c)? {
                 ClassStep::Next => {
                     if self.ptr >= end {
                         return Err(
@@ -276,7 +276,11 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
     }
 
     /// Handles one item of a class, which starts with the character `c`.
-    fn class_item(&mut self, state: &mut ClassState, mut c: u32) -> Result<ClassStep, i32> {
+    fn parse_class_element(
+        &mut self,
+        state: &mut ClassState,
+        mut c: u32,
+    ) -> Result<ClassStep, i32> {
         let pattern = self.pattern;
         let end = pattern.len();
         let is = |c: u32, byte: u8| c == u32::from(byte);

@@ -1,18 +1,109 @@
-//! Definitions of groups with names. After `DEFINE_NAME` in `parse_regex()`
-//! of pcre2_compile.c.
+//! Names in a pattern and the definitions of groups with names. After
+//! `read_name()` and `DEFINE_NAME` in `parse_regex()` of pcre2_compile.c.
 
 use super::cgroup::{
     get_hash_from_name, NamedGroup, NAMED_GROUP_HASH_MASK, NAMED_GROUP_IS_DUPNAME,
 };
 use super::errors::*;
-use super::escape::MAX_GROUP_NUMBER;
+use super::escape::{skip_blanks, MAX_GROUP_NUMBER};
 use super::meta::*;
 use super::parse::Parser;
-use crate::code_unit::CodeUnit;
-use crate::config::MAX_NAME_COUNT;
-use crate::consts::PCRE2_DUPNAMES;
+use crate::code_unit::{get_char_inc, CodeUnit};
+use crate::config::{MAX_NAME_COUNT, MAX_NAME_SIZE};
+use crate::consts::*;
+use crate::internal::{ucd_chartype, CTYPE_WORD, UCP_GENTYPE, UCP_L, UCP_ND};
 
 impl<U: CodeUnit> Parser<'_, '_, U> {
+    /// Reads the name of a group, a verb or an assertion. `read_name()` of
+    /// the original.
+    ///
+    /// The position is at the character before the name. An asterisk there
+    /// means the name of a verb or an assertion, and the position is left
+    /// after the name. For a group the terminator is checked, unless it is
+    /// zero, and the position is left after it. A name in braces may have
+    /// spaces and tabs at both ends.
+    ///
+    /// Returns the offset and the length of the name. On an error the
+    /// position is the place of the error.
+    pub(super) fn read_name(&mut self, terminator: u8) -> Result<(usize, usize), i32> {
+        let pattern = self.pattern;
+        let end = pattern.len();
+        let is_group = pattern.get(self.ptr) != Some(&b'*');
+        let is_braced = terminator == b'}';
+
+        let mut ptr = (self.ptr + 1).min(end);
+        if is_braced {
+            ptr = skip_blanks(pattern, ptr);
+        }
+        if ptr >= end {
+            self.ptr = ptr;
+            return Err(if is_group { ERR62 } else { ERR60 });
+        }
+        let name = ptr;
+
+        if self.utf && is_group {
+            // In UTF mode the name of a group is made of the letters and
+            // the decimal digits of Unicode and of underscores. It must not
+            // start with a digit.
+            let mut next = ptr;
+            let mut c = get_char_inc(self.upattern, &mut next, true);
+            let mut chartype = ucd_chartype(c);
+            if chartype == UCP_ND {
+                self.ptr = next;
+                return Err(ERR44);
+            }
+            while chartype == UCP_ND
+                || UCP_GENTYPE[usize::from(chartype)] == UCP_L
+                || c == u32::from(b'_')
+            {
+                ptr = next;
+                if next >= end {
+                    break;
+                }
+                c = get_char_inc(self.upattern, &mut next, true);
+                chartype = ucd_chartype(c);
+            }
+        } else {
+            // The name of a group must not start with a digit. Another name
+            // that starts with a digit is not recognized later.
+            if is_group && pattern[ptr].is_ascii_digit() {
+                self.ptr = ptr + 1;
+                return Err(ERR44);
+            }
+            while ptr < end && self.ctype_at(ptr) & CTYPE_WORD != 0 {
+                ptr += 1;
+            }
+        }
+
+        let length = ptr - name;
+        if length > MAX_NAME_SIZE {
+            self.ptr = ptr;
+            return Err(ERR48);
+        }
+
+        // The name of a group must not be empty. What follows the name of a
+        // verb or an assertion is checked by the caller.
+        if is_group {
+            if length == 0 {
+                self.ptr = ptr;
+                return Err(ERR62);
+            }
+            if is_braced {
+                ptr = skip_blanks(pattern, ptr);
+            }
+            if terminator != 0 {
+                if pattern.get(ptr) != Some(&terminator) {
+                    self.ptr = ptr;
+                    return Err(ERR42);
+                }
+                ptr += 1;
+            }
+        }
+
+        self.ptr = ptr;
+        Ok((name, length))
+    }
+
     /// Starts a group with a name, `(?<name>`, `(?'name'` or `(?P<name>`.
     /// The position is at the character before the name.
     ///
@@ -112,7 +203,6 @@ mod tests {
     use super::super::parse::parse_regex;
     use super::super::test_support::*;
     use super::*;
-    use crate::consts::*;
 
     const KET: u32 = META_KET;
     const DUP: u16 = NAMED_GROUP_IS_DUPNAME;
