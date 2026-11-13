@@ -43,9 +43,16 @@ const WORK_SIZE_SAFETY_MARGIN: usize = 100;
 /// The limit of the length counter. It leaves room for the code of the end
 /// of a group, so that not every addition needs a check.
 pub(super) const OFLOW_MAX: usize = i32::MAX as usize - 20;
-/// The greatest length of the code, which a link of `LINK_SIZE` bytes can
-/// span.
-pub(super) const MAX_PATTERN_SIZE: usize = 1 << 16;
+/// The greatest length of the code, which a link can span,
+/// `MAX_PATTERN_SIZE`. A link has 16 bits in the 8-bit and the 16-bit
+/// library and 32 bits in the 32-bit one.
+pub(super) const fn max_pattern_size<U: CodeUnit>() -> usize {
+    if U::WIDTH == 32 {
+        1 << 30
+    } else {
+        1 << 16
+    }
+}
 
 /// The first code unit of every match and a code unit that every match
 /// has, as far as they are known, each with its flags. A flag value from
@@ -369,7 +376,8 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                 *codeptr = code;
                 *pptrptr = pptr;
                 if self.lengthrun {
-                    if *lengthptr > MAX_PATTERN_SIZE || MAX_PATTERN_SIZE - *lengthptr < length {
+                    let most = max_pattern_size::<U>();
+                    if *lengthptr > most || most - *lengthptr < length {
                         return Err(ERR20);
                     }
                     *lengthptr += length;
@@ -385,7 +393,8 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                 // Each branch is compiled as if it were the only one.
                 code = start_bracket + 1 + U::LINK_SIZE + skipunits;
                 length += 1 + U::LINK_SIZE;
-                if *lengthptr > MAX_PATTERN_SIZE || MAX_PATTERN_SIZE - *lengthptr < length {
+                let most = max_pattern_size::<U>();
+                if *lengthptr > most || most - *lengthptr < length {
                     self.cb.erroroffset = 0;
                     return Err(ERR20);
                 }
@@ -485,7 +494,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                         return Err(ERR20);
                     }
                     *lengthptr += used;
-                    if *lengthptr > MAX_PATTERN_SIZE {
+                    if *lengthptr > max_pattern_size::<U>() {
                         self.cb.erroroffset = 0;
                         return Err(ERR20);
                     }
@@ -759,7 +768,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                             verbculen += mclength;
                         }
                     }
-                    self.put(lengthindex, verbculen as u8);
+                    self.put(lengthindex, verbculen as u32);
                     self.emit(&mut b, 0u8);
                 }
 

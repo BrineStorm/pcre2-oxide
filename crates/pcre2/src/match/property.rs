@@ -6,7 +6,9 @@ use super::engine::{Matcher, Outcome, Step, MATCH_NOMATCH};
 use crate::code_unit::CodeUnit;
 use crate::consts::PCRE2_ERROR_INTERNAL;
 use crate::extuni::extuni;
-use crate::internal::{OP_NOTPROP, PT_CLIST, PT_PXGRAPH, PT_PXPRINT, PT_PXPUNCT, PT_PXXDIGIT};
+use crate::internal::{
+    MAX_UTF_CODE_POINT, OP_NOTPROP, PT_CLIST, PT_PXGRAPH, PT_PXPRINT, PT_PXPUNCT, PT_PXXDIGIT,
+};
 use crate::ucd::{get_ucd, UCD_CASELESS_SETS};
 use crate::xclass::has_property;
 
@@ -17,8 +19,12 @@ use crate::xclass::has_property;
 pub(crate) fn has_prop(c: u32, ptype: u8, value: u8) -> Option<bool> {
     match ptype {
         // A list of the characters that are the same without case, which
-        // ends with NOTACHAR, above every character.
+        // ends with NOTACHAR, above every character of Unicode. A code
+        // unit of 32 bits can be NOTACHAR itself and is in no list.
         PT_CLIST => {
+            if c > MAX_UTF_CODE_POINT {
+                return Some(false);
+            }
             let set = UCD_CASELESS_SETS.get(usize::from(value)..)?;
             let other = set.iter().find(|&&other| c <= other)?;
             Some(c == *other)

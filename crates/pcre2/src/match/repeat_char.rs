@@ -230,11 +230,17 @@ impl<U: CodeUnit> Matcher<'_, U> {
         cc == locals.c || (caseless && cc == locals.oc)
     }
 
-    /// A repeat of a character of one code unit in either case. In UTF mode
-    /// the character is below 128.
+    /// A repeat of a character of one code unit in either case. In 8-bit
+    /// UTF mode the character is below 128. In 16 and 32 bits a code unit
+    /// above 127 is a character with the cases of Unicode in UTF mode too.
     fn caseless_char_repeat(&mut self, reptype: u8) -> Outcome {
         let c = self.fr().locals.c;
-        let oc = if self.ucp && !self.utf && c > 127 {
+        let unicode_case = if U::WIDTH == 8 {
+            self.ucp && !self.utf
+        } else {
+            self.utf || self.ucp
+        };
+        let oc = if unicode_case && c > 127 {
             ucd_othercase(c)
         } else {
             self.fcc(c)

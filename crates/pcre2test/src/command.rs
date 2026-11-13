@@ -10,7 +10,7 @@ use crate::modifiers::{Ctx, CTL_JITVERIFY, JIT_DEFAULT};
 use crate::{Outcome, Session, PATSTACKSIZE};
 use pcre2_rs::internal::TABLES_LENGTH;
 use pcre2_rs::{
-    serialize_decode, serialize_encode, serialize_get_number_of_codes, Code, PCRE2_UTF,
+    serialize_decode, serialize_encode, serialize_get_number_of_codes, Code, CodeUnit, PCRE2_UTF,
 };
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -53,21 +53,25 @@ const COMMANDS: &[(&str, Command)] = &[
 
 /// The conditions that `#if` can test with their values in this build. They
 /// are the entries of `coptlist` in pcre2test.c that give a boolean or a
-/// number.
-const CONDITIONS: &[(&str, i32)] = &[
-    ("backslash-C", 1),
-    ("ebcdic", 0),
-    ("ebcdic-io", 0),
-    ("ebcdic-nl25", 0),
-    ("jit", 0),
-    ("linksize", 2),
-    ("pcre2-16", 0),
-    ("pcre2-32", 0),
-    ("pcre2-8", 1),
-    ("unicode", 1),
-];
+/// number. The link size is the effective one of the width, in bytes. All
+/// three widths are supported, as in a build of the original with all of
+/// its libraries.
+fn conditions<U: CodeUnit>() -> [(&'static str, usize); 10] {
+    [
+        ("backslash-C", 1),
+        ("ebcdic", 0),
+        ("ebcdic-io", 0),
+        ("ebcdic-nl25", 0),
+        ("jit", 0),
+        ("linksize", U::LINK_SIZE * (U::WIDTH as usize / 8)),
+        ("pcre2-16", 1),
+        ("pcre2-32", 1),
+        ("pcre2-8", 1),
+        ("unicode", 1),
+    ]
+}
 
-impl Session<'_> {
+impl<U: CodeUnit> Session<'_, U> {
     pub(crate) fn process_command(&mut self, line: &[u8]) -> Outcome {
         let found = COMMANDS.iter().find(|(name, _)| {
             line[1..].starts_with(name.as_bytes())
@@ -162,7 +166,7 @@ impl Session<'_> {
     /// `serial_error()` of pcre2test_inc.h.
     fn serial_error(&mut self, rc: i32, function: &str) -> Outcome {
         self.print(&format!("{function} failed: error {rc}: "));
-        if print_error_message(&mut self.out, rc, "", "\n", false) {
+        if print_error_message::<U>(&mut self.out, rc, "", "\n", false) {
             Outcome::Ok
         } else {
             Outcome::Abend
@@ -181,7 +185,7 @@ impl Session<'_> {
             Ok(file) => file,
             Err(outcome) => return outcome,
         };
-        let codes: Vec<&Code> = self.patstack.iter().map(|code| &**code).collect();
+        let codes: Vec<&Code<U>> = self.patstack.iter().map(|code| &**code).collect();
         let data = match serialize_encode(&codes) {
             Ok(data) => data,
             Err(rc) => return self.serial_error(rc, "Serialization"),
@@ -214,7 +218,7 @@ impl Session<'_> {
             return Outcome::Abend;
         };
 
-        let mut count = serialize_get_number_of_codes::<u8>(data);
+        let mut count = serialize_get_number_of_codes::<U>(data);
         if count < 0 {
             return self.serial_error(count, "Get number of codes");
         }
@@ -303,7 +307,8 @@ impl Session<'_> {
             argument = skip_space(&argument[1..]);
         }
 
-        let found = CONDITIONS.iter().find(|(name, _)| {
+        let conditions = conditions::<U>();
+        let found = conditions.iter().find(|(name, _)| {
             argument.starts_with(name.as_bytes()) && skip_space(&argument[name.len()..]).is_empty()
         });
         let Some(&(_, value)) = found else {

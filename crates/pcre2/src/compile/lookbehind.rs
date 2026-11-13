@@ -518,10 +518,10 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
                         let offset = self.offset_after(pptr);
                         pptr += SIZEOFFSET;
 
-                        let name = self.cb.pattern.get(offset..offset.saturating_add(length));
+                        let name = self.cb.upattern.get(offset..offset.saturating_add(length));
                         let found = name
                             .and_then(|name| {
-                                find_named_group(self.cb.pattern, &self.cb.named_groups, name)
+                                find_named_group(self.cb.upattern, &self.cb.named_groups, name)
                             })
                             .map(|ng| (ng.number, ng.hash_dup & NAMED_GROUP_IS_DUPNAME != 0));
                         let Some((number, is_dupname)) = found else {

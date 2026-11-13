@@ -9,8 +9,9 @@ use pcre2_rs::posix::{
     REG_UNGREEDY, REG_UTF,
 };
 use pcre2_rs::{
-    PCRE2_CASELESS, PCRE2_DOTALL, PCRE2_LITERAL, PCRE2_MATCH_INVALID_UTF, PCRE2_MULTILINE,
-    PCRE2_NOTBOL, PCRE2_NOTEMPTY, PCRE2_NOTEOL, PCRE2_UCP, PCRE2_UNGREEDY, PCRE2_UNSET, PCRE2_UTF,
+    CodeUnit, PCRE2_CASELESS, PCRE2_DOTALL, PCRE2_LITERAL, PCRE2_MATCH_INVALID_UTF,
+    PCRE2_MULTILINE, PCRE2_NOTBOL, PCRE2_NOTEMPTY, PCRE2_NOTEOL, PCRE2_UCP, PCRE2_UNGREEDY,
+    PCRE2_UNSET, PCRE2_UTF,
 };
 
 use crate::info::{pchars, show_compile_extra_options, show_compile_options, show_match_options};
@@ -43,7 +44,7 @@ fn c_string(text: &[u8]) -> &[u8] {
     &text[..end]
 }
 
-impl Session<'_> {
+impl<U: CodeUnit> Session<'_, U> {
     /// Names a modifier that the POSIX interface ignores, `prmsg()`. The
     /// heading comes before the first one only.
     fn ignored(&mut self, heading: &mut &'static str, name: &str) {
@@ -52,7 +53,7 @@ impl Session<'_> {
     }
 
     /// Compiles the pattern with `regcomp()`.
-    pub(crate) fn compile_posix(&mut self) -> Outcome {
+    pub(crate) fn compile_posix(&mut self, pattern: &[u8]) -> Outcome {
         let mut heading = IGNORED;
         let options = self.pat_patctl.shared.options;
         let control = self.pat_patctl.shared.control;
@@ -131,9 +132,9 @@ impl Session<'_> {
 
         // Without a length the pattern ends at its first zero.
         let pattern = if control & (CTL_HEXPAT | CTL_USE_LENGTH) != 0 {
-            &self.pattern[..]
+            pattern
         } else {
-            c_string(&self.pattern)
+            c_string(pattern)
         };
         match regcomp(pattern, cflags) {
             Ok(regex) => {

@@ -4,6 +4,10 @@
 //! followed by subject lines, and writes what `pcre2test -q` writes. The
 //! module layout follows pcre2test.c and pcre2test_inc.h of the original.
 //!
+//! The original includes pcre2test_inc.h once for each width of the code
+//! units. Here the session and its modules are generic over the code unit,
+//! and the places where the widths differ ask for `U::WIDTH`.
+//!
 //! A feature that the driver lacks so far reports itself with a line that
 //! starts with `** Not implemented`. The original never prints such a line,
 //! so the comparison with the expected output fails for the affected test.
@@ -26,12 +30,12 @@ mod printint;
 mod substitute;
 mod tables;
 
-pub use errors::error_list;
+pub use errors::{error_list, error_list_in_mode};
 pub use info::{show_info, PatternModifiers};
 use input::{is_space, skip_space, BinaryZero, LineReader};
 use modifiers::{DatCtl, PatCtl, DEFAULT_OVECCOUNT};
 use pcre2_rs::internal::TABLES_LENGTH;
-use pcre2_rs::{Code, CompileContext, MatchContext, MatchData};
+use pcre2_rs::{Code, CodeUnit, CompileContext, MatchContext, MatchData};
 pub use printint::{print_code, Listing};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -82,7 +86,30 @@ pub fn run(input: &[u8]) -> Run {
 /// Processes a whole test file like `run()`. The file names of commands
 /// such as `#loadtables` start in the directory `files`.
 pub fn run_in(input: &[u8], files: &Path) -> Run {
-    let mut session = Session::in_dir(input, files);
+    run_session::<u8>(input, files)
+}
+
+/// The library that a run tests, by the width of its code units. The
+/// options `-8`, `-16` and `-32` of pcre2test select it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Bits8,
+    Bits16,
+    Bits32,
+}
+
+/// Processes a whole test file like `run_in()`, with the library of a
+/// mode.
+pub fn run_in_mode(input: &[u8], files: &Path, mode: Mode) -> Run {
+    match mode {
+        Mode::Bits8 => run_session::<u8>(input, files),
+        Mode::Bits16 => run_session::<u16>(input, files),
+        Mode::Bits32 => run_session::<u32>(input, files),
+    }
+}
+
+fn run_session<U: CodeUnit>(input: &[u8], files: &Path) -> Run {
+    let mut session = Session::<U>::in_dir(input, files);
     let exit_code = session.main_loop();
     Run {
         output: session.out,
@@ -105,7 +132,7 @@ enum Outcome {
     Endif,
 }
 
-struct Session<'a> {
+struct Session<'a, U: CodeUnit = u8> {
     reader: LineReader<'a>,
     out: Vec<u8>,
     echoes: Vec<Echo>,
@@ -113,9 +140,9 @@ struct Session<'a> {
     /// The current input line. A pattern that runs over several lines
     /// accumulates here, like in `buffer` of the original.
     buffer: Vec<u8>,
-    /// The text of the current pattern after hex decoding or expansion,
-    /// `pbuffer8` of the original.
-    pattern: Vec<u8>,
+    /// The text of the current pattern in code units, after hex decoding
+    /// or expansion, `pbuffer` of pcre2test_inc.h.
+    pattern: Vec<U>,
     /// A compiled pattern is waiting for subject lines.
     active_pattern: bool,
     /// The compiled pattern is in UTF mode.
@@ -130,17 +157,17 @@ struct Session<'a> {
     /// of the defaults.
     default_pat_context: CompileContext,
     pat_context: CompileContext,
-    default_dat_context: MatchContext,
-    dat_context: MatchContext,
+    default_dat_context: MatchContext<U>,
+    dat_context: MatchContext<U>,
     def_patctl: PatCtl,
     pat_patctl: PatCtl,
     def_datctl: DatCtl,
     dat_datctl: DatCtl,
     /// The pattern that the subject lines are matched against.
-    compiled_code: Option<Rc<Code>>,
+    compiled_code: Option<Rc<Code<U>>>,
     /// The match data, which lives from one subject line to the next, and
     /// the count of pairs that it has room for.
-    match_data: MatchData,
+    match_data: MatchData<U>,
     max_oveccount: u32,
     /// The workspace of the DFA matches, which a restart after a partial
     /// match goes on from, and the count of the DFA matches of the
@@ -151,7 +178,7 @@ struct Session<'a> {
     callout_state: Arc<Mutex<callout::CalloutState>>,
     /// The stack of patterns of the push controls, `#save`, `#load` and
     /// `#pop`.
-    patstack: Vec<Rc<Code>>,
+    patstack: Vec<Rc<Code<U>>>,
     /// The directory in which the file names of commands start.
     files: PathBuf,
     /// The character tables that `#loadtables` loaded, `tables3` of the
@@ -160,17 +187,23 @@ struct Session<'a> {
     /// The size of the input buffers of the original, `pbuffer8_size`. It
     /// limits a converted pattern.
     pbuffer_size: usize,
+    /// The size in bytes of the buffer for a pattern in wide code units,
+    /// `pbuffer16_size` or `pbuffer32_size`. It grows with the patterns
+    /// and limits a converted pattern in the wide modes.
+    wide_buffer_size: usize,
     /// The pattern that the POSIX interface compiled, `preg` of the
     /// original.
     posix: Option<pcre2_rs::posix::Regex>,
 }
 
+#[cfg(test)]
 impl<'a> Session<'a> {
-    #[cfg(test)]
     fn new(input: &'a [u8]) -> Self {
         Self::in_dir(input, Path::new("."))
     }
+}
 
+impl<'a, U: CodeUnit> Session<'a, U> {
     fn in_dir(input: &'a [u8], files: &Path) -> Self {
         let mut default_pat_context = CompileContext::new();
         default_pat_context.set_parens_nest_limit(PARENS_NEST_DEFAULT);
@@ -189,8 +222,8 @@ impl<'a> Session<'a> {
             local_newline_default: 0,
             pat_context: default_pat_context.clone(),
             default_pat_context,
-            default_dat_context: MatchContext::new(),
-            dat_context: MatchContext::new(),
+            default_dat_context: MatchContext::default(),
+            dat_context: MatchContext::default(),
             def_patctl: PatCtl::default(),
             pat_patctl: PatCtl::default(),
             def_datctl: DatCtl::default(),
@@ -205,6 +238,7 @@ impl<'a> Session<'a> {
             tables3: None,
             patstack: Vec::new(),
             pbuffer_size: PBUFFER_START_SIZE,
+            wide_buffer_size: 0,
             posix: None,
         }
     }

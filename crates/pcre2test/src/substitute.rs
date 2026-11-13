@@ -4,18 +4,19 @@
 
 use std::sync::{Arc, Mutex};
 
+use pcre2_rs::internal::valid_utf;
 use pcre2_rs::{
-    dfa_match, match_pattern, substitute, Code, SubstituteCallout, SubstituteCalloutBlock,
-    SubstituteCaseCallout, PCRE2_ERROR_NOMEMORY, PCRE2_ERROR_NULL, PCRE2_PARTIAL_HARD,
-    PCRE2_PARTIAL_SOFT, PCRE2_SUBSTITUTE_CASE_LOWER, PCRE2_SUBSTITUTE_CASE_TITLE_FIRST,
-    PCRE2_SUBSTITUTE_CASE_UPPER, PCRE2_SUBSTITUTE_EXTENDED, PCRE2_SUBSTITUTE_GLOBAL,
-    PCRE2_SUBSTITUTE_LITERAL, PCRE2_SUBSTITUTE_MATCHED, PCRE2_SUBSTITUTE_OVERFLOW_LENGTH,
-    PCRE2_SUBSTITUTE_REPLACEMENT_ONLY, PCRE2_SUBSTITUTE_UNKNOWN_UNSET,
-    PCRE2_SUBSTITUTE_UNSET_EMPTY, PCRE2_UNSET,
+    dfa_match, match_pattern, substitute, Code, CodeUnit, SubstituteCallout,
+    SubstituteCalloutBlock, SubstituteCaseCallout, PCRE2_ERROR_NOMEMORY, PCRE2_ERROR_NULL,
+    PCRE2_PARTIAL_HARD, PCRE2_PARTIAL_SOFT, PCRE2_SUBSTITUTE_CASE_LOWER,
+    PCRE2_SUBSTITUTE_CASE_TITLE_FIRST, PCRE2_SUBSTITUTE_CASE_UPPER, PCRE2_SUBSTITUTE_EXTENDED,
+    PCRE2_SUBSTITUTE_GLOBAL, PCRE2_SUBSTITUTE_LITERAL, PCRE2_SUBSTITUTE_MATCHED,
+    PCRE2_SUBSTITUTE_OVERFLOW_LENGTH, PCRE2_SUBSTITUTE_REPLACEMENT_ONLY,
+    PCRE2_SUBSTITUTE_UNKNOWN_UNSET, PCRE2_SUBSTITUTE_UNSET_EMPTY, PCRE2_UNSET,
 };
 
 use crate::callout::CalloutState;
-use crate::display::ptrunc;
+use crate::display::{ptrunc, utf8_to_ord};
 use crate::errors::print_error_message;
 use crate::info::pchars;
 use crate::matching::JUNK_OFFSET;
@@ -26,7 +27,7 @@ use crate::{Outcome, Session};
 const REPLACE_BUFFSIZE: usize = 256;
 
 /// A part of a text, or nothing for offsets that do not make one.
-fn part(text: &[u8], start: usize, end: usize) -> &[u8] {
+fn part<U>(text: &[U], start: usize, end: usize) -> &[U] {
     text.get(start..end).unwrap_or_default()
 }
 
@@ -35,13 +36,13 @@ fn part(text: &[u8], start: usize, end: usize) -> &[u8] {
 /// one, and cancels the substitution with the number to skip, or stops
 /// with the number to stop at. The output goes where the match callouts
 /// write, so that both come out in their order.
-pub(crate) fn substitute_callout_function(
+pub(crate) fn substitute_callout_function<U: CodeUnit>(
     state: Arc<Mutex<CalloutState>>,
     utf: bool,
     stop: u32,
     skip: u32,
-) -> SubstituteCallout {
-    Arc::new(move |scb: &SubstituteCalloutBlock| {
+) -> SubstituteCallout<U> {
+    Arc::new(move |scb: &SubstituteCalloutBlock<U>| {
         let mut guard = state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -78,20 +79,29 @@ pub(crate) fn substitute_callout_function(
 /// in upper case or one whose lower case depends on what follows. Gives
 /// the number of characters read, the number to write and the two
 /// characters, or nothing for the character that stops a substitution.
-fn case_transform(to_case: i32, num_in: usize, c1: u8, c2: u8) -> Option<(usize, usize, u8, u8)> {
-    if c1 == b'!' {
+fn case_transform(
+    to_case: i32,
+    num_in: usize,
+    c1: u32,
+    c2: u32,
+) -> Option<(usize, usize, u32, u32)> {
+    if c1 == u32::from(b'!') {
         return None;
     }
+    // The letters of interest are ASCII. Any other character has no case.
+    let (Ok(letter), next) = (u8::try_from(c1), u8::try_from(c2).unwrap_or(0)) else {
+        return Some((1, 1, c1, c2));
+    };
     let lower = to_case == PCRE2_SUBSTITUTE_CASE_LOWER;
     let upper = to_case == PCRE2_SUBSTITUTE_CASE_UPPER;
     let title = to_case == PCRE2_SUBSTITUTE_CASE_TITLE_FIRST;
     let pair = num_in == 2;
     // A character has no case unless it is listed here.
-    let one = |c: u8| Some((1, 1, c, c2));
-    let grown = |c: u8, d: u8| Some((1, 2, c, d));
-    let shrunk = |c: u8| Some((2, 1, c, c2));
+    let one = |c: u8| Some((1, 1, u32::from(c), c2));
+    let grown = |c: u8, d: u8| Some((1, 2, u32::from(c), u32::from(d)));
+    let shrunk = |c: u8| Some((2, 1, u32::from(c), c2));
 
-    match c1 {
+    match letter {
         // A plain pair of cases, with switched letters.
         b'a' if !lower => one(b'B'),
         b'B' if lower => one(b'a'),
@@ -104,9 +114,9 @@ fn case_transform(to_case: i32, num_in: usize, c1: u8, c2: u8) -> Option<(usize,
         b's' if !lower => one(b'S'),
         b'S' if lower => one(b's'),
         // Letters that grow and shrink.
-        b'O' if pair && c2 == b'O' && lower => shrunk(b'o'),
+        b'O' if pair && next == b'O' && lower => shrunk(b'o'),
         b'o' if !lower => grown(b'O', b'O'),
-        b'p' if pair && c2 == b'p' && !lower => shrunk(b'P'),
+        b'p' if pair && next == b'p' && !lower => shrunk(b'P'),
         b'P' if lower => grown(b'p', b'p'),
         // A ligature that grows, like fi.
         b'l' if !lower => grown(b'M', if title { b'n' } else { b'N' }),
@@ -116,28 +126,31 @@ fn case_transform(to_case: i32, num_in: usize, c1: u8, c2: u8) -> Option<(usize,
         b'n' if !lower => one(b'N'),
         // A lower case that depends on what follows, like the Greek sigma.
         b'c' | b'k' if !lower => one(b'K'),
-        b'K' if lower => one(if !pair || c2 == b' ' { b'c' } else { b'k' }),
+        b'K' if lower => one(if !pair || next == b' ' { b'c' } else { b'k' }),
         // Two letters with one title, like the Dutch IJ.
-        b'i' | b'I' if pair && matches!(c2, b'j' | b'J') && title => Some((2, 2, b'I', b'J')),
+        b'i' | b'I' if pair && matches!(next, b'j' | b'J') && title => {
+            Some((2, 2, u32::from(b'I'), u32::from(b'J')))
+        }
         b'i' if !lower => one(b'I'),
         b'I' if lower => one(b'i'),
         b'j' if !lower => one(b'J'),
         b'J' if lower => one(b'j'),
-        _ => one(c1),
+        _ => one(letter),
     }
 }
 
 /// The case callout function of the driver,
 /// `substitute_case_callout_function()`.
-pub(crate) fn substitute_case_callout_function() -> SubstituteCaseCallout {
-    Arc::new(|input: &[u8], output: &mut [u8], to_case: i32| {
+pub(crate) fn substitute_case_callout_function<U: CodeUnit>() -> SubstituteCaseCallout<U> {
+    Arc::new(|input: &[U], output: &mut [U], to_case: i32| {
         let mut to_case = to_case;
         let mut written = 0;
         let mut i = 0;
         while i < input.len() {
             let num_in = if i + 1 < input.len() { 2 } else { 1 };
-            let c2 = input.get(i + 1).copied().unwrap_or(0);
-            let Some((num_read, num_write, c1, c2)) = case_transform(to_case, num_in, input[i], c2)
+            let c1 = input[i].to_u32();
+            let c2 = input.get(i + 1).map_or(0, |&c| c.to_u32());
+            let Some((num_read, num_write, c1, c2)) = case_transform(to_case, num_in, c1, c2)
             else {
                 written = usize::MAX;
                 break;
@@ -149,25 +162,50 @@ pub(crate) fn substitute_case_callout_function() -> SubstituteCaseCallout {
             // Once a character has no room, the following ones have none
             // either, as the count is then above the room.
             if written + num_write <= output.len() {
-                output[written] = c1;
+                output[written] = U::from_u32(c1);
                 if num_write > 1 {
-                    output[written + 1] = c2;
+                    output[written + 1] = U::from_u32(c2);
                 }
             }
             written += num_write;
         }
         // A callout may leave anything in a buffer that is too small.
         if written > output.len() {
-            output.fill(0xcd);
+            output.fill(U::from_u32(0xcdcd_cdcd));
         }
         written
     })
 }
 
-impl Session<'_> {
+/// Copies a string of the test input for a substitution into code units
+/// of the width, `copy_substitute_string()`. In UTF mode valid UTF-8 gives
+/// its characters. Any other string gives its bytes, so that a string that
+/// is no valid UTF can be made.
+fn copy_substitute_string<U: CodeUnit>(utf: bool, input: &[u8]) -> Vec<U> {
+    if !utf || valid_utf(input).is_err() {
+        return input.iter().map(|&c| U::from_u32(u32::from(c))).collect();
+    }
+    let mut output = Vec::with_capacity(input.len());
+    let mut p = 0;
+    while p < input.len() {
+        let (length, c) = utf8_to_ord(&input[p..]);
+        p += length.max(1) as usize;
+        let mut units = [U::default(); 6];
+        let count = U::ord2utf(c, &mut units);
+        output.extend_from_slice(&units[..count]);
+    }
+    output
+}
+
+impl<U: CodeUnit> Session<'_, U> {
     /// Replaces the match, or every match, of the pattern in a subject by
     /// the replacement of the line and shows the result.
-    pub(crate) fn substitute_subject(&mut self, code: &Code, subject: &[u8], utf: bool) -> Outcome {
+    pub(crate) fn substitute_subject(
+        &mut self,
+        code: &Code<U>,
+        subject: &[U],
+        utf: bool,
+    ) -> Outcome {
         let control = self.dat_datctl.shared.control;
         let control2 = self.dat_datctl.shared.control2;
         let options = self.dat_datctl.shared.options;
@@ -196,9 +234,10 @@ impl Session<'_> {
         // that a zero ends does not count as zero.
         let mut buffer = subject.to_vec();
         let ulen = buffer.len();
-        let seen = |buffer: &[u8], length: usize| {
+        let seen = |buffer: &[U], length: usize| {
             if zero_terminate {
-                buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len())
+                let end = buffer.iter().position(|&c| c.to_u32() == 0);
+                end.unwrap_or(buffer.len())
             } else {
                 length
             }
@@ -289,14 +328,16 @@ impl Session<'_> {
             }
             nsize = n;
         }
-        let rlen = seen(text, text.len());
+        let text: Vec<U> = copy_substitute_string(utf, text);
+        let rlen = seen(&text, text.len());
         let null_replacement = control2 & CTL2_NULL_REPLACEMENT != 0;
         missing |= null_replacement && (zero_terminate || rlen != 0);
 
         // The substitute_subject modifier changes the subject between the
         // match and the substitution. The subject stays where it is and
         // can get shorter.
-        if let Some(changed) = self.dat_datctl.substitute_subject.clone() {
+        if let Some(changed) = &self.dat_datctl.substitute_subject {
+            let changed: Vec<U> = copy_substitute_string(utf, changed);
             if changed.len() > ulen {
                 self.print("** substitute_subject is longer than match subject buffer\n");
                 return Outcome::Ok;
@@ -304,7 +345,7 @@ impl Session<'_> {
             if !null_subject {
                 buffer[..changed.len()].copy_from_slice(&changed);
                 if changed.len() < ulen {
-                    buffer[changed.len()] = 0;
+                    buffer[changed.len()] = U::default();
                 }
             }
             slen = seen(&buffer, changed.len());
@@ -329,7 +370,7 @@ impl Session<'_> {
         let partial = options & (PCRE2_PARTIAL_HARD | PCRE2_PARTIAL_SOFT) != 0;
         let refused = partial && xoptions & PCRE2_SUBSTITUTE_REPLACEMENT_ONLY == 0;
         self.callouts().reset();
-        let mut result = vec![0; nsize];
+        let mut result = vec![U::default(); nsize];
         let mut length = PCRE2_UNSET;
         let rc = if missing && !refused {
             PCRE2_ERROR_NULL
@@ -357,7 +398,7 @@ impl Session<'_> {
                 self.print(&format!(" at offset {length} in replacement"));
             }
             self.print(": ");
-            if !print_error_message(&mut self.out, rc, "", "", false) {
+            if !print_error_message::<U>(&mut self.out, rc, "", "", false) {
                 return Outcome::Abend;
             }
             if rc == PCRE2_ERROR_NOMEMORY && xoptions & PCRE2_SUBSTITUTE_OVERFLOW_LENGTH != 0 {
@@ -367,13 +408,13 @@ impl Session<'_> {
             if in_replacement {
                 self.print("\n        here: ");
                 if length > 0 {
-                    ptrunc(&mut self.out, text, length, true, utf);
+                    ptrunc(&mut self.out, &text, length, true, utf);
                     self.print(" ");
                 }
                 self.print("|<--|");
                 if length < text.len() {
                     self.print(" ");
-                    ptrunc(&mut self.out, text, length, false, utf);
+                    ptrunc(&mut self.out, &text, length, false, utf);
                 }
             }
         } else {

@@ -496,7 +496,7 @@ impl<U: CodeUnit> MinLength<'_, U> {
 
                 // A verb with a name has the length of the name.
                 OP_MARK | OP_COMMIT_ARG | OP_PRUNE_ARG | OP_SKIP_ARG | OP_THEN_ARG => {
-                    cc += U::OP_LENGTHS[usize::from(op)] + usize::from(at(units, cc + 1));
+                    cc += U::OP_LENGTHS[usize::from(op)] + reader::unit(units, cc + 1) as usize;
                 }
 
                 OP_CLOSE | OP_COMMIT | OP_FAIL | OP_PRUNE | OP_SET_SOM | OP_SKIP | OP_THEN => {

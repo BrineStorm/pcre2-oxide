@@ -154,6 +154,11 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   both matchers, substitution, serialization and pattern conversion. `maint/fuzz.py`
   compares them with the 16-bit and 32-bit libraries of the original.
 
+- The 16-bit and 32-bit modes of the driver, `-16` and `-32`. Every test file that the
+  RunTest script runs for these libraries without JIT passes in full, with `testinput11`,
+  `testinput12` and `testinput13` of the wide libraries alone. `tests/PASSING.txt` records
+  these runs under names such as `testinput1-16`.
+
 The driver prints a `** Not implemented` line only for the `memory` modifier on a subject
 line, which shows the memory that a match takes in the original. No test file uses it.
 
@@ -165,10 +170,8 @@ Line numbers are those of the original files.
 Every test file in scope passes in full, with the POSIX interface of `testinput18` and
 `testinput19`. The later stages come in this order.
 
-1. The 16-bit and 32-bit modes of the driver, `-16` and `-32`, so that the test files run
-   in these widths against the expected output of the original.
-2. The C ABI crate, with `unsafe` in it alone.
-3. `pcre2grep`.
+1. The C ABI crate, with `unsafe` in it alone.
+2. `pcre2grep`.
 
 `tests/regressions.txt`, written by `maint/regressions.py`, collects the cases of reviews
 and fuzzing with the answers of the original.
@@ -196,7 +199,7 @@ and fuzzing with the answers of the original.
 - The count of open groups has 16 bits. The original lets it wrap, so that a pattern with
   65536 open groups passes its parser as balanced. The port refuses such a pattern as
   nested too deeply.
-- The `-E` mode and the version banner of the driver are absent. The test suite runs
-  without them.
+- The `-E` mode, the `-C` option and the version banner of the driver are absent. The test
+  suite runs without them.
 - The bytes of padding between the names and the lists of characters are zero. The
   original leaves them as the memory had them.

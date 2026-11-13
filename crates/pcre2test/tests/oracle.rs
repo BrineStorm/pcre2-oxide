@@ -1,20 +1,23 @@
 //! Comparison with the expected output files of the original test suite.
 //!
-//! The driver runs every test file listed in `FILES` and its output is
-//! compared with the `testoutput` file. A file passes when the outputs are
-//! identical. Progress inside a file is counted by tests, where a test is a
-//! pattern or a command line with everything up to the next one.
+//! The driver runs every test file listed in `FILES` with the 8-bit library
+//! and every file listed in `WIDE_FILES` with the 16-bit and the 32-bit one.
+//! Its output is compared with the `testoutput` file. A file passes when the
+//! outputs are identical. Progress inside a file is counted by tests, where
+//! a test is a pattern or a command line with everything up to the next one.
 //!
 //! `tests/PASSING.txt` records the tests and files that pass. The record only
 //! grows. A recorded test that fails makes `cargo test` fail, and new passes
-//! are added to the record by the run that finds them.
+//! are added to the record by the run that finds them. The runs of the wide
+//! libraries are recorded under the name of the input file with the width
+//! after it, such as `testinput1-16`.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use pcre2test::{run_in, Run};
+use pcre2test::{run_in_mode, Mode, Run};
 
 /// The input and expected output files for the 8-bit library without JIT,
 /// after the RunTest script of the original.
@@ -42,6 +45,66 @@ const FILES: &[(&str, &str)] = &[
     ("testinput26", "testoutput26"),
     ("testinput27", "testoutput27"),
 ];
+
+/// The input and expected output files for the 16-bit and the 32-bit
+/// library without JIT, after the RunTest script of the original. `{bits}`
+/// stands for the width, and `{link}` for the link size that
+/// `pcre2test -C linksize` gives, which is 2 in 16 bits and 4 in 32 bits.
+/// The files 9, 10, 18 and 19 are for the 8-bit library alone, the files
+/// 11, 12 and 13 for the wide ones alone.
+const WIDE_FILES: &[(&str, &str)] = &[
+    ("testinput1", "testoutput1"),
+    ("testinput2", "testoutput2"),
+    ("testinput4", "testoutput4"),
+    ("testinput5", "testoutput5"),
+    ("testinput6", "testoutput6"),
+    ("testinput7", "testoutput7"),
+    ("testinput8", "testoutput8-{bits}-{link}"),
+    ("testinput11", "testoutput11-{bits}"),
+    ("testinput12", "testoutput12-{bits}"),
+    ("testinput13", "testoutput13"),
+    ("testinput14", "testoutput14-{bits}"),
+    ("testinput15", "testoutput15"),
+    ("testinput16", "testoutput16"),
+    ("testinput20", "testoutput20"),
+    ("testinput21", "testoutput21"),
+    ("testinput22", "testoutput22-{bits}"),
+    ("testinput24", "testoutput24"),
+    ("testinput25", "testoutput25"),
+    ("testinput26", "testoutput26"),
+    ("testinput27", "testoutput27"),
+];
+
+/// One run of the driver over a test file.
+struct Suite {
+    /// The name of the run in the record.
+    name: String,
+    input: &'static str,
+    expected: String,
+    mode: Mode,
+}
+
+/// The runs of all three libraries, in the order of the record.
+fn suites() -> Vec<Suite> {
+    let mut suites: Vec<Suite> = FILES
+        .iter()
+        .map(|&(input, expected)| Suite {
+            name: input.to_string(),
+            input,
+            expected: expected.to_string(),
+            mode: Mode::Bits8,
+        })
+        .collect();
+    for (mode, bits, link) in [(Mode::Bits16, "16", "2"), (Mode::Bits32, "32", "4")] {
+        suites.extend(WIDE_FILES.iter().map(|&(input, expected)| Suite {
+            name: format!("{input}-{bits}"),
+            input,
+            expected: expected.replace("{bits}", bits).replace("{link}", link),
+            mode,
+        }));
+    }
+    suites
+}
 
 /// The error numbers whose messages the RunTest script appends to the
 /// output of testinput2 by a second run with the `-error` option.
@@ -159,8 +222,8 @@ fn first_difference(actual: &[u8], expected: &[u8]) -> String {
 
 /// Runs the driver over an input and compares its output, followed by
 /// `appended`, with the expected output.
-fn compare(input: &[u8], appended: &[u8], expected: &[u8]) -> FileResult {
-    let mut actual = run_in(input, work_dir());
+fn compare(input: &[u8], appended: &[u8], expected: &[u8], mode: Mode) -> FileResult {
+    let mut actual = run_in_mode(input, work_dir(), mode);
     // The second run of the RunTest script happens after a clean first one.
     if actual.exit_code == 0 {
         actual.output.extend_from_slice(appended);
@@ -297,7 +360,8 @@ fn format_record(records: &BTreeMap<String, Record>) -> String {
          # that starts a test. A range covers every test that starts on its lines. The file\n\
          # is written by the oracle test and only grows.\n",
     );
-    for &(name, _) in FILES {
+    for suite in suites() {
+        let name = &suite.name;
         let Some(record) = records.get(name) else {
             continue;
         };
@@ -339,31 +403,32 @@ fn original_test_suite() {
 
     let mut current = BTreeMap::new();
     let mut lost = Vec::new();
-    for &(input_name, expected_name) in FILES {
-        let input = std::fs::read(testdata.join(input_name)).unwrap();
-        let expected = std::fs::read(testdata.join(expected_name)).unwrap();
-        let appended = match input_name {
+    for suite in suites() {
+        let name = &suite.name;
+        let input = std::fs::read(testdata.join(suite.input)).unwrap();
+        let expected = std::fs::read(testdata.join(&suite.expected)).unwrap();
+        let appended = match suite.input {
             "testinput2" => pcre2test::error_list(ERROR_LIST).0,
             _ => Vec::new(),
         };
-        let result = compare(&input, &appended, &expected);
+        let result = compare(&input, &appended, &expected, suite.mode);
 
         let passing = result.tests.iter().filter(|test| test.passes).count();
         println!(
-            "{input_name}: {passing}/{} tests{}",
+            "{name}: {passing}/{} tests{}",
             result.tests.len(),
             if result.full { ", full" } else { "" }
         );
 
-        if let Some(record) = recorded.get(input_name) {
-            lost.extend(regressions(input_name, record, &result));
+        if let Some(record) = recorded.get(name) {
+            lost.extend(regressions(name, record, &result));
         }
         let record = Record {
             full: result.full,
             ranges: passing_ranges(&result.tests),
         };
         if record != Record::default() {
-            current.insert(input_name.to_string(), record);
+            current.insert(name.clone(), record);
         }
     }
 
@@ -429,7 +494,7 @@ fn comparison_counts_tests_by_their_own_output() {
     // The second test differs, the first and the third are identical.
     let input = b"#bogus\n\n#bogus2\n\n#bogus\n";
     let expected = b"#bogus\n** Unknown command: #bogus\n\n#bogus2\nother\n\n#bogus\n** Unknown command: #bogus\n";
-    let result = compare(input, b"", expected);
+    let result = compare(input, b"", expected, Mode::Bits8);
     assert_eq!(
         result.tests,
         [
@@ -450,7 +515,7 @@ fn comparison_counts_tests_by_their_own_output() {
 fn comparison_tells_repeated_lines_apart() {
     let input = b"#bogus\n#bogus\n";
     let expected = b"#bogus\n** Unknown command: #bogus\n#bogus\n";
-    let result = compare(input, b"", expected);
+    let result = compare(input, b"", expected, Mode::Bits8);
     assert!(result.tests[0].passes);
     assert_eq!(
         result.tests[1],
@@ -468,6 +533,7 @@ fn comparison_fails_a_test_absent_from_the_expected_output() {
         b"#bogus\n#other\n",
         b"",
         b"#bogus\n** Unknown command: #bogus\n",
+        Mode::Bits8,
     );
     assert!(!result.tests[0].passes);
     assert!(!result.tests[1].passes);
@@ -478,10 +544,10 @@ fn appended_output_belongs_to_the_last_test() {
     let input = b"#bogus\n#bogus\n";
     let expected =
         b"#bogus\n** Unknown command: #bogus\n#bogus\n** Unknown command: #bogus\nmore\n";
-    let result = compare(input, b"more\n", expected);
+    let result = compare(input, b"more\n", expected, Mode::Bits8);
     assert!(result.full);
     assert!(result.tests.iter().all(|test| test.passes));
-    let result = compare(input, b"", expected);
+    let result = compare(input, b"", expected, Mode::Bits8);
     assert!(!result.full);
     assert!(result.tests[0].passes && !result.tests[1].passes);
 }

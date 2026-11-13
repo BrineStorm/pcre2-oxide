@@ -53,9 +53,11 @@ pub(super) const NSF_CONDASSERT: u16 = 0x0002;
 pub(super) const NSF_ATOMICSR: u16 = 0x0004;
 
 /// The number of blocks that the nest stack has room for. The original
-/// keeps the stack in its workspace of 3000 link sizes, in blocks of 16
-/// bytes.
-const NEST_STACK_SIZE: usize = 3000 * crate::config::LINK_SIZE / 16;
+/// keeps the stack in its workspace of 3000 links, in blocks of 16 bytes,
+/// so the 32-bit library has room for twice as many.
+const fn nest_stack_size<U: CodeUnit>() -> usize {
+    3000 * U::LINK_SIZE * (U::WIDTH as usize / 8) / 16
+}
 
 /// What is remembered for a group that changes options or resets the
 /// capture count, `nest_save` of the original.
@@ -320,7 +322,7 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
     /// Puts a block for the current group on the nest stack. It keeps the
     /// options that the closing parenthesis restores.
     pub(super) fn save_nest(&mut self, flags: u16, groups: u16) -> Result<(), i32> {
-        if self.nests.len() >= NEST_STACK_SIZE {
+        if self.nests.len() >= nest_stack_size::<U>() {
             return Err(ERR84);
         }
         self.nests.push(NestSave {

@@ -1,23 +1,33 @@
 //! Command line of the test driver.
 //!
-//! `pcre2test [-q] [input [output]]` reads the input file, or the standard
-//! input for `-` or no name, and writes to the output file or the standard
-//! output. `pcre2test -error <list>` shows the messages for error numbers.
+//! `pcre2test [-q] [-8|-16|-32] [input [output]]` reads the input file, or
+//! the standard input for `-` or no name, and writes to the output file or
+//! the standard output. The library of 8-bit code units is tested unless
+//! `-16` or `-32` selects another one. `pcre2test -error <list>` shows the
+//! messages for error numbers.
 
 #![forbid(unsafe_code)]
 
 use std::ffi::OsString;
 use std::io::{IsTerminal, Read, Write};
+use std::path::Path;
 use std::process::ExitCode;
+
+use pcre2test::Mode;
 
 fn main() -> ExitCode {
     let mut files: Vec<OsString> = Vec::new();
     let mut error_numbers = None;
+    let mut mode = Mode::Bits8;
     let mut arguments = std::env::args_os().skip(1);
     while let Some(argument) = arguments.next() {
         match argument.to_str() {
             // The driver always works the way the original does with -q.
-            Some("-q" | "-8") => {}
+            Some("-q") => {}
+            // The last option for a width selects the library.
+            Some("-8") => mode = Mode::Bits8,
+            Some("-16") => mode = Mode::Bits16,
+            Some("-32") => mode = Mode::Bits32,
             // The list of error numbers is acted on after all options.
             Some("-error") => {
                 let Some(list) = arguments.next() else {
@@ -35,7 +45,7 @@ fn main() -> ExitCode {
     }
     // Show the messages for a list of error numbers and stop.
     if let Some(list) = error_numbers {
-        let (output, complaint) = pcre2test::error_list(&list.to_string_lossy());
+        let (output, complaint) = pcre2test::error_list_in_mode(&list.to_string_lossy(), mode);
         // A failed write to a closed pipe is no reason to complain.
         let _ = std::io::stdout().write_all(&output);
         return match complaint {
@@ -62,7 +72,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let run = pcre2test::run(&input);
+    let run = pcre2test::run_in_mode(&input, Path::new("."), mode);
 
     let stdout = std::io::stdout();
     let written = match files.get(1) {

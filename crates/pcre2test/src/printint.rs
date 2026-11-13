@@ -7,8 +7,8 @@
 
 use std::fmt::Write;
 
-use pcre2_rs::config::LINK_SIZE;
 use pcre2_rs::internal::*;
+use pcre2_rs::{reader, CodeUnit};
 
 /// The line that frames a listing.
 pub(crate) const FRAME: &str =
@@ -18,10 +18,10 @@ pub(crate) const FRAME: &str =
 const MAP_SIZE: usize = 32;
 
 /// The parts of a compiled pattern that the listing needs.
-pub struct Listing<'a> {
-    pub code: &'a [u8],
+pub struct Listing<'a, U: CodeUnit = u8> {
+    pub code: &'a [U],
     /// The table of group names.
-    pub name_table: &'a [u8],
+    pub name_table: &'a [U],
     /// The size of an entry of the table of names.
     pub name_entry_size: usize,
     /// The lists of characters of the classes. They end where the code
@@ -39,8 +39,8 @@ fn op_name(op: u8) -> &'static str {
     OP_NAMES.get(usize::from(op)).copied().unwrap_or("??")
 }
 
-fn op_length(op: u8) -> usize {
-    OP_LENGTHS.get(usize::from(op)).copied().unwrap_or(1)
+fn op_length<U: CodeUnit>(op: u8) -> usize {
+    U::OP_LENGTHS.get(usize::from(op)).copied().unwrap_or(1)
 }
 
 /// The full name of a Unicode property. The table has full names and
@@ -84,28 +84,41 @@ fn capitalized(name: &str) -> String {
     text
 }
 
-struct Printer<'a> {
-    listing: &'a Listing<'a>,
+struct Printer<'a, U: CodeUnit> {
+    listing: &'a Listing<'a, U>,
     out: String,
     print_lengths: bool,
 }
 
-impl Printer<'_> {
-    /// A byte of the code. Past the end it is zero, which ends a listing.
+impl<U: CodeUnit> Printer<'_, U> {
+    /// An opcode or another small value of the code, which is below 256 in
+    /// every width. Past the end it is zero, which ends a listing.
     fn at(&self, pos: usize) -> u8 {
-        self.listing.code.get(pos).copied().unwrap_or(0)
+        reader::op(self.listing.code, pos)
     }
 
-    /// A number of two bytes, `GET` with a link size of two and `GET2`.
+    /// A code unit of the code, for a character.
+    fn unit(&self, pos: usize) -> u32 {
+        reader::unit(self.listing.code, pos)
+    }
+
+    /// A number in the code, `GET` and `GET2`, which have the same size in
+    /// every width of this build.
     fn get(&self, pos: usize) -> usize {
-        (usize::from(self.at(pos)) << 8) | usize::from(self.at(pos + 1))
+        reader::link(self.listing.code, pos)
     }
 
     /// Prints one character of a string. In UTF mode it can have several
-    /// bytes. Returns the number of additional bytes used.
+    /// code units. Returns the number of additional code units used.
     fn print_char(&mut self, pos: usize) -> usize {
-        let mut c = u32::from(self.at(pos));
-        if !self.listing.utf || c < 0x80 {
+        let mut c = self.unit(pos);
+        let one_code_unit = !self.listing.utf
+            || match U::WIDTH {
+                8 => c < 0x80,
+                16 => c & 0xfc00 != 0xd800,
+                _ => c & 0xffff_f800 != 0xd800,
+            };
+        if one_code_unit {
             if printable(c) {
                 self.out.push(c as u8 as char);
             } else if c < 0x80 {
@@ -114,6 +127,19 @@ impl Printer<'_> {
                 let _ = write!(self.out, "\\x{{{c:02x}}}");
             }
             return 0;
+        }
+
+        // In UTF-16 a high surrogate needs a low one after it. In UTF-32 a
+        // surrogate is malformed by itself.
+        if U::WIDTH != 8 {
+            let low = self.unit(pos + 1);
+            if U::WIDTH == 32 || low & 0xfc00 != 0xdc00 {
+                let _ = write!(self.out, "\\X{{{c:x}}}");
+                return 0;
+            }
+            c = (((c & 0x3ff) << 10) | (low & 0x3ff)) + 0x10000;
+            let _ = write!(self.out, "\\x{{{c:x}}}");
+            return 1;
         }
 
         // Malformed UTF-8 occurs when the check of the pattern was turned
@@ -127,7 +153,7 @@ impl Printer<'_> {
         let mut shift = 6 * additional;
         c = (c & u32::from(UTF8_TABLE3[additional])) << shift;
         for i in 1..=additional {
-            let next = u32::from(self.at(pos + i));
+            let next = self.unit(pos + i);
             if next & 0xc0 != 0x80 {
                 let _ = write!(self.out, "\\X{{{c:x}}}");
                 return i - 1;
@@ -139,22 +165,31 @@ impl Printer<'_> {
         additional
     }
 
-    /// Prints the bytes of a string one by one, whatever the mode is.
-    fn print_custring(&mut self, bytes: impl Iterator<Item = u8>) {
-        for byte in bytes {
-            if printable(u32::from(byte)) {
-                self.out.push(byte as char);
+    /// Prints the code units of a string one by one, whatever the mode is.
+    fn print_custring(&mut self, units: impl Iterator<Item = u32>) {
+        for unit in units {
+            if printable(unit) {
+                self.out.push(unit as u8 as char);
             } else {
-                let _ = write!(self.out, "\\x{{{byte:x}}}");
+                let _ = write!(self.out, "\\x{{{unit:x}}}");
             }
         }
+    }
+
+    /// Prints the code units of a part of the code. A length that damaged
+    /// code gives ends with the code.
+    fn print_code_string(&mut self, start: usize, length: usize) {
+        let code = self.listing.code;
+        let end = start.saturating_add(length).min(code.len());
+        let string = code.get(start..end).unwrap_or_default();
+        self.print_custring(string.iter().map(|&unit| unit.to_u32()));
     }
 
     /// Prints the name of an entry of the table of names.
     fn print_name(&mut self, index: usize) {
         let table = NameTable::new(self.listing.name_table, self.listing.name_entry_size);
-        let name = table.name(index).to_vec();
-        self.print_custring(name.into_iter());
+        let name = table.name(index);
+        self.print_custring(name.iter().map(|&unit| unit.to_u32()));
     }
 
     /// Prints a property item, which starts with `OP_PROP` or `OP_NOTPROP`.
@@ -192,10 +227,16 @@ impl Printer<'_> {
     }
 
     /// Prints the characters and the ranges of the lists of characters of
-    /// a class. `pos` is at the value that describes the lists.
+    /// a class. `pos` is at the value that describes the lists, which has
+    /// two code units in 8 bits and one in the wide modes.
     fn print_char_list(&mut self, pos: usize) {
-        let mut kind = (self.get(pos) as u32) & XCL_TYPE_MASK;
-        let offset = self.get(pos + 2) << 1;
+        let (kind, link) = if U::WIDTH == 8 {
+            ((self.unit(pos) << 8) | self.unit(pos + 1), pos + 2)
+        } else {
+            (self.unit(pos), pos + 1)
+        };
+        let mut kind = kind & XCL_TYPE_MASK;
+        let offset = self.get(link) << 1;
         let Some(mut next_char) = self.listing.char_lists.len().checked_sub(offset) else {
             return;
         };
@@ -268,9 +309,11 @@ impl Printer<'_> {
 
     /// Prints the bitmap of 32 bytes of a class as characters and ranges.
     fn print_map(&mut self, pos: usize, negated: bool) {
+        // The bytes of the bitmap lie in the order of memory in any width.
+        let units = self.listing.code.get(pos..).unwrap_or_default();
         let mut map = [0u8; MAP_SIZE];
         for (index, byte) in map.iter_mut().enumerate() {
-            *byte = self.at(pos + index);
+            *byte = U::byte_of(units, index).unwrap_or(0);
             if negated {
                 *byte ^= 255;
             }
@@ -322,11 +365,11 @@ impl Printer<'_> {
     /// is printed inverted after a circumflex, for clarity.
     fn print_class(&mut self, kind: u8, pos: usize, before: &str, after: &str) {
         let (printmap, negated, mut ccode) = if kind == OP_XCLASS {
-            let flags = self.at(pos + LINK_SIZE);
+            let flags = self.at(pos + U::LINK_SIZE);
             (
                 flags & XCL_MAP != 0,
                 flags & XCL_NOT != 0,
-                pos + LINK_SIZE + 1,
+                pos + U::LINK_SIZE + 1,
             )
         } else {
             (true, kind == OP_NCLASS, pos)
@@ -335,7 +378,7 @@ impl Printer<'_> {
         let _ = write!(self.out, "{before}[{}", if negated { "^" } else { "" });
         if printmap {
             self.print_map(ccode, negated);
-            ccode += MAP_SIZE;
+            ccode += U::CLASS_MAP_SIZE;
         }
 
         // An extended class always has more data.
@@ -344,18 +387,22 @@ impl Printer<'_> {
             // damaged code against an endless loop.
             let end = pos + self.get(pos).saturating_sub(1);
             while ccode < end {
-                let ch = self.at(ccode);
+                let ch = self.unit(ccode);
                 ccode += 1;
-                if ch == XCL_END {
+                if ch == u32::from(XCL_END) {
                     break;
                 }
-                if ch >= XCL_LIST {
+                if ch >= U::XCL_LIST {
                     self.print_char_list(ccode - 1);
                     break;
                 }
-                match ch {
+                match ch as u8 {
                     XCL_PROP | XCL_NOTPROP => {
-                        let not = if ch == XCL_NOTPROP { "^" } else { "" };
+                        let not = if ch == u32::from(XCL_NOTPROP) {
+                            "^"
+                        } else {
+                            ""
+                        };
                         let (ptype, pvalue) = (self.at(ccode), self.at(ccode + 1));
                         ccode += 2;
                         match ptype {
@@ -372,7 +419,7 @@ impl Printer<'_> {
                                 let _ = write!(self.out, "[:{not}xdigit:]");
                             }
                             _ => {
-                                let letter = if ch == XCL_NOTPROP { 'P' } else { 'p' };
+                                let letter = if not.is_empty() { 'p' } else { 'P' };
                                 let name = capitalized(get_ucpname(ptype, pvalue));
                                 let _ = write!(self.out, "\\{letter}{{{name}}}");
                             }
@@ -380,7 +427,7 @@ impl Printer<'_> {
                     }
                     _ => {
                         ccode += 1 + self.print_char(ccode);
-                        if ch == XCL_RANGE {
+                        if ch == u32::from(XCL_RANGE) {
                             self.out.push('-');
                             ccode += 1 + self.print_char(ccode);
                         }
@@ -400,11 +447,11 @@ impl Printer<'_> {
             OP_CRSTAR | OP_CRMINSTAR | OP_CRPLUS | OP_CRMINPLUS | OP_CRQUERY | OP_CRMINQUERY
             | OP_CRPOSSTAR | OP_CRPOSPLUS | OP_CRPOSQUERY => {
                 self.out.push_str(op_name(op));
-                op_length(op)
+                op_length::<U>(op)
             }
             OP_CRRANGE | OP_CRMINRANGE | OP_CRPOSRANGE => {
                 let min = self.get(ccode + 1);
-                let max = self.get(ccode + 1 + IMM2_SIZE);
+                let max = self.get(ccode + 1 + U::IMM2_SIZE);
                 if max == 0 {
                     let _ = write!(self.out, "{{{min},}}");
                 } else {
@@ -415,7 +462,7 @@ impl Printer<'_> {
                 } else if op == OP_CRPOSRANGE {
                     self.out.push('+');
                 }
-                op_length(op)
+                op_length::<U>(op)
             }
             _ => 0,
         }
@@ -445,11 +492,12 @@ impl Printer<'_> {
     fn print_eclass(&mut self, pos: usize) -> usize {
         let end = pos + self.get(pos + 1);
         self.out.push_str("    eclass[\n");
-        let mut ccode = pos + 1 + LINK_SIZE + 1;
+        let mut ccode = pos + 1 + U::LINK_SIZE + 1;
         if self.at(ccode - 1) & ECL_MAP != 0 {
             // The characters 1 to 6 are of no use in a class. When their
             // bits are set, the bitmap was made by negation.
-            let print_negated = self.at(ccode) & 0x7e == 0x7e;
+            let units = self.listing.code.get(ccode..).unwrap_or_default();
+            let print_negated = U::byte_of(units, 0).unwrap_or(0) & 0x7e == 0x7e;
             let _ = write!(
                 self.out,
                 "          bitmap: [{}",
@@ -457,7 +505,7 @@ impl Printer<'_> {
             );
             self.print_map(ccode, print_negated);
             self.out.push_str("]\n");
-            ccode += MAP_SIZE;
+            ccode += U::CLASS_MAP_SIZE;
         } else {
             self.out.push_str("          no bitmap\n");
         }
@@ -510,7 +558,7 @@ impl Printer<'_> {
 
                 OP_CBRA | OP_CBRAPOS | OP_SCBRA | OP_SCBRAPOS => {
                     self.print_offset(self.get(code + 1));
-                    let number = self.get(code + 1 + LINK_SIZE);
+                    let number = self.get(code + 1 + U::LINK_SIZE);
                     let _ = write!(self.out, "{} {number}", op_name(op));
                 }
 
@@ -529,14 +577,14 @@ impl Printer<'_> {
                 OP_CREF | OP_REVERSE | OP_VREVERSE => {
                     let _ = write!(self.out, "{:3} {}", self.get(code + 1), op_name(op));
                     if op == OP_VREVERSE {
-                        let _ = write!(self.out, " {}", self.get(code + 1 + IMM2_SIZE));
+                        let _ = write!(self.out, " {}", self.get(code + 1 + U::IMM2_SIZE));
                     }
                 }
 
                 OP_DNCREF | OP_DNRREF => {
                     let _ = write!(self.out, " {flag} {}<", op_name(op));
                     self.print_name(self.get(code + 1));
-                    let _ = write!(self.out, ">{}", self.get(code + 1 + IMM2_SIZE));
+                    let _ = write!(self.out, ">{}", self.get(code + 1 + U::IMM2_SIZE));
                 }
 
                 OP_RREF => {
@@ -589,7 +637,7 @@ impl Printer<'_> {
                         flag = "/i";
                     }
                     let _ = write!(self.out, " {flag} ");
-                    extra = self.print_char(code + 1 + IMM2_SIZE);
+                    extra = self.print_char(code + 1 + U::IMM2_SIZE);
                     self.print_counted(code, matches!(op, OP_EXACT | OP_EXACTI));
                     if matches!(op, OP_MINUPTO | OP_MINUPTOI) {
                         self.out.push('?');
@@ -599,9 +647,9 @@ impl Printer<'_> {
                 }
 
                 OP_TYPEEXACT | OP_TYPEUPTO | OP_TYPEMINUPTO | OP_TYPEPOSUPTO => {
-                    let item = self.at(code + 1 + IMM2_SIZE);
+                    let item = self.at(code + 1 + U::IMM2_SIZE);
                     if item == OP_PROP || item == OP_NOTPROP {
-                        self.print_prop(code + 1 + IMM2_SIZE, "    ", " ");
+                        self.print_prop(code + 1 + U::IMM2_SIZE, "    ", " ");
                         extra = 2;
                     } else {
                         let _ = write!(self.out, "    {}", op_name(item));
@@ -632,7 +680,7 @@ impl Printer<'_> {
                         flag = "/i";
                     }
                     let _ = write!(self.out, " {flag} [^");
-                    extra = self.print_char(code + 1 + IMM2_SIZE);
+                    extra = self.print_char(code + 1 + U::IMM2_SIZE);
                     self.out.push(']');
                     self.print_counted(code, matches!(op, OP_NOTEXACT | OP_NOTEXACTI));
                     if matches!(op, OP_NOTMINUPTO | OP_NOTMINUPTOI) {
@@ -658,14 +706,14 @@ impl Printer<'_> {
                     }
                     let _ = write!(self.out, " {flag} \\g{{{}}}", self.get(code + 1));
                     let caseless = if op == OP_REFI {
-                        self.at(code + 1 + IMM2_SIZE)
+                        self.at(code + 1 + U::IMM2_SIZE)
                     } else {
                         0
                     };
                     if caseless != 0 {
                         let _ = write!(self.out, " 0x{caseless:02x}");
                     }
-                    extra = self.print_class_ref_repeat(code + op_length(op));
+                    extra = self.print_class_ref_repeat(code + op_length::<U>(op));
                 }
 
                 OP_DNREF | OP_DNREFI => {
@@ -674,16 +722,16 @@ impl Printer<'_> {
                     }
                     let _ = write!(self.out, " {flag} \\k<");
                     self.print_name(self.get(code + 1));
-                    let _ = write!(self.out, ">{}", self.get(code + 1 + IMM2_SIZE));
+                    let _ = write!(self.out, ">{}", self.get(code + 1 + U::IMM2_SIZE));
                     let caseless = if op == OP_DNREFI {
-                        self.at(code + 1 + 2 * IMM2_SIZE)
+                        self.at(code + 1 + 2 * U::IMM2_SIZE)
                     } else {
                         0
                     };
                     if caseless != 0 {
                         let _ = write!(self.out, " 0x{caseless:02x}");
                     }
-                    extra = self.print_class_ref_repeat(code + op_length(op));
+                    extra = self.print_class_ref_repeat(code + op_length::<U>(op));
                 }
 
                 OP_CALLOUT => {
@@ -691,22 +739,22 @@ impl Printer<'_> {
                         self.out,
                         "    {} {} {} {}",
                         op_name(op),
-                        self.at(code + 1 + 2 * LINK_SIZE),
+                        self.at(code + 1 + 2 * U::LINK_SIZE),
                         self.get(code + 1),
-                        self.get(code + 1 + LINK_SIZE)
+                        self.get(code + 1 + U::LINK_SIZE)
                     );
                 }
 
                 OP_CALLOUT_STR => {
-                    let delimiter = self.at(code + 1 + 4 * LINK_SIZE);
+                    let delimiter = self.at(code + 1 + 4 * U::LINK_SIZE);
                     let _ = write!(self.out, "    {} {}", op_name(op), delimiter as char);
-                    extra = self.get(code + 1 + 2 * LINK_SIZE);
-                    let start = code + 2 + 4 * LINK_SIZE;
+                    extra = self.get(code + 1 + 2 * U::LINK_SIZE);
+                    let start = code + 2 + 4 * U::LINK_SIZE;
                     // The length of the string is kept in a code unit in
                     // the original.
-                    let length = extra.wrapping_sub(3 + 4 * LINK_SIZE) & 0xff;
-                    let string: Vec<u8> = (start..start + length).map(|at| self.at(at)).collect();
-                    self.print_custring(string.into_iter());
+                    let length = extra.wrapping_sub(3 + 4 * U::LINK_SIZE);
+                    let length = U::from_u32(length as u32).to_u32() as usize;
+                    self.print_code_string(start, length);
                     // A string that starts with a brace ends with the other
                     // brace. Every other delimiter ends its own string.
                     let closing = if delimiter == b'{' { b'}' } else { delimiter };
@@ -714,9 +762,9 @@ impl Printer<'_> {
                         self.out,
                         "{} {} {} {}",
                         closing as char,
-                        self.get(code + 1 + 3 * LINK_SIZE),
+                        self.get(code + 1 + 3 * U::LINK_SIZE),
                         self.get(code + 1),
-                        self.get(code + 1 + LINK_SIZE)
+                        self.get(code + 1 + U::LINK_SIZE)
                     );
                 }
 
@@ -733,14 +781,13 @@ impl Printer<'_> {
                         extra = self.get(code + 1);
                     }
                     self.print_class(op, code + 1, "    ", "");
-                    extra += self.print_class_ref_repeat(code + op_length(op) + extra);
+                    extra += self.print_class_ref_repeat(code + op_length::<U>(op) + extra);
                 }
 
                 OP_MARK | OP_COMMIT_ARG | OP_PRUNE_ARG | OP_SKIP_ARG | OP_THEN_ARG => {
                     let _ = write!(self.out, "    {} ", op_name(op));
-                    let length = usize::from(self.at(code + 1));
-                    let name: Vec<u8> = (0..length).map(|at| self.at(code + 2 + at)).collect();
-                    self.print_custring(name.into_iter());
+                    let length = self.unit(code + 1) as usize;
+                    self.print_code_string(code + 2, length);
                     extra += length;
                 }
 
@@ -756,7 +803,7 @@ impl Printer<'_> {
 
             // An item of damaged code can have no length. The listing goes
             // on with the next byte.
-            code += (op_length(op) + extra).max(1);
+            code += (op_length::<U>(op) + extra).max(1);
             self.out.push('\n');
         }
     }
@@ -765,7 +812,7 @@ impl Printer<'_> {
 /// Writes the listing of a compiled pattern, `pcre2_printint()`. With
 /// `print_lengths` the offsets and the lengths of the items are shown.
 /// Without them a listing does not depend on the link size.
-pub fn print_code(out: &mut Vec<u8>, listing: &Listing, print_lengths: bool) {
+pub fn print_code<U: CodeUnit>(out: &mut Vec<u8>, listing: &Listing<U>, print_lengths: bool) {
     let mut printer = Printer {
         listing,
         out: String::new(),

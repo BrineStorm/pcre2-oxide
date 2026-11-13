@@ -12,8 +12,9 @@ use crate::internal::{
     ECL_AND, ECL_MAP, ECL_NOT, ECL_OR, ECL_XCLASS, ECL_XOR, PT_ALNUM, PT_BIDICL, PT_BOOL, PT_GC,
     PT_LAMP, PT_PC, PT_PXGRAPH, PT_PXPRINT, PT_PXPUNCT, PT_PXSPACE, PT_PXXDIGIT, PT_SC, PT_SCX,
     PT_SPACE, PT_UCNC, PT_WORD, XCL_BEGIN_WITH_RANGE, XCL_CHAR_END, XCL_CHAR_LIST_HIGH_16_START,
-    XCL_CHAR_LIST_LOW_32_START, XCL_CHAR_SHIFT, XCL_END, XCL_ITEM_COUNT_MASK, XCL_MAP, XCL_NOT,
-    XCL_NOTPROP, XCL_PROP, XCL_SINGLE, XCL_TYPE_BIT_LEN, XCL_TYPE_MASK,
+    XCL_CHAR_LIST_HIGH_32_START, XCL_CHAR_LIST_LOW_32_START, XCL_CHAR_SHIFT, XCL_END,
+    XCL_ITEM_COUNT_MASK, XCL_MAP, XCL_NOT, XCL_NOTPROP, XCL_PROP, XCL_SINGLE, XCL_TYPE_BIT_LEN,
+    XCL_TYPE_MASK,
 };
 use crate::opcodes::{OP_ECLASS, OP_NCLASS, OP_XCLASS};
 use crate::reader;
@@ -42,9 +43,11 @@ fn get<U: CodeUnit>(data: &[U], pos: usize) -> Option<usize> {
 }
 
 /// A code unit of the data of a class, which is one of the small values of
-/// its items there.
+/// its items there. A wide code unit above them, such as the descriptor of
+/// the lists of characters, reads as 255, which is none of the items.
 fn small<U: CodeUnit>(data: &[U], pos: usize) -> Option<u8> {
-    data.get(pos).map(|unit| unit.to_u32() as u8)
+    data.get(pos)
+        .map(|unit| u8::try_from(unit.to_u32()).unwrap_or(u8::MAX))
 }
 
 /// Tests the bit of a character below 256 in a bitmap of 32 bytes that
@@ -278,6 +281,13 @@ fn xclass_positive<U: CodeUnit>(c: u32, data: &[U], char_lists: &[u8], utf: bool
     // Skip the list of the high characters of 16 bits.
     next_char = skip_list(char_lists, next_char, kind, 2)?;
     kind >>= XCL_TYPE_BIT_LEN;
+
+    // The 32-bit library has a list more for the characters from
+    // 0x80000000 on, after the one of the lower characters.
+    if U::WIDTH == 32 && c >= XCL_CHAR_LIST_HIGH_32_START {
+        next_char = skip_list(char_lists, next_char, kind, 4)?;
+        kind >>= XCL_TYPE_BIT_LEN;
+    }
 
     let c = (c << XCL_CHAR_SHIFT) | XCL_CHAR_END;
     in_list(char_lists, next_char, kind, 4, c)

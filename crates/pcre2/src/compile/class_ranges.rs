@@ -2,8 +2,10 @@
 //! lists of characters of an extended class. After `parse_class()` and
 //! `compile_optimize_class()` in pcre2_compile_class.c.
 //!
-//! The 8-bit library has characters from 256 on in UTF mode only, so the
-//! highest character is always the last code point.
+//! The 8-bit library has characters from 256 on in UTF mode only, so its
+//! highest character is always the last code point. The wide libraries
+//! have them in every mode, and the 32-bit one has a list more for the
+//! characters from 0x80000000 on.
 
 // The escapes have the names of the original, in which the case of the last
 // letter is the case of the escape.
@@ -21,8 +23,10 @@ use crate::internal::*;
 const LEAST_RANGES_OF_LISTS: usize = 6;
 
 /// The first character of each list, from the last list to the first.
-/// `char_list_starts` of the original.
-const CHAR_LIST_STARTS: [u32; 3] = [
+/// `char_list_starts` of the original. The first entry is for the 32-bit
+/// library alone.
+const CHAR_LIST_STARTS: [u32; 4] = [
+    XCL_CHAR_LIST_HIGH_32_START,
     XCL_CHAR_LIST_LOW_32_START,
     XCL_CHAR_LIST_HIGH_16_START,
     XCL_CHAR_LIST_LOW_16_START,
@@ -69,7 +73,16 @@ fn get_nocase_range(c: u32) -> usize {
 /// Adds a range and the other cases of its characters to the ranges.
 /// `utf_caseless_extend()` of the original. Another case next to the range
 /// widens it, and any other one becomes a range of its own.
-fn utf_caseless_extend(start: u32, end: u32, xoptions: u32, buffer: &mut Vec<(u32, u32)>) {
+///
+/// `limit` is the highest other case that the class can have. It is below
+/// the last code point in the 16-bit library without UTF mode alone.
+fn utf_caseless_extend(
+    start: u32,
+    end: u32,
+    xoptions: u32,
+    limit: u32,
+    buffer: &mut Vec<(u32, u32)>,
+) {
     let table = |index: usize| UCD_NOCASE_RANGES.get(index).copied().unwrap_or(NOTACHAR);
     let mut new_start = start;
     let mut new_end = end;
@@ -102,6 +115,9 @@ fn utf_caseless_extend(start: u32, end: u32, xoptions: u32, buffer: &mut Vec<(u3
         c += 1;
 
         for &other in list.iter().take_while(|&&other| other != NOTACHAR) {
+            if other > limit {
+                continue;
+            }
             if other < new_start {
                 if other + 1 == new_start {
                     new_start -= 1;
@@ -156,14 +172,16 @@ fn append_negated_char_list(list: &[u32], buffer: &mut Vec<(u32, u32)>, max_char
 /// and once more for the ranges.
 ///
 /// `ptr` is the index of the first item of the class in the parsed
-/// pattern. With `caseless` the other cases of the characters are added.
-/// `max_char` is the highest character, `get_max_char()`.
+/// pattern. With `caseless` the other cases of the characters are added,
+/// up to `case_limit`. `max_char` is the highest character,
+/// `get_highest_char()`.
 fn parse_class(
     parsed: &[u32],
     mut ptr: usize,
     caseless: bool,
     xoptions: u32,
     max_char: u32,
+    case_limit: u32,
 ) -> Vec<(u32, u32)> {
     let at = |index: usize| parsed.get(index).copied().unwrap_or(META_END);
     let mut buffer = Vec::new();
@@ -224,7 +242,7 @@ fn parse_class(
         ptr += 1;
 
         if caseless {
-            utf_caseless_extend(start_char, end_char, xoptions, &mut buffer);
+            utf_caseless_extend(start_char, end_char, xoptions, case_limit, &mut buffer);
         } else {
             buffer.push((start_char, end_char));
         }
@@ -236,13 +254,14 @@ fn parse_class(
 /// `compile_optimize_class()` of the original.
 ///
 /// There is a list for the characters up to 0x7fff, one for the rest of
-/// those of 16 bits and one for the higher ones. A list has the ends of
+/// those of 16 bits and one for the higher ones, which the 32-bit library
+/// divides at 0x80000000 into two lists. A list has the ends of
 /// its ranges, each marked with `XCL_CHAR_END`, and before an end the
 /// start of a range of more than one character. A list of three or more
 /// items starts with their count. The original writes the lists from the
 /// last range down, in the byte order of the machine, and so does this
 /// function before it turns the bytes around.
-fn char_lists_of(ranges: &[(u32, u32)], cranges: &mut ClassRanges) -> usize {
+fn char_lists_of(ranges: &[(u32, u32)], cranges: &mut ClassRanges, width: u32) -> usize {
     let Some(mut dst) = ranges.len().checked_sub(1) else {
         return 0;
     };
@@ -255,12 +274,16 @@ fn char_lists_of(ranges: &[(u32, u32)], cranges: &mut ClassRanges) -> usize {
         }
     };
 
-    let mut starts = CHAR_LIST_STARTS.iter().copied();
+    let (lists, mut char_list_end) = if width == 32 {
+        (&CHAR_LIST_STARTS[..], XCL_CHAR_LIST_HIGH_32_END)
+    } else {
+        (&CHAR_LIST_STARTS[1..], XCL_CHAR_LIST_LOW_32_END)
+    };
+    let mut starts = lists.iter().copied();
     let mut char_list_start = starts.next().unwrap_or(XCL_CHAR_LIST_LOW_16_START);
-    let mut char_list_end = XCL_CHAR_LIST_LOW_32_END;
     let mut types = 0;
     let mut count = 0;
-    let mut shift = (CHAR_LIST_STARTS.len() as u32 - 1) * XCL_TYPE_BIT_LEN;
+    let mut shift = (lists.len() as u32 - 1) * XCL_TYPE_BIT_LEN;
     let (mut range_start, mut range_end) = ranges[dst];
 
     loop {
@@ -335,16 +358,24 @@ fn char_lists_of(ranges: &[(u32, u32)], cranges: &mut ClassRanges) -> usize {
 /// `compile_optimize_class()` of the original.
 ///
 /// `start_ptr` is the index of the first item of the class in the parsed
-/// pattern.
+/// pattern. `width` is the width of the code units in bits.
 pub(super) fn compile_optimize_class(
     parsed: &[u32],
     start_ptr: usize,
     options: u32,
     xoptions: u32,
     max_char: u32,
+    width: u32,
 ) -> ClassRanges {
     let caseless = options & PCRE2_CASELESS != 0 && options & (PCRE2_UTF | PCRE2_UCP) != 0;
-    let mut buffer = parse_class(parsed, start_ptr, caseless, xoptions, max_char);
+    // Without UTF mode a code unit of 16 bits has no room for another case
+    // above 0xffff.
+    let case_limit = if width == 16 && options & PCRE2_UTF == 0 {
+        0xffff
+    } else {
+        MAX_UTF_CODE_POINT
+    };
+    let mut buffer = parse_class(parsed, start_ptr, caseless, xoptions, max_char, case_limit);
     let mut cranges = ClassRanges::default();
 
     // The original sorts the ranges by their starts in place. The order of
@@ -366,7 +397,7 @@ pub(super) fn compile_optimize_class(
         .take_while(|range| range.1 < 0x100)
         .count();
     if high - low >= LEAST_RANGES_OF_LISTS - 1 {
-        let kept = char_lists_of(&ranges, &mut cranges);
+        let kept = char_lists_of(&ranges, &mut cranges, width);
         ranges.truncate(kept);
     }
     cranges.ranges = ranges;
@@ -387,6 +418,7 @@ mod tests {
             options | PCRE2_UTF,
             xoptions,
             MAX_UTF_CODE_POINT,
+            8,
         )
     }
 

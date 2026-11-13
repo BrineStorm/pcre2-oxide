@@ -23,16 +23,16 @@ mod repeat;
 mod test_support;
 
 use self::errors::*;
-use self::generate::{compile_work_size, Generator, MAX_PATTERN_SIZE};
+use self::generate::{compile_work_size, max_pattern_size, Generator};
 use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::context::CompileContext;
 use crate::find_bracket::{find_bracket, find_recurse};
 use crate::internal::{
-    CBITS_OFFSET, CTYPES_OFFSET, FCC_OFFSET, OP_BRA, OP_END, PCRE2_BSR_SET, PCRE2_DEREF_TABLES,
-    PCRE2_FIRSTCASELESS, PCRE2_FIRSTMAPSET, PCRE2_FIRSTSET, PCRE2_HASACCEPT, PCRE2_LASTCASELESS,
-    PCRE2_LASTSET, PCRE2_MATCH_EMPTY, PCRE2_NE_ATST_SET, PCRE2_NL_SET, PCRE2_NOJIT,
-    PCRE2_NOTEMPTY_SET, PCRE2_OPTIM_AUTO_POSSESS, PCRE2_OPTIM_DOTSTAR_ANCHOR,
+    CBITS_OFFSET, CTYPES_OFFSET, FCC_OFFSET, MAX_UTF_CODE_POINT, OP_BRA, OP_END, PCRE2_BSR_SET,
+    PCRE2_DEREF_TABLES, PCRE2_FIRSTCASELESS, PCRE2_FIRSTMAPSET, PCRE2_FIRSTSET, PCRE2_HASACCEPT,
+    PCRE2_LASTCASELESS, PCRE2_LASTSET, PCRE2_MATCH_EMPTY, PCRE2_NE_ATST_SET, PCRE2_NL_SET,
+    PCRE2_NOJIT, PCRE2_NOTEMPTY_SET, PCRE2_OPTIM_AUTO_POSSESS, PCRE2_OPTIM_DOTSTAR_ANCHOR,
     PCRE2_OPTIM_START_OPTIMIZE, PCRE2_STARTLINE,
 };
 use crate::newline::Newline;
@@ -122,9 +122,10 @@ enum Pso {
     Optmz(u32),
 }
 
-/// `pso_list` of the original. Each name is what follows `(*`.
+/// `pso_list` of the original. Each name is what follows `(*`. The first
+/// entry of the original, the item for UTF with the width of the library
+/// in its name, is `utf_item`.
 const PSO_LIST: &[(&[u8], Pso)] = &[
-    (b"UTF8)", Pso::Opt(PCRE2_UTF)),
     (b"UTF)", Pso::Opt(PCRE2_UTF)),
     (b"UCP)", Pso::Opt(PCRE2_UCP)),
     (b"NOTEMPTY)", Pso::Flg(PCRE2_NOTEMPTY_SET)),
@@ -367,6 +368,16 @@ struct Start {
 
 /// The first part of `pcre2_compile()`. Checks the options and reads the
 /// items at the start of the pattern.
+/// The pattern-start item for UTF that names the width of the library,
+/// `STRING_UTFn_RIGHTPAR` of the original.
+fn utf_item<U: CodeUnit>() -> &'static [u8] {
+    match U::WIDTH {
+        8 => b"UTF8)",
+        16 => b"UTF16)",
+        _ => b"UTF32)",
+    }
+}
+
 fn pattern_start<U: CodeUnit>(
     upattern: &[U],
     mut options: u32,
@@ -426,7 +437,10 @@ fn pattern_start<U: CodeUnit>(
     if options & PCRE2_LITERAL == 0 {
         while patlen - skipatstart >= 2 && pattern[skipatstart..].starts_with(b"(*") {
             let rest = &pattern[skipatstart + 2..];
-            let Some(&(name, pso)) = PSO_LIST.iter().find(|(name, _)| rest.starts_with(name))
+            let utf_item = (utf_item::<U>(), Pso::Opt(PCRE2_UTF));
+            let Some(&(name, pso)) = std::iter::once(&utf_item)
+                .chain(PSO_LIST)
+                .find(|(name, _)| rest.starts_with(name))
             else {
                 break;
             };
@@ -496,6 +510,14 @@ fn pattern_start<U: CodeUnit>(
         }
     }
 
+    // UTF-16 has no form for a surrogate, so an escape cannot give one.
+    if utf
+        && U::WIDTH == 16
+        && ccontext.compile_extra_options() & PCRE2_EXTRA_ALLOW_SURROGATE_ESCAPES != 0
+    {
+        return Err(CompileError::new(ERR91, skipatstart));
+    }
+
     // Check the UCP lockout.
     let ucp = external_options & PCRE2_UCP != 0;
     if ucp && external_options & PCRE2_NEVER_UCP != 0 {
@@ -507,7 +529,7 @@ fn pattern_start<U: CodeUnit>(
             return Err(CompileError::new(ERR104, skipatstart));
         }
         // In the 8-bit library the Turkish letters need UTF.
-        if !utf {
+        if U::WIDTH == 8 && !utf {
             return Err(CompileError::new(ERR105, skipatstart));
         }
         if xoptions & PCRE2_EXTRA_CASELESS_RESTRICT != 0 {
@@ -778,10 +800,8 @@ fn finish_compile<U: CodeUnit>(
     let unit_bytes = U::WIDTH as usize / 8;
     let lists_size = generator.cb.char_lists_size;
     let lists_units = lists_size / unit_bytes;
-    if length > MAX_PATTERN_SIZE
-        || lists_units > MAX_PATTERN_SIZE
-        || MAX_PATTERN_SIZE - length < lists_units
-    {
+    let most = max_pattern_size::<U>();
+    if length > most || lists_units > most || most - length < lists_units {
         return Err(CompileError::new(ERR20, 0));
     }
 
@@ -909,12 +929,15 @@ fn finish_compile<U: CodeUnit>(
         let utf = overall_options & PCRE2_UTF != 0;
         let ucp = overall_options & PCRE2_UCP != 0;
         // A code unit has another case when the tables or Unicode give it
-        // one.
+        // one. In 8-bit UTF mode a code unit above 127 is a part of a
+        // character and has no case. In 16 and 32 bits it is a character.
         let caseless = |unit: u32| {
             if unit < 128 || (!utf && !ucp && unit < 255) {
                 u32::from(cb.fcc[unit as usize]) != unit
-            } else {
+            } else if U::WIDTH == 8 {
                 ucp && !utf && ucd_othercase(unit) != unit
+            } else {
+                (utf || ucp) && unit <= MAX_UTF_CODE_POINT && ucd_othercase(unit) != unit
             }
         };
         let generate::CodeUnits {
@@ -951,12 +974,15 @@ fn finish_compile<U: CodeUnit>(
 
         if reqcuflags < generate::REQ_NONE {
             // In UTF mode a required code unit that continues the first
-            // character adds no character to the least length.
-            if !utf
-                || firstcuflags >= generate::REQ_NONE
-                || firstcu & 0x80 == 0
-                || reqcu & 0x80 == 0
-            {
+            // character adds no character to the least length. In UTF-8
+            // that can be any two units above 127, in UTF-16 the halves of
+            // a surrogate pair.
+            let one_character = match U::WIDTH {
+                8 => firstcu & 0x80 != 0 && reqcu & 0x80 != 0,
+                16 => firstcu & 0xf800 == 0xd800 && reqcu & 0xfc00 == 0xdc00,
+                _ => false,
+            };
+            if !utf || firstcuflags >= generate::REQ_NONE || !one_character {
                 minminlength += 1;
             }
             // An anchored pattern uses it only after an item of varying

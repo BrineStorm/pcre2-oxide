@@ -3,8 +3,13 @@
 //! Error numbers are positive for compile-time errors and negative for
 //! match-time and UTF errors. All of them are distinct.
 
+use crate::code_unit::CodeUnit;
 use crate::consts::{PCRE2_ERROR_BADDATA, PCRE2_ERROR_NOMEMORY};
 use crate::internal::COMPILE_ERROR_BASE;
+
+/// The number of the error for `\C` in a lookbehind, whose message names
+/// the UTF form of the library.
+const BACKSLASH_C_IN_LOOKBEHIND: i32 = COMPILE_ERROR_BASE + 36;
 
 /// Returns the text of an error message, or `None` for a number that is no
 /// error number.
@@ -19,21 +24,38 @@ pub fn error_message(enumber: i32) -> Option<&'static str> {
     texts.get(index).copied()
 }
 
+/// The text of an error message in the library of a width. One message
+/// names the UTF form, and the text of `error_message` is the one of the
+/// 8-bit library.
+fn error_message_of<U: CodeUnit>(enumber: i32) -> Option<&'static str> {
+    match (enumber, U::WIDTH) {
+        (BACKSLASH_C_IN_LOOKBEHIND, 16) => {
+            Some("\\C is not allowed in a lookbehind assertion in UTF-16 mode")
+        }
+        (BACKSLASH_C_IN_LOOKBEHIND, 32) => {
+            Some("\\C is not allowed in a lookbehind assertion in UTF-32 mode")
+        }
+        _ => error_message(enumber),
+    }
+}
+
 /// `pcre2_get_error_message()`. Copies the message into the buffer with a
-/// zero after it. Returns the length of the message, `PCRE2_ERROR_BADDATA`
-/// for an unknown error number, or `PCRE2_ERROR_NOMEMORY` when the buffer
-/// is too small. A message that does not fit is cut, and the zero is still
-/// written.
-pub fn get_error_message(enumber: i32, buffer: &mut [u8]) -> i32 {
+/// zero after it, in code units of the buffer. Returns the length of the
+/// message, `PCRE2_ERROR_BADDATA` for an unknown error number, or
+/// `PCRE2_ERROR_NOMEMORY` when the buffer is too small. A message that
+/// does not fit is cut, and the zero is still written.
+pub fn get_error_message<U: CodeUnit>(enumber: i32, buffer: &mut [U]) -> i32 {
     if buffer.is_empty() {
         return PCRE2_ERROR_NOMEMORY;
     }
-    let Some(message) = error_message(enumber) else {
+    let Some(message) = error_message_of::<U>(enumber) else {
         return PCRE2_ERROR_BADDATA;
     };
     let length = message.len().min(buffer.len() - 1);
-    buffer[..length].copy_from_slice(&message.as_bytes()[..length]);
-    buffer[length] = 0;
+    for (unit, &byte) in buffer.iter_mut().zip(&message.as_bytes()[..length]) {
+        *unit = U::from_u32(u32::from(byte));
+    }
+    buffer[length] = U::default();
     if length < message.len() {
         PCRE2_ERROR_NOMEMORY
     } else {
@@ -280,7 +302,10 @@ mod tests {
     fn numbers_outside_the_lists_have_no_message() {
         for enumber in [0, 1, 99, 221, 300, -77, -80, i32::MAX, i32::MIN] {
             assert_eq!(error_message(enumber), None, "{enumber}");
-            assert_eq!(get_error_message(enumber, &mut [0; 8]), PCRE2_ERROR_BADDATA);
+            assert_eq!(
+                get_error_message(enumber, &mut [0u8; 8]),
+                PCRE2_ERROR_BADDATA
+            );
         }
     }
 
@@ -312,7 +337,7 @@ mod tests {
         );
         assert_eq!(&buffer, b"\0");
         assert_eq!(
-            get_error_message(PCRE2_ERROR_NOMATCH, &mut []),
+            get_error_message::<u8>(PCRE2_ERROR_NOMATCH, &mut []),
             PCRE2_ERROR_NOMEMORY
         );
     }

@@ -445,6 +445,156 @@ mod tests {
         );
     }
 
+    /// The code units of a text, one for each character.
+    fn units<U: CodeUnit>(text: &str) -> Vec<U> {
+        text.chars().map(u32::from).map(U::from_u32).collect()
+    }
+
+    /// Compiles a pattern of ASCII characters, with a context that has
+    /// extra options, and gives the error code of a failure.
+    fn wide_compile<U: CodeUnit>(pattern: &str, options: u32, extra: u32) -> Result<(), i32> {
+        let mut context = crate::CompileContext::new();
+        context.set_compile_extra_options(extra);
+        crate::compile(&units::<U>(pattern), options, Some(&context))
+            .map(|_| ())
+            .map_err(|error| error.code)
+    }
+
+    // The expected values of the tests below come from the 16-bit and the
+    // 32-bit library of the original.
+
+    #[test]
+    fn wide_code_units_above_127_have_the_cases_of_unicode_in_utf_mode() {
+        use crate::consts::{PCRE2_CASELESS, PCRE2_UTF};
+        let caseless = PCRE2_UTF | PCRE2_CASELESS;
+        // The first code unit of the pattern has two cases.
+        assert_eq!(
+            wide_match::<u16>("\u{391}", "\u{3b1}", caseless),
+            (1, vec![0, 1])
+        );
+        assert_eq!(
+            wide_match::<u32>("\u{391}", "\u{3b1}", caseless),
+            (1, vec![0, 1])
+        );
+        assert_eq!(
+            wide_match::<u16>("\u{391}+", "\u{391}\u{3b1}\u{3b1}", caseless),
+            (1, vec![0, 3])
+        );
+        // A character with three cases starts with any of them.
+        assert_eq!(
+            wide_match::<u16>("\u{3a3}\u{3a3}", "x\u{3c3}\u{3c2}", caseless),
+            (1, vec![1, 3])
+        );
+        // Without a case the names of two groups differ.
+        assert_eq!(
+            wide_match::<u16>("(?<\u{5d0}>a)(?<\u{5d1}>b)(?&\u{5d0})", "aba", PCRE2_UTF),
+            (3, vec![0, 3, 0, 1, 1, 2])
+        );
+    }
+
+    #[test]
+    fn wide_classes_have_the_characters_from_256_on() {
+        use crate::consts::{PCRE2_CASELESS, PCRE2_ERROR_NOMATCH, PCRE2_UCP, PCRE2_UTF};
+        // A class with many ranges keeps them in lists.
+        let spaces = "[\u{1680}\u{180e}\u{2000}-\u{200a}\u{202f}\u{205f}\u{3000}]+";
+        for options in [0, PCRE2_UTF] {
+            assert_eq!(
+                wide_match::<u16>(spaces, "a\u{1680}\u{2005}\u{3000}", options),
+                (1, vec![1, 4])
+            );
+            assert_eq!(
+                wide_match::<u32>(spaces, "a\u{1680}\u{2005}\u{3000}", options),
+                (1, vec![1, 4])
+            );
+        }
+        // The 32-bit library has a list for the characters from 0x80000000
+        // on, which no text of Rust has.
+        let high = "[\\x{3000}-\\x{3001}\\x{3003}-\\x{3004}\\x{3006}-\\x{3007}\\x{8000}-\\x{ffff}\\x{100001}-\\x{100002}\\x{100004}-\\x{100005}\\x{90000000}-\\x{ffffffff}]";
+        let code = crate::compile(&units::<u32>(high), 0, None).expect("a valid pattern");
+        let mut data = crate::MatchData::from_pattern(&code);
+        let subject = [0x8fff_ffff, 0x9000_0000, 0xffff_ffff, 0x3002];
+        let rc = crate::match_pattern(&code, &subject, 0, 0, &mut data, None);
+        assert_eq!((rc, data.ovector()), (1, &[1, 2][..]));
+
+        // The map of a class is not the whole class, so a class of all
+        // characters below 256 is no class of all characters, and two
+        // negated classes with maps apart have characters in common.
+        assert_eq!(
+            wide_match::<u16>("[\\x00-\\xff]", "\u{100}", 0).0,
+            PCRE2_ERROR_NOMATCH
+        );
+        assert_eq!(
+            wide_match::<u16>("[^\\x00-\\x7f]+[^\\x80-\\xff]", "\u{100}\u{100}", 0),
+            (1, vec![0, 2])
+        );
+
+        // The value that ends a list of cases is a code unit of 32 bits,
+        // which is in no list.
+        let code = crate::compile(&units::<u32>("k"), PCRE2_CASELESS | PCRE2_UCP, None)
+            .expect("a valid pattern");
+        let rc = crate::match_pattern(&code, &[u32::MAX], 0, 0, &mut data, None);
+        assert_eq!(rc, PCRE2_ERROR_NOMATCH);
+    }
+
+    #[test]
+    fn wide_libraries_have_their_own_limits_and_items() {
+        use crate::consts::{PCRE2_EXTRA_ALLOW_SURROGATE_ESCAPES, PCRE2_UCP, PCRE2_UTF};
+        // The item for UTF mode names the width.
+        assert_eq!(wide_compile::<u16>("(*UTF16)a", 0, 0), Ok(()));
+        assert_eq!(wide_compile::<u32>("(*UTF32)a", 0, 0), Ok(()));
+        assert_eq!(wide_compile::<u8>("(*UTF8)a", 0, 0), Ok(()));
+        assert_eq!(wide_compile::<u16>("(*UTF8)a", 0, 0), Err(160));
+        assert_eq!(wide_compile::<u8>("(*UTF16)a", 0, 0), Err(160));
+
+        // The name of a verb has its length in a code unit.
+        let mark = format!("(*MARK:{})a", "n".repeat(300));
+        assert_eq!(wide_compile::<u8>(&mark, 0, 0), Err(176));
+        assert_eq!(wide_compile::<u16>(&mark, 0, 0), Ok(()));
+        let code = crate::compile(&units::<u16>(&mark), 0, None).expect("a valid pattern");
+        let mut data = crate::MatchData::from_pattern(&code);
+        assert_eq!(
+            crate::match_pattern(&code, &units::<u16>("a"), 0, 0, &mut data, None),
+            1
+        );
+        assert_eq!(data.mark().map(<[u16]>::len), Some(300));
+
+        // UTF-16 has no surrogates of their own.
+        let surrogates = PCRE2_EXTRA_ALLOW_SURROGATE_ESCAPES;
+        assert_eq!(wide_compile::<u16>("a", PCRE2_UTF, surrogates), Err(191));
+        assert_eq!(wide_compile::<u32>("a", PCRE2_UTF, surrogates), Ok(()));
+        assert_eq!(wide_compile::<u8>("a", PCRE2_UTF, surrogates), Ok(()));
+
+        // The Turkish letters are code units of the wide libraries.
+        let turkish = crate::consts::PCRE2_EXTRA_TURKISH_CASING;
+        assert_eq!(wide_compile::<u8>("a", PCRE2_UCP, turkish), Err(205));
+        assert_eq!(wide_compile::<u16>("a", PCRE2_UCP, turkish), Ok(()));
+
+        // The 32-bit library nests twice as many groups with options.
+        let nested = format!("{}a{}", "(?|".repeat(700), ")".repeat(700));
+        let mut context = crate::CompileContext::new();
+        context.set_parens_nest_limit(1000);
+        let compiles = |width: u32| match width {
+            16 => crate::compile(&units::<u16>(&nested), 0, Some(&context)).map(|_| ()),
+            _ => crate::compile(&units::<u32>(&nested), 0, Some(&context)).map(|_| ()),
+        };
+        assert_eq!(compiles(16).map_err(|error| error.code), Err(184));
+        assert_eq!(compiles(32).map_err(|error| error.code), Ok(()));
+
+        // One message names the UTF form of the library.
+        let message = |buffer: &[u16]| {
+            let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+            String::from_utf16_lossy(&buffer[..end])
+        };
+        let mut buffer = [0u16; 80];
+        assert_eq!(crate::get_error_message(136, &mut buffer), 58);
+        assert_eq!(
+            message(&buffer),
+            "\\C is not allowed in a lookbehind assertion in UTF-16 mode"
+        );
+        assert_eq!(crate::get_error_message(-1, &mut buffer), 8);
+        assert_eq!(message(&buffer), "no match");
+    }
+
     #[test]
     fn utf_32_has_one_unit_per_character() {
         assert_eq!(u32::valid_utf(&[0x10_ffff]), Ok(()));

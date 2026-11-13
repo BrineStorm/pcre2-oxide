@@ -5,8 +5,8 @@
 use std::sync::{Arc, Mutex};
 
 use pcre2_rs::{
-    Callout, CalloutBlock, PCRE2_CALLOUT_BACKTRACK, PCRE2_CALLOUT_STARTMATCH, PCRE2_ERROR_CALLOUT,
-    PCRE2_UNSET,
+    Callout, CalloutBlock, CodeUnit, PCRE2_CALLOUT_BACKTRACK, PCRE2_CALLOUT_STARTMATCH,
+    PCRE2_ERROR_CALLOUT, PCRE2_UNSET,
 };
 
 use crate::info::pchars;
@@ -36,7 +36,7 @@ impl CalloutState {
 
 /// The settings of a subject line that the callouts use.
 #[derive(Debug, Clone)]
-pub(crate) struct CalloutSettings {
+pub(crate) struct CalloutSettings<U: CodeUnit> {
     pub utf: bool,
     /// Show the captured strings.
     pub capture: bool,
@@ -51,7 +51,7 @@ pub(crate) struct CalloutSettings {
     pub error: [u32; 2],
     pub fail: [u32; 2],
     /// The text of the pattern, for the item after a callout.
-    pub pattern: Vec<u8>,
+    pub pattern: Vec<U>,
 }
 
 /// The delimiter that ends a callout string that starts with the given
@@ -66,7 +66,7 @@ pub(crate) fn end_delimiter(start: u8) -> u8 {
 
 /// Prints a string when `print` is set, and gives its printed length in
 /// either case, as `pchars()` does for a missing file.
-fn pchars_if(out: &mut Vec<u8>, text: &[u8], utf: bool, print: bool) -> usize {
+fn pchars_if<U: CodeUnit>(out: &mut Vec<u8>, text: &[U], utf: bool, print: bool) -> usize {
     if print {
         pchars(out, text, utf)
     } else {
@@ -75,11 +75,11 @@ fn pchars_if(out: &mut Vec<u8>, text: &[u8], utf: bool, print: bool) -> usize {
 }
 
 /// The callout function for the settings of a line.
-pub(crate) fn callout_function(
+pub(crate) fn callout_function<U: CodeUnit>(
     state: Arc<Mutex<CalloutState>>,
-    settings: CalloutSettings,
-) -> Callout {
-    Arc::new(move |cb: &CalloutBlock| {
+    settings: CalloutSettings<U>,
+) -> Callout<U> {
+    Arc::new(move |cb: &CalloutBlock<U>| {
         let mut guard = state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -113,7 +113,11 @@ pub(crate) fn callout_function(
 /// Shows a callout. The subject is shown at the first callout of a match,
 /// for a callout with a string or with captures, and with the extra
 /// output for a new try or a backtrack.
-fn show(state: &mut CalloutState, settings: &CalloutSettings, cb: &CalloutBlock) {
+fn show<U: CodeUnit>(
+    state: &mut CalloutState,
+    settings: &CalloutSettings<U>,
+    cb: &CalloutBlock<U>,
+) {
     let utf = settings.utf;
     let out = &mut state.out;
     let mut print_subject = state.first_callout || settings.capture || cb.callout_string.is_some();

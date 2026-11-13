@@ -8,6 +8,7 @@
 use super::engine::*;
 use crate::code_unit::CodeUnit;
 use crate::internal::*;
+use crate::reader;
 
 impl<U: CodeUnit> Matcher<'_, U> {
     /// The code position after a verb, with its name if it has one.
@@ -16,7 +17,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         let name_length = if matches!(op, OP_COMMIT | OP_PRUNE | OP_SKIP | OP_THEN) {
             0
         } else {
-            usize::from(self.op_at(ecode + 1))
+            reader::unit(self.code, ecode + 1) as usize
         };
         ecode + U::OP_LENGTHS[usize::from(op)] + name_length
     }

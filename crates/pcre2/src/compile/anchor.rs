@@ -86,7 +86,7 @@ impl<U: CodeUnit> AnchorInfo<'_, U> {
                     at += length + 1 + U::LINK_SIZE;
                 }
                 OP_MARK | OP_COMMIT_ARG | OP_PRUNE_ARG | OP_SKIP_ARG | OP_THEN_ARG => {
-                    at += usize::from(self.op(at + 1)) + self.length(at);
+                    at += reader::unit(self.code, at + 1) as usize + self.length(at);
                 }
                 _ => return at,
             }

@@ -15,3 +15,4 @@ mod study;
 mod substitute;
 mod tables;
 mod unicode;
+mod wide;

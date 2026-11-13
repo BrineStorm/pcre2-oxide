@@ -565,7 +565,7 @@ impl<U: CodeUnit> Scan<'_, U> {
     /// Looks at one item after the repeated item. `code` is moved over
     /// the item. The body of the loop of `compare_opcodes` of the original.
     fn inspect(&self, code: &mut usize, entered: bool, base: &Item, base_end: usize) -> Step {
-        let utf = self.cb.utf;
+        let nclass_is_map = U::WIDTH == 8 && !self.cb.utf;
         let mut c = self.op(*code);
 
         // Skip over callouts.
@@ -697,12 +697,13 @@ impl<U: CodeUnit> Scan<'_, U> {
             }
         }
         // One side is a map of the characters below 256. In the 8-bit
-        // library without UTF, OP_CLASS and OP_NCLASS are the same.
+        // library without UTF, OP_CLASS and OP_NCLASS are the same. In any
+        // other mode OP_NCLASS has every character from 256 on.
         else if base.op == OP_CLASS
             || item.op == OP_CLASS
-            || (!utf && (base.op == OP_NCLASS || item.op == OP_NCLASS))
+            || (nclass_is_map && (base.op == OP_NCLASS || item.op == OP_NCLASS))
         {
-            let base_has_map = base.op == OP_CLASS || (!utf && base.op == OP_NCLASS);
+            let base_has_map = base.op == OP_CLASS || (nclass_is_map && base.op == OP_NCLASS);
             let (set1, other, other_end) = if base_has_map {
                 (self.class_data(base, base_end), &item, end)
             } else {

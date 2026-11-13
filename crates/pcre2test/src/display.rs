@@ -1,5 +1,9 @@
-//! Helpers for showing strings and error offsets. After `utf8_to_ord()` and
-//! `error_direction()` in pcre2test.c and `ptrunc_8()` in pcre2test_inc.h.
+//! Helpers for showing strings and error offsets. After `utf8_to_ord()`,
+//! `utf16_to_ord()` and `error_direction()` in pcre2test.c and the `ptrunc`
+//! functions of the three widths in pcre2test_inc.h.
+
+use pcre2_rs::internal::ord2utf;
+use pcre2_rs::CodeUnit;
 
 /// The first byte of a UTF-8 character with `n` more bytes keeps the bits
 /// of this mask as data.
@@ -11,12 +15,14 @@ const UTF8_TABLE1: [u32; 6] = [0x7f, 0x7ff, 0xffff, 0x1f_ffff, 0x3ff_ffff, 0x7ff
 /// Reads one UTF-8 character from the start of `bytes`, which is not empty.
 /// The original definition of UTF-8 is used, with values up to 0x7fffffff
 /// in up to six bytes, which the tests use to make invalid code points.
+/// The bytes are the 8-bit code units of the driver in any of its modes.
 ///
 /// Returns the number of bytes and the code point. For a malformed
 /// character the number is zero or negative, the negated offset of the
 /// byte that is wrong, and the code point is no value to use.
-pub(crate) fn utf8_to_ord(bytes: &[u8]) -> (i32, u32) {
-    let Some(&first) = bytes.first() else {
+pub(crate) fn utf8_to_ord<U: CodeUnit>(bytes: &[U]) -> (i32, u32) {
+    let byte = |index: usize| bytes.get(index).map(|&unit| unit.to_u32() as u8);
+    let Some(first) = byte(0) else {
         return (0, 0);
     };
     let c = u32::from(first);
@@ -34,7 +40,7 @@ pub(crate) fn utf8_to_ord(bytes: &[u8]) -> (i32, u32) {
     let mut shift = 6 * additional;
     let mut d = (c & UTF8_TABLE3[additional]) << shift;
     for j in 0..additional {
-        let Some(&next) = bytes.get(j + 1) else {
+        let Some(next) = byte(j + 1) else {
             return (0, 0);
         };
         if next & 0xc0 != 0x80 {
@@ -53,6 +59,45 @@ pub(crate) fn utf8_to_ord(bytes: &[u8]) -> (i32, u32) {
         return (-(additional as i32 + 1), 0);
     }
     (additional as i32 + 1, d)
+}
+
+/// Reads one UTF-16 character from the start of `units`, which is not
+/// empty, `utf16_to_ord()`. Returns the number of code units and the code
+/// point, or -1 for a surrogate that is no part of a pair.
+fn utf16_to_ord<U: CodeUnit>(units: &[U]) -> (i32, u32) {
+    let c = units[0].to_u32();
+    if (0xdc00..=0xdfff).contains(&c) {
+        return (-1, 0);
+    }
+    if (0xd800..0xdc00).contains(&c) {
+        return match units.get(1).map(|&unit| unit.to_u32()) {
+            Some(low @ 0xdc00..=0xdfff) => (2, ((c & 0x3ff) << 10) + (low & 0x3ff) + 0x10000),
+            _ => (-1, 0),
+        };
+    }
+    (1, c)
+}
+
+/// Reads one character in the UTF form of the width from the start of a
+/// text, which is not empty, `utf_to_ord` of pcre2test_inc.h. A code unit
+/// of 32 bits is a character.
+pub(crate) fn utf_to_ord<U: CodeUnit>(text: &[U]) -> (i32, u32) {
+    match U::WIDTH {
+        8 => utf8_to_ord(text),
+        16 => utf16_to_ord(text),
+        _ => (1, text[0].to_u32()),
+    }
+}
+
+/// Writes a character in UTF-8, `ord_to_utf8()`, as the driver shows the
+/// characters of the wide modes. A value above 0x7fffffff has no such
+/// form and writes nothing.
+pub(crate) fn put_utf8(out: &mut Vec<u8>, c: u32) {
+    if c <= 0x7fff_ffff {
+        let mut buffer = [0; 6];
+        let length = ord2utf(c, &mut buffer);
+        out.extend_from_slice(&buffer[..length]);
+    }
 }
 
 /// Tells to which side of its offset a compile error refers. The standard
@@ -84,9 +129,25 @@ pub(crate) fn error_direction(code: i32, offset: usize) -> i32 {
 
 /// Appends up to ten characters of a pattern, the ones before the offset
 /// when `left` is set and the ones after it otherwise. Three dots mark the
-/// side on which the pattern goes on.
-pub(crate) fn ptrunc(out: &mut Vec<u8>, pattern: &[u8], offset: usize, left: bool, utf: bool) {
-    let is_continuation = |index: usize| pattern[index] & 0xc0 == 0x80;
+/// side on which the pattern goes on. `ptrunc_8()`, `ptrunc_16()` and
+/// `ptrunc_32()` of pcre2test_inc.h.
+pub(crate) fn ptrunc<U: CodeUnit>(
+    out: &mut Vec<u8>,
+    pattern: &[U],
+    offset: usize,
+    left: bool,
+    utf: bool,
+) {
+    // A code unit that continues a character in UTF-8 or UTF-16. In 32
+    // bits every code unit counts.
+    let is_continuation = |index: usize| {
+        let c = pattern[index].to_u32();
+        match U::WIDTH {
+            8 => utf && c & 0xc0 == 0x80,
+            16 => utf && c & 0xfc00 == 0xdc00,
+            _ => false,
+        }
+    };
     let mut start = offset.min(pattern.len());
     let mut end = start;
     let mut printed = 0;
@@ -95,20 +156,16 @@ pub(crate) fn ptrunc(out: &mut Vec<u8>, pattern: &[u8], offset: usize, left: boo
         while start > 0 && printed < 10 {
             printed += 1;
             start -= 1;
-            if utf {
-                while start > 0 && is_continuation(start) {
-                    start -= 1;
-                }
+            while start > 0 && is_continuation(start) {
+                start -= 1;
             }
         }
     } else {
         while end < pattern.len() && printed < 10 {
             printed += 1;
             end += 1;
-            if utf {
-                while end < pattern.len() && is_continuation(end) {
-                    end += 1;
-                }
+            while end < pattern.len() && is_continuation(end) {
+                end += 1;
             }
         }
     }
@@ -116,7 +173,24 @@ pub(crate) fn ptrunc(out: &mut Vec<u8>, pattern: &[u8], offset: usize, left: boo
     if left && start > 0 {
         out.extend_from_slice(b"...");
     }
-    out.extend_from_slice(&pattern[start..end]);
+    if U::WIDTH == 8 {
+        out.extend(pattern[start..end].iter().map(|&c| c.to_u32() as u8));
+    } else {
+        // The wide modes show a character above 255, or above 127 in UTF
+        // mode, in UTF-8. A surrogate pair is one character in either mode.
+        while start < end {
+            let (length, mut c) = utf_to_ord(&pattern[start..end]);
+            if length < 0 {
+                c = pattern[start].to_u32();
+            }
+            start += length.max(1) as usize;
+            if c > 0xff || (utf && c > 0x7f) {
+                put_utf8(out, c);
+            } else {
+                out.push(c as u8);
+            }
+        }
+    }
     if !left && end < pattern.len() {
         out.extend_from_slice(b"...");
     }
@@ -145,7 +219,7 @@ mod tests {
         assert_eq!(utf8_to_ord(b"\x80").0, 0);
         assert_eq!(utf8_to_ord(b"\xfe").0, 0);
         assert_eq!(utf8_to_ord(b"\xff").0, 0);
-        assert_eq!(utf8_to_ord(b"").0, 0);
+        assert_eq!(utf8_to_ord::<u8>(b"").0, 0);
         // The character runs over the end.
         assert_eq!(utf8_to_ord(b"\xc3").0, 0);
         assert_eq!(utf8_to_ord(b"\xe2\x82").0, 0);
@@ -183,6 +257,42 @@ mod tests {
         assert_eq!(show(accents, 24, true, true), "...éééééééééé");
         assert_eq!(show(accents, 24, true, false).len(), 13);
         assert_eq!(show(accents, 0, false, true), "éééééééééé...");
+    }
+
+    #[test]
+    fn wide_context_is_shown_in_utf8() {
+        fn show<U: CodeUnit>(pattern: &[U], offset: usize, left: bool, utf: bool) -> Vec<u8> {
+            let mut out = Vec::new();
+            ptrunc(&mut out, pattern, offset, left, utf);
+            out
+        }
+        // A surrogate pair is one character, which counts once in UTF mode.
+        let pattern: Vec<u16> = "ab😀é0123456789".encode_utf16().collect();
+        assert_eq!(show(&pattern, 5, true, true), "ab😀é".as_bytes());
+        assert_eq!(show(&pattern, 2, false, true), "😀é01234567...".as_bytes());
+        assert_eq!(show(&pattern, 15, true, false), b"...0123456789");
+        // Without UTF mode a character up to 255 is written as a byte.
+        assert_eq!(show(&pattern, 5, true, false), b"ab\xf0\x9f\x98\x80\xe9");
+        assert_eq!(show(&[0xdc00u16, 0x61], 2, true, true), b"\xed\xb0\x80a");
+
+        let pattern = [0x61u32, 0x1f600, 0x100, 0xe9];
+        assert_eq!(show(&pattern, 4, true, true), "a😀Āé".as_bytes());
+        assert_eq!(
+            show(&pattern, 1, false, false),
+            b"\xf0\x9f\x98\x80\xc4\x80\xe9"
+        );
+    }
+
+    #[test]
+    fn characters_are_read_in_the_utf_form_of_the_width() {
+        assert_eq!(utf_to_ord(&[0xd83du16, 0xde00]), (2, 0x1f600));
+        assert_eq!(utf_to_ord(&[0x20acu16, 0xde00]), (1, 0x20ac));
+        // A surrogate without its other half is no character.
+        assert_eq!(utf_to_ord(&[0xd83du16]).0, -1);
+        assert_eq!(utf_to_ord(&[0xd83du16, 0x61]).0, -1);
+        assert_eq!(utf_to_ord(&[0xde00u16, 0xd83d]).0, -1);
+        assert_eq!(utf_to_ord(&[0xd800u32, 0xdc00]), (1, 0xd800));
+        assert_eq!(utf_to_ord("é".as_bytes()), (2, 0xe9));
     }
 
     /// The numbers of the error codes of pcre2.h by name.

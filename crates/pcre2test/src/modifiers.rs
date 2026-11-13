@@ -627,7 +627,7 @@ fn ends_item(c: u8) -> bool {
     matches!(c, b',' | b'\n' | b' ' | 0)
 }
 
-impl Session<'_> {
+impl<U: CodeUnit> Session<'_, U> {
     fn compile_context_mut(&mut self, ctx: Ctx) -> &mut CompileContext {
         if ctx == Ctx::DefPat {
             &mut self.default_pat_context
@@ -636,7 +636,7 @@ impl Session<'_> {
         }
     }
 
-    fn match_context_mut(&mut self, ctx: Ctx) -> &mut MatchContext {
+    fn match_context_mut(&mut self, ctx: Ctx) -> &mut MatchContext<U> {
         if ctx == Ctx::DefDat {
             &mut self.default_dat_context
         } else {

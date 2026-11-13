@@ -388,7 +388,7 @@ impl<U: CodeUnit> StartBits<'_, U> {
                             .take_while(|&&c| c < NOTACHAR)
                         {
                             let mut c = c;
-                            if self.utf {
+                            if U::WIDTH == 8 && self.utf {
                                 let mut buffer = [0; 6];
                                 ord2utf(c, &mut buffer);
                                 c = u32::from(buffer[0]);

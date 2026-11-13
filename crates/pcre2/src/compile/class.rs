@@ -15,7 +15,7 @@ use super::errors::*;
 use super::escape::{
     ESC_d, ESC_h, ESC_p, ESC_s, ESC_v, ESC_w, ESC_D, ESC_H, ESC_P, ESC_S, ESC_V, ESC_W,
 };
-use super::generate::{Generator, MAX_PATTERN_SIZE};
+use super::generate::{max_pattern_size, Generator};
 use super::meta::*;
 use crate::code_unit::ord2utf;
 use crate::code_unit::CodeUnit;
@@ -270,6 +270,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                 options,
                 xoptions,
                 max_char::<U>(utf),
+                U::WIDTH,
             )
         } else {
             self.cb.class_ranges.pop_front().ok_or(ERR89)?
@@ -308,7 +309,8 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
         if self.lengthrun {
             let size = size.next_multiple_of(4);
             *lengthptr += if U::WIDTH == 8 { 2 } else { 1 } + U::LINK_SIZE;
-            if size > MAX_PATTERN_SIZE || self.cb.char_lists_size > MAX_PATTERN_SIZE - size {
+            let most = max_pattern_size::<U>();
+            if size > most || self.cb.char_lists_size > most - size {
                 return Err(ERR20);
             }
             self.cb.char_lists_size += size;
@@ -734,8 +736,9 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
         }
 
         // A class with every character is the opcode for any character.
-        // In UTF mode that needs the characters from 256 on as well.
-        if (!utf || negate_class != should_flip_negation)
+        // Outside the 8-bit library without UTF that needs the characters
+        // from 256 on as well.
+        if ((U::WIDTH == 8 && !utf) || negate_class != should_flip_negation)
             && self.classbits.iter().all(|&bits| bits == 0xff)
         {
             self.put(code, OP_ALLANY);

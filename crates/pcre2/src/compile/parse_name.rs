@@ -24,7 +24,7 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
     /// goes. It ends at the first entry of a name that is there already, so
     /// with PCRE2_DUPNAMES the entries after that one are not checked.
     pub(super) fn define_name(&mut self, terminator: u8) -> Result<(), i32> {
-        let pattern = self.pattern;
+        let pattern = self.upattern;
         let (mut name, length) = self.read_name(terminator)?;
 
         if self.cb.bracount >= MAX_GROUP_NUMBER {

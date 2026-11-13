@@ -17,7 +17,15 @@ use crate::consts::*;
 use crate::internal::{ucd_chartype, CTYPE_SPACE, CTYPE_WORD, UCP_GENTYPE, UCP_L, UCP_ND};
 
 /// The longest name of a verb in code units, `MAX_MARK` of the original.
-const MAX_MARK: usize = 255;
+/// The length stands in a code unit of the code, of which the wide modes
+/// use 16 bits.
+const fn max_mark<U: CodeUnit>() -> usize {
+    if U::WIDTH == 8 {
+        0xff
+    } else {
+        0xffff
+    }
+}
 
 /// A verb, `verbitem` of the original.
 struct Verb {
@@ -223,7 +231,7 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
                 // The length in characters is stored, and the limit is on
                 // the length in code units.
                 let length = self.parsed.len() - self.verblengthptr - 1;
-                if self.ptr - self.verbnamestart - 1 > MAX_MARK {
+                if self.ptr - self.verbnamestart - 1 > max_mark::<U>() {
                     self.ptr -= 1;
                     return Err(ERR76);
                 }

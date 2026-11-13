@@ -5,7 +5,7 @@
 use pcre2_rs::internal::*;
 use pcre2_rs::*;
 
-use crate::display::utf8_to_ord;
+use crate::display::{put_utf8, utf_to_ord};
 
 fn put(out: &mut Vec<u8>, text: &str) {
     out.extend_from_slice(text.as_bytes());
@@ -30,21 +30,21 @@ pub(crate) fn pchar(out: &mut Vec<u8>, c: u32, utf: bool) -> usize {
 }
 
 /// Prints a string, `pchars()`. In UTF mode a character can have several
-/// bytes. A byte that starts no valid character is printed by itself.
-/// Returns the number of characters written.
-pub(crate) fn pchars(out: &mut Vec<u8>, text: &[u8], utf: bool) -> usize {
+/// code units. A code unit that starts no valid character is printed by
+/// itself. Returns the number of characters written.
+pub(crate) fn pchars<U: CodeUnit>(out: &mut Vec<u8>, text: &[U], utf: bool) -> usize {
     let mut written = 0;
     let mut p = 0;
     while p < text.len() {
         if utf {
-            let (length, c) = utf8_to_ord(&text[p..]);
+            let (length, c) = utf_to_ord(&text[p..]);
             if length > 0 {
                 p += length as usize;
                 written += pchar(out, c, utf);
                 continue;
             }
         }
-        written += pchar(out, u32::from(text[p]), utf);
+        written += pchar(out, text[p].to_u32(), utf);
         p += 1;
     }
     written
@@ -203,7 +203,7 @@ pub struct PatternModifiers {
 }
 
 /// Writes what the `info` modifier shows about a compiled pattern.
-pub fn show_info(out: &mut Vec<u8>, re: &RealCode, modifiers: PatternModifiers) {
+pub fn show_info<U: CodeUnit>(out: &mut Vec<u8>, re: &RealCode<U>, modifiers: PatternModifiers) {
     let utf = re.overall_options & PCRE2_UTF != 0;
 
     put(out, &format!("Capture group count = {}\n", re.top_bracket));
@@ -232,23 +232,34 @@ pub fn show_info(out: &mut Vec<u8>, re: &RealCode, modifiers: PatternModifiers) 
             .chunks(entry_size.max(1))
             .take(usize::from(re.name_count))
         {
-            let name = entry.get(IMM2_SIZE..).unwrap_or(&[]);
-            let length = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+            let name = entry.get(U::IMM2_SIZE..).unwrap_or(&[]);
+            let length = name
+                .iter()
+                .position(|&c| c.to_u32() == 0)
+                .unwrap_or(name.len());
             let name = &name[..length];
             out.extend_from_slice(b"  ");
             // In UTF mode a name can have letters and digits outside ASCII
-            // and is written as it is. Otherwise every character outside
+            // and is written in UTF-8. Otherwise every character outside
             // ASCII is written as an escape.
-            if utf {
-                out.extend_from_slice(name);
+            if utf && U::WIDTH == 8 {
+                out.extend(name.iter().map(|&c| c.to_u32() as u8));
+            } else if utf {
+                let mut p = 0;
+                while p < name.len() {
+                    let (length, mut c) = utf_to_ord(&name[p..]);
+                    if length <= 0 {
+                        c = name[p].to_u32();
+                    }
+                    p += length.max(1) as usize;
+                    put_utf8(out, c);
+                }
             } else {
                 pchars(out, name, false);
             }
-            let padding = entry_size.saturating_sub(IMM2_SIZE + length);
+            let padding = entry_size.saturating_sub(U::IMM2_SIZE + length);
             out.extend(std::iter::repeat_n(b' ', padding));
-            let number = entry
-                .get(..IMM2_SIZE)
-                .map_or(0, |n| (usize::from(n[0]) << 8) | usize::from(n[1]));
+            let number = pcre2_rs::reader::imm2(entry, 0);
             out.extend_from_slice(format!("{number:3}\n").as_bytes());
         }
     }

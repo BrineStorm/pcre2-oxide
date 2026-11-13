@@ -1,21 +1,24 @@
 //! Printing of library error messages. After `print_error_message_file()`
 //! in pcre2test_inc.h and the `-error` option in pcre2test.c.
 
-use pcre2_rs::{get_error_message, PCRE2_ERROR_BADDATA};
+use pcre2_rs::{get_error_message, CodeUnit, PCRE2_ERROR_BADDATA};
 
+use crate::info::pchars;
 use crate::modifiers::strtol;
+use crate::Mode;
 
 /// Appends the message of a library error between `before` and `after`.
-/// Returns false when the library gave no usable message. With
-/// `badcode_ok`, an unknown error number is shown as such instead.
-pub(crate) fn print_error_message(
+/// The library of the code unit `U` gives the message. Returns false when
+/// the library gave no usable message. With `badcode_ok`, an unknown error
+/// number is shown as such instead.
+pub(crate) fn print_error_message<U: CodeUnit>(
     out: &mut Vec<u8>,
     errorcode: i32,
     before: &str,
     after: &str,
     badcode_ok: bool,
 ) -> bool {
-    let mut buffer = [0u8; 128];
+    let mut buffer = [U::default(); 128];
     let length = get_error_message(errorcode, &mut buffer);
     if length == PCRE2_ERROR_BADDATA && badcode_ok {
         out.extend_from_slice(
@@ -30,7 +33,7 @@ pub(crate) fn print_error_message(
             .as_bytes(),
         );
     } else {
-        let message_length = buffer.iter().position(|&c| c == 0);
+        let message_length = buffer.iter().position(|&c| c == U::default());
         if message_length != Some(length as usize) {
             out.extend_from_slice(
                 format!(
@@ -40,10 +43,8 @@ pub(crate) fn print_error_message(
             );
             return false;
         }
-        // The messages are printable ASCII, which the original shows as it
-        // is.
         out.extend_from_slice(before.as_bytes());
-        out.extend_from_slice(&buffer[..length as usize]);
+        pchars(out, &buffer[..length as usize], false);
         out.extend_from_slice(after.as_bytes());
     }
     length >= 0
@@ -54,6 +55,20 @@ pub(crate) fn print_error_message(
 /// list that is no such list, the complaint about the element at which the
 /// output stops.
 pub fn error_list(list: &str) -> (Vec<u8>, Option<String>) {
+    error_list_in_mode(list, Mode::Bits8)
+}
+
+/// Shows the messages for a list of error numbers like `error_list()`,
+/// with the messages of the library of a mode.
+pub fn error_list_in_mode(list: &str, mode: Mode) -> (Vec<u8>, Option<String>) {
+    match mode {
+        Mode::Bits8 => error_list_of::<u8>(list),
+        Mode::Bits16 => error_list_of::<u16>(list),
+        Mode::Bits32 => error_list_of::<u32>(list),
+    }
+}
+
+fn error_list_of<U: CodeUnit>(list: &str) -> (Vec<u8>, Option<String>) {
     let mut out = Vec::new();
     let mut rest = list.as_bytes();
     loop {
@@ -68,7 +83,7 @@ pub fn error_list(list: &str) -> (Vec<u8>, Option<String>) {
             }
         };
         out.extend_from_slice(format!("Error {errorcode}: ").as_bytes());
-        print_error_message(&mut out, errorcode, "", "\n", true);
+        print_error_message::<U>(&mut out, errorcode, "", "\n", true);
         if after.is_none() {
             return (out, None);
         }
@@ -82,7 +97,7 @@ mod tests {
 
     fn printed(errorcode: i32, badcode_ok: bool) -> (bool, String) {
         let mut out = Vec::new();
-        let ok = print_error_message(&mut out, errorcode, " (", ")\n", badcode_ok);
+        let ok = print_error_message::<u8>(&mut out, errorcode, " (", ")\n", badcode_ok);
         (ok, String::from_utf8(out).unwrap())
     }
 

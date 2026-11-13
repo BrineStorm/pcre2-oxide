@@ -5,8 +5,8 @@
 use pcre2_rs::{
     dfa_match, match_pattern, next_match, substring_copy_byname, substring_copy_bynumber,
     substring_get_byname, substring_get_bynumber, substring_length_byname,
-    substring_length_bynumber, substring_list_get, substring_number_from_name, Code, MatchData,
-    PCRE2_ERROR_BADUTFOFFSET, PCRE2_ERROR_DEPTHLIMIT, PCRE2_ERROR_HEAPLIMIT,
+    substring_length_bynumber, substring_list_get, substring_number_from_name, Code, CodeUnit,
+    MatchData, PCRE2_ERROR_BADUTFOFFSET, PCRE2_ERROR_DEPTHLIMIT, PCRE2_ERROR_HEAPLIMIT,
     PCRE2_ERROR_MATCHLIMIT, PCRE2_ERROR_NOMATCH, PCRE2_ERROR_NOUNIQUESUBSTRING, PCRE2_ERROR_NULL,
     PCRE2_ERROR_PARTIAL, PCRE2_ERROR_UTF32_ERR2, PCRE2_ERROR_UTF8_ERR1, PCRE2_UNSET,
 };
@@ -34,16 +34,19 @@ const DFA_START_RWS_KIB: u32 = 30;
 const COPY_BUFFER: usize = 256;
 
 /// A part of the subject, or nothing for offsets that do not make one.
-fn part(text: &[u8], start: usize, end: usize) -> &[u8] {
+fn part<U>(text: &[U], start: usize, end: usize) -> &[U] {
     text.get(start..end).unwrap_or_default()
 }
 
-impl Session<'_> {
+impl<U: CodeUnit> Session<'_, U> {
     /// Matches the pattern against a subject, as often as a global match
     /// asks, and shows the results.
-    pub(crate) fn match_subject(&mut self, subject: &[u8], utf: bool) -> Outcome {
+    pub(crate) fn match_subject(&mut self, subject: &[U], utf: bool) -> Outcome {
+        // The POSIX interface exists in 8 bits alone, where the code units
+        // are the bytes that it takes.
         if self.pat_patctl.shared.control & CTL_POSIX != 0 {
-            return self.match_posix(subject, utf);
+            let bytes: Vec<u8> = subject.iter().map(|&c| c.to_u32() as u8).collect();
+            return self.match_posix(&bytes, utf);
         }
         // A session without a compiled pattern, which only tests make, has
         // nothing to match.
@@ -120,7 +123,7 @@ impl Session<'_> {
             // With zero_terminate the library sees the subject up to its
             // first zero.
             let matched_text = if control & CTL_ZERO_TERMINATE != 0 {
-                let end = text.iter().position(|&c| c == 0).unwrap_or(ulen);
+                let end = text.iter().position(|&c| c.to_u32() == 0).unwrap_or(ulen);
                 &text[..end]
             } else {
                 text
@@ -280,8 +283,8 @@ impl Session<'_> {
     /// the result of the last match.
     fn check_match_limit(
         &mut self,
-        code: &Code,
-        subject: &[u8],
+        code: &Code<U>,
+        subject: &[U],
         offset: usize,
         options: u32,
         error: i32,
@@ -385,7 +388,7 @@ impl Session<'_> {
     /// of strings shown.
     fn show_match(
         &mut self,
-        text: &[u8],
+        text: &[U],
         ovector: &[usize],
         capcount: i32,
         maxcapcount: usize,
@@ -445,7 +448,7 @@ impl Session<'_> {
         }
 
         if control & CTL_MARK != 0 {
-            if let Some(mark) = self.match_data.mark().map(<[u8]>::to_vec) {
+            if let Some(mark) = self.match_data.mark().map(<[U]>::to_vec) {
                 self.print("MK: ");
                 pchars(&mut self.out, &mark, utf);
                 self.print("\n");
@@ -460,13 +463,13 @@ impl Session<'_> {
         self.print(&format!("{what} substring "));
         self.out.extend_from_slice(id);
         self.print(&format!("{detail} failed ({rc}): "));
-        print_error_message(&mut self.out, rc, "", "\n", false)
+        print_error_message::<U>(&mut self.out, rc, "", "\n", false)
     }
 
     /// Shows the captured strings that the copy and get modifiers ask for,
     /// by number, by name and as a list, `copy_and_get()`. Returns false
     /// when an error has no message.
-    fn copy_and_get(&mut self, code: &Code, subject: &[u8], utf: bool, capcount: usize) -> bool {
+    fn copy_and_get(&mut self, code: &Code<U>, subject: &[U], utf: bool, capcount: usize) -> bool {
         let numbers = |list: &[i32]| -> Vec<u32> {
             list.iter()
                 .take_while(|&&n| n >= 0)
@@ -485,7 +488,7 @@ impl Session<'_> {
         let get_names = names(&self.dat_datctl.get_names);
 
         for n in copy_numbers {
-            let mut buffer = [0; COPY_BUFFER];
+            let mut buffer = [U::default(); COPY_BUFFER];
             let copied = substring_copy_bynumber(&self.match_data, code, subject, n, &mut buffer);
             match copied {
                 Err(rc) => {
@@ -510,9 +513,11 @@ impl Session<'_> {
         }
 
         for name in copy_names {
-            let group = self.group_of_name(code, &name);
-            let mut buffer = [0; COPY_BUFFER];
-            let copied = substring_copy_byname(&self.match_data, code, subject, &name, &mut buffer);
+            let units = self.name_units(&name, utf);
+            let group = self.group_of_name(code, &name, &units);
+            let mut buffer = [U::default(); COPY_BUFFER];
+            let copied =
+                substring_copy_byname(&self.match_data, code, subject, &units, &mut buffer);
             match copied {
                 Err(rc) => {
                     if !self.substring_failed("Copy", &quoted(&name), "", rc) {
@@ -526,7 +531,7 @@ impl Session<'_> {
                     self.show_group(&name, group);
                 }
             }
-            match substring_length_byname(&self.match_data, code, &name) {
+            match substring_length_byname(&self.match_data, code, &units) {
                 Err(rc) => {
                     if !self.substring_failed("Get", &quoted(&name), " length", rc) {
                         return false;
@@ -552,8 +557,9 @@ impl Session<'_> {
         }
 
         for name in get_names {
-            let group = self.group_of_name(code, &name);
-            match substring_get_byname(&self.match_data, code, subject, &name) {
+            let units = self.name_units(&name, utf);
+            let group = self.group_of_name(code, &name, &units);
+            match substring_get_byname(&self.match_data, code, subject, &units) {
                 Err(rc) => {
                     if !self.substring_failed("Get", &quoted(&name), "", rc) {
                         return false;
@@ -572,7 +578,7 @@ impl Session<'_> {
             match substring_list_get(&self.match_data, subject) {
                 Err(rc) => {
                     self.print(&format!("get substring list failed ({rc}): "));
-                    if !print_error_message(&mut self.out, rc, "", "\n", false) {
+                    if !print_error_message::<U>(&mut self.out, rc, "", "\n", false) {
                         return false;
                     }
                 }
@@ -591,10 +597,17 @@ impl Session<'_> {
         true
     }
 
+    /// The name of a group for the copy and get modifiers in code units of
+    /// the width, as `to16()` and `to32()` make it for the wide modes. A
+    /// name that cannot be converted is taken as an empty one.
+    fn name_units(&mut self, name: &[u8], utf: bool) -> Vec<U> {
+        self.units_of(name, utf).unwrap_or_default()
+    }
+
     /// The number of the group with a name, with a report when the name is
-    /// absent.
-    fn group_of_name(&mut self, code: &Code, name: &[u8]) -> Result<u32, i32> {
-        let group = substring_number_from_name(code, name);
+    /// absent. `units` is the name in code units.
+    fn group_of_name(&mut self, code: &Code<U>, name: &[u8], units: &[U]) -> Result<u32, i32> {
+        let group = substring_number_from_name(code, units);
         if matches!(group, Err(rc) if rc != PCRE2_ERROR_NOUNIQUESUBSTRING) {
             self.print("Number not found for group \"");
             self.out.extend_from_slice(name);
@@ -625,7 +638,7 @@ impl Session<'_> {
 
     /// Shows the string of the whole match, with the characters around it
     /// that the match looked at or with the start that `\K` moved.
-    fn show_matched_string(&mut self, text: &[u8], start: usize, end: usize, utf: bool) {
+    fn show_matched_string(&mut self, text: &[U], start: usize, end: usize, utf: bool) {
         let control = self.dat_datctl.shared.control;
         let leftchar = self.match_data.leftchar();
         let rightchar = self.match_data.rightchar();
@@ -655,7 +668,7 @@ impl Session<'_> {
     /// Shows a partial match. The start is where the match started, before
     /// any `\K`. With allusedtext the characters before it that the match
     /// looked at are shown too.
-    fn show_partial(&mut self, text: &[u8], ovector: &[usize], utf: bool) {
+    fn show_partial(&mut self, text: &[U], ovector: &[usize], utf: bool) {
         let control = self.dat_datctl.shared.control;
         let leftchar = if control & CTL_ALLUSEDTEXT != 0 {
             self.match_data.leftchar()
@@ -665,7 +678,7 @@ impl Session<'_> {
         self.print("Partial match");
         let mut rubric = 0;
         if control & CTL_MARK != 0 {
-            if let Some(mark) = self.match_data.mark().map(<[u8]>::to_vec) {
+            if let Some(mark) = self.match_data.mark().map(<[U]>::to_vec) {
                 self.print(", mark=");
                 rubric = pchars(&mut self.out, &mark, utf) + 7;
             }
@@ -698,7 +711,7 @@ impl Session<'_> {
                 if gmatched == 0 {
                     self.print("No match");
                     if control & CTL_MARK != 0 {
-                        if let Some(mark) = self.match_data.mark().map(<[u8]>::to_vec) {
+                        if let Some(mark) = self.match_data.mark().map(<[U]>::to_vec) {
                             self.print(", mark = ");
                             pchars(&mut self.out, &mark, utf);
                         }
@@ -711,11 +724,11 @@ impl Session<'_> {
                 }
             }
             PCRE2_ERROR_BADUTFOFFSET => {
-                self.print(&format!("Error {rc} (bad UTF-8 offset)\n"));
+                self.print(&format!("Error {rc} (bad UTF-{} offset)\n", U::WIDTH));
             }
             _ => {
                 self.print(&format!("Failed: error {rc}: "));
-                if !print_error_message(&mut self.out, rc, "", "", false) {
+                if !print_error_message::<U>(&mut self.out, rc, "", "", false) {
                     return false;
                 }
                 if (PCRE2_ERROR_UTF32_ERR2..=PCRE2_ERROR_UTF8_ERR1).contains(&rc) {

@@ -3,16 +3,16 @@
 use pcre2_rs::internal::{PCRE2_HASBKPORX, PCRE2_NL_SET};
 use pcre2_rs::{
     callout_enumerate, compile, pattern_convert, pattern_convert_into, serialize_encode, Code,
-    CompileError, ConvertContext, ConvertError, StackGuard, Tables, PCRE2_CONVERT_NO_UTF_CHECK,
-    PCRE2_CONVERT_UTF, PCRE2_ERROR_JIT_BADOPTION, PCRE2_ERROR_NULL, PCRE2_ERROR_NULL_PATTERN,
-    PCRE2_LITERAL, PCRE2_MATCH_INVALID_UTF, PCRE2_NEVER_UCP, PCRE2_NEVER_UTF, PCRE2_NO_UTF_CHECK,
-    PCRE2_UTF,
+    CodeUnit, CompileError, ConvertContext, ConvertError, StackGuard, Tables,
+    PCRE2_CONVERT_NO_UTF_CHECK, PCRE2_CONVERT_UTF, PCRE2_ERROR_JIT_BADOPTION, PCRE2_ERROR_NULL,
+    PCRE2_ERROR_NULL_PATTERN, PCRE2_LITERAL, PCRE2_MATCH_INVALID_UTF, PCRE2_NEVER_UCP,
+    PCRE2_NEVER_UTF, PCRE2_NO_UTF_CHECK, PCRE2_UTF,
 };
 use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::callout::end_delimiter;
-use crate::display::{error_direction, ptrunc, utf8_to_ord};
+use crate::display::{error_direction, ptrunc, utf8_to_ord, utf_to_ord};
 use crate::errors::print_error_message;
 use crate::info::{pchars, show_info, PatternModifiers};
 use crate::input::is_space;
@@ -57,7 +57,81 @@ const PUSH_SUPPORTED_COMPILE_CONTROLS2: u32 =
 /// The controls that apply only at compile time with `push`.
 const PUSH_COMPILE_ONLY_CONTROLS: u32 = CTL_JITVERIFY;
 
-impl Session<'_> {
+/// Why the bytes of a pattern cannot become code units of a wide mode, with
+/// the result codes of `to16()` and `to32()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WideError {
+    /// The bytes are no valid UTF-8, -1.
+    Malformed,
+    /// A character above 0x10ffff in UTF mode, -2.
+    AboveUtf,
+    /// A character above 0xffff in 16 bits without UTF mode, -3.
+    AboveUnit,
+}
+
+/// Converts the bytes of a pattern into code units of the width, `to16()`
+/// and `to32()` of pcre2test_inc.h. In 8 bits the bytes are the code
+/// units. In the wide modes they are too, unless UTF mode or the
+/// utf8_input modifier asks to read them as UTF-8, in the old form with up
+/// to six bytes. Surrogates pass, so that invalid UTF strings can be made.
+/// In 32 bits without UTF mode the byte 0xff sets the top bit of the
+/// character after it.
+fn to_units<U: CodeUnit>(bytes: &[u8], utf: bool, utf8_input: bool) -> Result<Vec<U>, WideError> {
+    if U::WIDTH == 8 || !(utf || utf8_input) {
+        return Ok(bytes.iter().map(|&c| U::from_u32(u32::from(c))).collect());
+    }
+    let mut units = Vec::with_capacity(bytes.len());
+    let mut p = 0;
+    while p < bytes.len() {
+        let mut topbit = 0;
+        if U::WIDTH == 32 && !utf && bytes[p] == 0xff && bytes.len() - p > 1 {
+            topbit = 0x8000_0000;
+            p += 1;
+        }
+        let (length, c) = utf8_to_ord(&bytes[p..]);
+        if length <= 0 {
+            return Err(WideError::Malformed);
+        }
+        if U::WIDTH == 16 && !utf && c > 0xffff {
+            return Err(WideError::AboveUnit);
+        }
+        if (U::WIDTH == 16 || utf) && c > 0x10_ffff {
+            return Err(WideError::AboveUtf);
+        }
+        p += length as usize;
+        let mut buffer = [U::default(); 2];
+        let count = U::ord2utf(c | topbit, &mut buffer);
+        units.extend_from_slice(&buffer[..count]);
+    }
+    Ok(units)
+}
+
+impl<U: CodeUnit> Session<'_, U> {
+    /// Converts bytes of the input into code units for the current pattern
+    /// and keeps the buffer of the wide modes large enough for them, as
+    /// `to16()` and `to32()` do.
+    pub(crate) fn units_of(&mut self, bytes: &[u8], utf: bool) -> Result<Vec<U>, WideError> {
+        let unit_bytes = U::WIDTH as usize / 8;
+        if unit_bytes > 1 {
+            let needed = unit_bytes * (bytes.len() + 1);
+            if self.wide_buffer_size < needed {
+                self.wide_buffer_size = needed.max(2048 * unit_bytes);
+            }
+        }
+        let utf8_input = self.pat_patctl.shared.control & CTL_UTF8_INPUT != 0;
+        to_units(bytes, utf, utf8_input)
+    }
+
+    /// The size in bytes of the buffer that has the pattern in code units,
+    /// `pbuffer_size` of pcre2test_inc.h.
+    fn pattern_buffer_size(&self) -> usize {
+        if U::WIDTH == 8 {
+            self.pbuffer_size
+        } else {
+            self.wide_buffer_size
+        }
+    }
+
     /// Processes the pattern line in `buffer`. `Err` is the exit code after
     /// input that the original refuses to read.
     pub(crate) fn process_pattern(&mut self) -> Result<Outcome, i32> {
@@ -112,11 +186,21 @@ impl Session<'_> {
 
         let control = self.pat_patctl.shared.control;
         let control2 = self.pat_patctl.shared.control2;
+        // The match_invalid_utf option sets UTF mode in the compiler too.
+        let options = self.pat_patctl.shared.options;
+        let utf = options & (PCRE2_UTF | PCRE2_MATCH_INVALID_UTF) != 0;
 
-        // The utf8_input modifier is for the 16-bit and 32-bit libraries.
+        // The utf8_input modifier is for the 16-bit and 32-bit libraries,
+        // without UTF mode.
         if control & CTL_UTF8_INPUT != 0 {
-            self.print("** The utf8_input modifier is not allowed in 8-bit mode\n");
-            return Ok(Outcome::Skip);
+            if U::WIDTH == 8 {
+                self.print("** The utf8_input modifier is not allowed in 8-bit mode\n");
+                return Ok(Outcome::Skip);
+            }
+            if utf {
+                self.print("** The utf and utf8_input modifiers are mutually exclusive\n");
+                return Ok(Outcome::Skip);
+            }
         }
 
         if self.pat_patctl.convert_type != CONVERT_UNSET && control & CTL_POSIX != 0 {
@@ -143,7 +227,7 @@ impl Session<'_> {
 
         // The pattern may be given in hex, or with repeated parts that are
         // expanded here.
-        self.pattern = if control & CTL_HEXPAT != 0 {
+        let text = if control & CTL_HEXPAT != 0 {
             match hex_pattern(&text) {
                 Ok(pattern) => pattern,
                 Err(message) => {
@@ -227,7 +311,12 @@ impl Session<'_> {
         }
 
         if control & CTL_POSIX != 0 {
-            return Ok(self.compile_posix());
+            if U::WIDTH != 8 {
+                self.print("** The POSIX interface is available only in 8-bit mode\n");
+                return Ok(Outcome::Skip);
+            }
+            self.pattern = text.iter().map(|&c| U::from_u32(u32::from(c))).collect();
+            return Ok(self.compile_posix(&text));
         }
 
         // Controls that act later are ignored with push. Replacements are
@@ -259,8 +348,25 @@ impl Session<'_> {
             }
         }
 
-        let options = self.pat_patctl.shared.options;
-        let utf = options & (PCRE2_UTF | PCRE2_MATCH_INVALID_UTF) != 0;
+        // The wide modes convert the bytes of the pattern.
+        self.pattern = match self.units_of(&text, utf) {
+            Ok(pattern) => pattern,
+            Err(error) => {
+                self.print(&match error {
+                    WideError::Malformed => format!(
+                        "** Failed: invalid UTF-8 string cannot be converted to {}-bit string\n",
+                        U::WIDTH
+                    ),
+                    WideError::AboveUtf => "** Failed: character value greater than 0x10ffff \
+                                            cannot be converted to UTF\n"
+                        .to_string(),
+                    WideError::AboveUnit => "** Failed: character value greater than 0xffff \
+                                             cannot be converted to 16-bit in non-UTF mode\n"
+                        .to_string(),
+                });
+                return Ok(Outcome::Skip);
+            }
+        };
 
         if self.pat_patctl.convert_type != CONVERT_UNSET {
             if let Some(outcome) = self.convert_pattern(utf) {
@@ -305,7 +411,7 @@ impl Session<'_> {
                 // a build of the original without it.
                 if self.pat_patctl.jit != 0 && control & CTL_JITVERIFY != 0 {
                     self.print("JIT compilation was not successful");
-                    if !print_error_message(
+                    if !print_error_message::<U>(
                         &mut self.out,
                         PCRE2_ERROR_JIT_BADOPTION,
                         " (",
@@ -426,7 +532,7 @@ impl Session<'_> {
             })
         } else if convert_length != CONVERT_UNSET {
             let most = 32 * self.pattern.len() + 64;
-            let mut buffer = vec![0; (convert_length as usize).min(most)];
+            let mut buffer = vec![U::default(); (convert_length as usize).min(most)];
             pattern_convert_into(&self.pattern, options, &mut buffer, Some(&context)).map(
                 |length| {
                     buffer.truncate(length);
@@ -443,7 +549,7 @@ impl Session<'_> {
                     "** Pattern conversion error at offset {}: ",
                     error.offset
                 ));
-                if print_error_message(&mut self.out, error.code, "", "\n", false) {
+                if print_error_message::<U>(&mut self.out, error.code, "", "\n", false) {
                     Some(Outcome::Skip)
                 } else {
                     Some(Outcome::Abend)
@@ -453,7 +559,7 @@ impl Session<'_> {
                 pchars(&mut self.out, &converted, utf);
                 self.print("\n");
                 // The original copies the result into its pattern buffer.
-                if converted.len() + 1 > self.pbuffer_size {
+                if (converted.len() + 1) * (U::WIDTH as usize / 8) > self.pattern_buffer_size() {
                     self.print("** Pattern conversion is too long for the buffer\n");
                     return Some(Outcome::Skip);
                 }
@@ -465,7 +571,7 @@ impl Session<'_> {
 
     /// Shows the code and the information that the controls ask for, and
     /// the callouts. `show_pattern_info()` of pcre2test_inc.h.
-    pub(crate) fn show_pattern_info(&mut self, code: &Code) {
+    pub(crate) fn show_pattern_info(&mut self, code: &Code<U>) {
         let control = self.pat_patctl.shared.control;
         let control2 = self.pat_patctl.shared.control2;
         let re = code.real_code();
@@ -473,10 +579,11 @@ impl Session<'_> {
         // the name table from the whole size, which leaves the code.
         if control & CTL_MEMORY != 0 {
             // The lists of characters count as code, as in the original.
-            let code_size = re.code.len() + re.char_lists.len();
+            let unit_bytes = U::WIDTH as usize / 8;
+            let code_size = re.code.len() * unit_bytes + re.char_lists.len();
             self.print(&format!("Memory allocation - code size : {code_size}\n"));
             if !re.name_table.is_empty() {
-                let data_size = re.name_table.len();
+                let data_size = re.name_table.len() * unit_bytes;
                 self.print(&format!("Memory allocation - data size : {data_size}\n"));
             }
         }
@@ -508,7 +615,7 @@ impl Session<'_> {
 
     /// Lists the callouts of a pattern, each with the item after it.
     /// `callout_enumerate_function()` of pcre2test_inc.h.
-    fn show_callouts(&mut self, code: &Code) {
+    fn show_callouts(&mut self, code: &Code<U>) {
         let utf = code.real_code().overall_options & PCRE2_UTF != 0;
         let pattern = &self.pattern;
         let out = &mut self.out;
@@ -527,7 +634,7 @@ impl Session<'_> {
             // as one code unit.
             let start = cb.pattern_position.min(pattern.len());
             let mut length = cb.next_item_length;
-            if length == 0 && start < pattern.len() && pattern[start] != 0 {
+            if length == 0 && start < pattern.len() && pattern[start].to_u32() != 0 {
                 length = 1;
             }
             let end = (start + length).min(pattern.len());
@@ -537,7 +644,7 @@ impl Session<'_> {
         });
         if rc != 0 {
             self.print(&format!("Callout enumerate failed: error {rc}: "));
-            print_error_message(&mut self.out, rc, "", "\n", false);
+            print_error_message::<U>(&mut self.out, rc, "", "\n", false);
         }
     }
 
@@ -548,16 +655,17 @@ impl Session<'_> {
         let direction = error_direction(code, offset);
 
         self.print(&format!("Failed: error {code} at offset {offset}: "));
-        if !print_error_message(&mut self.out, code, "", "\n", false) {
+        if !print_error_message::<U>(&mut self.out, code, "", "\n", false) {
             return Outcome::Abend;
         }
 
-        // The error offset must not cut a UTF-8 character in two. The text
-        // to the left of it is valid even when the pattern is not.
+        // The error offset must not cut a character of UTF-8 or UTF-16 in
+        // two. The text to the left of it is valid even when the pattern
+        // is not.
         if utf {
             let mut rest = &self.pattern[..offset.min(self.pattern.len())];
             while !rest.is_empty() {
-                let (length, _) = utf8_to_ord(rest);
+                let (length, _) = utf_to_ord(rest);
                 if length <= 0 {
                     self.print(&format!("** Erroroffset {offset} splits a UTF character\n"));
                     return Outcome::Abend;
@@ -875,6 +983,60 @@ mod tests {
         assert_eq!(session_after(b"/41 42 'c d'/hex\n").pattern, b"ABc d");
         assert_eq!(session_after(b"/a\\[bc]{2}d/expand\n").pattern, b"abcbcd");
         assert_eq!(session_after(b"/a\\[bc]{2}d/\n").pattern, b"a\\[bc]{2}d");
+    }
+
+    #[test]
+    fn wide_patterns_are_bytes_or_utf8() {
+        use super::{to_units, WideError};
+        let text = "aé€😀";
+        let bytes = text.as_bytes();
+        // Without UTF mode and utf8_input a byte is a code unit.
+        let plain: Vec<u16> = bytes.iter().map(|&c| u16::from(c)).collect();
+        assert_eq!(to_units::<u16>(bytes, false, false), Ok(plain));
+        assert_eq!(to_units::<u8>(bytes, true, true), Ok(bytes.to_vec()));
+        let utf16: Vec<u16> = text.encode_utf16().collect();
+        assert_eq!(to_units::<u16>(bytes, true, false), Ok(utf16));
+        let utf32: Vec<u32> = text.chars().map(u32::from).collect();
+        assert_eq!(to_units::<u32>(bytes, true, false), Ok(utf32.clone()));
+        assert_eq!(to_units::<u32>(bytes, false, true), Ok(utf32));
+
+        // A surrogate passes, so that an invalid string can be made.
+        assert_eq!(
+            to_units::<u16>(b"\xed\xa0\x80", true, false),
+            Ok(vec![0xd800])
+        );
+        assert_eq!(
+            to_units::<u16>(b"a\xff", true, false),
+            Err(WideError::Malformed)
+        );
+        assert_eq!(
+            to_units::<u16>("😀".as_bytes(), false, true),
+            Err(WideError::AboveUnit)
+        );
+        // The old form of UTF-8 has characters above the last code point.
+        let above = b"\xf4\x90\x80\x80";
+        assert_eq!(
+            to_units::<u16>(above, true, false),
+            Err(WideError::AboveUtf)
+        );
+        assert_eq!(
+            to_units::<u32>(above, true, false),
+            Err(WideError::AboveUtf)
+        );
+        assert_eq!(to_units::<u32>(above, false, true), Ok(vec![0x11_0000]));
+        // In 32 bits the byte 0xff sets the top bit of the next character.
+        assert_eq!(
+            to_units::<u32>(b"\xffa", false, true),
+            Ok(vec![0x8000_0061])
+        );
+        assert_eq!(
+            to_units::<u32>(b"\xff", false, true),
+            Err(WideError::Malformed)
+        );
+        assert_eq!(
+            to_units::<u32>(b"\xffa", true, false),
+            Err(WideError::Malformed)
+        );
     }
 
     #[test]

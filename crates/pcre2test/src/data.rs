@@ -3,7 +3,8 @@
 //! The line is turned into the subject string, with its escapes and
 //! repeated parts resolved, and the modifiers after `\=` are decoded.
 
-use pcre2_rs::internal::{ord2utf, MAX_UTF_CODE_POINT};
+use pcre2_rs::internal::MAX_UTF_CODE_POINT;
+use pcre2_rs::CodeUnit;
 
 use crate::display::utf8_to_ord;
 use crate::input::is_space;
@@ -56,9 +57,9 @@ const EXCLUSIVE_DAT_CONTROLS: &[u32] = &[
 enum Encoding {
     /// The mode of the pattern decides.
     None,
-    /// As a character in UTF-8.
+    /// As a character in the UTF form of the width.
     Utf,
-    /// As one byte.
+    /// As one code unit.
     Raw,
 }
 
@@ -103,7 +104,7 @@ fn strtoul_hex(text: &[u8]) -> (Option<u64>, usize) {
     (value, end)
 }
 
-impl Session<'_> {
+impl<U: CodeUnit> Session<'_, U> {
     /// Processes the subject line in the buffer for the current pattern.
     /// `Err` is the exit code of a run that cannot go on.
     pub(crate) fn process_data(&mut self) -> Result<Outcome, i32> {
@@ -150,8 +151,11 @@ impl Session<'_> {
 
     /// Scans the subject line in the buffer, interprets the data escapes and
     /// writes the subject string.
-    fn scan_data(&mut self, utf: bool, q: &mut Vec<u8>) -> Stop {
+    fn scan_data(&mut self, utf: bool, q: &mut Vec<U>) -> Stop {
         let subject_literal = self.pat_patctl.shared.control2 & CTL2_SUBJECT_LITERAL != 0;
+        // The wide modes can read the line as UTF-8 without UTF mode.
+        let utf8_input = self.pat_patctl.shared.control & CTL_UTF8_INPUT != 0;
+        let unit_bytes = U::WIDTH as usize / 8;
 
         // The white space around the data is no part of it.
         let mut end = self.buffer.len();
@@ -182,8 +186,8 @@ impl Session<'_> {
             }
         }
 
-        // The size that the subject can need. A repeat adds to it.
-        let mut needlen = (end - start) + 1;
+        // The size in bytes that the subject can need. A repeat adds to it.
+        let mut needlen = ((end - start) + 1) * unit_bytes;
         let mut start_rep: Option<usize> = None;
         let mut p = start;
 
@@ -221,32 +225,47 @@ impl Session<'_> {
 
                 // The sequence is in the subject once already.
                 let copies = (count - 1) as usize;
-                let replen = q.len() - rep;
+                let units = q.len() - rep;
+                let replen = units * unit_bytes;
                 if copies > 0 && replen > (usize::MAX - needlen) / copies {
                     self.print("** Expanded content too large\n");
                     return Stop::Dropped;
                 }
                 needlen += replen * copies;
-                if q.try_reserve(replen * copies).is_err() {
+                if q.try_reserve(units * copies).is_err() {
                     return Stop::NoMemory;
                 }
                 for _ in 0..copies {
-                    q.extend_from_within(rep..rep + replen);
+                    q.extend_from_within(rep..rep + units);
                 }
                 start_rep = None;
                 continue;
             }
 
             if c != u32::from(b'\\') || subject_literal {
-                // A character that is no escape. The line was checked, so a
-                // first byte of a character in UTF mode has its other bytes.
+                // A character that is no escape. In 32 bits the byte 0xff
+                // sets the top bit of the character after it, which gives a
+                // way to characters above 0x7fffffff.
+                let mut topbit = 0;
+                if U::WIDTH == 32 && c == 0xff && at(p) != 0 {
+                    topbit = 0x8000_0000;
+                    c = u32::from(at(p));
+                    p += 1;
+                }
+                // In UTF mode the line was checked, so a first byte of a
+                // character has its other bytes. With utf8_input alone the
+                // bytes are taken as they come.
                 if utf && c >= 0xc0 {
                     let (n, character) = utf8_to_ord(&line[p - 1..]);
                     if n > 0 {
                         c = character;
                         p += n as usize - 1;
                     }
+                } else if utf8_input && c >= 0xc0 {
+                    p -= 1;
+                    c = u8::get_char_inc(&line, &mut p, true);
                 }
+                c |= topbit;
             } else {
                 c = u32::from(at(p));
                 p += 1;
@@ -331,7 +350,7 @@ impl Session<'_> {
                                 p += 1;
                                 i += 1;
                             }
-                            if utf {
+                            if utf && U::WIDTH == 8 {
                                 encoding = Encoding::Raw;
                             }
                         }
@@ -391,10 +410,26 @@ impl Session<'_> {
                 }
             }
 
-            // The value in c can be greater than 255. The way it was written
-            // can tell how to store it. Otherwise the mode of the pattern
-            // decides.
-            if encoding == Encoding::Raw || !(utf || encoding == Encoding::Utf) {
+            // The value in c can be greater than a code unit. The way it
+            // was written can tell how to store it. Otherwise the mode of
+            // the pattern decides.
+            if !self.store_character(c, encoding, utf, q) {
+                return Stop::Dropped;
+            }
+        }
+    }
+
+    /// Appends a character of a subject line to the subject, as one code
+    /// unit or in the UTF form of the width. Returns false for a character
+    /// that cannot be stored, after a report.
+    fn store_character(&mut self, c: u32, encoding: Encoding, utf: bool, q: &mut Vec<U>) -> bool {
+        let as_utf = utf || encoding == Encoding::Utf;
+        let width = U::WIDTH;
+        let mut units = [U::default(); 6];
+        match width {
+            // The way a character was written can ask for one byte in UTF
+            // mode. The wide modes have no such form.
+            8 if encoding == Encoding::Raw || !as_utf => {
                 if c > 0xff {
                     self.print(&format!(
                         "** Character \\x{{{c:x}}} is greater than 255 and UTF-8 mode is not \
@@ -402,14 +437,15 @@ impl Session<'_> {
                     ));
                     self.print("** Truncation will probably give the wrong result.\n");
                 }
-                q.push(c as u8);
-            } else {
+                q.push(U::from_u32(c));
+            }
+            8 => {
                 if c > 0x7fff_ffff {
                     self.print(&format!(
                         "** Character \\N{{U+{c:x}}} is greater than 0x7fffffff and therefore \
                          cannot be encoded as UTF-8\n"
                     ));
-                    return Stop::Dropped;
+                    return false;
                 }
                 if encoding == Encoding::Utf && c > MAX_UTF_CODE_POINT {
                     self.print(&format!(
@@ -417,11 +453,47 @@ impl Session<'_> {
                          0x{MAX_UTF_CODE_POINT:x} and should not be encoded as UTF-8\n"
                     ));
                 }
-                let mut buffer = [0; 6];
-                let length = ord2utf(c, &mut buffer);
-                q.extend_from_slice(&buffer[..length]);
+                let length = U::ord2utf(c, &mut units);
+                q.extend_from_slice(&units[..length]);
+            }
+            16 if !as_utf => {
+                if c > 0xffff {
+                    self.print(&format!(
+                        "** Character \\x{{{c:x}}} is greater than 0xffff and UTF-16 mode is not \
+                         enabled.\n"
+                    ));
+                    self.print("** Truncation will probably give the wrong result.\n");
+                }
+                q.push(U::from_u32(c));
+            }
+            16 => {
+                if c > MAX_UTF_CODE_POINT {
+                    self.print(&format!(
+                        "** Failed: character \\N{{U+{c:x}}} is greater than \
+                         0x{MAX_UTF_CODE_POINT:x} and therefore cannot be encoded as UTF-16\n"
+                    ));
+                    return false;
+                }
+                if encoding == Encoding::Utf && (0xd800..0xe000).contains(&c) {
+                    self.print(&format!(
+                        "** Warning: character \\N{{U+{c:x}}} is a surrogate and should not be \
+                         encoded as UTF-16\n"
+                    ));
+                }
+                let length = U::ord2utf(c, &mut units);
+                q.extend_from_slice(&units[..length]);
+            }
+            _ => {
+                if encoding == Encoding::Utf && c > MAX_UTF_CODE_POINT {
+                    self.print(&format!(
+                        "** Warning: character \\N{{U+{c:x}}} is greater than \
+                         0x{MAX_UTF_CODE_POINT:x} and should not be encoded as UTF-32\n"
+                    ));
+                }
+                q.push(U::from_u32(c));
             }
         }
+        true
     }
 
     /// Checks the modifiers of a subject line against each other. Returns
@@ -795,6 +867,110 @@ mod tests {
         assert_eq!(
             literal(b"\\[a]{2}", false),
             (Some(b"\\[a]{2}".to_vec()), String::new())
+        );
+    }
+
+    /// The subject of a line in a wide mode, or nothing for a line that is
+    /// dropped, and what was reported.
+    fn wide_scan<U: CodeUnit>(line: &[u8], utf: bool, control: u32) -> (Option<Vec<U>>, String) {
+        let mut session = Session::<U>::in_dir(b"", std::path::Path::new("."));
+        session.buffer = line.to_vec();
+        session.pat_patctl.shared.control = control;
+        let mut subject = Vec::new();
+        let used = matches!(session.scan_data(utf, &mut subject), Stop::Done { .. });
+        let output = String::from_utf8_lossy(&session.out).into_owned();
+        (used.then_some(subject), output)
+    }
+
+    #[test]
+    fn wide_subjects_have_a_character_in_a_code_unit() {
+        let quiet = |units: Vec<u32>| (Some(units), String::new());
+        assert_eq!(
+            wide_scan::<u16>(b"a\\x{100}\\xe9\\777", false, 0),
+            (Some(vec![0x61, 0x100, 0xe9, 0x1ff]), String::new())
+        );
+        // In UTF-16 a character from 0x10000 on is a surrogate pair, and no
+        // escape gives a single byte.
+        assert_eq!(
+            wide_scan::<u16>(b"\\x{10000}\\xe9\\x{d800}", true, 0),
+            (Some(vec![0xd800, 0xdc00, 0xe9, 0xd800]), String::new())
+        );
+        assert_eq!(
+            wide_scan::<u16>("é€😀".as_bytes(), true, 0),
+            (Some("é€😀".encode_utf16().collect()), String::new())
+        );
+        assert_eq!(
+            wide_scan::<u16>(b"\\x{10000}", false, 0),
+            (
+                Some(vec![0]),
+                "** Character \\x{10000} is greater than 0xffff and UTF-16 mode is not enabled.\n\
+                 ** Truncation will probably give the wrong result.\n"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            wide_scan::<u16>(b"\\x{110000}", true, 0),
+            (
+                None,
+                "** Failed: character \\N{U+110000} is greater than 0x10ffff and therefore \
+                 cannot be encoded as UTF-16\n"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            wide_scan::<u16>(b"\\N{U+d800}", false, 0),
+            (
+                Some(vec![0xd800]),
+                "** Warning: character \\N{U+d800} is a surrogate and should not be encoded as \
+                 UTF-16\n"
+                    .to_string()
+            )
+        );
+
+        assert_eq!(
+            wide_scan::<u32>(b"\\x{ffffffff}\\x{110000}", true, 0),
+            quiet(vec![0xffff_ffff, 0x11_0000])
+        );
+        assert_eq!(
+            wide_scan::<u32>(b"\\N{U+110000}", false, 0),
+            (
+                Some(vec![0x11_0000]),
+                "** Warning: character \\N{U+110000} is greater than 0x10ffff and should not be \
+                 encoded as UTF-32\n"
+                    .to_string()
+            )
+        );
+        // A repeat copies code units.
+        assert_eq!(
+            wide_scan::<u32>(b"\\[\\x{100}b]{2}", false, 0),
+            quiet(vec![0x100, 0x62, 0x100, 0x62])
+        );
+    }
+
+    #[test]
+    fn wide_subjects_read_utf8_with_utf8_input() {
+        // Without the modifier and without UTF mode a byte is a code unit.
+        assert_eq!(
+            wide_scan::<u16>("é".as_bytes(), false, 0),
+            (Some(vec![0xc3, 0xa9]), String::new())
+        );
+        assert_eq!(
+            wide_scan::<u16>("aé€".as_bytes(), false, CTL_UTF8_INPUT),
+            (Some(vec![0x61, 0xe9, 0x20ac]), String::new())
+        );
+        // In 32 bits the byte 0xff sets the top bit of the character after
+        // it, with and without the modifier.
+        assert_eq!(
+            wide_scan::<u32>(b"\xffa\xff", false, 0),
+            (Some(vec![0x8000_0061, 0xff]), String::new())
+        );
+        assert_eq!(
+            wide_scan::<u32>(b"\xff\xc3\xa9", false, CTL_UTF8_INPUT),
+            (Some(vec![0x8000_00e9]), String::new())
+        );
+        assert_eq!(
+            wide_scan::<u16>(b"\xffa", false, 0),
+            (Some(vec![0xff, 0x61]), String::new())
         );
     }
 
