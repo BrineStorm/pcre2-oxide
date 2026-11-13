@@ -79,6 +79,14 @@ CASES = [
     ("V", GLOB_NO_WILD_SEPARATOR, b"[!a]", ord("/"), ord("\\")),
     ("V", GLOB, b"**/a[.-0]*", ord("/"), ord("\\")),
     ("V", POSIX_BASIC, rb"^a\(b\)*\1+", ord("/"), ord("\\")),
+    # A character of two UTF-16 code units under a repeat that may match
+    # nothing, before the start map.
+    ("W", 16, UTF, [0xD83D, 0xDE1D, ord("?"), ord("b")], 0, [ord("x"), ord("x"), ord("b")]),
+    ("W", 16, UTF, [0xD83D, 0xDDE6, ord("*"), ord("a")], 0, [ord("x"), ord("a")]),
+    # A 32-bit literal 0xffffffff after a repeat that might become
+    # possessive.
+    ("W", 32, 0, [ord("."), ord("*"), 0xFFFFFFFF], 0, [ord("x"), 0xFFFFFFFF]),
+    ("W", 32, 0, [ord("\\"), ord("W"), ord("*"), 0xFFFFFFFF], 0, [ord("x"), 0xFFFFFFFF]),
 ]
 
 RAW = []

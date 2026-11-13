@@ -1578,4 +1578,24 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn code_units_above_255_have_no_character_types() {
+        // Tables in which 0x80, which stands for such units in the byte
+        // view, is a lower case letter and a word character.
+        let mut tables = crate::tables::DEFAULT_TABLES;
+        tables[crate::internal::CTYPES_OFFSET + 0x80] = 0xff;
+        let mut context = CompileContext::new();
+        context.set_character_tables(Some(Tables::Shared(Arc::new(tables))));
+        let error = |pattern: &str| {
+            let units: Vec<u16> = pattern.encode_utf16().collect();
+            compile(&units, 0, Some(&context)).err()
+        };
+        assert_eq!(error("(?<\u{416}>a)"), Some(CompileError::new(ERR62, 3)));
+        assert_eq!(error("(*\u{416}a)"), Some(CompileError::new(ERR60, 2)));
+        assert_eq!(
+            error("(?<n>a)\\k<n\u{416}>"),
+            Some(CompileError::new(ERR42, 11))
+        );
+    }
 }

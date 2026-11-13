@@ -123,6 +123,17 @@ pub(super) struct Parser<'a, 'b, U: CodeUnit = u8> {
 }
 
 impl<U: CodeUnit> Parser<'_, '_, U> {
+    /// The character types of the code unit at a position, from the
+    /// tables. A unit above 255 has none, as `MAX_255` keeps it out of the
+    /// tables in the original, whatever the tables say about the 0x80 that
+    /// stands for it in the byte view of the pattern.
+    pub(super) fn ctype_at(&self, at: usize) -> u8 {
+        match self.upattern.get(at).map(|unit| unit.to_u32()) {
+            Some(c) if c < 256 => self.cb.ctypes[c as usize],
+            _ => 0,
+        }
+    }
+
     /// Adds a literal character, which can be quantified. `PARSED_LITERAL`.
     pub(super) fn literal(&mut self, c: u32) {
         self.push_char(c);
@@ -372,7 +383,7 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
 
             // An assertion in the alphabetic form starts with a lower case
             // letter.
-            if self.cb.ctypes[usize::from(pattern[self.ptr + 1])] & CTYPE_LCLETTER != 0 {
+            if self.ctype_at(self.ptr + 1) & CTYPE_LCLETTER != 0 {
                 return self.alpha_assertion();
             }
             return self.verb();

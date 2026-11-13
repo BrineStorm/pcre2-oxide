@@ -52,7 +52,7 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
         let ok = c == u32::from(b'(')
             && rest.len() >= 3
             && match (rest[0], rest[1]) {
-                (b'*', next) => self.cb.ctypes[usize::from(next)] & CTYPE_LCLETTER != 0,
+                (b'*', _) => self.ctype_at(self.ptr + 1) & CTYPE_LCLETTER != 0,
                 (b'?', b'C') => self.expect_cond_assert == 2,
                 (b'?', b'=' | b'!') => true,
                 (b'?', b'<') => matches!(rest[2], b'=' | b'!'),

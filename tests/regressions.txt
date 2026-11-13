@@ -90,3 +90,11 @@ V 30 5b21615d 2f 5c	V 0 283f73295c415b5e73615d5c7a
 V 10 2a2a2f615b2e2d305d2a 2f 5c	V 0 283f7329283f3a5c417c2f29615b2e2d305d283f3c212f29283f3e5b5e2f5d2a2b5c7a29
 # conversion b'^a\\(b\\)*\\1+' with options 4
 V 4 5e615c28625c292a5c312b 2f 5c	V 0 282a4e554c295e612862292a5c315c2b
+# 16-bit '\\ud83d\\ude1d?b' on 'xxb'
+W16 80000 d83dde1d003f0062 0 007800780062	M 1 2 3 ; D 1 2 3
+# 16-bit '\\ud83d\\udde6*a' on 'xa'
+W16 80000 d83ddde6002a0061 0 00780061	M 1 1 2 ; D 1 1 2
+# 32-bit '.*\\uffffffff' on 'x\\uffffffff'
+W32 0 0000002e0000002affffffff 0 00000078ffffffff	M 1 0 2 ; D 1 0 2
+# 32-bit '\\W*\\uffffffff' on 'x\\uffffffff'
+W32 0 0000005c000000570000002affffffff 0 00000078ffffffff	M 1 1 2 ; D 1 1 2

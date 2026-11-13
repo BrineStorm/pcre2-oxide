@@ -145,9 +145,16 @@ struct Item {
 }
 
 impl Item {
-    /// The characters of an item for a character.
+    /// The characters of an item for a character. The first one always
+    /// counts, as the original checks for the end after it with `do ...
+    /// while`. In 32 bits it can be 0xffffffff, which is `NOTACHAR`.
     fn chars(&self) -> impl Iterator<Item = u32> + '_ {
-        self.data.iter().copied().take_while(|&c| c != NOTACHAR)
+        std::iter::once(self.data[0]).chain(
+            self.data[1..]
+                .iter()
+                .copied()
+                .take_while(|&c| c != NOTACHAR),
+        )
     }
 }
 

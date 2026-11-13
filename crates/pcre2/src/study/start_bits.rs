@@ -67,14 +67,20 @@ impl<U: CodeUnit> StartBits<'_, U> {
     /// Sets the bit of a character in the code, and of its other case when
     /// caseless, `set_table_bit()`. Gives the position after the character.
     /// In 8 bits a UTF-8 character sets the bit of its first byte. In 16
-    /// and 32 bits a code unit above 255 sets the bit of 255, and only the
-    /// first code unit of a character is read, as in the original.
+    /// and 32 bits a code unit above 255 sets the bit of 255. In UTF-8 and
+    /// UTF-16 the whole character is read, so that the scan goes on after
+    /// it.
     fn set_table_bit(&mut self, at: usize, caseless: bool) -> usize {
         let first = reader::unit(self.code, at);
         self.set_bit(first.min(0xff));
         let mut after = at + 1;
         let mut c = first;
-        if U::WIDTH == 8 && self.utf && first >= 0xc0 {
+        let several = match U::WIDTH {
+            8 => first >= 0xc0,
+            16 => first & 0xfc00 == 0xd800,
+            _ => false,
+        };
+        if self.utf && several {
             after = at;
             c = get_char_inc(self.code, &mut after, true);
         }

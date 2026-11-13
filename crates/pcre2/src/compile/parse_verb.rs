@@ -117,7 +117,7 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
                 self.ptr = ptr + 1;
                 return Err(ERR44);
             }
-            while ptr < end && self.cb.ctypes[usize::from(pattern[ptr])] & CTYPE_WORD != 0 {
+            while ptr < end && self.ctype_at(ptr) & CTYPE_WORD != 0 {
                 ptr += 1;
             }
         }
