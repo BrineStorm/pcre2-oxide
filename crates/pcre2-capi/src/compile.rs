@@ -27,7 +27,7 @@ pub struct CodeBlock<U: CodeUnit> {
 }
 
 impl<U: CodeUnit> CodeBlock<U> {
-    fn new(code: Code<U>) -> Self {
+    pub fn new(code: Code<U>) -> Self {
         CodeBlock {
             magic_number: MAGIC_NUMBER,
             mode: U::WIDTH / 8,

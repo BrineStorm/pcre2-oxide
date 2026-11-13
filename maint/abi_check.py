@@ -3,8 +3,10 @@
 
 The same calls go through ctypes to the library of the port and to the
 libraries of the original, and the results must be the same. The patterns
-of tests/original_code.txt are compiled, and the patterns and subjects of
-tests/original_match.txt matched, in all three widths.
+of tests/original_code.txt are compiled and serialized, the patterns and
+subjects of tests/original_match.txt matched and the cases of
+tests/original_substitute.txt substituted, in all three widths, with
+random conversions of globs and POSIX patterns from fuzz.py.
 
 Usage: abi_check.py [port library] [directory of the original libraries]
 
@@ -15,11 +17,17 @@ with libpcre2-8-0.dll, libpcre2-16-0.dll and libpcre2-32-0.dll.
 
 import ctypes
 import pathlib
+import random
 import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from fuzz import random_conversion  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CORPUS = ROOT / "tests" / "original_code.txt"
 MATCH_CORPUS = ROOT / "tests" / "original_match.txt"
+SUBSTITUTE_CORPUS = ROOT / "tests" / "original_substitute.txt"
 
 PCRE2_UTF = 0x00080000
 INFO_FIRSTBITMAP = 7
@@ -73,6 +81,22 @@ class CalloutBlock(ctypes.Structure):
 
 
 CALLOUT_FN = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.POINTER(CalloutBlock), ctypes.c_void_p)
+
+
+class SubstituteBlock(ctypes.Structure):
+    _fields_ = [
+        ("version", ctypes.c_uint32),
+        ("input", ctypes.c_void_p),
+        ("output", ctypes.c_void_p),
+        ("output_offsets", ctypes.c_size_t * 2),
+        ("ovector", ctypes.POINTER(ctypes.c_size_t)),
+        ("oveccount", ctypes.c_uint32),
+        ("subscount", ctypes.c_uint32),
+    ]
+
+
+SUBSTITUTE_FN = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.POINTER(SubstituteBlock), ctypes.c_void_p)
+CONVERSIONS = 3000
 MATCH_LIMIT = 200_000
 UNSET = (1 << 64) - 1
 
@@ -323,6 +347,129 @@ class Library:
         self.code_free(code)
         return results
 
+    def bind_more(self, lib):
+        """The functions for substitution, serialization and conversion."""
+        w = self.width
+
+        def function(name, restype, *argtypes):
+            f = getattr(lib, f"pcre2_{name}_{w}")
+            f.restype = restype
+            f.argtypes = argtypes
+            return f
+
+        vp, size, u32, i32 = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int
+        self.substitute = function(
+            "substitute", i32, vp, vp, size, size, u32, vp, vp, vp, size, vp, ctypes.POINTER(size)
+        )
+        self.set_substitute_callout = function("set_substitute_callout", i32, vp, SUBSTITUTE_FN, vp)
+        self.serialize_encode = function(
+            "serialize_encode", i32, ctypes.POINTER(vp), i32, ctypes.POINTER(vp), ctypes.POINTER(size), vp
+        )
+        self.serialize_decode = function("serialize_decode", i32, ctypes.POINTER(vp), i32, vp, vp)
+        self.serialize_get_number_of_codes = function("serialize_get_number_of_codes", i32, vp)
+        self.serialize_free = function("serialize_free", None, vp)
+        self.pattern_convert = function(
+            "pattern_convert", i32, vp, size, u32, ctypes.POINTER(vp), ctypes.POINTER(size), vp
+        )
+        self.converted_pattern_free = function("converted_pattern_free", None, vp)
+        self.convert_context_create = function("convert_context_create", vp, vp)
+        self.set_glob_separator = function("set_glob_separator", i32, vp, u32)
+        self.set_glob_escape = function("set_glob_escape", i32, vp, u32)
+
+    def run_substitutions(self, options, pattern, cases):
+        """Substitutions with a substitute callout that records its blocks
+        and refuses the second substitution."""
+        buffer = self.zero_terminated(pattern)
+        error, offset = ctypes.c_int(), ctypes.c_size_t()
+        code = self.compile(buffer, len(pattern), options, ctypes.byref(error), ctypes.byref(offset), None)
+        if not code:
+            return [("error", error.value)]
+        blocks = []
+
+        def callout(block, _data):
+            b = block.contents
+            blocks.append((b.version, self.units(b.input, 1), b.output_offsets[0], b.output_offsets[1],
+                           [b.ovector[i] for i in range(2 * b.oveccount)], b.oveccount, b.subscount,
+                           self.units(b.output, b.output_offsets[1])))
+            return 1 if b.subscount == 2 else 0
+
+        function = SUBSTITUTE_FN(callout)
+        mcontext = self.match_context_create(None)
+        results = []
+        for subject, replacement, sopts, room in cases:
+            for context in (None, mcontext):
+                self.set_substitute_callout(mcontext, function, None)
+                blocks.clear()
+                text = self.zero_terminated(subject)
+                rep = self.zero_terminated(replacement)
+                out = (self.unit * (room + 1))()
+                length = ctypes.c_size_t(room)
+                md = self.match_data_create_from_pattern(code, None)
+                rc = self.substitute(code, text, len(subject), 0, sopts, md, context, rep,
+                                     len(replacement), out, ctypes.byref(length))
+                result = list(out[:length.value]) if rc >= 0 else None
+                results.append((rc, length.value, result, list(blocks)))
+                self.match_data_free(md)
+        self.match_context_free(mcontext)
+        self.code_free(code)
+        return results
+
+    def round_trip(self, options, pattern):
+        """The serialized form of a pattern and what decoding it gives."""
+        buffer = self.zero_terminated(pattern)
+        error, offset = ctypes.c_int(), ctypes.c_size_t()
+        code = self.compile(buffer, len(pattern), options, ctypes.byref(error), ctypes.byref(offset), None)
+        if not code:
+            return None
+        codes = (ctypes.c_void_p * 2)(code, code)
+        data, length = ctypes.c_void_p(), ctypes.c_size_t()
+        rc = self.serialize_encode(codes, 2, ctypes.byref(data), ctypes.byref(length), None)
+        self.code_free(code)
+        if rc < 0:
+            return rc
+        raw = ctypes.string_at(data.value, length.value)
+        count = self.serialize_get_number_of_codes(data)
+        decoded = (ctypes.c_void_p * 2)()
+        rc2 = self.serialize_decode(decoded, 1, data, None)
+        info = self.info(decoded[0]) if rc2 == 1 else None
+        if rc2 == 1:
+            self.code_free(decoded[0])
+        self.serialize_free(data)
+        return rc, raw, count, rc2, info, self.decode_errors()
+
+    def decode_errors(self):
+        """The errors of decoding damaged data."""
+        result = []
+        for data in (b"\0" * 16, b"\x50\x32\x52\x45" + b"\0" * 12):
+            decoded = (ctypes.c_void_p * 1)()
+            result.append(self.serialize_decode(decoded, 1, data, None))
+            result.append(self.serialize_get_number_of_codes(data))
+        return result
+
+    def run_conversion(self, options, pattern, separator, escape):
+        """A conversion in its three forms, the length alone, new memory and
+        a buffer of the caller with and without enough room."""
+        context = self.convert_context_create(None)
+        settings = (self.set_glob_separator(context, separator), self.set_glob_escape(context, escape))
+        text = self.zero_terminated(pattern)
+        result = [settings]
+        length = ctypes.c_size_t()
+        result.append((self.pattern_convert(text, len(pattern), options, None, ctypes.byref(length), context),
+                       length.value))
+        pointer = ctypes.c_void_p()
+        rc = self.pattern_convert(text, len(pattern), options, ctypes.byref(pointer), ctypes.byref(length), context)
+        result.append((rc, length.value, self.string(pointer.value) if rc == 0 else None))
+        if rc == 0:
+            self.converted_pattern_free(pointer)
+        for room in (4, 200):
+            out = (self.unit * room)()
+            pointer = ctypes.c_void_p(ctypes.addressof(out))
+            length = ctypes.c_size_t(room)
+            rc = self.pattern_convert(text, len(pattern), options, ctypes.byref(pointer), ctypes.byref(length),
+                                      context)
+            result.append((rc, length.value, list(out[:length.value + 1]) if rc == 0 else None))
+        return result
+
     def general(self):
         """The build settings and the error messages."""
         result = []
@@ -377,6 +524,24 @@ def match_corpus():
     return [(key, sorted(subjects)) for key, subjects in patterns.items()]
 
 
+def substitute_corpus():
+    """The patterns of tests/original_substitute.txt, each with its cases
+    as subject, replacement, options and room of the buffer."""
+    replacements, patterns = [], []
+    subject = None
+    for line in SUBSTITUTE_CORPUS.read_text().splitlines():
+        fields = line.split(" ")
+        if fields[0] == "T":
+            replacements.append(unhex(fields[1]))
+        elif fields[0] == "P":
+            patterns.append(((int(fields[1], 16), unhex(fields[2])), []))
+        elif fields[0] == "S":
+            subject = unhex(fields[1])
+        elif fields[0] == "R":
+            patterns[-1][1].append((subject, replacements[int(fields[1])], int(fields[2], 16), int(fields[3])))
+    return patterns
+
+
 def unhex(text):
     return b"" if text == "-" else bytes.fromhex(text)
 
@@ -405,7 +570,7 @@ def main():
     original_dir = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else ROOT / "oracle-dll"
     port_lib = ctypes.CDLL(str(port_path))
     failures = []
-    total = matches = 0
+    total = matches = substitutions = 0
     for width in (8, 16, 32):
         original_lib = ctypes.CDLL(str(original_dir / f"libpcre2-{width}-0.dll"))
         port, original = Library(port_lib, width), Library(original_lib, width)
@@ -437,7 +602,35 @@ def main():
             compare(f"{width}-bit match {options:08x} {pattern!r}",
                     port.run_subjects(options, units, encoded),
                     original.run_subjects(options, units, encoded), failures)
-    print(f"{total} patterns, {matches} subjects, {len(failures)} differences")
+        port.bind_more(port_lib)
+        original.bind_more(original_lib)
+        for (options, pattern), cases in substitute_corpus():
+            units = encode(pattern, options, width)
+            encoded = []
+            for subject, replacement, sopts, room in cases:
+                subject, replacement = encode(subject, options, width), encode(replacement, options, width)
+                if None not in (subject, replacement):
+                    encoded.append((subject, replacement, sopts, room))
+            substitutions += len(encoded)
+            compare(f"{width}-bit substitute {options:08x} {pattern!r}",
+                    port.run_substitutions(options, units, encoded),
+                    original.run_substitutions(options, units, encoded), failures)
+        for options, pattern in corpus():
+            units = encode(pattern, options, width)
+            if units is not None:
+                compare(f"{width}-bit serialize {options:08x} {pattern!r}", port.round_trip(options, units),
+                        original.round_trip(options, units), failures)
+        rng = random.Random(width)
+        for _ in range(CONVERSIONS):
+            _, options, pattern, separator, escape = random_conversion(rng)
+            units = encode(pattern, PCRE2_UTF, width) if width > 8 else list(pattern)
+            if units is None:
+                units = list(pattern)
+            compare(f"{width}-bit convert {options:08x} {pattern!r}",
+                    port.run_conversion(options, units, separator, escape),
+                    original.run_conversion(options, units, separator, escape), failures)
+    print(f"{total} patterns, {matches} subjects, {substitutions} substitutions, "
+          f"{len(failures)} differences")
     return 1 if failures else 0
 
 

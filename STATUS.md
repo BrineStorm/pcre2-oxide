@@ -162,10 +162,11 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
 - The C interface, first part. The crate `pcre2-capi` builds `pcre2.dll` with the
   functions of `pcre2.h` for all three widths, so far the contexts, compiling, the copies
   of a pattern, the information about it and its callouts, both matchers with callouts,
-  the match data, the captured strings, the build settings, the error messages and the
-  functions of JIT, which behave like a build without JIT. `maint/abi_check.py` compares
-  the library through ctypes with the libraries of the original, for the patterns and
-  subjects of the corpora.
+  the match data, the captured strings, substitution with its callouts, serialization,
+  pattern conversion, the build settings, the error messages and the functions of JIT,
+  which behave like a build without JIT. `maint/abi_check.py` compares the library through
+  ctypes with the libraries of the original, for the patterns, subjects and substitutions
+  of the corpora and for random conversions.
 
 The driver prints a `** Not implemented` line only for the `memory` modifier on a subject
 line, which shows the memory that a match takes in the original. No test file uses it.

@@ -11,11 +11,14 @@
 
 mod compile;
 mod context;
+mod convert;
 pub mod exports;
 mod match_data;
 mod matcher;
 mod memctl;
 mod misc;
+mod serialize;
+mod substitute;
 mod substring;
 
 #[cfg(test)]

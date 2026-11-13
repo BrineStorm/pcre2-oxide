@@ -15,7 +15,8 @@ macro_rules! exports {
         use crate::match_data::{self, MatchDataBlock};
         use crate::matcher::{self, CalloutFnC};
         use crate::memctl::{self, free_object, FreeFn, MallocFn};
-        use crate::{compile, misc, substring};
+        use crate::substitute::{self, CaseCalloutFnC, SubstituteCalloutFnC};
+        use crate::{compile, convert, misc, serialize, substring};
         use pcre2_rs::PCRE2_ERROR_NULL;
 
         type U = $U;
@@ -559,6 +560,117 @@ macro_rules! exports {
             lengthsptr: *mut *mut usize,
         ) -> c_int {
             unsafe { substring::list_get(match_data, listptr, lengthsptr) }
+        }
+
+        // Substitution.
+
+        #[export_name = concat!("pcre2_substitute_", $w)]
+        pub unsafe extern "C" fn substitute(
+            code: *const CodeBlock<U>,
+            subject: *const U,
+            length: usize,
+            start_offset: usize,
+            options: u32,
+            match_data: *mut MatchDataBlock<U>,
+            mcontext: *const MatchContext<U>,
+            replacement: *const U,
+            rlength: usize,
+            buffer: *mut U,
+            blength: *mut usize,
+        ) -> c_int {
+            unsafe {
+                substitute::substitute_(
+                    code,
+                    subject,
+                    length,
+                    start_offset,
+                    options,
+                    match_data,
+                    mcontext,
+                    replacement,
+                    rlength,
+                    buffer,
+                    blength,
+                )
+            }
+        }
+
+        #[export_name = concat!("pcre2_set_substitute_callout_", $w)]
+        pub unsafe extern "C" fn set_substitute_callout(
+            mcontext: *mut MatchContext<U>,
+            callout: Option<SubstituteCalloutFnC<U>>,
+            data: *mut c_void,
+        ) -> c_int {
+            unsafe { substitute::set_substitute_callout(mcontext, callout, data) }
+        }
+
+        #[export_name = concat!("pcre2_set_substitute_case_callout_", $w)]
+        pub unsafe extern "C" fn set_substitute_case_callout(
+            mcontext: *mut MatchContext<U>,
+            callout: Option<CaseCalloutFnC<U>>,
+            data: *mut c_void,
+        ) -> c_int {
+            unsafe { substitute::set_substitute_case_callout(mcontext, callout, data) }
+        }
+
+        // Serialization.
+
+        #[export_name = concat!("pcre2_serialize_encode_", $w)]
+        pub unsafe extern "C" fn serialize_encode(
+            codes: *const *const CodeBlock<U>,
+            number_of_codes: i32,
+            serialized_bytes: *mut *mut u8,
+            serialized_size: *mut usize,
+            gcontext: *const GeneralContext,
+        ) -> i32 {
+            unsafe {
+                serialize::encode(
+                    codes,
+                    number_of_codes,
+                    serialized_bytes,
+                    serialized_size,
+                    gcontext,
+                )
+            }
+        }
+
+        #[export_name = concat!("pcre2_serialize_decode_", $w)]
+        pub unsafe extern "C" fn serialize_decode(
+            codes: *mut *mut CodeBlock<U>,
+            number_of_codes: i32,
+            bytes: *const u8,
+            gcontext: *const GeneralContext,
+        ) -> i32 {
+            unsafe { serialize::decode(codes, number_of_codes, bytes, gcontext) }
+        }
+
+        #[export_name = concat!("pcre2_serialize_get_number_of_codes_", $w)]
+        pub unsafe extern "C" fn serialize_get_number_of_codes(bytes: *const u8) -> i32 {
+            unsafe { serialize::number_of_codes::<U>(bytes) }
+        }
+
+        #[export_name = concat!("pcre2_serialize_free_", $w)]
+        pub unsafe extern "C" fn serialize_free(bytes: *mut u8) {
+            unsafe { memctl::free(bytes) }
+        }
+
+        // Pattern conversion.
+
+        #[export_name = concat!("pcre2_pattern_convert_", $w)]
+        pub unsafe extern "C" fn pattern_convert(
+            pattern: *const U,
+            length: usize,
+            options: u32,
+            buffptr: *mut *mut U,
+            bufflenptr: *mut usize,
+            cvcontext: *const ConvertContext,
+        ) -> c_int {
+            unsafe { convert::convert(pattern, length, options, buffptr, bufflenptr, cvcontext) }
+        }
+
+        #[export_name = concat!("pcre2_converted_pattern_free_", $w)]
+        pub unsafe extern "C" fn converted_pattern_free(converted: *mut U) {
+            unsafe { memctl::free(converted.cast()) }
         }
 
         // Error messages and character tables.

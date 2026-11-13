@@ -5,7 +5,7 @@ use std::ptr;
 
 use pcre2_rs::*;
 
-use crate::exports::{bits16, bits8};
+use crate::exports::{bits16, bits32, bits8};
 
 #[test]
 fn compile_reports_errors_like_the_original() {
@@ -176,5 +176,65 @@ fn match_gives_offsets_mark_and_strings() {
         assert_eq!((size, buffer[0]), (1, b'b'));
         bits8::match_data_free(data);
         bits8::code_free(code);
+    }
+}
+
+#[test]
+fn substitution_and_serialization_round_trip() {
+    let (mut error, mut offset) = (0, 0);
+    // SAFETY: the strings, the buffers and the blocks live through the test.
+    unsafe {
+        let code = bits32::compile(
+            [0x61u32, 0x2b].as_ptr(),
+            2,
+            0,
+            &mut error,
+            &mut offset,
+            ptr::null(),
+        );
+        let subject = [0x78u32, 0x61, 0x61, 0x79];
+        let replacement = [0x2du32];
+        let mut buffer = [0u32; 8];
+        let mut length = buffer.len();
+        let rc = bits32::substitute(
+            code,
+            subject.as_ptr(),
+            4,
+            0,
+            0,
+            ptr::null_mut(),
+            ptr::null(),
+            replacement.as_ptr(),
+            1,
+            buffer.as_mut_ptr(),
+            &mut length,
+        );
+        assert_eq!((rc, length), (1, 3));
+        assert_eq!(buffer[..4], [0x78, 0x2d, 0x79, 0]);
+
+        let codes = [code.cast_const()];
+        let (mut bytes, mut size) = (ptr::null_mut(), 0);
+        assert_eq!(
+            bits32::serialize_encode(codes.as_ptr(), 1, &mut bytes, &mut size, ptr::null()),
+            1
+        );
+        assert_eq!(bits32::serialize_get_number_of_codes(bytes), 1);
+        assert_eq!(
+            bits8::serialize_get_number_of_codes(bytes),
+            PCRE2_ERROR_BADMODE
+        );
+        let mut decoded = [ptr::null_mut(); 1];
+        assert_eq!(
+            bits32::serialize_decode(decoded.as_mut_ptr(), 1, bytes, ptr::null()),
+            1
+        );
+        bits32::serialize_free(bytes);
+        let mut size_of_copy = 0usize;
+        bits32::pattern_info(decoded[0], PCRE2_INFO_SIZE, (&raw mut size_of_copy).cast());
+        let mut size_of_code = 0usize;
+        bits32::pattern_info(code, PCRE2_INFO_SIZE, (&raw mut size_of_code).cast());
+        assert_eq!(size_of_copy, size_of_code);
+        bits32::code_free(decoded[0]);
+        bits32::code_free(code);
     }
 }
