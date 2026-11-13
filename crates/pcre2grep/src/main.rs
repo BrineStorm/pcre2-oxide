@@ -14,7 +14,7 @@ mod options;
 mod output;
 
 use std::ffi::OsString;
-use std::io::{BufWriter, IsTerminal, Stdout, Write};
+use std::io::{BufWriter, Stdout, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
@@ -167,6 +167,9 @@ pub struct Grep {
     pub case_restrict: bool,
     pub count_only: bool,
     pub do_colour: bool,
+    /// The attributes of a console of Windows for a match and to go back
+    /// to, when the colour goes to a console.
+    pub console_colour: Option<(u16, u16)>,
     pub file_offsets: bool,
     pub hyphenpending: bool,
     pub invert: bool,
@@ -222,7 +225,7 @@ impl Default for Grep {
             om_separator: None,
             stdin_name: b"(standard input)".to_vec(),
             output_text: None,
-            printname_nl: Some(b"\n"),
+            printname_nl: Some(grep::STDOUT_NL),
             printname_colon: b':',
             printname_hyphen: b'-',
             after_context: 0,
@@ -235,7 +238,12 @@ impl Default for Grep {
             total_count: 0,
             bufthird: BUFSIZE,
             max_bufthird: MAX_BUFSIZE,
-            dee_action: Directories::Read,
+            // The original skips directories by default on Windows.
+            dee_action: if cfg!(windows) {
+                Directories::Skip
+            } else {
+                Directories::Read
+            },
             devices_skip: false,
             error_count: 0,
             filenames: FileNames::Default,
@@ -249,6 +257,7 @@ impl Default for Grep {
             case_restrict: false,
             count_only: false,
             do_colour: false,
+            console_colour: None,
             file_offsets: false,
             hyphenpending: false,
             invert: false,
@@ -367,13 +376,14 @@ impl Grep {
                 }
                 b'v' => self.invert = true,
                 b'V' => {
-                    let _ = writeln!(
+                    let _ = write!(
                         out(),
                         "pcre2grep version {}.{} {}",
                         pcre2_rs::PCRE2_MAJOR,
                         pcre2_rs::PCRE2_MINOR,
                         pcre2_rs::PCRE2_DATE
                     );
+                    let _ = out().write_all(grep::STDOUT_NL);
                     exit(0);
                 }
                 b'w' => self.extra_options |= PCRE2_EXTRA_MATCH_WORD,
@@ -667,7 +677,8 @@ impl Grep {
     /// them into a list. Without POSIX semantics, white space at the end of
     /// a line goes and empty lines are skipped.
     fn read_pattern_file(&mut self, name: &[u8], which: PatternList) -> bool {
-        let content = match files::read_whole(name) {
+        // Files of patterns are opened in text mode, `fopen(name, "r")`.
+        let content = match files::read_whole(name, true) {
             Ok(content) => content,
             Err(error) => {
                 eprintln!(
@@ -821,7 +832,7 @@ impl Grep {
         {
             match &option[..] {
                 b"always" => self.do_colour = true,
-                b"auto" => self.do_colour = std::io::stdout().is_terminal(),
+                b"auto" => self.do_colour = pcre2_capi::c_isatty(1),
                 _ => {
                     eprintln!(
                         "pcre2grep: Unknown colour setting \"{}\"",
@@ -849,6 +860,26 @@ impl Grep {
                     colour.filter(|c| c.bytes().all(|b| b == b';' || b.is_ascii_digit()))
                 {
                     self.colour_string = colour;
+                }
+                // On Windows the original colours a console with its
+                // attributes, and other output with the escapes of ANSI,
+                // `init_colour_output()`. A colour that decodes to no
+                // attributes turns colour off.
+                if cfg!(windows) {
+                    // Output that is no console gets escapes, and the
+                    // attributes start from none.
+                    let to_console = pcre2_capi::c_isatty(1);
+                    let base = if to_console {
+                        pcre2_capi::console_attributes().unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    let matched = output::console_colour(&self.colour_string, base);
+                    if matched == 0 {
+                        self.do_colour = false;
+                    } else if to_console {
+                        self.console_colour = Some((matched, base));
+                    }
                 }
             }
         }
@@ -981,7 +1012,7 @@ impl Grep {
             }
         };
         for list in self.file_lists.clone() {
-            let content = match files::read_whole(&list) {
+            let content = match files::read_whole(&list, false) {
                 Ok(content) => content,
                 Err(error) => {
                     eprintln!(
@@ -1017,7 +1048,8 @@ impl Grep {
             if self.counts_printed != 0 && self.filenames >= FileNames::Default {
                 grep::put(b"TOTAL:");
             }
-            grep::put(format!("{}\n", self.total_count).as_bytes());
+            grep::put(format!("{}", self.total_count).as_bytes());
+            grep::put(grep::STDOUT_NL);
         }
         rc
     }

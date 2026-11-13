@@ -89,6 +89,11 @@ impl<'a> Input<'a> {
 
 /// Writes bytes to the standard output. A failed write is ignored, as by
 /// `FWRITE_IGNORE()`.
+/// The line end of the lines that pcre2grep makes itself, `STDOUT_NL`. The
+/// standard output is binary on Windows, where the original ends them with
+/// CRLF.
+pub const STDOUT_NL: &[u8] = if cfg!(windows) { b"\r\n" } else { b"\n" };
+
 pub fn put(bytes: &[u8]) {
     let _ = out().write_all(bytes);
 }
@@ -108,17 +113,12 @@ impl Grep {
 
     /// `print_match()`. Writes a matched text, in colour if wanted.
     pub fn print_match(&self, text: &[u8]) {
-        if text.is_empty() {
-            return;
-        }
-        let mut out = out();
-        if self.do_colour {
-            let _ = write!(out, "\x1b[{}m", self.colour_string);
-        }
-        let _ = out.write_all(text);
-        if self.do_colour {
-            let _ = out.write_all(b"\x1b[0m");
-        }
+        crate::output::print_match(
+            text,
+            self.do_colour,
+            &self.colour_string,
+            self.console_colour,
+        );
     }
 
     /// Writes a file name and the character after it, which is a zero
@@ -403,7 +403,8 @@ impl Grep {
                 } else if binary {
                     put(b"Binary file ");
                     put(filename);
-                    put(b" matches\n");
+                    put(b" matches");
+                    put(STDOUT_NL);
                     return 0;
                 } else if self.filenames == FileNames::MatchOnly {
                     self.print_name_line(printname.unwrap_or_default());
@@ -416,16 +417,18 @@ impl Grep {
                         }
                         let (start, end) = self.match_bounds();
                         if self.line_offsets {
-                            put(format!("{},{}\n", start as i32, (end - start) as i32).as_bytes());
+                            put(format!("{},{}", start as i32, (end - start) as i32).as_bytes());
+                            put(STDOUT_NL);
                         } else if self.file_offsets {
                             put(
-                                format!("{},{}\n", (filepos + start) as i32, (end - start) as i32)
+                                format!("{},{}", (filepos + start) as i32, (end - start) as i32)
                                     .as_bytes(),
                             );
+                            put(STDOUT_NL);
                         } else if let Some(text) = self.output_text.clone() {
                             let offsets = self.offsets().to_vec();
                             self.display_output_text(&text, false, subject, &offsets, mrc);
-                            put(b"\n");
+                            put(STDOUT_NL);
                         } else {
                             let mut printed = false;
                             let offsets = self.offsets().to_vec();
@@ -446,7 +449,7 @@ impl Grep {
                                 }
                             }
                             if printed || printname.is_some() || self.number {
-                                put(b"\n");
+                                put(STDOUT_NL);
                             }
                         }
                         if self.line_buffered {
@@ -592,7 +595,8 @@ impl Grep {
             if self.filenames != FileNames::None {
                 self.print_name(printname, self.printname_colon);
             }
-            put(format!("{count}\n").as_bytes());
+            put(format!("{count}").as_bytes());
+            put(STDOUT_NL);
             self.counts_printed += 1;
         }
         self.total_count += count;
@@ -648,7 +652,7 @@ impl Grep {
             // A new file after output from an earlier one.
             if let Some(separator) = &self.group_separator {
                 put(separator);
-                put(b"\n");
+                put(STDOUT_NL);
             }
             self.hyphenpending = false;
             hyphenprinted = true;
@@ -668,7 +672,7 @@ impl Grep {
             if *lastmatchnumber > 0 && p > *lastmatchrestart && !hyphenprinted {
                 if let Some(separator) = &self.group_separator {
                     put(separator);
-                    put(b"\n");
+                    put(STDOUT_NL);
                 }
             }
             self.hyphenpending = false;
@@ -685,7 +689,7 @@ impl Grep {
         } else if self.hyphenpending {
             if let Some(separator) = &self.group_separator {
                 put(separator);
-                put(b"\n");
+                put(STDOUT_NL);
             }
             self.hyphenpending = false;
         }

@@ -27,23 +27,78 @@ pub struct Style {
     pub utf: bool,
     pub do_colour: bool,
     pub colour_string: String,
+    /// On a console of Windows the original colours with the attributes
+    /// of the console, these for a match and these to go back to.
+    pub console: Option<(u16, u16)>,
 }
 
 impl Style {
     /// `print_match()`.
     fn print_match(&self, text: &[u8]) {
-        if text.is_empty() {
-            return;
+        print_match(text, self.do_colour, &self.colour_string, self.console);
+    }
+}
+
+/// `print_match()`. A match in colour, by the escapes of ANSI or by the
+/// attributes of a console of Windows.
+pub fn print_match(text: &[u8], do_colour: bool, colour_string: &str, console: Option<(u16, u16)>) {
+    if text.is_empty() {
+        return;
+    }
+    let mut out = out();
+    match (do_colour, console) {
+        (false, _) => {
+            let _ = out.write_all(text);
         }
-        let mut out = out();
-        if self.do_colour {
-            let _ = write!(out, "\x1b[{}m", self.colour_string);
+        (true, Some((matched, normal))) => {
+            let _ = out.flush();
+            pcre2_capi::set_console_attribute(matched);
+            let _ = out.write_all(text);
+            let _ = out.flush();
+            pcre2_capi::set_console_attribute(normal);
         }
-        let _ = out.write_all(text);
-        if self.do_colour {
+        (true, None) => {
+            let _ = write!(out, "\x1b[{colour_string}m");
+            let _ = out.write_all(text);
             let _ = out.write_all(b"\x1b[0m");
         }
     }
+}
+
+/// `decode_ANSI_colour()`. The attributes of a console for a colour of
+/// ANSI, from the attributes that it has.
+pub fn console_colour(colour_string: &str, base: u16) -> u16 {
+    let bgr =
+        |x: u16| (if x & 1 != 0 { 4 } else { 0 }) | (x & 2) | (if x & 4 != 0 { 1 } else { 0 });
+    let mut result = base;
+    let bytes = colour_string.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let digits = bytes[i..].iter().take_while(|c| c.is_ascii_digit()).count();
+            let code: u32 = std::str::from_utf8(&bytes[i..i + digits])
+                .ok()
+                .and_then(|text| text.parse().ok())
+                .unwrap_or(u32::MAX);
+            match code {
+                1 => result |= 0x08,
+                4 => result |= 0x8000,
+                5 => result |= 0x80,
+                30..=37 => result = (result & 0xF8) | bgr(code as u16 - 30),
+                39 => result = (result & 0xF0) | (base & 0x0F),
+                40..=47 => result = (result & 0x8F) | (bgr(code as u16 - 40) << 4),
+                49 => result = (result & 0x0F) | (base & 0xF0),
+                90..=97 => result = (result & 0xF0) | bgr(code as u16 - 90) | 0x08,
+                100..=107 => result = (result & 0x0F) | (bgr(code as u16 - 100) << 4) | 0x80,
+                _ => {}
+            }
+            i += digits;
+        }
+        if i < bytes.len() {
+            i += 1;
+        }
+    }
+    result
 }
 
 /// The byte at a position of a string, or zero past its end like the end
@@ -229,7 +284,7 @@ pub fn display_output_text(
             i = last;
             match rc {
                 Dollar::Char(STDOUT_NL_CODE) => {
-                    put(b"\n");
+                    put(crate::grep::STDOUT_NL);
                     printed = false;
                     i += 1;
                     continue;
@@ -269,6 +324,7 @@ impl crate::Grep {
             utf: self.utf,
             do_colour: self.do_colour,
             colour_string: self.colour_string.clone(),
+            console: self.console_colour,
         }
     }
 
@@ -322,7 +378,9 @@ fn program_arguments(
                             current.extend_from_slice(&subject[start..end]);
                         }
                     }
-                    Dollar::Char(STDOUT_NL_CODE) => current.push(b'\n'),
+                    Dollar::Char(STDOUT_NL_CODE) => {
+                        current.extend_from_slice(crate::grep::STDOUT_NL);
+                    }
                     Dollar::Char(value) if style.utf && value > 127 => {
                         current.extend(utf8_of(value))
                     }
@@ -342,50 +400,24 @@ fn program_arguments(
 /// failed, which fails the match at this point.
 fn run_program(arguments: &[Vec<u8>]) -> bool {
     let _ = out().flush();
-    let text = |bytes: &Vec<u8>| String::from_utf8_lossy(bytes).into_owned();
-    let mut command = std::process::Command::new(text(&arguments[0]));
+    let mut command = std::process::Command::new(pcre2_capi::ansi_to_os(&arguments[0]));
     for argument in &arguments[1..] {
-        add_argument(&mut command, &text(argument));
+        add_argument(&mut command, &pcre2_capi::ansi_to_os(argument));
     }
     !matches!(command.status(), Ok(status) if status.success())
 }
 
-/// Adds an argument to a command. Windows passes one command line, in which
-/// every argument is quoted here, so that a newline in it stays.
-fn add_argument(command: &mut std::process::Command, argument: &str) {
+/// Adds an argument to a command. On Windows the original runs the program
+/// with `_spawnvp()`, which joins the arguments with spaces into one command
+/// line and quotes none of them, so the port does the same.
+fn add_argument(command: &mut std::process::Command, argument: &std::ffi::OsStr) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        command.raw_arg(quote_windows(argument));
+        command.raw_arg(argument);
     }
     #[cfg(not(windows))]
     command.arg(argument);
-}
-
-/// An argument in quotes, with the backslashes and quotes in it escaped by
-/// the rules of the C runtime of Windows.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn quote_windows(argument: &str) -> String {
-    let mut quoted = String::from("\"");
-    let mut backslashes = 0;
-    for c in argument.chars() {
-        match c {
-            '\\' => backslashes += 1,
-            '"' => {
-                quoted.extend(std::iter::repeat_n('\\', 2 * backslashes + 1));
-                quoted.push('"');
-                backslashes = 0;
-            }
-            _ => {
-                quoted.extend(std::iter::repeat_n('\\', backslashes));
-                quoted.push(c);
-                backslashes = 0;
-            }
-        }
-    }
-    quoted.extend(std::iter::repeat_n('\\', 2 * backslashes));
-    quoted.push('"');
-    quoted
 }
 
 /// `pcre2grep_callout()`. A callout with a string that starts with `|`

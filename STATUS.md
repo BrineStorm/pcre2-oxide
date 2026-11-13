@@ -172,10 +172,14 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   ctypes with the libraries of the original, for the patterns, subjects and substitutions
   of the corpora and for random conversions.
 
-- `pcre2grep`, in the crate of that name. It behaves like the original built for Unix
-  without JIT and without compressed files, with callouts that run programs.
-  `maint/grep_test.sh` runs the RunGrepTest script of the original with it and with the
-  test driver, and every part of the script passes.
+- `pcre2grep`, in the crate of that name. It behaves like the original built for the system
+  it runs on, without JIT and without compressed files, with callouts that run programs.
+  On Windows its own lines end with CRLF, directories are skipped by default, names with
+  `*` and `?` stand for the files that Windows finds for them, the standard input and the
+  files of patterns are read in text mode, callouts run their programs without quotes and
+  colour on a console uses its attributes. `maint/grep_test_bat.sh` runs RunGrepTest.bat,
+  the grep test script of the original for Windows, and every part passes.
+  `maint/grep_test.sh` runs RunGrepTest, the script for Unix.
 
 - The compiler takes no stack for the depth of a pattern. The lengths of lookbehinds, the
   code generator, the checks of the anchoring and of the first code unit, the least length
@@ -211,8 +215,7 @@ The queue closes the known gaps below, in this order.
 
 1. The fuzzer of damaged serialized patterns becomes a mode of `pcre2fuzz` for all three
    widths and runs every reader of code on what the check of deserialized code accepts.
-2. `pcre2grep` on Windows behaves like the original built there, reads `.gz` and `.bz2`
-   files and passes `RunGrepTest.bat`.
+2. `pcre2grep` reads `.gz` and `.bz2` files.
 3. Memory. The library asks the memory functions of the caller for the same blocks as the
    original, with the frames of a match in one buffer of the size of the original. The
    driver gets `\=memory`, `-malloc` and `-unittest`.
@@ -253,9 +256,7 @@ The queue closes the known gaps below, in this order.
 - `pcre2_maketables()` of the C interface reads the locale of the universal C runtime on
   Windows, which programs of current compilers use. A program on the older `msvcrt.dll`
   gets the tables of the locale that the universal C runtime has.
-- `pcre2grep` reads files without zlib or libbz2. It joins
-  paths with `/`, and a directory read as a file gives no data, as on Unix. With `-m` it
-  leaves a file on its standard input after the last line it read, where the system lets
-  it have the standard input as a file.
-- `maint/grep_test.sh` runs a copy of RunGrepTest on Windows, with Windows paths for its
-  temporary files, `echo` of Git for Windows for `/bin/echo` and `NUL` for `/dev/null`.
+- `pcre2grep` reads files without zlib or libbz2. With `-m` it leaves a file on its standard
+  input after the last line it read, where the system lets it have the standard input as
+  a file. On Windows it reads such a file in binary mode, where the original reads the
+  standard input in text mode.

@@ -199,13 +199,60 @@ pub fn ansi_argument(arg: &std::ffi::OsStr) -> Vec<u8> {
     ansi::argument(arg)
 }
 
+/// Bytes in the code page of the system as a string of the system, so that a
+/// program that gets it as an argument sees the same bytes, as when the
+/// original passes them on with `_spawnvp()`.
+pub fn ansi_to_os(bytes: &[u8]) -> std::ffi::OsString {
+    ansi::to_os(bytes)
+}
+
 #[cfg(all(windows, not(miri)))]
 mod ansi {
-    use std::ffi::{c_char, c_void, OsStr};
-    use std::os::windows::ffi::OsStrExt;
+    use std::ffi::{c_char, c_void, OsStr, OsString};
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+    pub fn to_os(bytes: &[u8]) -> OsString {
+        let Ok(length) = i32::try_from(bytes.len()) else {
+            return OsString::from(String::from_utf8_lossy(bytes).into_owned());
+        };
+        if length == 0 {
+            return OsString::new();
+        }
+        // SAFETY: the first call only measures. The second one writes at
+        // most the measured number of units into a buffer of that size.
+        unsafe {
+            let needed = MultiByteToWideChar(
+                CP_ACP,
+                0,
+                bytes.as_ptr().cast(),
+                length,
+                std::ptr::null_mut(),
+                0,
+            );
+            let mut wide = vec![0u16; usize::try_from(needed).unwrap_or(0)];
+            let written = MultiByteToWideChar(
+                CP_ACP,
+                0,
+                bytes.as_ptr().cast(),
+                length,
+                wide.as_mut_ptr(),
+                needed,
+            );
+            wide.truncate(usize::try_from(written).unwrap_or(0));
+            OsString::from_wide(&wide)
+        }
+    }
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
+        fn MultiByteToWideChar(
+            code_page: u32,
+            flags: u32,
+            bytes: *const c_char,
+            bytes_length: i32,
+            wide: *mut u16,
+            wide_length: i32,
+        ) -> i32;
         fn WideCharToMultiByte(
             code_page: u32,
             flags: u32,
@@ -266,6 +313,10 @@ mod ansi {
 mod ansi {
     pub fn argument(arg: &std::ffi::OsStr) -> Vec<u8> {
         arg.as_encoded_bytes().to_vec()
+    }
+
+    pub fn to_os(bytes: &[u8]) -> std::ffi::OsString {
+        std::ffi::OsString::from(String::from_utf8_lossy(bytes).into_owned())
     }
 }
 
@@ -409,4 +460,175 @@ mod terminal {
     pub fn write_stdout(_bytes: &[u8]) -> bool {
         false
     }
+}
+
+/// The names that `FindFirstFile()` and `FindNextFile()` of Windows give
+/// for a pattern with `*` and `?`, without `.` and `..`, as pcre2grep of
+/// the original reads a directory or a wildcard there. Nothing when the
+/// search finds nothing or fails. Elsewhere it is always nothing.
+pub fn find_files(pattern: &std::path::Path) -> Option<Vec<std::ffi::OsString>> {
+    find::files(pattern)
+}
+
+#[cfg(all(windows, not(miri)))]
+mod find {
+    use std::ffi::{c_void, OsString};
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+    /// `WIN32_FIND_DATAW`.
+    #[repr(C)]
+    struct FindData {
+        attributes: u32,
+        times: [u32; 6],
+        size_high: u32,
+        size_low: u32,
+        reserved: [u32; 2],
+        file_name: [u16; 260],
+        alternate_file_name: [u16; 14],
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn FindFirstFileW(name: *const u16, data: *mut FindData) -> *mut c_void;
+        fn FindNextFileW(handle: *mut c_void, data: *mut FindData) -> i32;
+        fn FindClose(handle: *mut c_void) -> i32;
+    }
+
+    const INVALID_HANDLE_VALUE: *mut c_void = usize::MAX as *mut c_void;
+
+    pub fn files(pattern: &std::path::Path) -> Option<Vec<OsString>> {
+        let wide: Vec<u16> = pattern.as_os_str().encode_wide().chain([0]).collect();
+        let mut data = FindData {
+            attributes: 0,
+            times: [0; 6],
+            size_high: 0,
+            size_low: 0,
+            reserved: [0; 2],
+            file_name: [0; 260],
+            alternate_file_name: [0; 14],
+        };
+        // SAFETY: the name ends with a zero, and the data has the layout
+        // of WIN32_FIND_DATAW.
+        let handle = unsafe { FindFirstFileW(wide.as_ptr(), &raw mut data) };
+        if handle == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut names = Vec::new();
+        loop {
+            let length = data.file_name.iter().position(|&c| c == 0).unwrap_or(260);
+            let name = &data.file_name[..length];
+            if name != [u16::from(b'.')] && name != [u16::from(b'.'); 2] {
+                names.push(OsString::from_wide(name));
+            }
+            // SAFETY: the handle is open, and the data has the layout of
+            // WIN32_FIND_DATAW.
+            if unsafe { FindNextFileW(handle, &raw mut data) } == 0 {
+                break;
+            }
+        }
+        // SAFETY: the handle is open and is closed once.
+        unsafe { FindClose(handle) };
+        Some(names)
+    }
+}
+
+#[cfg(any(not(windows), miri))]
+mod find {
+    pub fn files(_pattern: &std::path::Path) -> Option<Vec<std::ffi::OsString>> {
+        None
+    }
+}
+
+/// The attributes of the console of the standard output, or of the console
+/// of the process when the output goes elsewhere, as `init_colour_output()`
+/// of pcre2grep finds them. Nothing without a console.
+pub fn console_attributes() -> Option<u16> {
+    console::attributes()
+}
+
+/// Sets the attributes of the console of the standard output, which
+/// pcre2grep uses for colour on a console.
+pub fn set_console_attribute(attributes: u16) {
+    console::set_attribute(attributes);
+}
+
+#[cfg(all(windows, not(miri)))]
+mod console {
+    use std::ffi::c_void;
+
+    /// `CONSOLE_SCREEN_BUFFER_INFO`.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Info {
+        size: [i16; 2],
+        cursor: [i16; 2],
+        attributes: u16,
+        window: [i16; 4],
+        maximum: [i16; 2],
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetStdHandle(which: u32) -> *mut c_void;
+        fn GetConsoleScreenBufferInfo(handle: *mut c_void, info: *mut Info) -> i32;
+        fn SetConsoleTextAttribute(handle: *mut c_void, attributes: u16) -> i32;
+        fn CreateFileA(
+            name: *const std::ffi::c_char,
+            access: u32,
+            share: u32,
+            security: *mut c_void,
+            disposition: u32,
+            flags: u32,
+            template: *mut c_void,
+        ) -> *mut c_void;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+
+    pub fn attributes() -> Option<u16> {
+        let mut info = Info::default();
+        // SAFETY: the handle is the standard output, and the information
+        // has the layout of CONSOLE_SCREEN_BUFFER_INFO.
+        unsafe {
+            if GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &raw mut info) != 0 {
+                return Some(info.attributes);
+            }
+            // The original tries the console of the process, CONOUT$.
+            const GENERIC_READ_WRITE: u32 = 0x8000_0000 | 0x4000_0000;
+            const FILE_SHARE_WRITE: u32 = 2;
+            const OPEN_EXISTING: u32 = 3;
+            let console = CreateFileA(
+                c"CONOUT$".as_ptr(),
+                GENERIC_READ_WRITE,
+                FILE_SHARE_WRITE,
+                std::ptr::null_mut(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            );
+            if console.is_null() || console as isize == -1 {
+                return None;
+            }
+            let found = GetConsoleScreenBufferInfo(console, &raw mut info) != 0;
+            CloseHandle(console);
+            found.then_some(info.attributes)
+        }
+    }
+
+    pub fn set_attribute(attributes: u16) {
+        // SAFETY: the handle is the standard output.
+        unsafe {
+            SetConsoleTextAttribute(GetStdHandle(STD_OUTPUT_HANDLE), attributes);
+        }
+    }
+}
+
+#[cfg(any(not(windows), miri))]
+mod console {
+    pub fn attributes() -> Option<u16> {
+        None
+    }
+
+    pub fn set_attribute(_attributes: u16) {}
 }

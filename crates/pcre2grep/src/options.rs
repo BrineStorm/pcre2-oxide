@@ -509,6 +509,13 @@ pub fn help() -> String {
          With no FILEs, read standard input. If fewer than two FILEs given, assume -h.\n\
          Exit status is 0 if any matches, 1 if no matches, and 2 if trouble.\n"
     ));
+    // On Windows the standard output is binary and the lines of the help
+    // end with CRLF, `STDOUT_NL`, and the example quotes with `QUOT`.
+    if cfg!(windows) {
+        text = text
+            .replace("'hello.*world'", "\"hello.*world\"")
+            .replace('\n', "\r\n");
+    }
     text
 }
 
@@ -622,7 +629,8 @@ mod tests {
 
     #[test]
     fn help_lines_line_up() {
-        let text = help();
+        // The lines end with CRLF on Windows.
+        let text = help().replace('\r', "");
         assert!(
             text.contains("  -A, --after-context=number   set number of following context lines\n")
         );

@@ -4,7 +4,7 @@
 //! Paths are joined with `/`, as in the original built for Unix.
 
 use std::io::{IsTerminal, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use pcre2_rs::{match_pattern, MatchData};
 
@@ -67,13 +67,94 @@ pub fn strerror(error: &std::io::Error) -> String {
 }
 
 /// The whole of a file, or of the standard input for `-`.
-pub fn read_whole(name: &[u8]) -> std::io::Result<Vec<u8>> {
+///
+/// On Windows the original reads the standard input in text mode, and a
+/// file too when `text` is set, as for the files of patterns.
+pub fn read_whole(name: &[u8], text: bool) -> std::io::Result<Vec<u8>> {
     if name == b"-" {
         let mut content = Vec::new();
-        std::io::stdin().lock().read_to_end(&mut content)?;
+        TextMode::new(std::io::stdin().lock()).read_to_end(&mut content)?;
         return Ok(content);
     }
-    std::fs::read(path_of(name))
+    let content = std::fs::read(path_of(name))?;
+    if text && cfg!(windows) {
+        let mut converted = Vec::new();
+        TextMode::new(&content[..]).read_to_end(&mut converted)?;
+        return Ok(converted);
+    }
+    Ok(content)
+}
+
+/// A reader in the text mode of the C library of Windows: a carriage return
+/// before a line feed goes, and Ctrl-Z ends the input. Elsewhere it passes
+/// everything.
+pub struct TextMode<R> {
+    inner: R,
+    /// Converted bytes that wait to be read.
+    ready: Vec<u8>,
+    at: usize,
+    /// A carriage return at the end of the last chunk, which the next byte
+    /// decides on.
+    pending_cr: bool,
+    ended: bool,
+}
+
+impl<R: Read> TextMode<R> {
+    pub fn new(inner: R) -> Self {
+        TextMode {
+            inner,
+            ready: Vec::new(),
+            at: 0,
+            pending_cr: false,
+            ended: false,
+        }
+    }
+
+    /// Converts the next chunk of the input.
+    fn fill(&mut self) -> std::io::Result<()> {
+        self.ready.clear();
+        self.at = 0;
+        while self.ready.is_empty() && !self.ended {
+            let mut raw = [0u8; 8192];
+            let count = self.inner.read(&mut raw)?;
+            if count == 0 {
+                self.ended = true;
+            }
+            for &c in &raw[..count] {
+                if c == 0x1a {
+                    self.ended = true;
+                    break;
+                }
+                if std::mem::take(&mut self.pending_cr) && c != b'\n' {
+                    self.ready.push(b'\r');
+                }
+                if c == b'\r' {
+                    self.pending_cr = true;
+                } else {
+                    self.ready.push(c);
+                }
+            }
+            if self.ended && std::mem::take(&mut self.pending_cr) {
+                self.ready.push(b'\r');
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<R: Read> Read for TextMode<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if !cfg!(windows) {
+            return self.inner.read(buf);
+        }
+        if self.at == self.ready.len() {
+            self.fill()?;
+        }
+        let count = buf.len().min(self.ready.len() - self.at);
+        buf[..count].copy_from_slice(&self.ready[self.at..self.at + count]);
+        self.at += count;
+        Ok(count)
+    }
 }
 
 /// The patterns of a file, as `read_pattern()` gives them one after the
@@ -166,7 +247,8 @@ impl Grep {
                 input.seek_back = Some((file, start));
                 input
             }
-            None => Input::new(Box::new(stdin.lock()), line_buffered),
+            // The original reads the standard input in text mode on Windows.
+            None => Input::new(Box::new(TextMode::new(stdin.lock())), line_buffered),
         };
         let name = self.stdin_name.clone();
         self.grep_file(&mut input, &name, printname)
@@ -175,6 +257,21 @@ impl Grep {
     /// `grep_or_recurse()`. Searches a file, or the files of a directory
     /// when recursing. Returns -1 for a file that is skipped, 0 after a
     /// match, 1 without one and 2 after an error.
+    /// Reports a file that cannot be opened, with the text of the C library
+    /// for the reason where it is at hand.
+    fn open_failed(&self, pathname: &[u8], path: &Path, error: Option<&std::io::Error>) -> i32 {
+        if !self.silent {
+            let reason = pcre2_capi::fopen_error(path, false)
+                .or_else(|| error.map(strerror))
+                .unwrap_or_default();
+            eprintln!(
+                "pcre2grep: Failed to open {}: {reason}",
+                String::from_utf8_lossy(pathname)
+            );
+        }
+        2
+    }
+
     pub fn grep_or_recurse(&mut self, pathname: &[u8], only_one_at_top: bool) -> i32 {
         if pathname == b"-" {
             let name = self.stdin_name.clone();
@@ -226,13 +323,48 @@ impl Grep {
                 }
                 return rc;
             }
-            // Reading a directory as a file gives no data on Unix.
+            // Reading a directory as a file gives no data on Unix. On
+            // Windows the C library cannot open it.
+            if cfg!(windows) {
+                return self.open_failed(pathname, &path, None);
+            }
             let printname = self.printname(pathname, only_one_at_top);
             let mut input = Input::new(Box::new(std::io::empty()), false);
             return self.grep_file(&mut input, pathname, printname);
         }
 
-        let regular = metadata.as_ref().is_ok_and(|m| m.is_file());
+        // On Windows a name with `*` or `?` stands for the files that
+        // FindFirstFile() finds for it, in the directory of the name. A
+        // search that finds nothing gives a success without output.
+        if cfg!(windows) && pathname.iter().any(|&c| c == b'*' || c == b'?') {
+            let Some(names) = pcre2_capi::find_files(&path) else {
+                return 0;
+            };
+            let directory = pathname
+                .iter()
+                .rposition(|&c| c == b'/' || c == b'\\')
+                .map_or(0, |i| i + 1);
+            let mut rc = 1;
+            for name in names {
+                let mut child = pathname[..directory].to_vec();
+                child.extend(name_bytes(name));
+                let frc = self.grep_or_recurse(&child, false);
+                if frc > 1 {
+                    rc = frc;
+                } else if frc == 0 && rc == 1 {
+                    rc = 0;
+                }
+            }
+            return rc;
+        }
+
+        // On Windows anything that is no directory counts as a regular
+        // file, as the original cannot tell them apart there.
+        let regular = if cfg!(windows) {
+            true
+        } else {
+            metadata.as_ref().is_ok_and(|m| m.is_file())
+        };
         if (!regular && self.devices_skip)
             || !test_incexc(lastcomp, &self.include_patterns, &self.exclude_patterns)
         {
@@ -241,16 +373,7 @@ impl Grep {
 
         let file = match std::fs::File::open(&path) {
             Ok(file) => file,
-            Err(error) => {
-                if !self.silent {
-                    eprintln!(
-                        "pcre2grep: Failed to open {}: {}",
-                        String::from_utf8_lossy(pathname),
-                        strerror(&error)
-                    );
-                }
-                return 2;
-            }
+            Err(error) => return self.open_failed(pathname, &path, Some(&error)),
         };
         let line_buffered = self.line_buffered || file.is_terminal();
         let mut input = Input::new(Box::new(file), line_buffered);
@@ -262,6 +385,27 @@ impl Grep {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn text_mode_drops_the_return_of_a_line_end_and_stops_at_ctrl_z() {
+        let read = |input: &[u8], chunk: usize| {
+            let mut reader = TextMode::new(input);
+            let mut out = Vec::new();
+            let mut buf = vec![0; chunk];
+            loop {
+                let n = reader.read(&mut buf).unwrap();
+                if n == 0 {
+                    return out;
+                }
+                out.extend_from_slice(&buf[..n]);
+            }
+        };
+        for chunk in [1, 2, 3, 64] {
+            assert_eq!(read(b"a\r\nb\rc\r\r\nd\r", chunk), b"a\nb\rc\r\nd\r");
+            assert_eq!(read(b"ab\x1acd\r\n", chunk), b"ab");
+        }
+    }
 
     #[test]
     fn pattern_lines_keep_empty_lines() {
