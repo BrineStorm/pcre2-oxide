@@ -196,8 +196,10 @@ and fuzzing with the answers of the original.
 
 ## Known gaps
 
-- A deserialized pattern is checked for the layout of its block, but its code is trusted
-  like in the original. Damaged code can make a match panic.
+- A deserialized pattern is checked for the layout of its block, and its code is trusted
+  like in the original. A match on damaged code returns an internal error at every place
+  where a fuzzer of damaged patterns found a panic or an endless loop. That fuzzer covered
+  the 8-bit library.
 
 - A DFA restart whose workspace has more states than one list of states has room for is
   refused as a bad restart. The original accepts up to twice as many and reads past the
@@ -217,15 +219,17 @@ and fuzzing with the answers of the original.
 - In an expanded pattern that ends right after `]{` or a repeat count, the original scans
   on into the modifiers for a closing brace. The driver stops at the end of the pattern.
 - The count of open groups has 16 bits. The original lets it wrap, so that a pattern with
-  65536 open groups passes its parser as balanced. The port refuses such a pattern as
-  nested too deeply.
+  65536 open atomic groups or assertions passes its parser as balanced. The port refuses
+  such a pattern as nested too deeply. Capture groups past the limit get the error of the
+  original.
 - The `-E` mode and the version banner of the driver are absent. The test suite runs
   without them.
 - The bytes of padding between the names and the lists of characters are zero. The
   original leaves them as the memory had them.
 - When a memory function of the caller has no memory for the work of the library, the
-  process ends, where the original reports `PCRE2_ERROR_NOMEMORY`. A pattern that is
-  compiled in a thread of its own takes the memory of that thread from the system.
+  call goes on with memory from the system and then reports the error of the original.
+  Callouts of that call have run by then. A pattern that is compiled in a thread of its
+  own takes the memory of that thread from the system.
 - `pcre2_maketables()` of the C interface reads the locale of the universal C runtime on
   Windows, which programs of current compilers use. A program on the older `msvcrt.dll`
   gets the tables of the locale that the universal C runtime has.

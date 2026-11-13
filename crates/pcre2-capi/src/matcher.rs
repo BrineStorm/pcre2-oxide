@@ -10,10 +10,10 @@ use pcre2_rs::internal::{PUBLIC_DFA_MATCH_OPTIONS, PUBLIC_MATCH_OPTIONS};
 use pcre2_rs::{
     dfa_match, match_pattern, Callout, CalloutBlock, Code, CodeUnit, MatchData,
     PCRE2_ERROR_BADOFFSET, PCRE2_ERROR_BADOPTION, PCRE2_ERROR_DFA_WSSIZE,
-    PCRE2_ERROR_JIT_BADOPTION, PCRE2_ERROR_NULL,
+    PCRE2_ERROR_JIT_BADOPTION, PCRE2_ERROR_NOMEMORY, PCRE2_ERROR_NULL,
 };
 
-use crate::allocator::with_memctl;
+use crate::allocator::with_memctl_checked;
 use crate::compile::{code_ref, CodeBlock};
 use crate::context::{set, Data, MatchContext};
 use crate::match_data::{run_on, MatchDataBlock};
@@ -98,10 +98,14 @@ unsafe fn run_match<U: CodeUnit>(
     // within its statement.
     unsafe {
         let before = (*match_data).last();
-        let rc = with_memctl(memctl, || {
+        let (rc, no_memory) = with_memctl_checked(memctl, || {
             run_on(match_data, callouts, |data| run(data, context.as_ref()))
         });
         (*match_data).record(before, code, subject);
+        if no_memory {
+            (*match_data).data.set_rc(PCRE2_ERROR_NOMEMORY);
+            return PCRE2_ERROR_NOMEMORY;
+        }
         rc
     }
 }

@@ -13,7 +13,7 @@ use pcre2_rs::{
     PCRE2_INFO_JITSIZE, PCRE2_INFO_NAMETABLE, PCRE2_INFO_SIZE,
 };
 
-use crate::allocator::with_memctl;
+use crate::allocator::with_memctl_checked;
 use crate::context::CompileContext;
 use crate::memctl;
 use crate::strings::{units, within};
@@ -100,7 +100,7 @@ pub unsafe fn compile_pattern<U: CodeUnit>(
     // SAFETY: the caller promises a live context or null. The header of
     // the context lies before it, out of the reach of a reference.
     let (context, memctl) = unsafe { (ccontext.as_ref(), memctl::memctl_or_default(ccontext)) };
-    with_memctl(memctl, || {
+    let (block, no_memory) = with_memctl_checked(memctl, || {
         // The compiler works with a copy of the context, so that its guard
         // may change the context, and with the tables that the context
         // points to now.
@@ -120,7 +120,15 @@ pub unsafe fn compile_pattern<U: CodeUnit>(
                 ptr::null_mut()
             }
         }
-    })
+    });
+    if no_memory {
+        // SAFETY: the block is null or was made above.
+        unsafe { memctl::free_object(block) };
+        *errorcode = COMPILE_ERROR_BASE + 21;
+        *erroroffset = 0;
+        return ptr::null_mut();
+    }
+    block
 }
 
 /// A copy of a pattern with the memory functions of the pattern, for
@@ -140,14 +148,20 @@ pub unsafe fn code_copy<U: CodeUnit>(
     };
     // SAFETY: the pattern is a block of the interface.
     let memctl = unsafe { memctl::memctl_of(code.cast()) };
-    with_memctl(memctl, || {
+    let (block, no_memory) = with_memctl_checked(memctl, || {
         let copy = if with_tables {
             source.copy_with_tables()
         } else {
             source.clone()
         };
         memctl::new_object(&memctl, || CodeBlock::new(copy))
-    })
+    });
+    if no_memory {
+        // SAFETY: the block is null or was made above.
+        unsafe { memctl::free_object(block) };
+        return ptr::null_mut();
+    }
+    block
 }
 
 /// The size of the field that `pcre2_pattern_info()` fills in for a

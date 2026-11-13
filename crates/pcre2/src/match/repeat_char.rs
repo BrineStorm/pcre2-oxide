@@ -102,7 +102,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             }
             self.fm().locals.c = fc;
         } else {
-            let c = self.code[ecode].to_u32();
+            let c = crate::reader::unit(self.code, ecode);
             let frame = self.fm();
             frame.locals.c = c;
             frame.ecode = ecode + 1;
@@ -122,7 +122,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         let end = self.mb.end_subject;
         let length = usize::from(locals.byte1);
         if eptr + length <= end
-            && self.subject[eptr..eptr + length] == self.code[locals.ptr..locals.ptr + length]
+            && self.subject[eptr..eptr + length] == *self.units(locals.ptr, length)
         {
             self.fm().eptr += length;
             return true;

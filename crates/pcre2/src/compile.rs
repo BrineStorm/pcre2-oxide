@@ -1492,6 +1492,9 @@ mod tests {
         assert_eq!(run(b"(?>", 1966, 100_000), Err(ERR86));
         assert_eq!(run(b"(", 1179, 100_000), Ok(()));
         assert_eq!(run(b"(", 1180, 100_000), Err(ERR86));
+        // More open groups than their count of 16 bits has room for.
+        assert_eq!(run(b"(", 65536, 100_000), Err(ERR97));
+        assert_eq!(run(b"(?:", 65536, 100_000), Err(ERR84));
     }
 
     #[test]

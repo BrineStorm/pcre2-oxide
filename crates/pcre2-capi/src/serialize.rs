@@ -10,7 +10,7 @@ use pcre2_rs::{
     PCRE2_ERROR_BADDATA, PCRE2_ERROR_NOMEMORY, PCRE2_ERROR_NULL,
 };
 
-use crate::allocator::with_memctl;
+use crate::allocator::with_memctl_checked;
 use crate::compile::{code_ref, CodeBlock};
 use crate::context::{memctl_from, GeneralContext};
 use crate::memctl;
@@ -137,9 +137,12 @@ pub unsafe fn decode<U: CodeUnit>(
         )
     };
     // The patterns are made with the memory functions of the context.
-    let decoded = with_memctl(memctl, || {
+    let (decoded, no_memory) = with_memctl_checked(memctl, || {
         serialize_decode::<U>(data, number_of_codes as usize)
     });
+    if no_memory {
+        return PCRE2_ERROR_NOMEMORY;
+    }
     let patterns = match decoded {
         Ok(patterns) => patterns,
         Err(error) => return error,

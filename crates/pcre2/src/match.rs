@@ -404,7 +404,10 @@ fn run_match<U: CodeUnit>(
     match_data.subject_length = length;
     match_data.start_offset = start_offset;
     let mark_name = |mark: Option<usize>| {
-        mark.map(|at| re.code[at..at + re.code[at - 1].to_u32() as usize].to_vec())
+        mark.map(|at| {
+            let length = crate::reader::unit(&re.code, at - 1) as usize;
+            re.code.get(at..at + length).unwrap_or_default().to_vec()
+        })
     };
 
     if rc == MATCH_MATCH {

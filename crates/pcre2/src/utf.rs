@@ -148,7 +148,8 @@ pub fn ord2utf(cvalue: u32, buffer: &mut [u8; 6]) -> usize {
 /// position stays inside the string.
 #[inline]
 pub(crate) fn get_char_inc(text: &[u8], ptr: &mut usize, utf: bool) -> u32 {
-    let first = text[*ptr];
+    // Only damaged code leads to a position at the end of the text.
+    let first = text.get(*ptr).copied().unwrap_or(0);
     *ptr += 1;
     if !utf || first < 0xc0 {
         return u32::from(first);

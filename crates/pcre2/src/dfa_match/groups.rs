@@ -412,8 +412,8 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
 
                 // A group that repeats gets the state of its start too.
                 let repeats = matches!(self.op(end_subpattern), OP_KETRMAX | OP_KETRMIN);
-                let repeat_state_offset =
-                    repeats.then(|| (end_subpattern - self.link(end_subpattern + 1)) as i32);
+                let repeat_state_offset = repeats
+                    .then(|| end_subpattern.saturating_sub(self.link(end_subpattern + 1)) as i32);
 
                 if end == start {
                     // After an empty match the next state is at the same

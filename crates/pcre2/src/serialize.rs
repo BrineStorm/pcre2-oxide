@@ -405,6 +405,79 @@ mod tests {
         );
     }
 
+    /// The code of a deserialized pattern is trusted like in the original.
+    /// Whatever a changed code unit makes of it, a match ends with a result
+    /// or an error.
+    #[test]
+    fn damaged_code_ends_a_match_without_a_panic() {
+        let patterns: [(&[u8], u32); 6] = [
+            (b"^(a|bc)+(?<n>x)\\k<n>$", 0),
+            (b"\\((?>[^()]+|(?R))*\\)", 0),
+            (
+                b"(?C\"s\")\\p{L}+(?=\\d)(*MARK:m)[\\x{100}-\\x{200}]z",
+                PCRE2_UTF,
+            ),
+            (b"(?<=ab|c)d{2,5}?e++(?C7)", 0),
+            (b"(a)?(?(1)b|c)(*THEN)d|\\bx*+", PCRE2_CASELESS),
+            (b"(?i)\xc4\x80+[^a-c]{2}\\X", PCRE2_UTF | PCRE2_UCP),
+        ];
+        let subjects: [&[u8]; 3] = [b"abcxx (a(b)c) cdde", b"A1\xc4\x80z bd x", b""];
+        let mut context = crate::MatchContext::new();
+        context.set_match_limit(2000);
+        context.set_depth_limit(200);
+        let block = DATA_HEADER_SIZE + TABLES_LENGTH;
+        for (text, options) in patterns {
+            let code = crate::compile(text, options, None).expect("a valid pattern");
+            let data = serialize_encode(&[&code]).expect("data");
+            let start = u64::from_le_bytes(
+                data[block + CODE_START..block + CODE_START + 8]
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
+            for at in block + start..data.len() {
+                let old = data[at];
+                for value in [
+                    0,
+                    3,
+                    0x71,
+                    0x78,
+                    0x79,
+                    0x8b,
+                    0xad,
+                    0xff,
+                    old ^ 1,
+                    old ^ 0x80,
+                ] {
+                    let mut bad = data.clone();
+                    bad[at] = value;
+                    let codes = serialize_decode::<u8>(&bad, 1).expect("a pattern");
+                    let _ = crate::callout_enumerate(&codes[0], |_| 0);
+                    for subject in subjects {
+                        let mut match_data = MatchData::from_pattern(&codes[0]);
+                        let _ = match_pattern(
+                            &codes[0],
+                            subject,
+                            0,
+                            0,
+                            &mut match_data,
+                            Some(&context),
+                        );
+                        let mut workspace = [0; 100];
+                        let _ = crate::dfa_match(
+                            &codes[0],
+                            subject,
+                            0,
+                            0,
+                            &mut match_data,
+                            Some(&context),
+                            &mut workspace,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// A pattern of 16 or 32 bits with names and lists of characters comes
     /// back from its data and matches as before. Data of another width is
     /// refused.

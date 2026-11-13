@@ -83,7 +83,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
                 self.check_partial()?;
                 return NOMATCH;
             }
-            let pattern = &self.code[ecode..ecode + length];
+            let pattern = self.units(ecode, length);
             let text = &self.subject[eptr..eptr + length];
             if let Some(differs) = pattern.iter().zip(text).position(|(a, b)| a != b) {
                 self.fm().eptr = eptr + differs + 1;
@@ -98,7 +98,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             self.scheck_partial()?;
             return NOMATCH;
         }
-        if self.code[ecode] != self.subject[eptr] {
+        if self.code.get(ecode) != Some(&self.subject[eptr]) {
             self.fm().eptr = eptr + 1;
             return NOMATCH;
         }
@@ -136,7 +136,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             }
         } else if self.ucp {
             // One character in a code unit, with the cases of Unicode.
-            let fc = self.code[ecode].to_u32();
+            let fc = crate::reader::unit(self.code, ecode);
             let same = if fc < 128 {
                 self.lcc(fc) == self.lcc(cc)
             } else {
@@ -147,7 +147,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             }
             (ecode + 1, eptr + 1)
         } else {
-            if self.lcc(self.code[ecode].to_u32()) != self.lcc(cc) {
+            if self.lcc(crate::reader::unit(self.code, ecode)) != self.lcc(cc) {
                 return NOMATCH;
             }
             (ecode + 1, eptr + 1)
@@ -169,7 +169,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             get_char_inc(self.code, &mut ecode, true)
         } else {
             ecode += 1;
-            self.code[ecode - 1].to_u32()
+            crate::reader::unit(self.code, ecode - 1)
         };
         if ch == fc {
             return NOMATCH;

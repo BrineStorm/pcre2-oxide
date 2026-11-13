@@ -11,7 +11,7 @@ use std::ffi::c_void;
 use std::mem::{align_of, size_of};
 use std::ptr;
 
-use crate::allocator::with_memctl;
+use crate::allocator::with_memctl_checked;
 
 /// A function that gets memory, `void *(*)(size_t, void *)`.
 pub type MallocFn = unsafe extern "C" fn(usize, *mut c_void) -> *mut c_void;
@@ -163,11 +163,19 @@ pub fn new_object<T>(memctl: &Memctl, make: impl FnOnce() -> T) -> *mut T {
     // Memory of the caller is checked for the alignment of the header.
     const { assert!(align_of::<T>() <= align_of::<Header>()) };
     let block = malloc(memctl, size_of::<T>()).cast::<T>();
-    if !block.is_null() {
-        let value = with_memctl(*memctl, make);
-        // SAFETY: the block has room for a T and is aligned for it.
-        unsafe { block.write(value) };
+    if block.is_null() {
+        return block;
     }
+    let (value, no_memory) = with_memctl_checked(*memctl, make);
+    if no_memory {
+        // A part of the value did not fit into the memory of the caller.
+        drop(value);
+        // SAFETY: the block came from `malloc` and has no value yet.
+        unsafe { free(block.cast()) };
+        return ptr::null_mut();
+    }
+    // SAFETY: the block has room for a T and is aligned for it.
+    unsafe { block.write(value) };
     block
 }
 

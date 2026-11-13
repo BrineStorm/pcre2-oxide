@@ -8,6 +8,11 @@
 //!
 //! Each block has the header of `memctl`, which names the functions that
 //! free it, so a block may be freed during any other call.
+//!
+//! Rust ends the process when its allocator has no memory. So when a
+//! memory function of the caller has none, the request is met by the
+//! system allocator and the call is marked. The call goes on to its end
+//! and then reports the lack of memory, as the original does at once.
 
 // The value of the thread is made in a const block, which the lint misses.
 #![allow(clippy::missing_const_for_thread_local)]
@@ -18,9 +23,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::memctl::{self, Memctl, ALIGN};
 
-// The memory functions of the call that runs on this thread.
+// The memory functions of the call that runs on this thread, and whether
+// they had no memory for a request of the call.
 thread_local! {
     static CURRENT: Cell<Memctl> = const { Cell::new(Memctl::DEFAULT) };
+    static NO_MEMORY: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Whether a general context got memory functions of a caller. Until then
@@ -37,26 +44,45 @@ pub fn note_caller_functions() {
 /// restores the functions of an outer call afterwards, as for a callout
 /// that calls the library again.
 pub fn with_memctl<R>(memctl: Memctl, call: impl FnOnce() -> R) -> R {
+    with_memctl_checked(memctl, call).0
+}
+
+/// Runs a call like `with_memctl`. Also tells whether a memory function of
+/// the caller had no memory for the call, which the original reports as
+/// `PCRE2_ERROR_NOMEMORY` or as a null result. The mark of an outer call
+/// stays as it was.
+pub fn with_memctl_checked<R>(memctl: Memctl, call: impl FnOnce() -> R) -> (R, bool) {
     if !CALLER_FUNCTIONS.load(Ordering::Acquire) {
-        return call();
+        return (call(), false);
     }
-    struct Restore(Memctl);
+    struct Restore(Memctl, Option<bool>);
     impl Drop for Restore {
         fn drop(&mut self) {
             let _ = CURRENT.try_with(|current| current.set(self.0));
+            if let Some(outer) = self.1 {
+                let _ = NO_MEMORY.try_with(|mark| mark.set(outer));
+            }
         }
     }
     let Ok(outer) = CURRENT.try_with(Cell::get) else {
-        return call();
+        return (call(), false);
     };
     // The default functions inside the default functions change nothing,
     // and each look at the thread is a call of the system on Windows.
     if memctl.malloc.is_none() && outer.malloc.is_none() {
-        return call();
+        return (call(), false);
     }
     let _ = CURRENT.try_with(|current| current.set(memctl));
-    let _restore = Restore(outer);
-    call()
+    // The system allocator never sets the mark, so a call with the default
+    // functions leaves the mark of the call around it alone.
+    if memctl.malloc.is_none() {
+        let _restore = Restore(outer, None);
+        return (call(), false);
+    }
+    let mark = NO_MEMORY.try_with(|mark| mark.replace(false)).ok();
+    let _restore = Restore(outer, mark);
+    let result = call();
+    (result, NO_MEMORY.try_with(Cell::get).unwrap_or(false))
 }
 
 /// The global allocator of the library for C programs.
@@ -81,7 +107,15 @@ unsafe impl GlobalAlloc for Allocator {
         if memctl.malloc.is_none() {
             return memctl::malloc(&memctl, layout.size());
         }
-        with_memctl(Memctl::DEFAULT, || memctl::malloc(&memctl, layout.size()))
+        let block = with_memctl(Memctl::DEFAULT, || memctl::malloc(&memctl, layout.size()));
+        if !block.is_null() {
+            return block;
+        }
+        // The function of the caller has no memory. A null result would
+        // end the process, so the system allocator steps in, and the call
+        // reports the lack of memory at its end.
+        let _ = NO_MEMORY.try_with(|mark| mark.set(true));
+        memctl::malloc(&Memctl::DEFAULT, layout.size())
     }
 
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {

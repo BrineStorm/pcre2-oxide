@@ -29,11 +29,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// Tries a branch of an assertion. The code position is at the start of
     /// the assertion or at an alternation.
     fn assertion_branch(&self, start: usize, rm: u8, group: u32) -> Step {
-        self.rmatch(
-            start + U::OP_LENGTHS[usize::from(self.op(start))],
-            rm,
-            group,
-        )
+        self.rmatch(start + self.op_length(start), rm, group)
     }
 
     /// `OP_ASSERT`, `OP_ASSERTBACK`, `OP_ASSERT_NA` and `OP_ASSERTBACK_NA`.
@@ -209,7 +205,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         // The way to the second branch, from the condition.
         let mut length = self.link(start + 1);
         if self.op(start + length) != OP_ALT {
-            length -= 1 + U::LINK_SIZE;
+            length = length.saturating_sub(1 + U::LINK_SIZE);
         }
         let mut ecode = start + 1 + U::LINK_SIZE;
         self.fm().ecode = ecode;
@@ -225,7 +221,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
                 return Ok(Step::Return(rc));
             }
             ecode += callout_length;
-            length -= callout_length;
+            length = length.saturating_sub(callout_length);
             self.fm().ecode = ecode;
         }
 
@@ -261,7 +257,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
     fn choose_branch(&mut self, condition: bool, length: usize) -> Step {
         let ecode = self.fr().ecode;
         let next = if condition {
-            ecode + U::OP_LENGTHS[usize::from(self.op(ecode))]
+            ecode + self.op_length(ecode)
         } else {
             ecode + length
         };

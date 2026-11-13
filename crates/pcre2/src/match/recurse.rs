@@ -47,11 +47,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         current.recurse_last_used = last_used;
         current.locals.ptr = bracode;
         current.locals.frame_type = GF_RECURSE | number;
-        Ok(self.rmatch(
-            bracode + U::OP_LENGTHS[usize::from(self.op(bracode))],
-            RM11,
-            GF_RECURSE | number,
-        ))
+        Ok(self.rmatch(bracode + self.op_length(bracode), RM11, GF_RECURSE | number))
     }
 
     /// `RM11`, after a branch of a called group. A backtracking verb does

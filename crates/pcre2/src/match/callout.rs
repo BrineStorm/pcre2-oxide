@@ -71,7 +71,9 @@ impl<U: CodeUnit> Matcher<'_, U> {
         let length = if numbered {
             U::OP_LENGTHS[usize::from(OP_CALLOUT)]
         } else {
-            self.link(ecode + 1 + 2 * U::LINK_SIZE)
+            // A length of zero, which only damaged code has, would keep
+            // the match at this item.
+            self.link(ecode + 1 + 2 * U::LINK_SIZE).max(1)
         };
         let Some(callout) = self.callout else {
             return (0, length);
@@ -85,19 +87,19 @@ impl<U: CodeUnit> Matcher<'_, U> {
         offsets.extend_from_slice(&[PCRE2_UNSET; 2]);
         offsets.extend_from_slice(&self.ovectors[self.ovec(self.f)]);
         let frame = *self.fr();
-        let mark = self.mb.nomatch_mark.map(|at| {
-            let length = self.code[at - 1].to_u32() as usize;
-            &self.code[at..at + length]
-        });
+        let mark = self
+            .mb
+            .nomatch_mark
+            .map(|at| self.units(at, crate::reader::unit(self.code, at - 1) as usize));
         let (callout_number, string_offset, string, delimiter) = if numbered {
             (u32::from(self.op(ecode + 1 + 2 * U::LINK_SIZE)), 0, None, 0)
         } else {
             let start = ecode + 1 + 4 * U::LINK_SIZE;
-            let string_length = length - (1 + 4 * U::LINK_SIZE) - 2;
+            let string_length = length.saturating_sub(1 + 4 * U::LINK_SIZE + 2);
             (
                 0,
                 self.link(ecode + 1 + 3 * U::LINK_SIZE),
-                Some(&self.code[start + 1..start + 1 + string_length]),
+                Some(self.units(start + 1, string_length)),
                 self.op(start),
             )
         };

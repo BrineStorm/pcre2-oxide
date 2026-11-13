@@ -394,6 +394,23 @@ impl<U: CodeUnit> Matcher<'_, U> {
         reader::imm2(self.code, pos)
     }
 
+    /// The length of the item at a position of the code. An opcode that
+    /// only damaged code has counts as one code unit.
+    pub fn op_length(&self, pos: usize) -> usize {
+        U::OP_LENGTHS
+            .get(usize::from(self.op(pos)))
+            .copied()
+            .unwrap_or(1)
+    }
+
+    /// Code units of the pattern, such as a name or a character. Damaged
+    /// code can lead past the end of the code, where there are none.
+    pub fn units(&self, pos: usize, length: usize) -> &[U] {
+        self.code
+            .get(pos..pos.saturating_add(length))
+            .unwrap_or_default()
+    }
+
     /// The lower case of a character by the tables of the pattern, which
     /// cover the characters below 256. The others stay as they are,
     /// `TABLE_GET(c, mb->lcc, c)`.

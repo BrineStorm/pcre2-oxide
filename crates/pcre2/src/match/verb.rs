@@ -19,7 +19,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         } else {
             reader::unit(self.code, ecode + 1) as usize
         };
-        ecode + U::OP_LENGTHS[usize::from(op)] + name_length
+        ecode + self.op_length(ecode) + name_length
     }
 
     /// Tells whether two names in the code are the same. A name ends with

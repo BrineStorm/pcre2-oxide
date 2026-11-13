@@ -361,11 +361,16 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
             if pattern[self.ptr] != b'*' {
                 // A capture group, or a plain group when automatic captures
                 // are switched off.
+                // The original counts the open group, lets the count wrap
+                // and then checks the number of the group. So the limit of
+                // the capture groups comes before a nesting that does not
+                // fit into the count.
+                let capture = self.options & PCRE2_NO_AUTO_CAPTURE == 0;
+                if capture && self.cb.bracount >= MAX_GROUP_NUMBER {
+                    return Err(ERR97);
+                }
                 self.enter_group()?;
-                if self.options & PCRE2_NO_AUTO_CAPTURE == 0 {
-                    if self.cb.bracount >= MAX_GROUP_NUMBER {
-                        return Err(ERR97);
-                    }
+                if capture {
                     self.cb.bracount += 1;
                     self.parsed.push(META_CAPTURE | self.cb.bracount);
                 } else {

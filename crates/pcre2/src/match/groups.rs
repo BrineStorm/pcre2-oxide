@@ -37,9 +37,13 @@ impl<U: CodeUnit> Matcher<'_, U> {
         Ok(None)
     }
 
-    /// Sets a captured string of the current frame.
-    fn capture(&mut self, number: u32, start: usize) {
-        let offset = 2 * number as usize - 2;
+    /// Sets a captured string of the current frame. Only damaged code has
+    /// a group that the vector of offsets has no room for.
+    fn capture(&mut self, number: u32, start: usize) -> Result<(), i32> {
+        let offset = (2 * number as usize).wrapping_sub(2);
+        if offset.saturating_add(1) >= self.ovec_len {
+            return Err(PCRE2_ERROR_INTERNAL);
+        }
         let base = self.ovec(self.f).start;
         let eptr = self.fr().eptr;
         self.ovectors[base + offset] = start;
@@ -49,6 +53,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if offset >= frame.offset_top {
             frame.offset_top = offset + 2;
         }
+        Ok(())
     }
 
     /// `OP_CLOSE` before an (*ACCEPT) closes a capture group that is open.
@@ -61,7 +66,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             let p = self
                 .open_group(frame.last_group_offset, |kind| kind == GF_CAPTURE | number)?
                 .ok_or(PCRE2_ERROR_INTERNAL)?;
-            self.capture(number, self.frames[p].eptr);
+            self.capture(number, self.frames[p].eptr)?;
         }
         self.fm().ecode += U::OP_LENGTHS[usize::from(OP_CLOSE)];
         Ok(Step::Next)
@@ -165,7 +170,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         let hot = self.hot();
         loop {
             let current = self.fr().ecode;
-            let next = current + self.link(current + 1);
+            let next = current + self.branch_link(current)?;
             if self.op(next) != OP_ALT {
                 self.fm().ecode = current + 1 + U::LINK_SIZE;
                 return Ok(Step::Next);
@@ -190,7 +195,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
     pub(super) fn group_loop(&mut self, frame_type: u32) -> Outcome {
         self.fm().locals.frame_type = frame_type;
         let ecode = self.fr().ecode;
-        let branch = ecode + U::OP_LENGTHS[usize::from(self.op(ecode))];
+        let branch = ecode + self.op_length(ecode);
         if !self.branch_worth_a_look(branch) {
             return Ok(self.rmatch(branch, RM2, frame_type));
         }
@@ -206,12 +211,12 @@ impl<U: CodeUnit> Matcher<'_, U> {
         let hot = self.hot();
         loop {
             let ecode = self.fr().ecode;
-            let branch = ecode + U::OP_LENGTHS[usize::from(self.op(ecode))];
+            let branch = ecode + self.op_length(ecode);
             if let Some(start) = self.frame_start(&hot, branch)? {
                 return Ok(self.rmatch_at(start, RM2, self.fr().locals.frame_type));
             }
             // As the resume after no match.
-            let next = ecode + self.link(ecode + 1);
+            let next = ecode + self.branch_link(ecode)?;
             self.fm().ecode = next;
             if self.op(next) != OP_ALT {
                 return Ok(Step::Return(MATCH_NOMATCH));
@@ -242,6 +247,16 @@ impl<U: CodeUnit> Matcher<'_, U> {
             return Ok(self.rmatch(branch, RM2, self.fr().locals.frame_type));
         }
         self.group_branches()
+    }
+
+    /// The link from the start of a branch to the next one, in a loop over
+    /// the branches. A link of zero, which only damaged code has, would
+    /// never end the loop.
+    fn branch_link(&self, ecode: usize) -> Result<usize, i32> {
+        match self.link(ecode + 1) {
+            0 => Err(PCRE2_ERROR_INTERNAL),
+            link => Ok(link),
+        }
     }
 
     /// The closing of the group whose first branch starts at `ecode`.
@@ -322,11 +337,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         frame.locals.start_eptr = frame.eptr;
         let ecode = frame.ecode;
         let group = frame.locals.frame_type;
-        self.rmatch(
-            ecode + U::OP_LENGTHS[usize::from(self.op(ecode))],
-            RM8,
-            group,
-        )
+        self.rmatch(ecode + self.op_length(ecode), RM8, group)
     }
 
     /// `RM8`, after a branch of a possessive group. A repetition that
@@ -378,12 +389,8 @@ impl<U: CodeUnit> Matcher<'_, U> {
     pub(super) fn alt(&mut self) -> Step {
         let mut ecode = self.fr().ecode;
         self.branch_end = Some(ecode);
-        loop {
-            ecode += self.link(ecode + 1);
-            if self.op(ecode) != OP_ALT {
-                break;
-            }
-        }
+        // A link of zero, which only damaged code has, would never end.
+        ecode = self.group_end(ecode);
         self.fm().ecode = ecode;
         Step::Next
     }
@@ -394,7 +401,9 @@ impl<U: CodeUnit> Matcher<'_, U> {
     pub(super) fn ket(&mut self, op: u8) -> Outcome {
         let ecode = self.fr().ecode;
         let eptr = self.fr().eptr;
-        let bracode = ecode - self.link(ecode + 1);
+        let bracode = ecode
+            .checked_sub(self.link(ecode + 1))
+            .ok_or(PCRE2_ERROR_INTERNAL)?;
         let bra = self.op(bracode);
 
         // The start of the branch that ends here.
@@ -523,7 +532,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
                     self.recursion_end(start);
                     return Ok(Step::Next);
                 }
-                self.capture(number, self.frames[start].eptr);
+                self.capture(number, self.frames[start].eptr)?;
             }
             _ => {}
         }

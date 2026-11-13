@@ -106,7 +106,15 @@ impl<U: CodeUnit> Matcher<'_, U> {
         let start = self.fr().ecode;
         let (data, end) = match self.op(start) {
             // The item has its length after the opcode.
-            OP_XCLASS | OP_ECLASS => (start + 1 + U::LINK_SIZE, start + self.link(start + 1)),
+            // A length that ends before the data, which only damaged code
+            // has, would keep the match at this item.
+            OP_XCLASS | OP_ECLASS => {
+                let length = self.link(start + 1);
+                if length <= U::LINK_SIZE {
+                    return Err(crate::consts::PCRE2_ERROR_INTERNAL);
+                }
+                (start + 1 + U::LINK_SIZE, start + length)
+            }
             _ => (start + 1, start + 1 + U::CLASS_MAP_SIZE),
         };
         let mut ecode = end;

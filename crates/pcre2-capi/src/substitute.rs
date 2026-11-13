@@ -7,11 +7,12 @@ use std::sync::Arc;
 
 use pcre2_rs::{
     substitute, CodeUnit, MatchData, SubstituteCallout, SubstituteCalloutBlock,
-    SubstituteCaseCallout, PCRE2_ERROR_BADOFFSET, PCRE2_ERROR_BADOPTION, PCRE2_ERROR_NULL,
-    PCRE2_PARTIAL_HARD, PCRE2_PARTIAL_SOFT, PCRE2_SUBSTITUTE_REPLACEMENT_ONLY, PCRE2_UNSET,
+    SubstituteCaseCallout, PCRE2_ERROR_BADOFFSET, PCRE2_ERROR_BADOPTION, PCRE2_ERROR_NOMEMORY,
+    PCRE2_ERROR_NULL, PCRE2_PARTIAL_HARD, PCRE2_PARTIAL_SOFT, PCRE2_SUBSTITUTE_REPLACEMENT_ONLY,
+    PCRE2_UNSET,
 };
 
-use crate::allocator::with_memctl;
+use crate::allocator::with_memctl_checked;
 use crate::compile::{code_ref, CodeBlock};
 use crate::context::{set, Data, MatchContext};
 use crate::match_data::{run_on, MatchDataBlock};
@@ -79,7 +80,7 @@ pub unsafe fn substitute_<U: CodeUnit>(
         }
     };
     // SAFETY: the caller promises the strings, the blocks and the room.
-    with_memctl(memctl, || unsafe {
+    let (rc, no_memory) = with_memctl_checked(memctl, || unsafe {
         let subject = units(subject, length);
         let replacement = units(replacement, rlength);
         let buffer: &mut [U] = if buffer.is_null() || room == 0 {
@@ -116,7 +117,12 @@ pub unsafe fn substitute_<U: CodeUnit>(
         let rc = run_on(match_data, callouts, |data| call(Some(data)));
         (*match_data).record(before, code, subject);
         rc
-    })
+    });
+    if no_memory {
+        *blength = PCRE2_UNSET;
+        return PCRE2_ERROR_NOMEMORY;
+    }
+    rc
 }
 
 /// `pcre2_substitute_callout_block`.
