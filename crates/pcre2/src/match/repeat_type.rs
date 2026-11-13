@@ -109,7 +109,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if reptype == REPTYPE_POS {
             return Ok(Step::Next);
         }
-        Ok(self.type_back())
+        self.type_back()
     }
 
     /// Matches the least count of a type repeat. Gives the outcome of a
@@ -383,24 +383,48 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// The last try goes on in this frame. After `\C` in UTF mode the start
     /// of the run may be inside a character, so a position before it ends
     /// the run too.
-    pub(super) fn type_back(&mut self) -> Step {
+    pub(super) fn type_back(&mut self) -> Outcome {
         if self.fr().eptr <= self.fr().locals.start_eptr {
-            return Step::Next;
+            return Ok(Step::Next);
         }
-        let rm = match self.fr().locals.c as u8 {
-            OP_PROP | OP_NOTPROP => RM221,
-            _ if self.utf => RM220,
-            _ => RM34,
-        };
-        self.try_rest(rm)
+        if !self.peekable(self.fr().ecode) {
+            let rm = match self.fr().locals.c as u8 {
+                OP_PROP | OP_NOTPROP => RM221,
+                _ if self.utf => RM220,
+                _ => RM34,
+            };
+            return Ok(self.try_rest(rm));
+        }
+        self.type_back_loop()
     }
 
-    /// `RM34`, `RM220` and `RM221`, after a try of a maximizing repeat of a
-    /// type or of a property. `\R` backs off over a CRLF as a whole.
-    pub(super) fn type_max_resume(&mut self, rrc: i32) -> Step {
-        if rrc != MATCH_NOMATCH {
-            return Step::Return(rrc);
+    /// The backing off before a simple opcode. A try that fails in the
+    /// simple opcodes after the repeat is counted as a frame that is not
+    /// made.
+    #[inline(never)]
+    fn type_back_loop(&mut self) -> Outcome {
+        let hot = self.hot();
+        loop {
+            if self.fr().eptr <= self.fr().locals.start_eptr {
+                return Ok(Step::Next);
+            }
+            if let Some(start) = self.rest_start(&hot)? {
+                let rm = match self.fr().locals.c as u8 {
+                    OP_PROP | OP_NOTPROP => RM221,
+                    _ if self.utf => RM220,
+                    _ => RM34,
+                };
+                return Ok(self.rmatch_at(start, rm, 0));
+            }
+            // A try that fails at once backs off as its resume does.
+            self.type_back_off();
         }
+    }
+
+    /// Gives one character of a maximizing repeat back. `\\R` backs off
+    /// over a CRLF as a whole.
+    #[inline(always)]
+    fn type_back_off(&mut self) {
         let mut eptr = self.fr().eptr - 1;
         if self.utf {
             eptr = back_char(self.subject, eptr);
@@ -413,6 +437,15 @@ impl<U: CodeUnit> Matcher<'_, U> {
             eptr -= 1;
         }
         self.fm().eptr = eptr;
+    }
+
+    /// `RM34`, `RM220` and `RM221`, after a try of a maximizing repeat of a
+    /// type or of a property. `\R` backs off over a CRLF as a whole.
+    pub(super) fn type_max_resume(&mut self, rrc: i32) -> Outcome {
+        if rrc != MATCH_NOMATCH {
+            return Ok(Step::Return(rrc));
+        }
+        self.type_back_off();
         self.type_back()
     }
 }

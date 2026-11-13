@@ -169,7 +169,39 @@ impl<U: CodeUnit> Matcher<'_, U> {
             return Ok(Step::Next);
         }
         // Unlike the repeats of a character, the last try takes a frame.
-        Ok(self.try_rest(max_resume))
+        self.class_back(max_resume)
+    }
+
+    /// The backing off of a maximizing class repeat. The try at the start
+    /// position is the last one.
+    fn class_back(&mut self, rm: u8) -> Outcome {
+        if !self.peekable(self.fr().ecode) {
+            return Ok(self.try_rest(rm));
+        }
+        self.class_back_loop(rm)
+    }
+
+    /// The backing off before a simple opcode. A try that fails in the
+    /// simple opcodes after the repeat is counted as a frame that is not
+    /// made.
+    #[inline(never)]
+    fn class_back_loop(&mut self, rm: u8) -> Outcome {
+        let hot = self.hot();
+        loop {
+            if let Some(start) = self.rest_start(&hot)? {
+                return Ok(self.rmatch_at(start, rm, 0));
+            }
+            // A try that fails at once backs off as its resume does.
+            let eptr = self.fr().eptr;
+            if eptr <= self.fr().locals.start_eptr {
+                return Ok(Step::Return(MATCH_NOMATCH));
+            }
+            self.fm().eptr = if self.utf {
+                back_char(self.subject, eptr - 1)
+            } else {
+                eptr - 1
+            };
+        }
     }
 
     /// `RM23`, `RM100`, `RM102` and `RM200`, after a try of a minimizing
@@ -189,19 +221,19 @@ impl<U: CodeUnit> Matcher<'_, U> {
 
     /// `RM24`, `RM101`, `RM103` and `RM201`, after a try of a maximizing
     /// class repeat. The try at the start position is the last one.
-    pub(super) fn class_max_resume(&mut self, rm: u8, rrc: i32) -> Step {
+    pub(super) fn class_max_resume(&mut self, rm: u8, rrc: i32) -> Outcome {
         if rrc != MATCH_NOMATCH {
-            return Step::Return(rrc);
+            return Ok(Step::Return(rrc));
         }
         let eptr = self.fr().eptr;
         if eptr <= self.fr().locals.start_eptr {
-            return Step::Return(MATCH_NOMATCH);
+            return Ok(Step::Return(MATCH_NOMATCH));
         }
         self.fm().eptr = if self.utf {
             back_char(self.subject, eptr - 1)
         } else {
             eptr - 1
         };
-        self.try_rest(rm)
+        self.class_back(rm)
     }
 }

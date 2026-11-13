@@ -149,11 +149,14 @@ pub fn general_context_create(
             data,
             ..Memctl::DEFAULT
         },
-        _ => Memctl {
-            malloc: Some(malloc.unwrap_or(libc::malloc)),
-            free: Some(free.unwrap_or(libc::free)),
-            data,
-        },
+        _ => {
+            crate::allocator::note_caller_functions();
+            Memctl {
+                malloc: Some(malloc.unwrap_or(libc::malloc)),
+                free: Some(free.unwrap_or(libc::free)),
+                data,
+            }
+        }
     };
     memctl::new_object(&memctl, || GeneralContext { memctl })
 }

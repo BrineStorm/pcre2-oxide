@@ -122,7 +122,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         }
         // The backing off is the one of the other character types, with
         // `RM221`.
-        Ok(self.type_back())
+        self.type_back()
     }
 
     /// `RM208` to `RM216` and `RM222` to `RM224`, after a try of a

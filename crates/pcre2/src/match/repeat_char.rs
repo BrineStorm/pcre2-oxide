@@ -275,7 +275,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if reptype == REPTYPE_POS {
             return Ok(Step::Next);
         }
-        Ok(self.char_back(caseless))
+        self.char_back(caseless)
     }
 
     /// One character of the least count. Gives the outcome of a failure.
@@ -307,19 +307,40 @@ impl<U: CodeUnit> Matcher<'_, U> {
 
     /// The backing off of a maximizing repeat of a character of one code
     /// unit.
-    fn char_back(&mut self, caseless: bool) -> Step {
+    fn char_back(&mut self, caseless: bool) -> Outcome {
         if self.fr().eptr <= self.fr().locals.start_eptr {
-            return Step::Next;
+            return Ok(Step::Next);
         }
-        self.try_rest(if caseless { RM26 } else { RM28 })
+        if !self.peekable(self.fr().ecode) {
+            return Ok(self.try_rest(if caseless { RM26 } else { RM28 }));
+        }
+        self.char_back_loop(caseless)
+    }
+
+    /// The backing off before a simple opcode. A try that fails in the
+    /// simple opcodes after the repeat is counted as a frame that is not
+    /// made.
+    #[inline(never)]
+    fn char_back_loop(&mut self, caseless: bool) -> Outcome {
+        let hot = self.hot();
+        loop {
+            if self.fr().eptr <= self.fr().locals.start_eptr {
+                return Ok(Step::Next);
+            }
+            if let Some(start) = self.rest_start(&hot)? {
+                return Ok(self.rmatch_at(start, if caseless { RM26 } else { RM28 }, 0));
+            }
+            // A try that fails at once backs off as its resume does.
+            self.fm().eptr -= 1;
+        }
     }
 
     /// `RM26` and `RM28`, after a try of a maximizing repeat of a character.
     /// The position moves back before the result is looked at.
-    pub(super) fn char_max_resume(&mut self, rrc: i32) -> Step {
+    pub(super) fn char_max_resume(&mut self, rrc: i32) -> Outcome {
         self.fm().eptr -= 1;
         if rrc != MATCH_NOMATCH {
-            return Step::Return(rrc);
+            return Ok(Step::Return(rrc));
         }
         let caseless = self.fr().op >= OP_STARI;
         self.char_back(caseless)

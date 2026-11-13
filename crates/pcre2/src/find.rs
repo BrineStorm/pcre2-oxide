@@ -17,18 +17,34 @@ pub(crate) fn find_unit<U: CodeUnit>(units: &[U], a: u32, b: u32) -> Option<usiz
     }
 }
 
-/// The first place of `a` or `b` in the bytes.
+/// The first place of `a` or `b` in the bytes. Blocks without either are
+/// passed first, in a loop without a way out, which the compiler turns
+/// into vector compares. The place in the block that has one is then found
+/// eight bytes at a time in a word.
 fn find_byte(bytes: &[u8], a: u8, b: u8) -> Option<usize> {
+    const BLOCK: usize = 32;
     const ONES: u64 = 0x0101_0101_0101_0101;
     const HIGHS: u64 = 0x8080_8080_8080_8080;
-    // Whether a word has a zero byte.
-    let has_zero = |word: u64| word.wrapping_sub(ONES) & !word & HIGHS != 0;
-    let (wide_a, wide_b) = (ONES * u64::from(a), ONES * u64::from(b));
     let mut offset = 0;
-    for &chunk in bytes.as_chunks::<8>().0 {
-        let word = u64::from_ne_bytes(chunk);
-        if has_zero(word ^ wide_a) || has_zero(word ^ wide_b) {
+    for block in bytes.as_chunks::<BLOCK>().0 {
+        let mut found = 0u8;
+        for &byte in block {
+            found |= u8::from(byte == a) | u8::from(byte == b);
+        }
+        if found != 0 {
             break;
+        }
+        offset += BLOCK;
+    }
+    // The high bit of each byte of a word that is zero, and of no byte
+    // before the first of them.
+    let zeros = |word: u64| word.wrapping_sub(ONES) & !word & HIGHS;
+    let (wide_a, wide_b) = (ONES * u64::from(a), ONES * u64::from(b));
+    for &chunk in bytes[offset..].as_chunks::<8>().0 {
+        let word = u64::from_le_bytes(chunk);
+        let hits = zeros(word ^ wide_a) | zeros(word ^ wide_b);
+        if hits != 0 {
+            return Some(offset + (hits.trailing_zeros() / 8) as usize);
         }
         offset += 8;
     }

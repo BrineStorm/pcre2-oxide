@@ -227,6 +227,10 @@ pub(crate) type Outcome = Result<Step, i32>;
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Rmatch {
     pub ecode: usize,
+    /// The subject position at which the new frame starts, when its simple
+    /// opcodes were run already. `PCRE2_UNSET` leaves the position of the
+    /// current frame.
+    pub eptr: usize,
     pub rm: u8,
     pub group: u32,
 }
@@ -336,15 +340,36 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// The current frame.
     /// `RMATCH`. A new frame goes on at `ecode`, with a group frame type
     /// or 0, and the current frame resumes at `rm` when it returns.
+    #[inline(always)]
     pub fn rmatch(&self, ecode: usize, rm: u8, group: u32) -> Step {
-        self.rmatch.set(Rmatch { ecode, rm, group });
+        self.rmatch.set(Rmatch {
+            ecode,
+            eptr: PCRE2_UNSET,
+            rm,
+            group,
+        });
         Step::Recurse
     }
 
+    /// `RMATCH` after `frame_start()` ran the simple opcodes at the start
+    /// of the new frame, to the positions after them.
+    #[inline(always)]
+    pub fn rmatch_at(&self, (ecode, eptr): (usize, usize), rm: u8, group: u32) -> Step {
+        self.rmatch.set(Rmatch {
+            ecode,
+            eptr,
+            rm,
+            group,
+        });
+        Step::Recurse
+    }
+
+    #[inline(always)]
     pub fn fr(&self) -> &Frame {
         &self.frames[self.f]
     }
 
+    #[inline(always)]
     pub fn fm(&mut self) -> &mut Frame {
         &mut self.frames[self.f]
     }
@@ -487,8 +512,18 @@ impl<U: CodeUnit> Matcher<'_, U> {
             let next = match step {
                 Step::Next => self.execute(),
                 Step::Recurse => {
-                    let Rmatch { ecode, rm, group } = self.rmatch.get();
-                    self.recurse(ecode, rm, group).map(|()| Step::Next)
+                    let Rmatch {
+                        ecode,
+                        eptr,
+                        rm,
+                        group,
+                    } = self.rmatch.get();
+                    self.recurse(ecode, rm, group).map(|()| {
+                        if eptr != PCRE2_UNSET {
+                            self.fm().eptr = eptr;
+                        }
+                        Step::Next
+                    })
                 }
                 Step::Return(rrc) => {
                     // RETURN_SWITCH of the original.
@@ -517,6 +552,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
 
     /// Makes a new frame after the current one, `MATCH_RECURSE` of the
     /// original. The current frame resumes at `rm`.
+    #[inline(always)]
     fn recurse(&mut self, ecode: usize, rm: u8, group: u32) -> Result<(), i32> {
         let n = self.f + 1;
         if n >= self.frames_ready {
@@ -550,7 +586,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// are short. Afterwards the frames below `frames_ready` need no check.
     #[cold]
     #[inline(never)]
-    fn make_room(&mut self, n: usize) -> Result<(), i32> {
+    pub(super) fn make_room(&mut self, n: usize) -> Result<(), i32> {
         if (n + 1).saturating_mul(self.frame_size) >= self.heapframes_size {
             self.grow(n)?;
         }
@@ -581,7 +617,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
 
     /// Sets up a frame to go on at `ecode`, `NEW_FRAME` of the original.
     /// `index` is the place of the frame.
-    #[inline]
+    #[inline(always)]
     fn start_frame(frame: &mut Frame, index: usize, ecode: usize, group: u32) {
         frame.group_frame_type = group;
         frame.ecode = ecode;
@@ -596,8 +632,8 @@ impl<U: CodeUnit> Matcher<'_, U> {
 
     /// Counts a new frame against the limits on the count and on the depth
     /// of frames, the rest of `NEW_FRAME` of the original.
-    #[inline]
-    fn count_frame(&mut self, rdepth: u32) -> Result<(), i32> {
+    #[inline(always)]
+    pub(super) fn count_frame(&mut self, rdepth: u32) -> Result<(), i32> {
         if self.mb.match_call_count >= self.mb.match_limit {
             return Err(PCRE2_ERROR_MATCHLIMIT);
         }
@@ -676,12 +712,12 @@ impl<U: CodeUnit> Matcher<'_, U> {
             OP_NOT_DIGIT..=OP_WORDCHAR => self.char_type(op),
             OP_ANYNL => self.anynl(),
             OP_NOT_HSPACE..=OP_VSPACE => self.space(op),
-            OP_BRA => Ok(self.bra()),
+            OP_BRA => self.bra(),
             OP_CBRA | OP_SCBRA => {
                 let number = self.imm2(self.fr().ecode + 1 + U::LINK_SIZE);
-                Ok(self.group_loop(GF_CAPTURE | number))
+                self.group_loop(GF_CAPTURE | number)
             }
-            OP_ONCE | OP_SCRIPT_RUN | OP_SBRA => Ok(self.group_loop(GF_NOCAPTURE)),
+            OP_ONCE | OP_SCRIPT_RUN | OP_SBRA => self.group_loop(GF_NOCAPTURE),
             OP_ALT => Ok(self.alt()),
             OP_RECURSE => self.recursion(),
             // The list of groups after a call is read at the end of the
@@ -730,8 +766,8 @@ impl<U: CodeUnit> Matcher<'_, U> {
     #[inline(always)]
     fn resume(&mut self, rm: u8, rrc: i32) -> Outcome {
         match rm {
-            RM1 => Ok(self.bra_resume(rrc)),
-            RM2 => Ok(self.group_loop_resume(rrc)),
+            RM1 => self.bra_resume(rrc),
+            RM2 => self.group_loop_resume(rrc),
             RM3 => self.assert_resume(rrc),
             RM4 => Ok(self.assert_not_resume(rrc)),
             RM5 => self.cond_resume(rrc),
@@ -746,13 +782,13 @@ impl<U: CodeUnit> Matcher<'_, U> {
             RM21 => Ok(self.ref_max_resume(rrc)),
             RM22 => Ok(self.ref_lengths_resume(rrc)),
             RM23 | RM100 | RM102 | RM200 => self.class_min_resume(rrc),
-            RM24 | RM101 | RM103 | RM201 => Ok(self.class_max_resume(rm, rrc)),
+            RM24 | RM101 | RM103 | RM201 => self.class_max_resume(rm, rrc),
             RM25 | RM27 => self.char_min_resume(rrc),
-            RM26 | RM28 => Ok(self.char_max_resume(rrc)),
+            RM26 | RM28 => self.char_max_resume(rrc),
             RM29 | RM31 | RM204 | RM206 => self.not_min_resume(rrc),
             RM30 | RM32 | RM205 | RM207 => Ok(self.not_max_resume(rrc)),
             RM33 | RM218 => self.type_min_resume(rrc),
-            RM34 | RM220 | RM221 => Ok(self.type_max_resume(rrc)),
+            RM34 | RM220 | RM221 => self.type_max_resume(rrc),
             RM35 => Ok(self.scond_resume(rrc)),
             RM37 => Ok(self.vreverse_resume(rrc)),
             RM38 => self.assert_scs_resume(rrc),

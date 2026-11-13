@@ -135,48 +135,93 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// string. Without (*THEN) in the pattern its last branch needs no
     /// backtracking point, except at the top level, where assertions and
     /// atomic groups need something to go back to.
-    pub(super) fn bra(&mut self) -> Step {
+    pub(super) fn bra(&mut self) -> Outcome {
         if self.mb.hasthen || self.fr().rdepth == 0 {
             return self.group_loop(0);
         }
         self.bra_branches()
     }
 
-    /// Tries the branches of `OP_BRA` before its last one.
-    fn bra_branches(&mut self) -> Step {
+    /// Tries the branches of `OP_BRA` before its last one. A branch that
+    /// fails in the simple opcodes at its start is counted as a frame that
+    /// is not made, and the next one is tried.
+    fn bra_branches(&mut self) -> Outcome {
         let current = self.fr().ecode;
         let next = current + self.link(current + 1);
         if self.op(next) != OP_ALT {
             self.fm().ecode = current + 1 + U::LINK_SIZE;
-            return Step::Next;
+            return Ok(Step::Next);
         }
-        self.fm().ecode = next;
-        self.rmatch(current + 1 + U::LINK_SIZE, RM1, 0)
+        let branch = current + 1 + U::LINK_SIZE;
+        if !self.branch_worth_a_look(branch) {
+            self.fm().ecode = next;
+            return Ok(self.rmatch(branch, RM1, 0));
+        }
+        self.bra_alternatives()
+    }
+
+    #[inline(never)]
+    fn bra_alternatives(&mut self) -> Outcome {
+        let hot = self.hot();
+        loop {
+            let current = self.fr().ecode;
+            let next = current + self.link(current + 1);
+            if self.op(next) != OP_ALT {
+                self.fm().ecode = current + 1 + U::LINK_SIZE;
+                return Ok(Step::Next);
+            }
+            self.fm().ecode = next;
+            if let Some(start) = self.frame_start(&hot, current + 1 + U::LINK_SIZE)? {
+                return Ok(self.rmatch_at(start, RM1, 0));
+            }
+        }
     }
 
     /// `RM1`, after a branch of `OP_BRA`.
-    pub(super) fn bra_resume(&mut self, rrc: i32) -> Step {
+    pub(super) fn bra_resume(&mut self, rrc: i32) -> Outcome {
         if rrc != MATCH_NOMATCH {
-            return Step::Return(rrc);
+            return Ok(Step::Return(rrc));
         }
         self.bra_branches()
     }
 
     /// `GROUPLOOP` of the original. Each branch runs in a frame of its own,
     /// which starts the group with a frame type.
-    pub(super) fn group_loop(&mut self, frame_type: u32) -> Step {
+    pub(super) fn group_loop(&mut self, frame_type: u32) -> Outcome {
         self.fm().locals.frame_type = frame_type;
         let ecode = self.fr().ecode;
-        self.rmatch(
-            ecode + U::OP_LENGTHS[usize::from(self.op(ecode))],
-            RM2,
-            frame_type,
-        )
+        let branch = ecode + U::OP_LENGTHS[usize::from(self.op(ecode))];
+        if !self.branch_worth_a_look(branch) {
+            return Ok(self.rmatch(branch, RM2, frame_type));
+        }
+        self.group_branches()
+    }
+
+    /// Tries the branch after the opening of a group or after `OP_ALT` at
+    /// the code position, and the branches after it for as long as each
+    /// fails in the simple opcodes at its start. Such a branch is counted
+    /// as a frame that is not made.
+    #[inline(never)]
+    fn group_branches(&mut self) -> Outcome {
+        let hot = self.hot();
+        loop {
+            let ecode = self.fr().ecode;
+            let branch = ecode + U::OP_LENGTHS[usize::from(self.op(ecode))];
+            if let Some(start) = self.frame_start(&hot, branch)? {
+                return Ok(self.rmatch_at(start, RM2, self.fr().locals.frame_type));
+            }
+            // As the resume after no match.
+            let next = ecode + self.link(ecode + 1);
+            self.fm().ecode = next;
+            if self.op(next) != OP_ALT {
+                return Ok(Step::Return(MATCH_NOMATCH));
+            }
+        }
     }
 
     /// `RM2`, after a branch of a group loop. (*THEN) in the branch moves
     /// to the next branch, unless it came from a group inside.
-    pub(super) fn group_loop_resume(&mut self, mut rrc: i32) -> Step {
+    pub(super) fn group_loop_resume(&mut self, mut rrc: i32) -> Outcome {
         let ecode = self.fr().ecode;
         let next = ecode + self.link(ecode + 1);
         if rrc == MATCH_THEN
@@ -186,17 +231,17 @@ impl<U: CodeUnit> Matcher<'_, U> {
             rrc = MATCH_NOMATCH;
         }
         if rrc != MATCH_NOMATCH {
-            return Step::Return(rrc);
+            return Ok(Step::Return(rrc));
         }
         self.fm().ecode = next;
         if self.op(next) != OP_ALT {
-            return Step::Return(MATCH_NOMATCH);
+            return Ok(Step::Return(MATCH_NOMATCH));
         }
-        self.rmatch(
-            next + U::OP_LENGTHS[usize::from(OP_ALT)],
-            RM2,
-            self.fr().locals.frame_type,
-        )
+        let branch = next + U::OP_LENGTHS[usize::from(OP_ALT)];
+        if !self.branch_worth_a_look(branch) {
+            return Ok(self.rmatch(branch, RM2, self.fr().locals.frame_type));
+        }
+        self.group_branches()
     }
 
     /// The closing of the group whose first branch starts at `ecode`.

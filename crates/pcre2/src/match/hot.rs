@@ -1,0 +1,500 @@
+//! The opcodes that match one character, decided without the matcher. The
+//! loop of the engine runs them with its positions in locals, and `RMATCH`
+//! looks with them at the first opcode of a new frame. A frame whose first
+//! opcode fails at once changes nothing but the counts of frames, the room
+//! of the frames and the last character looked at, so it is counted
+//! without being made.
+//!
+//! Every case here gives what the full code of the opcode gives. A case
+//! that the full code treats in a special way, such as the end of the
+//! subject with its partial match, is left to it.
+
+use super::engine::*;
+use super::repeat_char::REP_MIN;
+use crate::code_unit::CodeUnit;
+use crate::code_unit::{get_char_inc, get_char_len, skip_continuation};
+use crate::consts::*;
+use crate::internal::*;
+use crate::newline::{Newline, NLTYPE_FIXED};
+use crate::reader;
+
+/// What a simple opcode does at a position.
+pub(super) enum Simple {
+    /// It matches. The code position and the subject position after it.
+    Pass(usize, usize),
+    /// It fails, which returns no match from its frame. The subject
+    /// position that the frame has then.
+    Fail(usize),
+    /// Another opcode, or a case for the full code.
+    Other,
+}
+
+/// The parts of a match that the simple opcodes read. They do not change
+/// during the match.
+#[derive(Clone, Copy)]
+pub(super) struct Hot<'a, U: CodeUnit> {
+    pub code: &'a [U],
+    /// The whole subject. The match may use a shorter part of it.
+    pub whole: &'a [U],
+    pub tables: &'a [u8; TABLES_LENGTH],
+    pub utf: bool,
+    pub ucp: bool,
+    /// `.` is tested here: the newline is a fixed string, and the match is
+    /// not a partial one.
+    pub plain_dot: bool,
+    pub newline: Newline,
+}
+
+/// Makes a table of opcodes with the given ones set.
+const fn opcode_table(known: &[u8]) -> [bool; 256] {
+    let mut table = [false; 256];
+    let mut i = 0;
+    while i < known.len() {
+        table[known[i] as usize] = true;
+        i += 1;
+    }
+    table
+}
+
+/// The opcodes that `Hot::simple()` knows.
+pub(super) static SIMPLE: [bool; 256] = opcode_table(&[
+    OP_CHAR,
+    OP_CHARI,
+    OP_NOT,
+    OP_NOTI,
+    OP_ALLANY,
+    OP_ANY,
+    OP_NOT_DIGIT,
+    OP_DIGIT,
+    OP_NOT_WHITESPACE,
+    OP_WHITESPACE,
+    OP_NOT_WORDCHAR,
+    OP_WORDCHAR,
+    OP_CLASS,
+    OP_NCLASS,
+]);
+
+/// The opcodes that `Hot::first()` knows, the simple ones and the repeats
+/// that need one character at least.
+pub(super) static PEEKABLE: [bool; 256] = opcode_table(&[
+    OP_CHAR,
+    OP_CHARI,
+    OP_NOT,
+    OP_NOTI,
+    OP_ALLANY,
+    OP_ANY,
+    OP_NOT_DIGIT,
+    OP_DIGIT,
+    OP_NOT_WHITESPACE,
+    OP_WHITESPACE,
+    OP_NOT_WORDCHAR,
+    OP_WORDCHAR,
+    OP_CLASS,
+    OP_NCLASS,
+    OP_PLUS,
+    OP_MINPLUS,
+    OP_POSPLUS,
+    OP_EXACT,
+    OP_TYPEPLUS,
+    OP_TYPEMINPLUS,
+    OP_TYPEPOSPLUS,
+    OP_TYPEEXACT,
+]);
+
+/// The bit in the table of character types for a type from `OP_NOT_DIGIT`
+/// to `OP_WORDCHAR`.
+#[inline(always)]
+fn type_bit(ctype: u8) -> u8 {
+    match ctype {
+        OP_NOT_DIGIT | OP_DIGIT => CTYPE_DIGIT,
+        OP_NOT_WHITESPACE | OP_WHITESPACE => CTYPE_SPACE,
+        _ => CTYPE_WORD,
+    }
+}
+
+impl<'a, U: CodeUnit> Hot<'a, U> {
+    #[inline(always)]
+    fn lcc(&self, c: u32) -> u32 {
+        if c < 256 {
+            u32::from(self.tables[LCC_OFFSET + c as usize])
+        } else {
+            c
+        }
+    }
+
+    #[inline(always)]
+    fn fcc(&self, c: u32) -> u32 {
+        if c < 256 {
+            u32::from(self.tables[FCC_OFFSET + c as usize])
+        } else {
+            c
+        }
+    }
+
+    /// Tells whether a character has a type of the tables, from
+    /// `OP_NOT_DIGIT` to `OP_WORDCHAR`. The negated types come first in
+    /// each pair.
+    #[inline(always)]
+    fn has_ctype(&self, op: u8, fc: u32) -> bool {
+        let in_table = fc <= 255 && self.tables[CTYPES_OFFSET + fc as usize] & type_bit(op) != 0;
+        in_table == ((op - OP_NOT_DIGIT) % 2 == 1)
+    }
+
+    /// Tells whether a character is in the bitmap of `OP_CLASS` or
+    /// `OP_NCLASS`. A character from 256 on is in an `OP_NCLASS` alone.
+    #[inline(always)]
+    fn in_map(map: &[U], op: u8, fc: u32) -> bool {
+        if fc > 255 {
+            return op == OP_NCLASS;
+        }
+        U::byte_of(map, (fc / 8) as usize).is_some_and(|byte| byte & (1 << (fc & 7)) != 0)
+    }
+
+    /// Runs a simple opcode at a code position and a subject position.
+    /// `subject` is the part of the subject that the match may use.
+    #[inline(always)]
+    pub(super) fn simple(&self, op: u8, ecode: usize, eptr: usize, subject: &[U]) -> Simple {
+        match op {
+            OP_CHAR => {
+                let (Some(&want), Some(&have)) = (self.code.get(ecode + 1), subject.get(eptr))
+                else {
+                    return Simple::Other;
+                };
+                if self.utf && U::extra_units(want) != 0 {
+                    return self.wide_char(ecode, eptr, subject);
+                }
+                if want == have {
+                    Simple::Pass(ecode + 2, eptr + 1)
+                } else {
+                    Simple::Fail(eptr + 1)
+                }
+            }
+            OP_CHARI => {
+                let (Some(&want), Some(&have)) = (self.code.get(ecode + 1), subject.get(eptr))
+                else {
+                    return Simple::Other;
+                };
+                let (fc, cc) = (want.to_u32(), have.to_u32());
+                // The cases of Unicode are left to the full code.
+                if (self.utf || self.ucp) && fc >= 128 {
+                    return Simple::Other;
+                }
+                if self.lcc(fc) == self.lcc(cc) {
+                    Simple::Pass(ecode + 2, eptr + 1)
+                } else {
+                    Simple::Fail(eptr)
+                }
+            }
+            OP_NOT | OP_NOTI => {
+                if eptr >= subject.len() || self.code.get(ecode + 1).is_none() {
+                    return Simple::Other;
+                }
+                let mut after = eptr;
+                let fc = get_char_inc(self.whole, &mut after, self.utf);
+                let mut next = ecode + 1;
+                let ch = get_char_inc(self.code, &mut next, self.utf);
+                if ch == fc {
+                    return Simple::Fail(after);
+                }
+                if op == OP_NOTI {
+                    let other = if (self.utf || self.ucp) && ch > 127 {
+                        ucd_othercase(ch)
+                    } else {
+                        self.fcc(ch)
+                    };
+                    if other == fc {
+                        return Simple::Fail(after);
+                    }
+                }
+                Simple::Pass(next, after)
+            }
+            OP_ALLANY => {
+                if eptr >= subject.len() {
+                    return Simple::Other;
+                }
+                let mut after = eptr + 1;
+                if self.utf {
+                    after = skip_continuation(subject, after, subject.len());
+                }
+                Simple::Pass(ecode + 1, after)
+            }
+            OP_ANY => {
+                if !self.plain_dot || eptr >= subject.len() {
+                    return Simple::Other;
+                }
+                if self.newline.at(subject, eptr, self.utf).is_some() {
+                    return Simple::Fail(eptr);
+                }
+                let mut after = eptr + 1;
+                if self.utf {
+                    after = skip_continuation(subject, after, subject.len());
+                }
+                Simple::Pass(ecode + 1, after)
+            }
+            OP_NOT_DIGIT..=OP_WORDCHAR => {
+                if eptr >= subject.len() {
+                    return Simple::Other;
+                }
+                let mut after = eptr;
+                let fc = get_char_inc(self.whole, &mut after, self.utf);
+                if self.has_ctype(op, fc) {
+                    Simple::Pass(ecode + 1, after)
+                } else {
+                    Simple::Fail(after)
+                }
+            }
+            OP_CLASS | OP_NCLASS => {
+                let data = ecode + 1;
+                let after_map = data + U::CLASS_MAP_SIZE;
+                // A repeated class has its own code.
+                if (OP_CRSTAR..=OP_CRPOSRANGE).contains(&reader::op(self.code, after_map)) {
+                    return Simple::Other;
+                }
+                let Some(map) = self.code.get(data..after_map) else {
+                    return Simple::Other;
+                };
+                if eptr >= subject.len() {
+                    return Simple::Other;
+                }
+                let mut after = eptr;
+                let fc = get_char_inc(self.whole, &mut after, self.utf);
+                if Self::in_map(map, op, fc) {
+                    Simple::Pass(after_map, after)
+                } else {
+                    Simple::Fail(after)
+                }
+            }
+            _ => Simple::Other,
+        }
+    }
+
+    /// `OP_CHAR` with a character of several code units in UTF mode. A
+    /// failure leaves the position after the first code unit that differs.
+    #[inline(never)]
+    fn wide_char(&self, ecode: usize, eptr: usize, subject: &[U]) -> Simple {
+        let (_, length) = get_char_len(self.code, ecode + 1, true);
+        if length > subject.len() - eptr {
+            return Simple::Fail(eptr);
+        }
+        let Some(pattern) = self.code.get(ecode + 1..ecode + 1 + length) else {
+            return Simple::Other;
+        };
+        let text = &subject[eptr..eptr + length];
+        match pattern.iter().zip(text).position(|(a, b)| a != b) {
+            Some(differs) => Simple::Fail(eptr + differs + 1),
+            None => Simple::Pass(ecode + 1 + length, eptr + length),
+        }
+    }
+
+    /// Runs the simple opcodes from a code position and a subject position
+    /// on, up to the first one that fails or is of another kind. Gives the
+    /// positions reached, and the position after a failure.
+    #[inline(always)]
+    pub(super) fn run_simple(
+        &self,
+        mut ecode: usize,
+        mut eptr: usize,
+        subject: &[U],
+    ) -> (usize, usize, Option<usize>) {
+        loop {
+            let op = reader::op(self.code, ecode);
+            match self.simple(op, ecode, eptr, subject) {
+                Simple::Pass(next, after) => {
+                    ecode = next;
+                    eptr = after;
+                }
+                Simple::Fail(after) => return (ecode, eptr, Some(after)),
+                Simple::Other => return (ecode, eptr, None),
+            }
+        }
+    }
+
+    /// Tells whether a repeat that needs one character at least fails on
+    /// the first one, and gives the position that its frame has then.
+    #[inline(never)]
+    pub(super) fn repeat_fails(
+        &self,
+        op: u8,
+        ecode: usize,
+        eptr: usize,
+        subject: &[U],
+    ) -> Option<usize> {
+        let have = *subject.get(eptr)?;
+        match op {
+            OP_CLASS | OP_NCLASS => {
+                let data = ecode + 1;
+                let after_map = data + U::CLASS_MAP_SIZE;
+                let repeat = reader::op(self.code, after_map);
+                let min = match repeat {
+                    OP_CRRANGE | OP_CRMINRANGE | OP_CRPOSRANGE => {
+                        reader::imm2(self.code, after_map + 1)
+                    }
+                    OP_CRSTAR..=OP_CRPOSQUERY => REP_MIN[usize::from(repeat - OP_CRSTAR)],
+                    _ => return None,
+                };
+                if min == 0 {
+                    return None;
+                }
+                let map = self.code.get(data..after_map)?;
+                let mut after = eptr;
+                let fc = get_char_inc(self.whole, &mut after, self.utf);
+                (!Self::in_map(map, op, fc)).then_some(after)
+            }
+            // A character of one code unit with its case.
+            OP_PLUS | OP_MINPLUS | OP_POSPLUS | OP_EXACT => {
+                let at = if op == OP_EXACT {
+                    if reader::imm2(self.code, ecode + 1) == 0 {
+                        return None;
+                    }
+                    ecode + 1 + U::IMM2_SIZE
+                } else {
+                    ecode + 1
+                };
+                let want = *self.code.get(at)?;
+                if self.utf && U::extra_units(want) != 0 {
+                    return None;
+                }
+                (want != have).then_some(eptr + 1)
+            }
+            // A type of the tables. The position after the failure differs
+            // between the types, as in the full code.
+            OP_TYPEPLUS | OP_TYPEMINPLUS | OP_TYPEPOSPLUS | OP_TYPEEXACT => {
+                let at = if op == OP_TYPEEXACT {
+                    if reader::imm2(self.code, ecode + 1) == 0 {
+                        return None;
+                    }
+                    ecode + 1 + U::IMM2_SIZE
+                } else {
+                    ecode + 1
+                };
+                let ctype = reader::op(self.code, at);
+                let cc = have.to_u32();
+                let limit = if self.utf { 128 } else { 256 };
+                let in_table =
+                    cc < limit && self.tables[CTYPES_OFFSET + cc as usize] & type_bit(ctype) != 0;
+                match ctype {
+                    OP_DIGIT | OP_WHITESPACE | OP_WORDCHAR => (!in_table).then_some(eptr),
+                    OP_NOT_WHITESPACE | OP_NOT_WORDCHAR => in_table.then_some(eptr),
+                    OP_NOT_DIGIT => in_table.then_some(if self.utf { eptr + 1 } else { eptr }),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+impl<'a, U: CodeUnit> Matcher<'a, U> {
+    /// The parts of the match that the simple opcodes read.
+    #[inline(always)]
+    pub(super) fn hot(&self) -> Hot<'a, U> {
+        Hot {
+            code: self.code,
+            whole: self.subject,
+            tables: &self.re.tables,
+            utf: self.utf,
+            ucp: self.ucp,
+            plain_dot: self.mb.partial == 0 && self.mb.newline.nltype == NLTYPE_FIXED,
+            newline: self.mb.newline,
+        }
+    }
+
+    /// The part of the subject that the match may use.
+    #[inline(always)]
+    pub(super) fn usable(&self) -> &'a [U] {
+        self.subject
+            .get(..self.mb.end_subject)
+            .unwrap_or(self.subject)
+    }
+
+    /// Counts a frame that fails at once without making it: the room of
+    /// the frames, the limits, the last character looked at and the flag
+    /// of a backtrack for callouts, in the order of the original. `after`
+    /// is the position of the frame when it returns.
+    #[inline(always)]
+    pub(super) fn virtual_frame(&mut self, after: usize) -> Result<(), i32> {
+        let n = self.f + 1;
+        if n >= self.frames_ready {
+            self.make_room(n)?;
+        }
+        let rdepth = self.fr().rdepth + 1;
+        self.count_frame(rdepth)?;
+        if after > self.mb.last_used_ptr {
+            self.mb.last_used_ptr = after;
+        }
+        self.mb.callout_flags |= PCRE2_CALLOUT_BACKTRACK;
+        Ok(())
+    }
+
+    /// Tells whether `frame_start()` knows the opcode at `ecode`.
+    #[inline(always)]
+    pub(super) fn peekable(&self, ecode: usize) -> bool {
+        PEEKABLE[usize::from(self.op(ecode))]
+    }
+
+    /// Tells whether a look at the branch of a group at `ecode` can pay.
+    /// The branch starts with a simple opcode. When that is a character
+    /// of one code unit which is there, the opcode after it is simple
+    /// too, as a look that runs one opcode and then makes the frame saves
+    /// nothing.
+    #[inline(always)]
+    pub(super) fn branch_worth_a_look(&self, ecode: usize) -> bool {
+        let op = self.op(ecode);
+        if !SIMPLE[usize::from(op)] {
+            return false;
+        }
+        // A class with a repeat is no simple opcode.
+        if op == OP_CLASS || op == OP_NCLASS {
+            let repeat = self.op(ecode + 1 + U::CLASS_MAP_SIZE);
+            return !(OP_CRSTAR..=OP_CRPOSRANGE).contains(&repeat);
+        }
+        if op == OP_CHAR {
+            let eptr = self.fr().eptr;
+            if let (Some(want), Some(have)) = (self.code.get(ecode + 1), self.subject.get(eptr)) {
+                let one_unit = !self.utf || U::extra_units(*want) == 0;
+                if one_unit && want == have && eptr < self.mb.end_subject {
+                    return PEEKABLE[usize::from(self.op(ecode + 2))];
+                }
+            }
+        }
+        true
+    }
+
+    /// `RMATCH` to `ecode`, before the frame is made. Runs the simple
+    /// opcodes at the start of the new frame, which change nothing but the
+    /// positions. Gives nothing when the frame fails in them, and counts
+    /// it then. Otherwise gives the positions at which the frame starts.
+    #[inline(always)]
+    pub(super) fn frame_start(
+        &mut self,
+        hot: &Hot<'a, U>,
+        ecode: usize,
+    ) -> Result<Option<(usize, usize)>, i32> {
+        let eptr = self.fr().eptr;
+        let op = reader::op(hot.code, ecode);
+        if !PEEKABLE[usize::from(op)] {
+            return Ok(Some((ecode, PCRE2_UNSET)));
+        }
+        let subject = self.usable();
+        let (next, after, failed) = hot.run_simple(ecode, eptr, subject);
+        let failed = failed.or_else(|| {
+            // A repeat that needs one character may fail on it.
+            let op = reader::op(hot.code, next);
+            if PEEKABLE[usize::from(op)] {
+                hot.repeat_fails(op, next, after, subject)
+            } else {
+                None
+            }
+        });
+        match failed {
+            Some(position) => self.virtual_frame(position).map(|()| None),
+            None => Ok(Some((next, after))),
+        }
+    }
+
+    /// `RMATCH` from the current code position, as `frame_start()`.
+    #[inline(always)]
+    pub(super) fn rest_start(&mut self, hot: &Hot<'a, U>) -> Result<Option<(usize, usize)>, i32> {
+        self.frame_start(hot, self.fr().ecode)
+    }
+}

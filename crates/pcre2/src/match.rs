@@ -6,6 +6,7 @@ mod assert;
 pub(crate) mod callout;
 pub(crate) mod engine;
 mod groups;
+mod hot;
 pub(crate) mod property;
 mod recurse;
 mod reference;

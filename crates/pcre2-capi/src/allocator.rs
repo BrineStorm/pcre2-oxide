@@ -14,6 +14,7 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::memctl::{self, Memctl, ALIGN};
 
@@ -22,10 +23,23 @@ thread_local! {
     static CURRENT: Cell<Memctl> = const { Cell::new(Memctl::DEFAULT) };
 }
 
+/// Whether a general context got memory functions of a caller. Until then
+/// every call works with the system allocator and needs no look at the
+/// thread, which costs calls of the system on Windows.
+static CALLER_FUNCTIONS: AtomicBool = AtomicBool::new(false);
+
+/// Notes that a general context has memory functions of the caller.
+pub fn note_caller_functions() {
+    CALLER_FUNCTIONS.store(true, Ordering::Release);
+}
+
 /// Runs a call with the memory functions of its context or block, and
 /// restores the functions of an outer call afterwards, as for a callout
 /// that calls the library again.
 pub fn with_memctl<R>(memctl: Memctl, call: impl FnOnce() -> R) -> R {
+    if !CALLER_FUNCTIONS.load(Ordering::Acquire) {
+        return call();
+    }
     struct Restore(Memctl);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -56,6 +70,9 @@ unsafe impl GlobalAlloc for Allocator {
         if layout.align() > ALIGN {
             // SAFETY: the caller promises a layout with a size.
             return unsafe { System.alloc(layout) };
+        }
+        if !CALLER_FUNCTIONS.load(Ordering::Acquire) {
+            return memctl::malloc(&Memctl::DEFAULT, layout.size());
         }
         let memctl = CURRENT.try_with(Cell::get).unwrap_or(Memctl::DEFAULT);
         // Memory that a function of the caller takes from Rust comes from
