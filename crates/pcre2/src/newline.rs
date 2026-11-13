@@ -54,8 +54,15 @@ impl Newline {
 
     /// Tests for a newline at a position. Returns its length in code
     /// units. `IS_NEWLINE` of the original.
+    #[inline]
     pub(crate) fn at<U: CodeUnit>(&self, text: &[U], ptr: usize, utf: bool) -> Option<usize> {
         if self.nltype != NLTYPE_FIXED {
+            // Most code units start no newline of either kind, which saves
+            // the full test.
+            let unit = text.get(ptr)?.to_u32();
+            if unit > 0x0d && unit < 0x85 {
+                return None;
+            }
             return is_newline(text, ptr, self.nltype, utf);
         }
         let is = |at: usize, unit: u8| text[at].to_u32() == u32::from(unit);

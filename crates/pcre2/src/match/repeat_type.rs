@@ -280,9 +280,30 @@ impl<U: CodeUnit> Matcher<'_, U> {
             return Ok(());
         }
 
+        // `.` without UTF and without partial matching, in a loop of its
+        // own. A newline stops it, and the full test of the newline then
+        // notes its length, as in the loop below.
+        if ctype == OP_ANY && !utf && self.mb.partial == 0 {
+            let newline = self.mb.newline;
+            let subject = &self.subject[..end];
+            let mut eptr = self.fr().eptr;
+            let stop = end.min(eptr.saturating_add(count as usize));
+            while eptr < stop && newline.at(subject, eptr, false).is_none() {
+                eptr += 1;
+            }
+            if eptr < stop {
+                self.is_newline(eptr);
+            }
+            self.fm().eptr = eptr;
+            return Ok(());
+        }
+
+        // The position lives in a local, and the frame gets it before each
+        // test that reads it there and at the end.
+        let mut eptr = self.fr().eptr;
         for _ in 0..count {
-            let eptr = self.fr().eptr;
             if eptr >= end {
+                self.fm().eptr = eptr;
                 self.scheck_partial()?;
                 break;
             }
@@ -293,27 +314,29 @@ impl<U: CodeUnit> Matcher<'_, U> {
                         if self.is_newline(eptr) {
                             break;
                         }
+                        self.fm().eptr = eptr;
                         self.partial_crlf(eptr)?;
                     }
-                    self.fm().eptr = self.after_any(eptr);
+                    eptr = self.after_any(eptr);
                 }
                 OP_ANYNL => {
                     let (fc, length) = get_char_len(self.subject, eptr, utf);
                     if fc == 0x0d {
                         // A CR at the end is taken without a check for a
                         // partial match, as in the original.
-                        self.fm().eptr = eptr + 1;
-                        if eptr + 1 >= end {
+                        let cr = eptr;
+                        eptr += 1;
+                        if cr + 1 >= end {
                             break;
                         }
-                        if self.subject[eptr + 1].to_u32() == 0x0a {
-                            self.fm().eptr = eptr + 2;
+                        if self.subject[cr + 1].to_u32() == 0x0a {
+                            eptr += 1;
                         }
                     } else {
                         if !self.is_anynl(fc) {
                             break;
                         }
-                        self.fm().eptr = eptr + length;
+                        eptr += length;
                     }
                 }
                 _ => {
@@ -321,10 +344,11 @@ impl<U: CodeUnit> Matcher<'_, U> {
                     if !self.has_type(ctype, fc).ok_or(PCRE2_ERROR_INTERNAL)? {
                         break;
                     }
-                    self.fm().eptr = eptr + length;
+                    eptr += length;
                 }
             }
         }
+        self.fm().eptr = eptr;
         Ok(())
     }
 

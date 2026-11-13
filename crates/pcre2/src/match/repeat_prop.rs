@@ -97,18 +97,26 @@ impl<U: CodeUnit> Matcher<'_, U> {
         }
 
         self.fm().locals.start_eptr = self.fr().eptr;
+        // The test of the property is read once, and the position lives in
+        // a local until the run ends.
+        let locals = self.fr().locals;
+        let (ptype, value) = (locals.byte1, locals.byte2);
+        let negated = locals.c as u8 == OP_NOTPROP;
+        let mut eptr = self.fr().eptr;
         for _ in min..max {
-            let eptr = self.fr().eptr;
             if eptr >= self.mb.end_subject {
+                self.fm().eptr = eptr;
                 self.scheck_partial()?;
                 break;
             }
             let (fc, length) = get_char_len(self.subject, eptr, self.utf);
-            if !self.passes_prop(fc)? {
+            let has = has_prop(fc, ptype, value).ok_or(PCRE2_ERROR_INTERNAL)?;
+            if has == negated {
                 break;
             }
-            self.fm().eptr = eptr + length;
+            eptr += length;
         }
+        self.fm().eptr = eptr;
         if reptype == REPTYPE_POS {
             return Ok(Step::Next);
         }
