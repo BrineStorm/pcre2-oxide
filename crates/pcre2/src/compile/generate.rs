@@ -1208,6 +1208,15 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
         flags
     }
 
+    /// `find_dupname_details` for the name of an entry of the list of groups
+    /// with names.
+    fn dupname_details_of(&mut self, group: usize) -> Option<(usize, usize)> {
+        let pattern = self.cb.upattern;
+        let ng = self.cb.named_groups.get(group)?;
+        let name = pattern.get(ng.name..ng.name + usize::from(ng.length))?;
+        find_dupname_details(self.cb, name)
+    }
+
     /// Notes a group that a back reference refers to.
     fn note_backref(&mut self, number: u32) {
         self.cb.backref_map |= if number < 32 { 1 << number } else { 1 };
@@ -1225,26 +1234,14 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
             match meta_code(self.at(b.pptr)) {
                 META_OFFSET => b.pptr += 1 + SIZEOFFSET,
                 META_CAPTURE_NAME => {
-                    let pattern = self.cb.upattern;
-                    let entry_size = usize::from(self.cb.name_entry_size);
-                    let found = self
-                        .cb
-                        .named_groups
-                        .get(self.at(b.pptr + 1) as usize)
-                        .and_then(|ng| {
-                            let name = pattern.get(ng.name..ng.name + usize::from(ng.length))?;
-                            find_dupname_details(name, &self.cb.name_table, entry_size)
-                        });
-                    let Some((index, numbers)) = found else {
+                    let group = self.at(b.pptr + 1) as usize;
+                    let Some((index, count)) = self.dupname_details_of(group) else {
                         return Err(ERR53);
                     };
                     b.pptr += 2;
-                    for &number in &numbers {
-                        self.note_backref(number);
-                    }
                     self.put(b.code, OP_DNCREF);
                     self.put_imm2(b.code + 1, index as u32);
-                    self.put_imm2(b.code + 1 + U::IMM2_SIZE, numbers.len() as u32);
+                    self.put_imm2(b.code + 1 + U::IMM2_SIZE, count as u32);
                     b.code += 1 + 2 * U::IMM2_SIZE;
                 }
                 META_CAPTURE_NUMBER => {
@@ -1319,18 +1316,11 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
 
         let (mut index, mut count) = (0, 0);
         if !self.lengthrun {
-            let entry_size = usize::from(self.cb.name_entry_size);
-            let Some((first, numbers)) =
-                find_dupname_details(name, &self.cb.name_table, entry_size)
-            else {
+            let Some(found) = find_dupname_details(self.cb, name) else {
                 self.cb.erroroffset = offset;
                 return Err(ERR53);
             };
-            for &number in &numbers {
-                self.note_backref(number);
-            }
-            index = first;
-            count = numbers.len();
+            (index, count) = found;
         }
 
         if b.cu.firstcuflags == REQ_UNSET {
@@ -1443,20 +1433,10 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
 
             // A name with duplicates. The condition has the index of its
             // first entry in the table of names and the count of entries.
-            let pattern = self.cb.upattern;
-            let found = self.cb.named_groups.get(data as usize).and_then(|ng| {
-                let name = pattern.get(ng.name..ng.name + usize::from(ng.length))?;
-                let entry_size = usize::from(self.cb.name_entry_size);
-                find_dupname_details(name, &self.cb.name_table, entry_size)
-            });
-            let Some((index, numbers)) = found else {
+            let Some((index, count)) = self.dupname_details_of(data as usize) else {
                 self.cb.erroroffset = b.offset;
                 return Err(ERR53);
             };
-            for &number in &numbers {
-                self.cb.backref_map |= if number < 32 { 1 << number } else { 1 };
-                self.cb.top_backref = self.cb.top_backref.max(number);
-            }
             let op = if meta == META_COND_RNAME {
                 OP_DNRREF
             } else {
@@ -1464,10 +1444,7 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
             };
             self.put(b.code + 1 + U::LINK_SIZE, op);
             self.put_imm2(b.code + 2 + U::LINK_SIZE, index as u32);
-            self.put_imm2(
-                b.code + 2 + U::LINK_SIZE + U::IMM2_SIZE,
-                numbers.len() as u32,
-            );
+            self.put_imm2(b.code + 2 + U::LINK_SIZE + U::IMM2_SIZE, count as u32);
             return Ok(1 + 2 * U::IMM2_SIZE);
         }
 

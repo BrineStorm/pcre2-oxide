@@ -7,6 +7,7 @@ use super::generate::Generator;
 use super::meta::{
     meta_code, meta_data, META_CAPTURE_NAME, META_CAPTURE_NUMBER, META_OFFSET, SIZEOFFSET,
 };
+use super::CompileBlock;
 use crate::code_unit::CodeUnit;
 use crate::name_table::NameTable;
 
@@ -67,22 +68,27 @@ pub(crate) fn find_named_group<'g, U: CodeUnit>(
     })
 }
 
-/// Finds the entries of a name with duplicates in the table of names.
-/// Returns the index of the first one and their count, together with the
-/// numbers of their groups. `_pcre2_compile_find_dupname_details()` of the
-/// original, which notes the numbers as back references itself.
+/// Finds the entries of a name with duplicates in the table of names and
+/// notes their groups as back references. Returns the index of the first
+/// entry and the count of entries. `_pcre2_compile_find_dupname_details()`
+/// of the original.
 pub(crate) fn find_dupname_details<U: CodeUnit>(
+    cb: &mut CompileBlock<'_, U>,
     name: &[U],
-    table: &[U],
-    entry_size: usize,
-) -> Option<(usize, Vec<u32>)> {
-    let table = NameTable::new(table, entry_size);
+) -> Option<(usize, usize)> {
+    let table = NameTable::new(&cb.name_table, usize::from(cb.name_entry_size));
     let index = (0..table.len()).find(|&index| table.name(index) == name)?;
-    let numbers = (index..table.len())
-        .take_while(|&index| table.name(index) == name)
-        .map(|index| table.number(index))
-        .collect();
-    Some((index, numbers))
+    let mut count = 0;
+    for entry in index..table.len() {
+        if table.name(entry) != name {
+            break;
+        }
+        let number = table.number(entry);
+        cb.backref_map |= if number < 32 { 1 << number } else { 1 };
+        cb.top_backref = cb.top_backref.max(number);
+        count += 1;
+    }
+    Some((index, count))
 }
 
 /// Adds a name to the table of names, which is kept in the order of the
