@@ -40,14 +40,45 @@ impl Streams for Recorded {
         std::fs::read(self.testdata.join(path))
     }
 
-    fn write_file(&mut self, _path: &Path, _bytes: &[u8]) -> std::io::Result<()> {
+    fn write_file(&mut self, _path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        // What goes to the output file counts as output, as in the corpus.
+        self.stdout.extend_from_slice(bytes);
         Ok(())
     }
 
-    fn terminal_lines(&mut self) -> Option<pcre2test::LineSource<'static>> {
-        let mut lines = self.terminal.take()?.into_iter();
-        Some(Box::new(move || lines.next().map(<[u8]>::to_vec)))
+    fn stdin_lines(&mut self) -> (pcre2test::LineSource<'static>, bool) {
+        match self.terminal.take() {
+            Some(lines) => {
+                let mut lines = lines.into_iter();
+                (Box::new(move || lines.next().map(<[u8]>::to_vec)), true)
+            }
+            None => {
+                let stdin = std::mem::take(&mut self.stdin);
+                (cli::lines_of(std::io::Cursor::new(stdin)), false)
+            }
+        }
     }
+}
+
+/// The output with each measured time before " microseconds" replaced by
+/// '#', as the times differ from run to run.
+fn mask_times(output: &[u8]) -> Vec<u8> {
+    const UNIT: &[u8] = b" microseconds";
+    let mut masked = Vec::new();
+    let mut rest = output;
+    while let Some(at) = rest.windows(UNIT.len()).position(|w| w == UNIT) {
+        let number = rest[..at]
+            .iter()
+            .rev()
+            .take_while(|&&c| c.is_ascii_digit() || matches!(c, b'.' | b'-' | b' '))
+            .count();
+        masked.extend_from_slice(&rest[..at - number]);
+        masked.push(b'#');
+        masked.extend_from_slice(UNIT);
+        rest = &rest[at + UNIT.len()..];
+    }
+    masked.extend_from_slice(rest);
+    masked
 }
 
 fn unhex(field: &str) -> Vec<u8> {
@@ -70,11 +101,15 @@ fn command_line_gives_the_answers_of_the_original() {
     let mut failures = Vec::new();
     for line in corpus.lines().filter(|line| !line.starts_with('#')) {
         let fields: Vec<&str> = line.split(' ').collect();
-        let args: Vec<OsString> = unhex(fields[0])
-            .split(|&c| c == 0)
-            .filter(|arg| !arg.is_empty())
-            .map(|arg| OsString::from(String::from_utf8(arg.to_vec()).unwrap()))
-            .collect();
+        // Each argument ends with a zero, so an empty one can be given.
+        let packed = unhex(fields[0]);
+        let args: Vec<OsString> = match packed.split_last() {
+            Some((_, packed)) => packed
+                .split(|&c| c == 0)
+                .map(|arg| OsString::from(String::from_utf8(arg.to_vec()).unwrap()))
+                .collect(),
+            None => Vec::new(),
+        };
         let mut streams = Recorded {
             stdin: unhex(fields[1]),
             stdout: Vec::new(),
@@ -85,9 +120,10 @@ fn command_line_gives_the_answers_of_the_original() {
         let exit_code = cli::main_with(&args, &mut streams);
         let expected = (
             fields[2].parse::<u8>().unwrap(),
-            unhex(fields[3]),
+            mask_times(&unhex(fields[3])),
             unhex(fields[4]),
         );
+        streams.stdout = mask_times(&streams.stdout);
         if (exit_code, streams.stdout.clone(), streams.stderr.clone()) != expected {
             failures.push(format!(
                 "{args:?}: exit {exit_code} for {}\nstdout {:?}\nwanted {:?}\nstderr {:?}\nwanted {:?}",

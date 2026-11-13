@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::io::{BufRead, IsTerminal, Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -57,21 +57,18 @@ impl Streams for System {
         std::io::stderr().is_terminal()
     }
 
+    fn arg_text(&mut self, arg: &std::ffi::OsString) -> Vec<u8> {
+        pcre2_capi::ansi_argument(arg)
+    }
+
     fn no_color(&mut self) -> bool {
         std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty())
     }
 
-    fn terminal_lines(&mut self) -> Option<pcre2test::LineSource<'static>> {
-        if !std::io::stdin().is_terminal() {
-            return None;
-        }
-        Some(Box::new(|| {
-            let mut line = Vec::new();
-            match std::io::stdin().lock().read_until(b'\n', &mut line) {
-                Ok(0) | Err(_) => None,
-                Ok(_) => Some(cli::read_mode(line)),
-            }
-        }))
+    fn stdin_lines(&mut self) -> (pcre2test::LineSource<'static>, bool) {
+        let stdin = std::io::stdin();
+        let at_terminal = stdin.is_terminal();
+        (cli::lines_of(stdin.lock()), at_terminal)
     }
 }
 

@@ -224,7 +224,7 @@ impl<U: CodeUnit> Session<'_, U> {
 
         // The offsets start as junk, to show the ones that are not set.
         self.match_data.fill_ovector(JUNK_OFFSET);
-        if self.timing.timeitm > 0 {
+        if self.timing.timeitm != 0 {
             self.cprint(
                 Clr::TestError,
                 "** Timing is not supported with replace: ignored\n",

@@ -541,9 +541,13 @@ fn scan_modifiers(name: &[u8]) -> Option<&'static Modifier> {
 }
 
 /// The bits of `long` in the C library of the target. It has 32 bits on
-/// Windows and 64 on the systems where the expected outputs of the original
-/// were made.
-const LONG_BITS: u32 = if cfg!(windows) { 32 } else { 64 };
+/// Windows and on targets of 32 bits, and 64 on the others, such as the
+/// systems where the expected outputs of the original were made.
+const LONG_BITS: u32 = if cfg!(any(windows, target_pointer_width = "32")) {
+    32
+} else {
+    64
+};
 
 /// `ULONG_MAX` of the target.
 pub(crate) const ULONG_MAX: u64 = u64::MAX >> (64 - LONG_BITS);

@@ -276,12 +276,8 @@ impl<U: CodeUnit> Session<'_, U> {
             }
             pattern
         } else {
-            // The original copies the pattern with strncpy(), which leaves
-            // zeros after a zero in it.
-            let mut text = text;
-            if let Some(zero) = text.iter().position(|&c| c == 0) {
-                text[zero..].fill(0);
-            }
+            // A line with a zero never gets here, so the copy of the
+            // original with strncpy() changes nothing.
             text
         };
 
@@ -921,7 +917,7 @@ fn decoded_modifiers(modifiers: &[u8]) -> &[u8] {
         .rposition(|&c| c == b',')
         .map_or(0, |comma| comma + 1);
     let item = &modifiers[last..];
-    match item.iter().rposition(|&c| !c.is_ascii_whitespace()) {
+    match item.iter().rposition(|&c| !crate::input::is_space(c)) {
         Some(end) => &modifiers[..last + end + 1],
         None => modifiers,
     }
@@ -977,7 +973,10 @@ fn expand_pattern(
             }
         }
 
-        // The buffer doubles until the copies fit.
+        // The buffer doubles until the copies fit. The original asks for
+        // each doubled size and stops at the first that it cannot get,
+        // which depends on the memory of the system. The port asks for the
+        // last one alone, so that no test takes the memory of the system.
         let total = count
             .checked_mul(length)
             .and_then(|total| total.checked_add(pattern.len()))
@@ -992,9 +991,12 @@ fn expand_pattern(
             }
             *buffer_size = size;
         }
+        // A repeat of nothing adds nothing, however large its count.
         let part = &line[start..start + length];
-        for _ in 0..count {
-            pattern.extend_from_slice(part);
+        if !part.is_empty() {
+            for _ in 0..count {
+                pattern.extend_from_slice(part);
+            }
         }
         pp += 1;
     }

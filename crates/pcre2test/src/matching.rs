@@ -145,6 +145,7 @@ impl<U: CodeUnit> Session<'_, U> {
                 if control & CTL_DFA != 0 {
                     self.prepare_dfa();
                 }
+                self.callouts().silent = true;
                 let context = (control & CTL_NULLCONTEXT == 0).then_some(&self.dat_context);
                 let start = crate::timing::clock();
                 for _ in 0..self.timing.timeitm {
@@ -170,7 +171,10 @@ impl<U: CodeUnit> Session<'_, U> {
                     }
                 }
                 let time_taken = crate::timing::clock() - start;
-                self.callouts().out.clear();
+                let mut callouts = self.callouts();
+                callouts.silent = false;
+                callouts.out.clear();
+                drop(callouts);
                 self.timing.total_match_time += time_taken;
                 let shown = crate::timing::microseconds(time_taken, self.timing.timeitm);
                 self.cprint(

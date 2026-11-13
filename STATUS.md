@@ -243,6 +243,9 @@ The queue closes the known gaps below, in this order.
   script calls some of them. `tests/original_driver.txt`, written by
   `maint/original_driver.py`, checks the other options against the test program of the
   original.
+- In an expanded pattern on the last line of a file without a newline, which ends with `]{`
+  or a repeat count, the original scans on into what a longer line before left in its
+  buffer. The driver stops at the end of the line.
 - The bytes of padding between the names and the lists of characters are zero. The
   original leaves them as the memory had them.
 - When a memory function of the caller has no memory for the work of the library, the

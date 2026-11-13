@@ -13,8 +13,8 @@ use crate::modifiers::{
 use std::cell::RefCell;
 
 use crate::{
-    default_modifier_errors, error_list_in_mode, run_interactive, run_with, ColourSetting,
-    Interactive, LineSource, Mode, Settings,
+    default_modifier_errors, error_list_in_mode, run_streamed, run_with, ColourSetting, LineSource,
+    Mode, Settings, Sink, Streamed,
 };
 
 /// Where the input comes from and where the output goes.
@@ -32,11 +32,9 @@ pub trait Streams {
     fn read_file(&mut self, path: &Path) -> std::io::Result<Vec<u8>>;
     /// Writes an output file.
     fn write_file(&mut self, path: &Path, bytes: &[u8]) -> std::io::Result<()>;
-    /// The lines of the standard input one by one when it is a terminal,
-    /// read as the C library reads them in text mode.
-    fn terminal_lines(&mut self) -> Option<LineSource<'static>> {
-        None
-    }
+    /// The lines of the standard input one by one, with whether it is a
+    /// terminal. `lines_of()` reads them as the C library does.
+    fn stdin_lines(&mut self) -> (LineSource<'static>, bool);
     /// Whether the standard output and the standard error stream are
     /// terminals, where colour is on by default.
     fn stdout_is_terminal(&mut self) -> bool {
@@ -44,6 +42,11 @@ pub trait Streams {
     }
     fn stderr_is_terminal(&mut self) -> bool {
         false
+    }
+    /// An argument as the C library gives it to a program, in the code
+    /// page of the system on Windows.
+    fn arg_text(&mut self, arg: &OsString) -> Vec<u8> {
+        arg.as_encoded_bytes().to_vec()
     }
     /// The environment variable NO_COLOR is set and not empty.
     fn no_color(&mut self) -> bool {
@@ -132,19 +135,23 @@ fn whole_number(text: &[u8]) -> Option<u64> {
 /// Runs the test program with its arguments, without the name of the
 /// program. Returns the exit code.
 pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
+    // The original gets its arguments as bytes in the code page of the
+    // system. The file names are opened by their names as given.
+    let texts: Vec<Vec<u8>> = args.iter().map(|arg| streams.arg_text(arg)).collect();
+
     // The helpers of the grep test script for Windows come first.
     if cfg!(windows) {
-        let first = args.first().map(|arg| arg.as_encoded_bytes());
+        let first = texts.first().map(Vec::as_slice);
         match first {
-            Some(b"-printf") if args.len() > 1 => return helper_printf(&args[1..], streams),
-            Some(b"-tr") if args.len() > 1 => return helper_tr(&args[1..], streams),
+            Some(b"-printf") if texts.len() > 1 => return helper_printf(&texts[1..], streams),
+            Some(b"-tr") if texts.len() > 1 => return helper_tr(&texts[1..], streams),
             Some(b"-fixcrlf") if args.len() == 1 => return helper_fixcrlf(streams),
             _ => {}
         }
     }
 
     let mut settings = Settings::default();
-    let mut error_list: Option<OsString> = None;
+    let mut error_list: Option<Vec<u8>> = None;
     // NO_COLOR turns colour off unless an option turns it on.
     let mut colour = if streams.no_color() {
         ColourSetting::Never
@@ -155,12 +162,11 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
 
     // Options end at the first argument that does not start with '-' or
     // that is '-' alone.
-    while let Some(arg) = args.get(op) {
-        let bytes = arg.as_encoded_bytes();
+    while let Some(bytes) = texts.get(op).map(Vec::as_slice) {
         if bytes.len() < 2 || bytes[0] != b'-' {
             break;
         }
-        let next = args.get(op + 1);
+        let next = texts.get(op + 1);
         // There is an argument after this one, `argc > 2` of the original.
         let more = next.is_some();
         match bytes {
@@ -178,7 +184,7 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
                 return 1;
             }
             b"-C" => {
-                let name = next.and_then(|name| name.to_str());
+                let name = next.and_then(|name| std::str::from_utf8(name).ok());
                 let config = crate::config::c_option(name, settings.mode);
                 streams.stdout(config.output.as_bytes());
                 test_error(streams, colour, config.error.as_bytes());
@@ -189,7 +195,7 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
             b"-32" => settings.mode = Mode::Bits32,
             b"-E" => settings.preprocess_only = true,
             b"-q" => settings.quiet = true,
-            b"-S" if more && whole_number(next.unwrap().as_encoded_bytes()).is_some() => {
+            b"-S" if more && next.and_then(|value| whole_number(value)).is_some() => {
                 if cfg!(windows) {
                     test_error(
                         streams,
@@ -227,7 +233,7 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
             b"-t" | b"-tm" | b"-T" | b"-TM" => {
                 let both = bytes.len() == 2;
                 settings.show_total_times = bytes[1] == b'T';
-                let count = next.and_then(|value| whole_number(value.as_encoded_bytes()));
+                let count = next.and_then(|value| whole_number(value));
                 let repeats = match count {
                     Some(0) => {
                         let arg = String::from_utf8_lossy(bytes);
@@ -280,8 +286,8 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
                 let value = value.clone();
                 match bytes {
                     b"-error" => error_list = Some(value),
-                    b"-subject" => settings.subject_modifiers = Some(value.into_encoded_bytes()),
-                    _ => settings.pattern_modifiers = Some(value.into_encoded_bytes()),
+                    b"-subject" => settings.subject_modifiers = Some(value),
+                    _ => settings.pattern_modifiers = Some(value),
                 }
                 op += 1;
             }
@@ -302,12 +308,10 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
                 };
             }
             _ => {
-                let arg = String::from_utf8_lossy(bytes);
-                test_error(
-                    streams,
-                    colour,
-                    format!("pcre2test: Unknown or malformed option \"{arg}\"\n").as_bytes(),
-                );
+                let mut message = b"pcre2test: Unknown or malformed option \"".to_vec();
+                message.extend_from_slice(bytes);
+                message.extend_from_slice(b"\"\n");
+                test_error(streams, colour, &message);
                 streams.stdout(USAGE.as_bytes());
                 return 1;
             }
@@ -329,7 +333,8 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
     // standard output.
     if let Some(list) = error_list {
         crate::colour::set_output_colour(on(colour, streams.stdout_is_terminal()));
-        let (output, complaint) = error_list_in_mode(&list.to_string_lossy(), settings.mode);
+        let (output, complaint) =
+            error_list_in_mode(&String::from_utf8_lossy(&list), settings.mode);
         streams.stdout(&output);
         return match complaint {
             None => 0,
@@ -345,34 +350,35 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
         return 1;
     }
 
-    // The input and the output default to the standard streams.
+    // The input and the output default to the standard streams. Both
+    // files are opened before anything is read, as in the original.
     let files = &args[op..];
-    let input_name = files.first().filter(|name| name.as_encoded_bytes() != b"-");
-    let terminal = match input_name {
-        Some(_) => None,
-        None => streams.terminal_lines(),
-    };
-    let input = match input_name {
-        Some(name) => {
-            let path = Path::new(name);
-            if let Some(error) = streams.open_error(path, false) {
-                test_error(streams, colour, failed_to_open(name, &error).as_bytes());
-                return 1;
-            }
-            streams.read_file(path).map(read_mode)
-        }
-        None if terminal.is_some() => Ok(Vec::new()),
-        None => streams.read_stdin().map(read_mode),
-    };
-    let output_name = files.get(1);
-    if let Some(name) = output_name {
-        if let Some(error) = streams.open_error(Path::new(name), true) {
-            test_error(streams, colour, failed_to_open(name, &error).as_bytes());
+    let input_name = files.first().filter(|_| texts[op] != b"-");
+    if let Some(name) = input_name {
+        if let Some(error) = streams.open_error(Path::new(name), false) {
+            test_error(streams, colour, &failed_to_open(&texts[op], &error));
             return 1;
         }
     }
-    let input = match input {
-        Ok(input) => input,
+    let output_name = files.get(1);
+    if let Some(name) = output_name {
+        if let Some(error) = streams.open_error(Path::new(name), true) {
+            test_error(streams, colour, &failed_to_open(&texts[op + 1], &error));
+            return 1;
+        }
+    }
+
+    // The standard input comes line by line, as the original reads it, so
+    // that a program at the other end of a pipe gets the output of a line
+    // before it sends the next one. At a terminal there are prompts too.
+    let Some(name) = input_name else {
+        let (lines, at_terminal) = streams.stdin_lines();
+        let prompt_colour = at_terminal.then(|| on(colour, streams.stdout_is_terminal()));
+        return streamed(lines, prompt_colour, output_name, &settings, streams);
+    };
+
+    let input = match streams.read_file(Path::new(name)) {
+        Ok(input) => read_mode(input),
         Err(error) => {
             test_error(
                 streams,
@@ -382,12 +388,6 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
             return 1;
         }
     };
-    if let Some(lines) = terminal {
-        // The prompts go to the standard output in the colour of prompts.
-        let prompt_colour = on(colour, streams.stdout_is_terminal());
-        return on_terminal(lines, output_name, &settings, prompt_colour, streams);
-    }
-
     let run = run_with(&input, Path::new("."), &settings);
     match output_name {
         Some(name) => {
@@ -403,35 +403,35 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
     u8::from(run.exit_code != 0)
 }
 
-/// Runs on the lines of a terminal, with prompts and with the output of
-/// each line shown before the next prompt.
-fn on_terminal(
+/// Runs on lines of the standard input that come one by one. The output of
+/// a line goes out before the next line is read. A terminal gets prompts,
+/// in colour when `prompt_colour` says so.
+fn streamed(
     lines: LineSource<'static>,
+    prompt_colour: Option<bool>,
     output_name: Option<&OsString>,
     settings: &Settings,
-    prompt_colour: bool,
     streams: &mut dyn Streams,
 ) -> u8 {
     let streams = RefCell::new(streams);
     let to_file = RefCell::new(Vec::new());
-    let interactive = Interactive {
+    let shared = &streams;
+    let prompt: Option<Sink> = prompt_colour.map(|on| {
+        Box::new(move |bytes: &[u8]| {
+            let mut prompt = Vec::new();
+            crate::colour::coloured(&mut prompt, on, crate::colour::Clr::Prompt, bytes);
+            shared.borrow_mut().stdout(&prompt);
+        }) as Sink
+    });
+    let streamed = Streamed {
         output: Box::new(|bytes| match output_name {
             Some(_) => to_file.borrow_mut().extend_from_slice(bytes),
             None => streams.borrow_mut().stdout(bytes),
         }),
         errors: Box::new(|bytes| streams.borrow_mut().stderr(bytes)),
-        prompt: Box::new(|bytes| {
-            let mut prompt = Vec::new();
-            crate::colour::coloured(
-                &mut prompt,
-                prompt_colour,
-                crate::colour::Clr::Prompt,
-                bytes,
-            );
-            streams.borrow_mut().stdout(&prompt);
-        }),
+        prompt,
     };
-    let exit_code = run_interactive(lines, interactive, settings);
+    let exit_code = run_streamed(lines, streamed, settings);
     if let Some(name) = output_name {
         let output = to_file.take();
         if let Err(error) = streams.borrow_mut().write_file(Path::new(name), &output) {
@@ -441,6 +441,31 @@ fn on_terminal(
         }
     }
     u8::from(exit_code != 0)
+}
+
+/// The lines of an input, read as the C library of Windows reads them in
+/// text mode: a carriage return before a line feed is dropped, and Ctrl-Z
+/// ends the input. Elsewhere the lines are as they come.
+pub fn lines_of(mut input: impl std::io::BufRead + 'static) -> LineSource<'static> {
+    let mut ended = false;
+    Box::new(move || {
+        if ended {
+            return None;
+        }
+        let mut line = Vec::new();
+        match input.read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => return None,
+            Ok(_) => {}
+        }
+        if cfg!(windows) {
+            if let Some(stop) = line.iter().position(|&c| c == 0x1a) {
+                line.truncate(stop);
+                ended = true;
+            }
+            line = text_mode(&line);
+        }
+        (!line.is_empty()).then_some(line)
+    })
 }
 
 /// The text of `print_version()` without the mode.
@@ -453,11 +478,11 @@ fn version() -> String {
     )
 }
 
-fn failed_to_open(name: &OsString, error: &str) -> String {
-    format!(
-        "pcre2test: Failed to open \"{}\": {error}\n",
-        name.to_string_lossy()
-    )
+fn failed_to_open(name: &[u8], error: &str) -> Vec<u8> {
+    let mut message = b"pcre2test: Failed to open \"".to_vec();
+    message.extend_from_slice(name);
+    message.extend_from_slice(format!("\": {error}\n").as_bytes());
+    message
 }
 
 /// The port lacks an option of the original as yet.
@@ -535,9 +560,9 @@ fn helper_byte(text: &[u8]) -> Option<u8> {
 
 /// `-printf`, which the grep test script for Windows uses: the format with
 /// `\n`, `\r`, `\\`, octal escapes and `%s` for the second argument.
-fn helper_printf(args: &[OsString], streams: &mut dyn Streams) -> u8 {
-    let format = args[0].as_encoded_bytes();
-    let argument = args.get(1).map_or(&b""[..], |arg| arg.as_encoded_bytes());
+fn helper_printf(args: &[Vec<u8>], streams: &mut dyn Streams) -> u8 {
+    let format = &args[0][..];
+    let argument = args.get(1).map_or(&b""[..], Vec::as_slice);
     let at = |i: usize| format.get(i).copied().unwrap_or(0);
     let mut out = Vec::new();
     let mut i = 0;
@@ -582,15 +607,12 @@ fn helper_printf(args: &[OsString], streams: &mut dyn Streams) -> u8 {
 
 /// `-tr`, which copies the standard input and changes one byte into
 /// another.
-fn helper_tr(args: &[OsString], streams: &mut dyn Streams) -> u8 {
+fn helper_tr(args: &[Vec<u8>], streams: &mut dyn Streams) -> u8 {
     if args.len() < 2 {
         streams.stderr(b"pcre2test: -tr needs two arguments\n");
         return 1;
     }
-    let (Some(from), Some(to)) = (
-        helper_byte(args[0].as_encoded_bytes()),
-        helper_byte(args[1].as_encoded_bytes()),
-    ) else {
+    let (Some(from), Some(to)) = (helper_byte(&args[0]), helper_byte(&args[1])) else {
         streams.stderr(b"pcre2test: -tr arguments must each be a single byte\n");
         return 1;
     };

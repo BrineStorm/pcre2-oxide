@@ -152,40 +152,42 @@ pub struct Settings {
 
 pub use colour::ColourSetting;
 
-/// The streams of a run whose input comes from a terminal, `INTERACTIVE()`
-/// of the original: the output, the standard error stream and the prompts,
-/// which go to the standard output.
-pub struct Interactive<'a> {
+/// The streams of a run whose input comes line by line, from a terminal or
+/// from a pipe: the output and the standard error stream, which get what a
+/// line gives before the next line is read, and the prompts of a terminal.
+/// With prompts the run is interactive, `INTERACTIVE()` of the original:
+/// lines are not copied to the output, and an error skips no lines.
+pub struct Streamed<'a> {
     pub output: Sink<'a>,
     pub errors: Sink<'a>,
-    pub prompt: Sink<'a>,
+    pub prompt: Option<Sink<'a>>,
 }
 
 /// Where bytes of the output go.
 pub type Sink<'a> = Box<dyn FnMut(&[u8]) + 'a>;
 
-/// Runs the test program on lines that a terminal gives one by one. The
-/// output goes out after each line. Returns the exit code.
-pub fn run_interactive<'a>(
+/// Runs the test program on lines that come one by one. Returns the exit
+/// code.
+pub fn run_streamed<'a>(
     lines: input::LineSource<'a>,
-    interactive: Interactive<'a>,
+    streamed: Streamed<'a>,
     settings: &Settings,
 ) -> i32 {
     match settings.mode {
-        Mode::Bits8 => interactive_session::<u8>(lines, interactive, settings),
-        Mode::Bits16 => interactive_session::<u16>(lines, interactive, settings),
-        Mode::Bits32 => interactive_session::<u32>(lines, interactive, settings),
+        Mode::Bits8 => streamed_session::<u8>(lines, streamed, settings),
+        Mode::Bits16 => streamed_session::<u16>(lines, streamed, settings),
+        Mode::Bits32 => streamed_session::<u32>(lines, streamed, settings),
     }
 }
 
-fn interactive_session<'a, U: CodeUnit>(
+fn streamed_session<'a, U: CodeUnit>(
     lines: input::LineSource<'a>,
-    interactive: Interactive<'a>,
+    streamed: Streamed<'a>,
     settings: &Settings,
 ) -> i32 {
     let mut session = Session::<U>::in_dir(b"", Path::new("."));
     session.reader = LineReader::from_source(lines);
-    session.interactive = Some(interactive);
+    session.streamed = Some(streamed);
     if session.apply(settings).is_err() {
         return 1;
     }
@@ -286,8 +288,8 @@ struct Session<'a, U: CodeUnit = u8> {
     out: Vec<u8>,
     /// `-E`: only the lines that start with `#` are acted on.
     preprocess_only: bool,
-    /// The input comes from a terminal.
-    interactive: Option<Interactive<'a>>,
+    /// The input comes line by line, from a terminal or a pipe.
+    streamed: Option<Streamed<'a>>,
     /// Colour in the output and in the standard error stream.
     colour_output: bool,
     colour_errors: bool,
@@ -375,7 +377,7 @@ impl<'a, U: CodeUnit> Session<'a, U> {
             reader: LineReader::new(input),
             out: Vec::new(),
             preprocess_only: false,
-            interactive: None,
+            streamed: None,
             colour_output: false,
             colour_errors: false,
             timing: timing::Timing::default(),
@@ -434,8 +436,8 @@ impl<'a, U: CodeUnit> Session<'a, U> {
     /// Reads the next input line into the buffer from `start` on. `Err` is
     /// the exit code after input that the original refuses to read.
     fn read_line(&mut self, start: usize, prompt: &str) -> Result<Option<Vec<u8>>, i32> {
-        if let Some(interactive) = &mut self.interactive {
-            (interactive.prompt)(prompt.as_bytes());
+        if let Some(prompt_sink) = self.streamed.as_mut().and_then(|s| s.prompt.as_mut()) {
+            prompt_sink(prompt.as_bytes());
         }
         match self.reader.next_line() {
             Ok(line) => {
@@ -473,7 +475,7 @@ impl<'a, U: CodeUnit> Session<'a, U> {
     /// Copies an input line to the output and records where it went. Lines
     /// typed at a terminal are not copied.
     fn echo(&mut self, clr: colour::Clr, line: &[u8]) {
-        if self.interactive.is_some() {
+        if self.at_terminal() {
             return;
         }
         self.echoes.push(Echo {
@@ -604,7 +606,7 @@ impl<'a, U: CodeUnit> Session<'a, U> {
                 Outcome::Ok => {}
                 // After an error at a terminal the next line is taken as
                 // it comes.
-                Outcome::Skip if self.interactive.is_some() => {}
+                Outcome::Skip if self.at_terminal() => {}
                 Outcome::Skip => skipping = true,
                 Outcome::Endif => skipping_endif = true,
                 Outcome::Abend => {
@@ -618,7 +620,7 @@ impl<'a, U: CodeUnit> Session<'a, U> {
             self.cprint(Clr::TestError, "** Expected #endif\n");
             return 1;
         }
-        if self.interactive.is_some() {
+        if self.at_terminal() {
             self.print("\n");
         }
         if self.timing.show_totals {
@@ -628,14 +630,19 @@ impl<'a, U: CodeUnit> Session<'a, U> {
         0
     }
 
-    /// Gives the output so far to the terminal session, which shows it
-    /// line by line.
+    /// Gives the output so far to a streamed run, which shows it line by
+    /// line.
     fn flush(&mut self) {
-        if let Some(interactive) = &mut self.interactive {
-            (interactive.output)(&self.out);
+        if let Some(streamed) = &mut self.streamed {
+            (streamed.output)(&self.out);
             self.out.clear();
-            (interactive.errors)(&self.err);
+            (streamed.errors)(&self.err);
             self.err.clear();
         }
+    }
+
+    /// The input comes from a terminal, `INTERACTIVE()` of the original.
+    fn at_terminal(&self) -> bool {
+        self.streamed.as_ref().is_some_and(|s| s.prompt.is_some())
     }
 }

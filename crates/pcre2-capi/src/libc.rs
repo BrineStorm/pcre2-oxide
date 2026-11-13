@@ -11,20 +11,36 @@ mod ucrt {
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn LoadLibraryA(name: *const c_char) -> *mut c_void;
+        fn LoadLibraryExA(name: *const c_char, file: *mut c_void, flags: u32) -> *mut c_void;
         fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
     }
 
-    /// A function of the universal C runtime. The library stays loaded.
+    /// Looks for a library in the system directory alone.
+    const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0800;
+
+    /// The module of the universal C runtime, loaded once from the system
+    /// directory, as an address. It stays loaded.
+    fn ucrt() -> Option<usize> {
+        static MODULE: OnceLock<Option<usize>> = OnceLock::new();
+        *MODULE.get_or_init(|| {
+            // SAFETY: the name ends with a zero, and no file handle is
+            // given.
+            let module = unsafe {
+                LoadLibraryExA(
+                    c"ucrtbase.dll".as_ptr(),
+                    std::ptr::null_mut(),
+                    LOAD_LIBRARY_SEARCH_SYSTEM32,
+                )
+            };
+            (!module.is_null()).then_some(module as usize)
+        })
+    }
+
+    /// A function of the universal C runtime.
     pub fn function(name: &CStr) -> Option<*mut c_void> {
-        // SAFETY: the names end with a zero.
-        let address = unsafe {
-            let module = LoadLibraryA(c"ucrtbase.dll".as_ptr());
-            if module.is_null() {
-                return None;
-            }
-            GetProcAddress(module, name.as_ptr())
-        };
+        let module = ucrt()? as *mut c_void;
+        // SAFETY: the module is loaded, and the name ends with a zero.
+        let address = unsafe { GetProcAddress(module, name.as_ptr()) };
         (!address.is_null()).then_some(address)
     }
 
@@ -174,5 +190,81 @@ mod crt_files {
 mod crt_files {
     pub fn fopen_error(_path: &std::path::Path, _write: bool) -> Option<String> {
         None
+    }
+}
+
+/// An argument of a program as the C library gives it to `main()`: in the
+/// code page of the system on Windows, as it is elsewhere.
+pub fn ansi_argument(arg: &std::ffi::OsStr) -> Vec<u8> {
+    ansi::argument(arg)
+}
+
+#[cfg(all(windows, not(miri)))]
+mod ansi {
+    use std::ffi::{c_char, c_void, OsStr};
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn WideCharToMultiByte(
+            code_page: u32,
+            flags: u32,
+            wide: *const u16,
+            wide_length: i32,
+            bytes: *mut c_char,
+            bytes_length: i32,
+            default_char: *const c_char,
+            used_default: *mut c_void,
+        ) -> i32;
+    }
+
+    /// The code page of the system for programs without Unicode, `CP_ACP`.
+    const CP_ACP: u32 = 0;
+
+    pub fn argument(arg: &OsStr) -> Vec<u8> {
+        let wide: Vec<u16> = arg.encode_wide().collect();
+        let Ok(length) = i32::try_from(wide.len()) else {
+            return arg.as_encoded_bytes().to_vec();
+        };
+        if length == 0 {
+            return Vec::new();
+        }
+        // SAFETY: the first call only measures. The second one writes at
+        // most the measured number of bytes into a buffer of that size.
+        unsafe {
+            let needed = WideCharToMultiByte(
+                CP_ACP,
+                0,
+                wide.as_ptr(),
+                length,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+            );
+            let Ok(size) = usize::try_from(needed) else {
+                return arg.as_encoded_bytes().to_vec();
+            };
+            let mut bytes = vec![0u8; size];
+            let written = WideCharToMultiByte(
+                CP_ACP,
+                0,
+                wide.as_ptr(),
+                length,
+                bytes.as_mut_ptr().cast(),
+                needed,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+            );
+            bytes.truncate(usize::try_from(written).unwrap_or(0));
+            bytes
+        }
+    }
+}
+
+#[cfg(any(not(windows), miri))]
+mod ansi {
+    pub fn argument(arg: &std::ffi::OsStr) -> Vec<u8> {
+        arg.as_encoded_bytes().to_vec()
     }
 }

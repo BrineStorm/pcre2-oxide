@@ -14,7 +14,8 @@ and compares.
 A build of the original with libedit says so in its usage text, where the
 port says that it is not linked with readline(). That line is replaced by
 the one of a build without it. Cases whose answers depend on JIT are left
-out.
+out. The argument @OUT stands for an output file, whose content counts as
+standard output. The tests mask the times of -t and the like.
 """
 
 import pathlib
@@ -106,7 +107,16 @@ CASES = [
     (["-t", "0"], b""),
     (["-tm", "4294967296"], b""),
     (["-TM", "-5"], b""),
-    (["-q", "-t", "1", "-dfa"], b"/a/restart\n    a\\=dfa_restart\n"),
+    (["-q", "-t", "2"], SIMPLE),
+    (["-q", "-TM", "3"], SIMPLE + b"/a/\n    a\\=replace=x\n"),
+    (["-q", "-tm", "2"], b"/abc/\n    ab\\=ps,dfa\n    c\\=dfa,dfa_restart\n"),
+    (["-q", "-t", "4294967294"], b"/abc/\n    abc\\=replace=X\n"),
+    (["-q", "-t", ""], SIMPLE),
+    (["-S", ""], b""),
+    # Input in text mode, and an output file.
+    (["-q"], b"/a/\r\n    a\r\n    \x1a    a\n"),
+    (["-q", "-", "@OUT"], SIMPLE),
+    (["-q", "testinput1", "@OUT"], b""),
     # The helpers of RunGrepTest.bat, in the Windows build alone.
     (["-printf", r"a\\b\n%s\r\n\0\200\x", "arg"], b""),
     (["-printf", r"\400"], b""),
@@ -130,9 +140,15 @@ def main():
         "# and the standard error stream. An empty field is a hyphen.",
     ]
     for args, stdin in CASES:
-        done = subprocess.run([program, *args], input=stdin, capture_output=True,
+        out_file = ROOT / "target" / "original_driver_out.txt"
+        run_args = [str(out_file) if arg == "@OUT" else arg for arg in args]
+        done = subprocess.run([program, *run_args], input=stdin, capture_output=True,
                               cwd=TESTDATA, check=False)
         stdout = done.stdout.replace(READLINE, NO_READLINE)
+        # What goes to an output file counts as output.
+        if "@OUT" in args:
+            stdout += out_file.read_bytes()
+            out_file.unlink()
         fields = [
             b"".join(arg.encode() + b"\0" for arg in args),
             stdin,
