@@ -724,23 +724,29 @@ pub fn compile<U: CodeUnit>(
         return Err(CompileError::new(code, cb.erroroffset));
     }
 
-    // The code generator calls itself for every nested group. It gets a
-    // stack for the depth that this pattern can reach. The check of the
-    // lookbehinds before it takes no stack for its depth. The generator
-    // cannot go deeper than its workspace has room for the starts of
-    // nested groups.
+    // The check of the lookbehinds and the code generator take no stack
+    // for the depth of the pattern. They run on the stack of the caller,
+    // and so does the stack guard of the caller.
+    let generated = generate_code(&mut cb, &start, ccontext)?;
+
+    // The scans of the code for the anchoring and the first code unit call
+    // themselves for every nested group. They get a stack for the depth
+    // of the pattern. The generator accepts no pattern that nests deeper
+    // than its workspace has room for the starts of nested groups.
     let nesting =
         usize::from(cb.max_nest_depth).min(compile_work_size(U::LINK_SIZE) / (1 + U::LINK_SIZE));
-    with_stack(nesting, || finish_compile(&mut cb, &start, ccontext))
-        .unwrap_or(Err(CompileError::new(ERR21, 0)))
+    with_stack(nesting, || {
+        finish_compile(&mut cb, &start, ccontext, generated)
+    })
+    .unwrap_or(Err(CompileError::new(ERR21, 0)))
 }
 
-/// The stack that one level of nesting may take in the code generator. A
-/// build without optimization takes about 3 KiB.
+/// The stack that one level of nesting may take in the scans of the code
+/// that call themselves, with room to spare.
 const STACK_PER_LEVEL: usize = 8 * 1024;
 
-/// The depth of nesting up to which the code generator runs on the stack
-/// of the caller.
+/// The depth of nesting up to which those scans run on the stack of the
+/// caller.
 const INLINE_NESTING: usize = 32;
 
 /// The deepest that the study can go. Its scans stop after 1000 calls or
@@ -792,14 +798,25 @@ fn code_nesting<U: CodeUnit>(code: &[U], utf: bool) -> usize {
     deepest
 }
 
-/// The part of `pcre2_compile()` after the first pass. It sets the lengths
-/// of the lookbehinds, runs the code generator twice and makes the
-/// compiled pattern.
-fn finish_compile<U: CodeUnit>(
+/// What the two runs of the code generator give.
+struct Generated<U: CodeUnit> {
+    code: Vec<U>,
+    /// The lists of characters of the classes, after their padding.
+    char_lists: Vec<u8>,
+    /// Every match has at least one character.
+    nonempty: bool,
+    /// The first and the required code unit.
+    units: generate::CodeUnits,
+}
+
+/// The part of `pcre2_compile()` after the first pass that makes the code.
+/// It sets the lengths of the lookbehinds and runs the code generator
+/// twice.
+fn generate_code<U: CodeUnit>(
     cb: &mut CompileBlock<U>,
     start: &Start,
     ccontext: &CompileContext,
-) -> Result<Code<U>, CompileError> {
+) -> Result<Generated<U>, CompileError> {
     let pattern = cb.upattern;
 
     // The branches of the lookbehinds get their lengths. A reference or a
@@ -902,7 +919,7 @@ fn finish_compile<U: CodeUnit>(
         return Err(CompileError::new(ERR23, 0));
     }
     generator.code.truncate(usedlength);
-    let mut code = std::mem::take(&mut generator.code);
+    let code = std::mem::take(&mut generator.code);
 
     // The lists of characters follow the table of names, after padding.
     // The original leaves the bytes of the padding as they are.
@@ -914,6 +931,31 @@ fn finish_compile<U: CodeUnit>(
         );
         char_lists.append(&mut cb.char_lists);
     }
+
+    Ok(Generated {
+        code,
+        char_lists,
+        nonempty,
+        units,
+    })
+}
+
+/// The part of `pcre2_compile()` after the code generator. It finishes
+/// the code, finds what the optimizations of a match need and makes the
+/// compiled pattern.
+fn finish_compile<U: CodeUnit>(
+    cb: &mut CompileBlock<U>,
+    start: &Start,
+    ccontext: &CompileContext,
+    generated: Generated<U>,
+) -> Result<Code<U>, CompileError> {
+    let Generated {
+        mut code,
+        char_lists,
+        nonempty,
+        units,
+    } = generated;
+    let names = cb.named_groups.len();
 
     // The calls of groups have the numbers of their groups. Now that the
     // code is in place they get the offsets of the groups instead.
@@ -1492,6 +1534,103 @@ mod tests {
         assert_eq!(run(b"(?<=", 65536, 100_000), Err(ERR22));
     }
 
+    /// Compiles a pattern of ASCII characters in one width, in a thread
+    /// with a stack of 64 KiB. That is too small for a code generator that
+    /// calls itself for each nested group. Returns the length of the code.
+    fn on_small_stack<U: CodeUnit>(pattern: Vec<u8>) -> Result<usize, i32> {
+        std::thread::Builder::new()
+            .stack_size(64 << 10)
+            .spawn(move || {
+                let units: Vec<U> = pattern.iter().map(|&c| U::from_u32(c.into())).collect();
+                let mut context = CompileContext::new();
+                context.set_parens_nest_limit(100_000);
+                compile(&units, 0, Some(&context))
+                    .map(|code| code.real_code().code.len())
+                    .map_err(|e| e.code)
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    /// `count` groups inside one another around one character.
+    fn nested(open: &[u8], close: &[u8], count: usize) -> Vec<u8> {
+        [open.repeat(count), b"a".to_vec(), close.repeat(count)].concat()
+    }
+
+    /// The deepest atomic groups that the workspace of the code generator
+    /// has room for, and the length of their code. The depths are the ones
+    /// of the original, read from its libraries.
+    fn deepest<U: CodeUnit>() -> (usize, usize) {
+        if U::LINK_SIZE == 2 {
+            (1964, 6 * 1964 + 9)
+        } else {
+            (1448, 4 * 1448 + 7)
+        }
+    }
+
+    fn deep_nesting_takes_no_stack<U: CodeUnit>() {
+        let run =
+            |open: &[u8], close: &[u8], count| on_small_stack::<U>(nested(open, close, count));
+        let (most, length) = deepest::<U>();
+        assert_eq!(run(b"(?>", b")", most), Ok(length));
+        assert_eq!(run(b"(?>", b")", most + 1), Err(ERR86));
+        // The generator gives up when its workspace is full.
+        for open in [&b"("[..], b"(?>", b"(?=", b"(?<=", b"(?(?=a)"] {
+            assert_eq!(run(open, b")", 2000), Err(ERR86), "{open:?}");
+        }
+        assert!(run(b"(", b")", 900).is_ok());
+        assert!(run(b"(?(?=a)", b")", 1400).is_ok());
+        assert!(run(b"(?>b|", b"|c)", 1400).is_ok());
+        assert!(run(b"(?<=", b")", 1400).is_ok());
+        assert!(run(b"(*sr:", b")", 1400).is_ok());
+    }
+
+    #[test]
+    fn deep_nesting_takes_no_stack_of_the_caller() {
+        deep_nesting_takes_no_stack::<u8>();
+        deep_nesting_takes_no_stack::<u16>();
+        deep_nesting_takes_no_stack::<u32>();
+    }
+
+    fn deep_repeats_take_no_stack<U: CodeUnit>() {
+        let run =
+            |open: &[u8], close: &[u8], count| on_small_stack::<U>(nested(open, close, count));
+        // A repeat works on the group before it, which is complete then.
+        for close in [
+            &b")+"[..],
+            b")*",
+            b")?",
+            b")+?",
+            b")*+",
+            b"){1,}",
+            b"){0,1}",
+        ] {
+            assert!(run(b"(?>", close, 1400).is_ok(), "{close:?}");
+            assert!(run(b"(", close, 900).is_ok(), "{close:?}");
+            assert_eq!(run(b"(?>", close, 2000), Err(ERR86), "{close:?}");
+        }
+        // Copies of a group double the code with each level. The study
+        // of the code still calls itself for a nested group. It gets a
+        // stack of its own when the code nests deeper than 32 groups.
+        let copies = |open: &[u8], close: &[u8], count| {
+            let inside = nested(open, close, count);
+            on_small_stack::<U>([b"(?>".repeat(40), inside, b")".repeat(40)].concat())
+        };
+        assert!(copies(b"(?:", b"){2}", 10).is_ok());
+        assert!(copies(b"(", b"){1,2}", 8).is_ok());
+        assert!(copies(b"(?:", b"){2,}+", 8).is_ok());
+        assert_eq!(copies(b"(?:", b"){2}", 30), Err(ERR20));
+        assert!(copies(b"(?:", b"?){0,999}", 1).is_ok());
+    }
+
+    #[test]
+    fn deep_repeats_of_groups_take_no_stack_of_the_caller() {
+        deep_repeats_take_no_stack::<u8>();
+        deep_repeats_take_no_stack::<u16>();
+        deep_repeats_take_no_stack::<u32>();
+    }
+
     #[test]
     fn deep_study_fits_a_small_stack() {
         // A chain of calls and nested copies of a repeated group take the
@@ -1573,6 +1712,34 @@ mod tests {
             guarded(b"(((a)))", 2),
             (Err(CompileError::new(ERR33, 0)), vec![0, 1, 2, 3])
         );
+    }
+
+    #[test]
+    fn guard_runs_in_the_thread_of_the_caller() {
+        // The pattern nests so deeply that the scans of the code that call
+        // themselves run in a thread of their own. The code generator and
+        // the guard stay in the thread of the caller.
+        let pattern = nested(b"(", b")", 200);
+        let guarded = |limit: u32| {
+            let caller = std::thread::current().id();
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let seen = Arc::clone(&calls);
+            let mut context = CompileContext::new();
+            context.set_compile_recursion_guard(Some(Arc::new(move |depth| {
+                let here = std::thread::current().id() == caller;
+                seen.lock().unwrap().push((depth, here));
+                depth > limit
+            })));
+            let result = compile(&pattern, 0, Some(&context)).map(|_| ());
+            let calls = calls.lock().unwrap().clone();
+            (result, calls)
+        };
+        // Both runs of the code generator call the guard for each group
+        // with its depth, like the original.
+        let both: Vec<(u32, bool)> = (0..=200).chain(0..=200).map(|d| (d, true)).collect();
+        assert_eq!(guarded(200), (Ok(()), both));
+        let stopped: Vec<(u32, bool)> = (0..=151).map(|d| (d, true)).collect();
+        assert_eq!(guarded(150), (Err(CompileError::new(ERR33, 0)), stopped));
     }
 
     /// The error of a compilation with extra options, as its code and offset.

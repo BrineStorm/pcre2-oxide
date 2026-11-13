@@ -74,14 +74,147 @@ impl CodeUnits {
     };
 }
 
+impl Default for CodeUnits {
+    fn default() -> Self {
+        Self::UNSET
+    }
+}
+
+/// The state of `compile_regex()` for one group, whose branches are
+/// compiled one after another.
+#[derive(Default)]
+struct Regex {
+    /// The options at the start of a branch. A branch gives back the ones
+    /// that its items changed.
+    options: u32,
+    xoptions: u32,
+    /// The index in the code of the opcode that starts the group.
+    start_bracket: usize,
+    /// The count of code units that follow the link of the start.
+    skipunits: usize,
+    /// The index in the code at which the next branch goes.
+    code: usize,
+    /// The index in the code of the start of the last branch.
+    last_branch: usize,
+    /// The index in the parsed pattern.
+    pptr: usize,
+    /// Every branch so far must match at least one character.
+    nonempty: bool,
+    /// The code units of the group, by the branches so far.
+    cu: CodeUnits,
+    /// The length of the group for the first run. It is counted apart,
+    /// because the items are not kept in the first run.
+    length: usize,
+    /// The length that the caller has for the group in the first run,
+    /// `*lengthptr` of the original. For a group inside a branch it is
+    /// the length of that item, which starts at zero.
+    caller_length: usize,
+    /// The group is a lookbehind, whose branches start with a step back.
+    lookbehind: bool,
+    /// The length of the next branch of a lookbehind.
+    lookbehindlength: u32,
+    /// The least length of the branches of a lookbehind.
+    lookbehindminlength: u32,
+    /// The group captures and is noted as open.
+    is_capture: bool,
+}
+
+/// What `GROUP_PROCESS` of `compile_branch()` keeps while the contents of
+/// its group are compiled.
+#[derive(Clone, Copy, Default)]
+struct GroupStart {
+    /// The opcode that starts the group.
+    bravalue: u8,
+    /// The count of code units that follow the link of the start.
+    skipunits: usize,
+    /// The contents tell whether the branch matches a character.
+    /// Assertions and DEFINE groups do not.
+    note_group_empty: bool,
+    /// The mark of an item of variable length before the group.
+    tempreqvary: u32,
+}
+
+/// A group inside a branch of another group, with the branch of its own
+/// that is in work and with its start. In the original these are the
+/// variables of one more call of `compile_regex()` on the stack.
+#[derive(Default)]
+struct Nested {
+    regex: Regex,
+    branch: Branch,
+    start: GroupStart,
+}
+
+/// The count of open groups that have fixed places.
+const NEAR_GROUPS: usize = 8;
+
+/// The groups inside the outermost one that are open, the innermost last.
+/// In the original each one is a call of `compile_regex()` on the stack.
+/// The first few have fixed places, so that a pattern that nests little
+/// needs no memory for the list. The deeper ones are on the heap, so that
+/// the depth of a pattern takes no stack.
+#[derive(Default)]
+struct OpenGroups {
+    near: [Nested; NEAR_GROUPS],
+    far: Vec<Nested>,
+    /// The count of open groups in both parts.
+    count: usize,
+}
+
+impl OpenGroups {
+    /// The innermost open group.
+    fn last_mut(&mut self) -> Option<&mut Nested> {
+        match self.count.checked_sub(1)? {
+            index if index < NEAR_GROUPS => self.near.get_mut(index),
+            _ => self.far.last_mut(),
+        }
+    }
+
+    /// Makes a place for a group that starts and gives the place back, or
+    /// nothing without memory for it. The variables of the group are set
+    /// in that place, which is faster than moving them there.
+    fn add(&mut self, start: GroupStart) -> Option<&mut Nested> {
+        if self.count >= NEAR_GROUPS {
+            self.far.try_reserve(1).ok()?;
+            self.far.push(Nested::default());
+        }
+        self.count += 1;
+        let inner = self.last_mut()?;
+        inner.start = start;
+        Some(inner)
+    }
+
+    /// Takes the innermost open group off the list and gives its start
+    /// back.
+    fn pop(&mut self) -> Option<GroupStart> {
+        let start = self.last_mut()?.start;
+        if self.count > NEAR_GROUPS {
+            self.far.pop();
+        }
+        self.count -= 1;
+        Some(start)
+    }
+}
+
 /// The state of `compile_branch()` that its parts share.
+#[derive(Default)]
 pub(super) struct Branch {
     pub options: u32,
     pub xoptions: u32,
+    /// The pattern is in UTF mode.
+    pub utf: bool,
+    /// Character types follow Unicode.
+    pub ucp: bool,
+    /// The index in the code at which the branch starts.
+    pub orig_code: usize,
+    /// The end of the code in the first run, which a quantifier of zero
+    /// does not take back.
+    pub last_code: usize,
     /// The index in the code at which the next item goes.
     pub code: usize,
     /// The index in the parsed pattern.
     pub pptr: usize,
+    /// The branch must match at least one character.
+    pub nonempty: bool,
     /// The code units of the branch so far.
     pub cu: CodeUnits,
     /// The code units to go back to when the item before is repeated zero
@@ -223,38 +356,121 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
     /// In the first run the length of the group is added to `lengthptr`.
     /// Returns whether the group must match at least one character, and
     /// its code units.
+    ///
+    /// In the original `compile_branch()` calls this function for a group
+    /// inside the branch, as deep as the pattern nests. Here the groups
+    /// inside the outermost one are kept in a list while they are open, so
+    /// the depth of the pattern takes no stack. The order of the work is
+    /// the one of the original, and so is the depth that the guard of the
+    /// caller sees.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn compile_regex(
         &mut self,
-        mut options: u32,
-        mut xoptions: u32,
+        options: u32,
+        xoptions: u32,
         codeptr: &mut usize,
         pptrptr: &mut usize,
         skipunits: usize,
         lengthptr: &mut usize,
     ) -> Result<(bool, CodeUnits), i32> {
-        // The guard of the caller can stop a pattern that nests too deeply
-        // for its stack.
+        self.check_stack()?;
+        let mut outermost = Regex::default();
+        self.open_regex(
+            &mut outermost,
+            options,
+            xoptions,
+            *codeptr,
+            *pptrptr,
+            skipunits,
+        );
+        outermost.caller_length = *lengthptr;
+        let mut outermost_branch = Branch::default();
+        self.open_branch(&mut outermost, &mut outermost_branch);
+        let mut open = OpenGroups::default();
+        loop {
+            // The group in work is the innermost one.
+            let (regex, b) = match open.last_mut() {
+                Some(inner) => (&mut inner.regex, &mut inner.branch),
+                None => (&mut outermost, &mut outermost_branch),
+            };
+
+            // An item of the branch starts a group. The call of
+            // `compile_regex()` in `GROUP_PROCESS`.
+            if let Some(start) = self.compile_branch(regex, b)? {
+                let (options, xoptions, code, pptr) = (b.options, b.xoptions, b.code, b.pptr);
+                self.check_stack()?;
+                // Without memory for the list the error is the one that
+                // `pcre2_compile()` has for its other memory.
+                let Some(inner) = open.add(start) else {
+                    self.cb.erroroffset = 0;
+                    return Err(ERR21);
+                };
+                self.open_regex(
+                    &mut inner.regex,
+                    options,
+                    xoptions,
+                    code,
+                    pptr,
+                    start.skipunits,
+                );
+                self.open_branch(&mut inner.regex, &mut inner.branch);
+                continue;
+            }
+
+            // The branch ended.
+            let Some((nonempty, cu)) = self.close_branch(regex, b)? else {
+                self.open_branch(regex, b);
+                continue;
+            };
+
+            // The group ended. What `compile_regex()` gives to its caller.
+            let (tempcode, pptr, length) = (regex.code, regex.pptr, regex.caller_length);
+            let Some(start) = open.pop() else {
+                *codeptr = tempcode;
+                *pptrptr = pptr;
+                *lengthptr = length;
+                return Ok((nonempty, cu));
+            };
+
+            // The branch around the group goes on after it.
+            let (regex, b) = match open.last_mut() {
+                Some(outer) => (&mut outer.regex, &mut outer.branch),
+                None => (&mut outermost, &mut outermost_branch),
+            };
+            b.pptr = pptr;
+            b.length_prevgroup = length;
+            self.close_group(b, &start, tempcode, nonempty, cu, &mut regex.length)?;
+            b.pptr += 1;
+        }
+    }
+
+    /// Calls the guard of the caller, which can stop a pattern that nests
+    /// too deeply for its stack. The start of `compile_regex()`.
+    fn check_stack(&mut self) -> Result<(), i32> {
         if let Some(guard) = self.cb.stack_guard {
             if guard(u32::from(self.cb.parens_depth)) {
                 self.cb.erroroffset = 0;
                 return Err(ERR33);
             }
         }
+        Ok(())
+    }
 
-        let start_bracket = *codeptr;
-        let mut code = start_bracket;
-        let mut last_branch = code;
-        let mut pptr = *pptrptr;
-        let mut nonempty = true;
-        let mut cu = CodeUnits::UNSET;
-
-        // The length of the start and the end of the group. It is counted
-        // apart, because the items are not kept in the first run.
-        let mut length = 2 + 2 * U::LINK_SIZE + skipunits;
-
+    /// Starts a group of branches, the part of `compile_regex()` before
+    /// its loop. `start_bracket` is the index of the opcode that starts
+    /// the group and `pptr` the index after the start of the group in the
+    /// parsed pattern. The length of the caller starts at zero.
+    fn open_regex(
+        &mut self,
+        regex: &mut Regex,
+        options: u32,
+        xoptions: u32,
+        start_bracket: usize,
+        mut pptr: usize,
+        skipunits: usize,
+    ) {
         // A lookbehind has the lengths of its first branch at its start.
-        let opcode = self.get(code);
+        let opcode = self.get(start_bracket);
         let lookbehind =
             opcode == OP_ASSERTBACK || opcode == OP_ASSERTBACK_NOT || opcode == OP_ASSERTBACK_NA;
         let mut lookbehindlength = 0;
@@ -268,181 +484,76 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
         // A capture group is noted as open while its contents are compiled.
         let is_capture = opcode == OP_CBRA;
         if is_capture {
-            let number = self.get_imm2(code + 1 + U::LINK_SIZE);
+            let number = self.get_imm2(start_bracket + 1 + U::LINK_SIZE);
             self.open_caps.push((number, self.cb.assert_depth));
         }
 
         // A link of zero marks the group as still open.
-        self.put_link(code + 1, 0);
-        code += 1 + U::LINK_SIZE + skipunits;
+        self.put_link(start_bracket + 1, 0);
 
-        loop {
-            // A lookbehind steps back first. When all its branches have a
-            // fixed length, or this one has, the step has one length.
-            if lookbehind && lookbehindlength > 0 {
-                if lookbehindminlength == super::lookbehind::LOOKBEHIND_MAX as u32
-                    || lookbehindminlength == lookbehindlength
-                {
-                    self.put(code, OP_REVERSE);
-                    self.put_imm2(code + 1, lookbehindlength);
-                    code += 1 + U::IMM2_SIZE;
-                    length += 1 + U::IMM2_SIZE;
-                } else {
-                    self.put(code, OP_VREVERSE);
-                    self.put_imm2(code + 1, lookbehindminlength);
-                    self.put_imm2(code + 1 + U::IMM2_SIZE, lookbehindlength);
-                    code += 1 + 2 * U::IMM2_SIZE;
-                    length += 1 + 2 * U::IMM2_SIZE;
-                }
-            }
-
-            let (branch_nonempty, branch) = self.compile_branch(
-                &mut options,
-                &mut xoptions,
-                &mut code,
-                &mut pptr,
-                &mut length,
-            )?;
-
-            // If a branch can match an empty string, so can the group.
-            if !branch_nonempty {
-                nonempty = false;
-            }
-
-            if !self.lengthrun {
-                if self.get(last_branch) != OP_ALT {
-                    // The first branch gives the code units of the group.
-                    cu = branch;
-                } else {
-                    // A later branch must agree with the ones before it.
-                    let mut branch = branch;
-
-                    // A first code unit that differs is dropped. It becomes
-                    // the required one when there was none.
-                    if cu.firstcuflags != branch.firstcuflags || cu.firstcu != branch.firstcu {
-                        if cu.firstcuflags < REQ_NONE && cu.reqcuflags >= REQ_NONE {
-                            cu.reqcu = cu.firstcu;
-                            cu.reqcuflags = cu.firstcuflags;
-                        }
-                        cu.firstcuflags = REQ_NONE;
-                    }
-
-                    // Without a first code unit of the group, the one of
-                    // the branch becomes its required one when it has none.
-                    if cu.firstcuflags >= REQ_NONE
-                        && branch.firstcuflags < REQ_NONE
-                        && branch.reqcuflags >= REQ_NONE
-                    {
-                        branch.reqcu = branch.firstcu;
-                        branch.reqcuflags = branch.firstcuflags;
-                    }
-
-                    // The required code units must be the same.
-                    if (cu.reqcuflags & !REQ_VARY) != (branch.reqcuflags & !REQ_VARY)
-                        || cu.reqcu != branch.reqcu
-                    {
-                        cu.reqcuflags = REQ_NONE;
-                    } else {
-                        cu.reqcu = branch.reqcu;
-                        cu.reqcuflags |= branch.reqcuflags;
-                    }
-                }
-            }
-
-            // The end of the group or of the pattern.
-            if meta_code(self.at(pptr)) != META_ALT {
-                // The links of the branches point backwards while the group
-                // is open. Now each one gets the distance to the next
-                // branch, and the start gets the distance to the first
-                // alternative or to the end.
-                if !self.lengthrun {
-                    let mut branch_length = (code - last_branch) as u32;
-                    loop {
-                        let prev_length = self.get_link(last_branch + 1);
-                        self.put_link(last_branch + 1, branch_length);
-                        branch_length = prev_length;
-                        last_branch = last_branch.saturating_sub(branch_length as usize);
-                        if branch_length == 0 {
-                            break;
-                        }
-                    }
-                }
-
-                // The closing has the length of the whole group.
-                self.put(code, OP_KET);
-                self.put_link(code + 1, (code - start_bracket) as u32);
-                code += 1 + U::LINK_SIZE;
-
-                *codeptr = code;
-                *pptrptr = pptr;
-                if self.lengthrun {
-                    let most = max_pattern_size::<U>();
-                    if *lengthptr > most || most - *lengthptr < length {
-                        return Err(ERR20);
-                    }
-                    *lengthptr += length;
-                }
-                if is_capture {
-                    self.open_caps.pop();
-                }
-                return Ok((nonempty, cu));
-            }
-
-            // Another branch follows.
-            if self.lengthrun {
-                // Each branch is compiled as if it were the only one.
-                code = start_bracket + 1 + U::LINK_SIZE + skipunits;
-                length += 1 + U::LINK_SIZE;
-                let most = max_pattern_size::<U>();
-                if *lengthptr > most || most - *lengthptr < length {
-                    self.cb.erroroffset = 0;
-                    return Err(ERR20);
-                }
-                *lengthptr += length;
-                length = 0;
-            } else {
-                // The link points back to the branch before.
-                self.put(code, OP_ALT);
-                self.put_link(code + 1, (code - last_branch) as u32);
-                last_branch = code;
-                code += 1 + U::LINK_SIZE;
-            }
-
-            // The length of the next branch of a lookbehind.
-            lookbehindlength = meta_data(self.at(pptr));
-            pptr += 1;
-        }
+        *regex = Regex {
+            options,
+            xoptions,
+            start_bracket,
+            skipunits,
+            code: start_bracket + 1 + U::LINK_SIZE + skipunits,
+            last_branch: start_bracket,
+            pptr,
+            nonempty: true,
+            cu: CodeUnits::UNSET,
+            // The start and the end of the group.
+            length: 2 + 2 * U::LINK_SIZE + skipunits,
+            caller_length: 0,
+            lookbehind,
+            lookbehindlength,
+            lookbehindminlength,
+            is_capture,
+        };
     }
 
-    /// Compiles one branch, `compile_branch()` of the original.
-    ///
-    /// `codeptr` and `pptrptr` are the places in the code and in the
-    /// parsed pattern, which are left at the end of the branch. Options
-    /// that an item of the branch changes are given back, because they
-    /// stay for the following branches.
-    ///
-    /// In the first run the length of the items is added to `lengthptr`.
-    /// Returns whether the branch must match at least one character, and
-    /// its code units.
-    fn compile_branch(
-        &mut self,
-        optionsptr: &mut u32,
-        xoptionsptr: &mut u32,
-        codeptr: &mut usize,
-        pptrptr: &mut usize,
-        lengthptr: &mut usize,
-    ) -> Result<(bool, CodeUnits), i32> {
-        let orig_code = *codeptr;
-        let mut last_code = orig_code;
-        let mut nonempty = false;
-        let mut b = Branch {
-            options: *optionsptr,
-            xoptions: *xoptionsptr,
-            code: orig_code,
-            pptr: *pptrptr,
+    /// Starts the next branch of a group, the start of the loop of
+    /// `compile_regex()` and of `compile_branch()`.
+    // Inlined, because a call for each branch costs as much as the work.
+    #[inline(always)]
+    fn open_branch(&mut self, regex: &mut Regex, b: &mut Branch) {
+        // A lookbehind steps back first. When all its branches have a
+        // fixed length, or this one has, the step has one length.
+        if regex.lookbehind && regex.lookbehindlength > 0 {
+            if regex.lookbehindminlength == super::lookbehind::LOOKBEHIND_MAX as u32
+                || regex.lookbehindminlength == regex.lookbehindlength
+            {
+                self.put(regex.code, OP_REVERSE);
+                self.put_imm2(regex.code + 1, regex.lookbehindlength);
+                regex.code += 1 + U::IMM2_SIZE;
+                regex.length += 1 + U::IMM2_SIZE;
+            } else {
+                self.put(regex.code, OP_VREVERSE);
+                self.put_imm2(regex.code + 1, regex.lookbehindminlength);
+                self.put_imm2(regex.code + 1 + U::IMM2_SIZE, regex.lookbehindlength);
+                regex.code += 1 + 2 * U::IMM2_SIZE;
+                regex.length += 1 + 2 * U::IMM2_SIZE;
+            }
+        }
+
+        *b = Branch {
+            options: regex.options,
+            xoptions: regex.xoptions,
+            // UTF and UCP cannot change inside a pattern.
+            utf: regex.options & PCRE2_UTF != 0,
+            ucp: regex.options & PCRE2_UCP != 0,
+            orig_code: regex.code,
+            last_code: regex.code,
+            code: regex.code,
+            pptr: regex.pptr,
+            nonempty: false,
             cu: CodeUnits::UNSET,
             zero: CodeUnits::UNSET,
-            req_caseopt: 0,
+            // The mark for a code unit that is matched caselessly.
+            req_caseopt: if regex.options & PCRE2_CASELESS != 0 {
+                REQ_CASELESS
+            } else {
+                0
+            },
             matched_char: false,
             reset_caseful: false,
             groupsetfirstcu: false,
@@ -453,15 +564,152 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
             group_return: 0,
             had_accept: false,
         };
+    }
 
-        // UTF and UCP cannot change inside a pattern.
-        let utf = b.options & PCRE2_UTF != 0;
-        let ucp = b.options & PCRE2_UCP != 0;
-
-        // The mark for a code unit that is matched caselessly.
-        if b.options & PCRE2_CASELESS != 0 {
-            b.req_caseopt = REQ_CASELESS;
+    /// Ends a branch of a group, the part of the loop of `compile_regex()`
+    /// after `compile_branch()`. Another branch may follow. At the end of
+    /// the group the length of the group is added to the length of the
+    /// caller in the first run, and what `compile_regex()` returns is
+    /// given back.
+    fn close_branch(
+        &mut self,
+        regex: &mut Regex,
+        b: &Branch,
+    ) -> Result<Option<(bool, CodeUnits)>, i32> {
+        // If a branch can match an empty string, so can the group.
+        if !b.nonempty {
+            regex.nonempty = false;
         }
+
+        if !self.lengthrun {
+            if self.get(regex.last_branch) != OP_ALT {
+                // The first branch gives the code units of the group.
+                regex.cu = b.cu;
+            } else {
+                // A later branch must agree with the ones before it.
+                let cu = &mut regex.cu;
+                let mut branch = b.cu;
+
+                // A first code unit that differs is dropped. It becomes
+                // the required one when there was none.
+                if cu.firstcuflags != branch.firstcuflags || cu.firstcu != branch.firstcu {
+                    if cu.firstcuflags < REQ_NONE && cu.reqcuflags >= REQ_NONE {
+                        cu.reqcu = cu.firstcu;
+                        cu.reqcuflags = cu.firstcuflags;
+                    }
+                    cu.firstcuflags = REQ_NONE;
+                }
+
+                // Without a first code unit of the group, the one of
+                // the branch becomes its required one when it has none.
+                if cu.firstcuflags >= REQ_NONE
+                    && branch.firstcuflags < REQ_NONE
+                    && branch.reqcuflags >= REQ_NONE
+                {
+                    branch.reqcu = branch.firstcu;
+                    branch.reqcuflags = branch.firstcuflags;
+                }
+
+                // The required code units must be the same.
+                if (cu.reqcuflags & !REQ_VARY) != (branch.reqcuflags & !REQ_VARY)
+                    || cu.reqcu != branch.reqcu
+                {
+                    cu.reqcuflags = REQ_NONE;
+                } else {
+                    cu.reqcu = branch.reqcu;
+                    cu.reqcuflags |= branch.reqcuflags;
+                }
+            }
+        }
+
+        // The end of the group or of the pattern.
+        if meta_code(self.at(regex.pptr)) != META_ALT {
+            // The links of the branches point backwards while the group
+            // is open. Now each one gets the distance to the next
+            // branch, and the start gets the distance to the first
+            // alternative or to the end.
+            if !self.lengthrun {
+                let mut last_branch = regex.last_branch;
+                let mut branch_length = (regex.code - last_branch) as u32;
+                loop {
+                    let prev_length = self.get_link(last_branch + 1);
+                    self.put_link(last_branch + 1, branch_length);
+                    branch_length = prev_length;
+                    last_branch = last_branch.saturating_sub(branch_length as usize);
+                    if branch_length == 0 {
+                        break;
+                    }
+                }
+            }
+
+            // The closing has the length of the whole group.
+            self.put(regex.code, OP_KET);
+            self.put_link(regex.code + 1, (regex.code - regex.start_bracket) as u32);
+            regex.code += 1 + U::LINK_SIZE;
+
+            if self.lengthrun {
+                let most = max_pattern_size::<U>();
+                if regex.caller_length > most || most - regex.caller_length < regex.length {
+                    return Err(ERR20);
+                }
+                regex.caller_length += regex.length;
+            }
+            if regex.is_capture {
+                self.open_caps.pop();
+            }
+            return Ok(Some((regex.nonempty, regex.cu)));
+        }
+
+        // Another branch follows.
+        if self.lengthrun {
+            // Each branch is compiled as if it were the only one.
+            regex.code = regex.start_bracket + 1 + U::LINK_SIZE + regex.skipunits;
+            regex.length += 1 + U::LINK_SIZE;
+            let most = max_pattern_size::<U>();
+            if regex.caller_length > most || most - regex.caller_length < regex.length {
+                self.cb.erroroffset = 0;
+                return Err(ERR20);
+            }
+            regex.caller_length += regex.length;
+            regex.length = 0;
+        } else {
+            // The link points back to the branch before.
+            self.put(regex.code, OP_ALT);
+            self.put_link(regex.code + 1, (regex.code - regex.last_branch) as u32);
+            regex.last_branch = regex.code;
+            regex.code += 1 + U::LINK_SIZE;
+        }
+
+        // The length of the next branch of a lookbehind.
+        regex.lookbehindlength = meta_data(self.at(regex.pptr));
+        regex.pptr += 1;
+        Ok(None)
+    }
+
+    /// Compiles the items of a branch, `compile_branch()` of the original.
+    ///
+    /// At an item that starts a group the start of the group is written
+    /// and given back. The caller compiles the contents of the group and
+    /// ends it, and then comes back for the items after it. At the end of
+    /// the branch nothing is given back.
+    ///
+    /// At the end of the branch the places in the code and in the parsed
+    /// pattern go to the group, with the options that an item of the
+    /// branch changed, because they stay for the following branches.
+    ///
+    /// In the first run the length of the items is added to the length of
+    /// the group.
+    // Inlined into its one caller. A call for each branch, and one more
+    // after each group inside it, makes a pattern with groups compile a
+    // tenth slower.
+    #[inline(always)]
+    fn compile_branch(
+        &mut self,
+        regex: &mut Regex,
+        b: &mut Branch,
+    ) -> Result<Option<GroupStart>, i32> {
+        let (utf, ucp) = (b.utf, b.ucp);
+        let lengthptr = &mut regex.length;
 
         loop {
             let item = self.at(b.pptr);
@@ -483,12 +731,12 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                 // A quantifier of zero can take an item away again. The
                 // room for it was needed all the same, so the length never
                 // goes down.
-                if b.code < last_code {
-                    b.code = last_code;
+                if b.code < b.last_code {
+                    b.code = b.last_code;
                 }
 
                 if !is_quantifier(meta) {
-                    let used = b.code - orig_code;
+                    let used = b.code - b.orig_code;
                     if *lengthptr > OFLOW_MAX || OFLOW_MAX - *lengthptr < used {
                         self.cb.erroroffset = 0;
                         return Err(ERR20);
@@ -498,9 +746,9 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                         self.cb.erroroffset = 0;
                         return Err(ERR20);
                     }
-                    b.code = orig_code;
+                    b.code = b.orig_code;
                 }
-                last_code = b.code;
+                b.last_code = b.code;
             }
 
             // An item that is no quantifier may be repeated by the next
@@ -508,7 +756,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
             if !is_quantifier(meta) {
                 b.previous = Some(b.code);
                 if b.matched_char && !b.had_accept {
-                    nonempty = true;
+                    b.nonempty = true;
                 }
             }
             b.previous_matched_char = b.matched_char;
@@ -517,11 +765,11 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
             match meta {
                 // The branch ends at the end of the pattern, at | or at ).
                 META_END | META_ALT | META_KET => {
-                    *optionsptr = b.options;
-                    *xoptionsptr = b.xoptions;
-                    *codeptr = b.code;
-                    *pptrptr = b.pptr;
-                    return Ok((nonempty, b.cu));
+                    regex.options = b.options;
+                    regex.xoptions = b.xoptions;
+                    regex.code = b.code;
+                    regex.pptr = b.pptr;
+                    return Ok(None);
                 }
 
                 // In multiline mode a circumflex stops a following
@@ -532,9 +780,9 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                             b.cu.firstcuflags = REQ_NONE;
                             b.zero.firstcuflags = REQ_NONE;
                         }
-                        self.emit(&mut b, OP_CIRCM);
+                        self.emit(b, OP_CIRCM);
                     } else {
-                        self.emit(&mut b, OP_CIRC);
+                        self.emit(b, OP_CIRC);
                     }
                 }
 
@@ -544,7 +792,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                     } else {
                         OP_DOLL
                     };
-                    self.emit(&mut b, op);
+                    self.emit(b, op);
                 }
 
                 // After a dot at the start there is no first code unit,
@@ -560,7 +808,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                     } else {
                         OP_ANY
                     };
-                    self.emit(&mut b, op);
+                    self.emit(b, op);
                 }
 
                 // An empty class matches nothing, and it has no opcode of
@@ -568,9 +816,9 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                 META_CLASS_EMPTY | META_CLASS_EMPTY_NOT => {
                     b.matched_char = true;
                     if meta == META_CLASS_EMPTY_NOT {
-                        self.emit(&mut b, OP_ALLANY);
+                        self.emit(b, OP_ALLANY);
                     } else {
-                        self.emit_empty_class(&mut b);
+                        self.emit_empty_class(b);
                     }
                     if b.cu.firstcuflags == REQ_UNSET {
                         b.cu.firstcuflags = REQ_NONE;
@@ -592,42 +840,42 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                     };
                 }
 
-                META_ESCAPE => self.escape(&mut b, meta_arg as i32, utf)?,
+                META_ESCAPE => self.escape(b, meta_arg as i32, utf)?,
 
-                META_CLASS | META_CLASS_NOT => self.class(&mut b, item, utf, ucp, lengthptr)?,
+                META_CLASS | META_CLASS_NOT => self.class(b, item, utf, ucp, lengthptr)?,
 
                 // A capture group has its number after the link.
                 META_CAPTURE => {
                     self.put_imm2(b.code + 1 + U::LINK_SIZE, meta_arg);
-                    self.group(&mut b, OP_CBRA, U::IMM2_SIZE, true, lengthptr)?;
+                    return Ok(Some(self.open_group(b, OP_CBRA, U::IMM2_SIZE, true)));
                 }
-                META_NOCAPTURE => self.group(&mut b, OP_BRA, 0, true, lengthptr)?,
-                META_ATOMIC => self.group(&mut b, OP_ONCE, 0, true, lengthptr)?,
-                META_SCRIPT_RUN => self.group(&mut b, OP_SCRIPT_RUN, 0, true, lengthptr)?,
+                META_NOCAPTURE => return Ok(Some(self.open_group(b, OP_BRA, 0, true))),
+                META_ATOMIC => return Ok(Some(self.open_group(b, OP_ONCE, 0, true))),
+                META_SCRIPT_RUN => return Ok(Some(self.open_group(b, OP_SCRIPT_RUN, 0, true))),
 
-                META_LOOKAHEAD => self.assertion(&mut b, OP_ASSERT, lengthptr)?,
-                META_LOOKAHEAD_NA => self.assertion(&mut b, OP_ASSERT_NA, lengthptr)?,
-                META_LOOKBEHIND => self.assertion(&mut b, OP_ASSERTBACK, lengthptr)?,
-                META_LOOKBEHINDNOT => self.assertion(&mut b, OP_ASSERTBACK_NOT, lengthptr)?,
-                META_LOOKBEHIND_NA => self.assertion(&mut b, OP_ASSERTBACK_NA, lengthptr)?,
-                META_SCS => self.assertion(&mut b, OP_ASSERT_SCS, lengthptr)?,
+                META_LOOKAHEAD => return Ok(Some(self.open_assertion(b, OP_ASSERT))),
+                META_LOOKAHEAD_NA => return Ok(Some(self.open_assertion(b, OP_ASSERT_NA))),
+                META_LOOKBEHIND => return Ok(Some(self.open_assertion(b, OP_ASSERTBACK))),
+                META_LOOKBEHINDNOT => return Ok(Some(self.open_assertion(b, OP_ASSERTBACK_NOT))),
+                META_LOOKBEHIND_NA => return Ok(Some(self.open_assertion(b, OP_ASSERTBACK_NA))),
+                META_SCS => return Ok(Some(self.open_assertion(b, OP_ASSERT_SCS))),
 
                 // (?!) is compiled like (*FAIL), unless it has a
                 // quantifier. Perl allows that for all assertions.
                 META_LOOKAHEADNOT => {
                     if self.at(b.pptr + 1) == META_KET && !is_quantifier(self.at(b.pptr + 2)) {
-                        self.emit(&mut b, OP_FAIL);
+                        self.emit(b, OP_FAIL);
                         b.pptr += 1;
                     } else {
-                        self.assertion(&mut b, OP_ASSERT_NOT, lengthptr)?;
+                        return Ok(Some(self.open_assertion(b, OP_ASSERT_NOT)));
                     }
                 }
 
                 // The conditions of conditional groups. What a condition
                 // tests stands after the link of the group.
                 META_COND_RNUMBER | META_COND_NAME | META_COND_RNAME => {
-                    let skipunits = self.named_condition(&mut b, meta, meta_arg)?;
-                    self.group(&mut b, OP_COND, skipunits, true, lengthptr)?;
+                    let skipunits = self.named_condition(b, meta, meta_arg)?;
+                    return Ok(Some(self.open_group(b, OP_COND, skipunits, true)));
                 }
 
                 // The condition of a DEFINE group is always false. Its
@@ -637,7 +885,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                     b.offset = self.offset_after(b.pptr);
                     b.pptr += SIZEOFFSET;
                     self.put(b.code + 1 + U::LINK_SIZE, OP_DEFINE);
-                    self.group(&mut b, OP_COND, 1, false, lengthptr)?;
+                    return Ok(Some(self.open_group(b, OP_COND, 1, false)));
                 }
 
                 // The test whether a group is set.
@@ -656,7 +904,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                     b.offset = b.offset.wrapping_sub(2);
                     self.put(b.code + 1 + U::LINK_SIZE, OP_CREF);
                     self.put_imm2(b.code + 2 + U::LINK_SIZE, groupnumber);
-                    self.group(&mut b, OP_COND, 1 + U::IMM2_SIZE, true, lengthptr)?;
+                    return Ok(Some(self.open_group(b, OP_COND, 1 + U::IMM2_SIZE, true)));
                 }
 
                 // The test of the version is decided here.
@@ -673,19 +921,19 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                         if holds { OP_TRUE } else { OP_FALSE },
                     );
                     b.pptr += 3;
-                    self.group(&mut b, OP_COND, 1, true, lengthptr)?;
+                    return Ok(Some(self.open_group(b, OP_COND, 1, true)));
                 }
 
                 // The condition is an assertion, which is the first item
                 // of the group. A callout may stand before it.
-                META_COND_ASSERT => self.group(&mut b, OP_COND, 0, true, lengthptr)?,
+                META_COND_ASSERT => return Ok(Some(self.open_group(b, OP_COND, 0, true))),
 
                 // A literal that is as big as the codes of a parsed
                 // pattern.
                 META_BIGVALUE => {
                     b.pptr += 1;
                     let c = self.at(b.pptr);
-                    self.normal_char(&mut b, c, utf, ucp);
+                    self.normal_char(b, c, utf, ucp);
                 }
 
                 // (*ACCEPT) closes the capture groups that are open at its
@@ -708,8 +956,8 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                         if self.lengthrun {
                             *lengthptr += 1 + U::IMM2_SIZE;
                         } else {
-                            self.emit(&mut b, OP_CLOSE);
-                            self.emit_imm2(&mut b, number);
+                            self.emit(b, OP_CLOSE);
+                            self.emit_imm2(b, number);
                         }
                     }
                     let op = if depth > 0 {
@@ -717,7 +965,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                     } else {
                         OP_ACCEPT
                     };
-                    self.emit(&mut b, op);
+                    self.emit(b, op);
                     if b.cu.firstcuflags == REQ_UNSET {
                         b.cu.firstcuflags = REQ_NONE;
                     }
@@ -730,7 +978,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                         META_THEN => self.cb.external_flags |= PCRE2_HASTHEN,
                         _ => {}
                     }
-                    self.emit(&mut b, VERBOPS[((meta - META_MARK) >> 16) as usize]);
+                    self.emit(b, VERBOPS[((meta - META_MARK) >> 16) as usize]);
                 }
 
                 // The verbs with a name. The name follows the opcode with
@@ -743,7 +991,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                         META_THEN_ARG => self.cb.external_flags |= PCRE2_HASTHEN,
                         _ => {}
                     }
-                    self.emit(&mut b, VERBOPS[((meta - META_MARK) >> 16) as usize]);
+                    self.emit(b, VERBOPS[((meta - META_MARK) >> 16) as usize]);
                     b.pptr += 1;
                     let verbarglen = self.at(b.pptr);
                     let lengthindex = b.code;
@@ -763,13 +1011,13 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                             *lengthptr += mclength;
                         } else {
                             for &unit in &mcbuffer[..mclength] {
-                                self.emit(&mut b, unit.to_u32());
+                                self.emit(b, unit.to_u32());
                             }
                             verbculen += mclength;
                         }
                     }
                     self.put(lengthindex, verbculen as u32);
-                    self.emit(&mut b, 0u8);
+                    self.emit(b, 0u8);
                 }
 
                 // A callout with a number has the offset of the next item
@@ -791,7 +1039,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                         *lengthptr += self.at(b.pptr + 3) as usize + 1 + 4 * U::LINK_SIZE;
                         b.pptr += 3 + SIZEOFFSET;
                     } else {
-                        self.callout_string(&mut b);
+                        self.callout_string(b);
                     }
                 }
 
@@ -808,12 +1056,12 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                         self.cb.erroroffset = b.offset;
                         return Err(ERR15);
                     }
-                    self.single_reference(&mut b, meta_arg);
+                    self.single_reference(b, meta_arg);
                 }
 
                 // A back reference or a call by name.
                 META_BACKREF_BYNAME | META_RECURSE_BYNAME => {
-                    self.named_reference(&mut b, meta, lengthptr)?;
+                    self.named_reference(b, meta, lengthptr)?;
                 }
 
                 // A call of a group by number.
@@ -824,23 +1072,23 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                         self.cb.erroroffset = b.offset;
                         return Err(ERR15);
                     }
-                    self.numerical_recursion(&mut b, meta_arg, lengthptr)?;
+                    self.numerical_recursion(b, meta_arg, lengthptr)?;
                 }
 
                 // The quantifiers. The parser sorted out their kinds.
                 META_MINMAX | META_MINMAX_PLUS | META_MINMAX_QUERY => {
                     let (min, max) = (self.at(b.pptr + 1), self.at(b.pptr + 2));
                     b.pptr += 2;
-                    self.repeat(&mut b, meta, min, max, utf, lengthptr)?;
+                    self.repeat(b, meta, min, max, utf, lengthptr)?;
                 }
                 META_ASTERISK | META_ASTERISK_PLUS | META_ASTERISK_QUERY => {
-                    self.repeat(&mut b, meta, 0, REPEAT_UNLIMITED, utf, lengthptr)?;
+                    self.repeat(b, meta, 0, REPEAT_UNLIMITED, utf, lengthptr)?;
                 }
                 META_PLUS | META_PLUS_PLUS | META_PLUS_QUERY => {
-                    self.repeat(&mut b, meta, 1, REPEAT_UNLIMITED, utf, lengthptr)?;
+                    self.repeat(b, meta, 1, REPEAT_UNLIMITED, utf, lengthptr)?;
                 }
                 META_QUERY | META_QUERY_PLUS | META_QUERY_QUERY => {
-                    self.repeat(&mut b, meta, 0, 1, utf, lengthptr)?;
+                    self.repeat(b, meta, 0, 1, utf, lengthptr)?;
                 }
 
                 // The list of groups at the start of a scan of a substring.
@@ -848,7 +1096,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                     if self.lengthrun {
                         b.pptr = self.parse_scan_substr_args(b.pptr, lengthptr)?;
                     } else {
-                        self.scan_substr_list(&mut b)?;
+                        self.scan_substr_list(b)?;
                     }
                 }
 
@@ -856,7 +1104,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                 _ if meta >= META_END => return Err(ERR89),
 
                 // A literal character.
-                _ => self.normal_char(&mut b, item, utf, ucp),
+                _ => self.normal_char(b, item, utf, ucp),
             }
 
             b.pptr += 1;
@@ -1252,49 +1500,63 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
         Ok(1 + 2 * U::IMM2_SIZE)
     }
 
-    /// Compiles an assertion, which counts as open while its contents are
+    /// Starts an assertion, which counts as open while its contents are
     /// compiled.
-    fn assertion(
-        &mut self,
-        b: &mut Branch,
-        bravalue: u8,
-        lengthptr: &mut usize,
-    ) -> Result<(), i32> {
+    fn open_assertion(&mut self, b: &mut Branch, bravalue: u8) -> GroupStart {
         self.cb.assert_depth = self.cb.assert_depth.saturating_add(1);
-        self.group(b, bravalue, 0, false, lengthptr)
+        self.open_group(b, bravalue, 0, false)
     }
 
-    /// Compiles a group, `GROUP_PROCESS` of the original. `bravalue` is
-    /// the opcode that starts it and `skipunits` the count of code units
-    /// that follow its link. The index in the parsed pattern is at the
-    /// last element of the start of the group and is left at its closing.
+    /// Starts a group, the part of `GROUP_PROCESS` of the original before
+    /// the contents of the group. `bravalue` is the opcode that starts it
+    /// and `skipunits` the count of code units that follow its link. The
+    /// index in the parsed pattern is at the last element of the start of
+    /// the group and is left after it.
     ///
     /// `note_group_empty` is set for the groups whose contents tell
     /// whether the branch matches a character. Assertions and DEFINE
     /// groups do not.
-    fn group(
+    fn open_group(
         &mut self,
         b: &mut Branch,
-        mut bravalue: u8,
+        bravalue: u8,
         skipunits: usize,
         note_group_empty: bool,
-        lengthptr: &mut usize,
-    ) -> Result<(), i32> {
+    ) -> GroupStart {
         self.put(b.code, bravalue);
         b.pptr += 1;
-        let mut tempcode = b.code;
-        let tempreqvary = self.cb.req_varyopt;
         b.length_prevgroup = 0;
 
+        // The depth is kept for the guard of the caller.
         self.cb.parens_depth = self.cb.parens_depth.wrapping_add(1);
-        let (group_nonempty, mut sub) = self.compile_regex(
-            b.options,
-            b.xoptions,
-            &mut tempcode,
-            &mut b.pptr,
+        GroupStart {
+            bravalue,
             skipunits,
-            &mut b.length_prevgroup,
-        )?;
+            note_group_empty,
+            tempreqvary: self.cb.req_varyopt,
+        }
+    }
+
+    /// Ends a group, the part of `GROUP_PROCESS` after the contents of the
+    /// group. `tempcode` is the index in the code after the group.
+    /// `group_nonempty` tells whether the group must match at least one
+    /// character, and `sub` has its code units. The index in the parsed
+    /// pattern is at the closing of the group.
+    fn close_group(
+        &mut self,
+        b: &mut Branch,
+        group: &GroupStart,
+        tempcode: usize,
+        group_nonempty: bool,
+        mut sub: CodeUnits,
+        lengthptr: &mut usize,
+    ) -> Result<(), i32> {
+        let GroupStart {
+            mut bravalue,
+            note_group_empty,
+            tempreqvary,
+            ..
+        } = *group;
         self.cb.parens_depth = self.cb.parens_depth.wrapping_sub(1);
 
         b.group_return = if group_nonempty { 1 } else { -1 };

@@ -230,10 +230,12 @@ The queue closes the known gaps below, in this order.
 - A DFA match takes no stack for nested assertions and calls of groups. Their memory is
   on the heap, within the heap limit, where the original also uses its stack.
 - A pattern that nests more than 32 groups, or whose calls of groups can take the study
-  deeper than that, is compiled partly in a thread of its own, with a stack for its
-  depth. The compile recursion guard is then called in that thread. The original uses
-  the stack of the caller and leaves the check to an optional stack guard. The lengths
-  of lookbehinds are measured in a loop and take no stack for the depth of the pattern.
+  deeper than that, has its code scanned for the anchoring, the first code unit and the
+  study in a thread of its own, with a stack for its depth. The original uses the stack
+  of the caller and leaves the check to an optional stack guard. The lengths of
+  lookbehinds are measured and the code is generated in loops on the stack of the
+  caller, which take no stack for the depth of the pattern. The compile recursion guard
+  is called there, with the depths of the original.
 
 - `testinput3`, the test of a French locale, passes 26 of its 28 tests on Windows. The
   universal C runtime counts the superscript digits as alphanumeric, unlike the systems of
