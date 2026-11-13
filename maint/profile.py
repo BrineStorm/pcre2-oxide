@@ -189,9 +189,14 @@ def main():
     context = ctypes.create_string_buffer(CONTEXT_SIZE + 16)
     aligned = (ctypes.addressof(context) + 15) & ~15
     addresses = collections.Counter()
-    for _ in range(samples):
+    loaded = []
+    for number in range(samples):
         if child.poll() is not None:
             break
+        # The modules are listed while the program runs, as a program that
+        # ends has none.
+        if number % 200 == 0:
+            loaded = modules(process) or loaded
         if kernel.SuspendThread(wt.HANDLE(thread)) == 0xFFFFFFFF:
             break
         ctypes.memmove(aligned + CONTEXT_FLAGS_OFFSET, struct.pack("<I", CONTEXT_CONTROL), 4)
@@ -199,7 +204,7 @@ def main():
             addresses[struct.unpack("<Q", ctypes.string_at(aligned + RIP_OFFSET, 8))[0]] += 1
         kernel.ResumeThread(wt.HANDLE(thread))
         time.sleep(0.001)
-    loaded = modules(process)
+    loaded = modules(process) or loaded
     child.wait()
 
     tables = []
@@ -232,9 +237,15 @@ def main():
         wanted = args[args.index("--module") + 1].lower() if "--module" in args else ".exe"
         base, path, _ = next(table for table in tables if table[1].lower().endswith(wanted))
         lines = line_table(path)
+        data = pathlib.Path(path).read_bytes()
+        pe = struct.unpack_from("<I", data, 0x3C)[0]
+        image_size = struct.unpack_from("<I", data, pe + 24 + 56)[0]
         counted = collections.Counter()
         instructions = collections.Counter()
         for address, hits in addresses.items():
+            # Addresses of other modules have no line here.
+            if not 0 <= address - base < image_size:
+                continue
             entry = lookup(lines, address - base)
             if entry:
                 line = os.path.relpath(entry[1]) if ":" in entry[1][2:] else entry[1]
