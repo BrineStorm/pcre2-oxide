@@ -2,7 +2,7 @@
 //!
 //! A class becomes a map of the characters below 256, or an extended class
 //! with a map and a list of items for properties and for characters from
-//! 256 on. Those characters need UTF mode in this library. A class with
+//! 256 on. Those characters need UTF mode in the 8-bit library. A class with
 //! many of them has lists of characters, which stand before the code. The
 //! classes with set operators are in `eclass.rs`.
 

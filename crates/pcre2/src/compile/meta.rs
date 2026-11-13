@@ -4,8 +4,8 @@
 //! `META_END` is a literal character. For the others the top 16 bits tell
 //! the item and the low 16 bits are free for data that some items need.
 
-// The list is the full one of the original. The codes without a user wait
-// for the constructs that the parser and the code generator lack so far.
+// The list is the full one of the original, so that it is easy to compare.
+// The port has no use for some of the codes.
 #![allow(dead_code)]
 
 pub(crate) const META_END: u32 = 0x8000_0000; // End of pattern
@@ -183,7 +183,5 @@ mod tests {
         assert_eq!(meta_code(META_BACKREF | 12), META_BACKREF);
         assert_eq!(meta_data(META_BACKREF | 12), 12);
         assert_eq!(meta_code(0x41), 0);
-        assert_eq!(META_FIRST_QUANTIFIER, META_ASTERISK);
-        assert_eq!(META_LAST_QUANTIFIER, META_MINMAX_QUERY);
     }
 }

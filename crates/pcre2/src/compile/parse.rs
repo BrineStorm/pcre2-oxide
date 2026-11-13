@@ -326,7 +326,6 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
     /// original.
     pub(super) fn enter_group(&mut self) {
         self.nest_depth = self.nest_depth.wrapping_add(1);
-        self.cb.max_nest_depth = self.cb.max_nest_depth.max(self.nest_depth);
     }
 
     /// Puts a block for the current group on the nest stack. It keeps the

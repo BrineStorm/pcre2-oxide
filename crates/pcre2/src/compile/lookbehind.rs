@@ -23,10 +23,10 @@ use crate::internal::PCRE2_DUPCAPUSED;
 /// lookbehind whose branches all have a fixed length.
 pub(crate) const LOOKBEHIND_MAX: i32 = u16::MAX as i32;
 
-/// The length of the group is known, and it is limited.
+/// The length of the group is known, and it is limited. The original also
+/// marks a group without a limited length, which only an error follows, so
+/// the port has no such mark.
 const GI_SET_FIXED_LENGTH: u32 = 0x8000_0000;
-/// The group has no limited length.
-const GI_NOT_FIXED_LENGTH: u32 = 0x4000_0000;
 const GI_FIXED_LENGTH_MASK: u32 = 0x0000_ffff;
 
 /// The number of branches that may be measured before a lookbehind counts
@@ -455,9 +455,6 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
         let Some(branch) = branch else {
             if group.group > 0 && self.cb.external_flags & PCRE2_DUPCAPUSED == 0 {
                 let groupinfo = self.groupinfo[gi];
-                if groupinfo & GI_NOT_FIXED_LENGTH != 0 {
-                    return Err(ERR25);
-                }
                 if groupinfo & GI_SET_FIXED_LENGTH != 0 {
                     let mut end = group.pptr;
                     if group.isinline {

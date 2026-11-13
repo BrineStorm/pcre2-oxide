@@ -3,8 +3,8 @@
 //! its name, and the public names of the same numbers start with
 //! `PCRE2_ERROR_`.
 
-// The list is the full one of the original. The errors without a user wait
-// for the code that gives them.
+// The list is the full one of the original, so that it is easy to compare.
+// The port never gives some of the errors.
 #![allow(dead_code)]
 
 pub(crate) const ERR0: i32 = 100;

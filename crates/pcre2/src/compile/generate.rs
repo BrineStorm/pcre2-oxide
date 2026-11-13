@@ -257,6 +257,9 @@ pub(super) struct Generator<'a, 'b, U: CodeUnit = u8> {
     /// The map of the characters below 256 of the class that is being
     /// compiled.
     pub classbits: [u8; 32],
+    /// The memory of the list of the deeper open groups, which the second
+    /// run takes over from the first.
+    far_groups: Vec<Nested>,
     /// The second run wrote past the length that the first run found. The
     /// original would write past its block, and the port gives ERR23.
     pub overflow: bool,
@@ -285,10 +288,23 @@ const REFI_FLAG_TURKISH_CASING: u8 = 0x2;
 
 /// Whether a code of a parsed pattern is a quantifier.
 fn is_quantifier(meta: u32) -> bool {
-    (META_ASTERISK..=META_MINMAX_QUERY).contains(&meta)
+    (META_FIRST_QUANTIFIER..=META_LAST_QUANTIFIER).contains(&meta)
 }
 
-impl<U: CodeUnit> Generator<'_, '_, U> {
+impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
+    /// A generator for the first run, with a workspace of `work_size`
+    /// code units.
+    pub(super) fn new(cb: &'b mut CompileBlock<'a, U>, work_size: usize) -> Self {
+        Generator {
+            cb,
+            code: vec![U::default(); work_size],
+            lengthrun: true,
+            open_caps: Vec::new(),
+            classbits: [0; 32],
+            far_groups: Vec::new(),
+            overflow: false,
+        }
+    }
     /// The element of the parsed pattern at an index. Past the end it is
     /// the code that ends a parsed pattern.
     pub(super) fn at(&self, index: usize) -> u32 {
@@ -390,7 +406,12 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
         outermost.caller_length = *lengthptr;
         let mut outermost_branch = Branch::default();
         self.open_branch(&mut outermost, &mut outermost_branch);
-        let mut open = OpenGroups::default();
+        // The list of the deeper groups keeps its memory from the first run
+        // for the second.
+        let mut open = OpenGroups {
+            far: std::mem::take(&mut self.far_groups),
+            ..OpenGroups::default()
+        };
         loop {
             // The group in work is the innermost one.
             let (regex, b) = match open.last_mut() {
@@ -433,6 +454,8 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                 *codeptr = tempcode;
                 *pptrptr = pptr;
                 *lengthptr = length;
+                open.far.clear();
+                self.far_groups = open.far;
                 return Ok((nonempty, cu));
             };
 
@@ -1735,28 +1758,6 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
         }
     }
 
-    /// The set of the cases of a character that has more than one other
-    /// case, as an offset into the table of such sets, or zero. A
-    /// restriction of caseless matching ignores a set that starts with an
-    /// ASCII character. The Turkish rules have fixed sets for the letter i.
-    pub(super) fn caseset_of(xoptions: u32, c: u32) -> u32 {
-        let turkish = PCRE2_EXTRA_TURKISH_CASING;
-        let restrict = PCRE2_EXTRA_CASELESS_RESTRICT;
-        if xoptions & (turkish | restrict) == turkish && ucd_any_i(c) {
-            return UCD_TURKISH_DOTTED_I_CASESET + if ucd_dotted_i(c) { 0 } else { 3 };
-        }
-        let caseset = u32::from(ucd_caseset(c));
-        if caseset != 0
-            && xoptions & restrict != 0
-            && UCD_CASELESS_SETS
-                .get(caseset as usize)
-                .is_some_and(|&first| first < 128)
-        {
-            return 0;
-        }
-        caseset
-    }
-
     /// Handles a class. A class of one character is compiled like the
     /// character, or like a negated character. A class of the two cases of
     /// a letter is compiled like the letter in caseless matching. Any
@@ -1802,7 +1803,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
             // A character with more than one other case is refused by the
             // set of its cases.
             if (utf || ucp) && caseless {
-                let caseset = Self::caseset_of(b.xoptions, c);
+                let caseset = caseset_of(b.xoptions, c);
                 if caseset != 0 {
                     self.emit(b, OP_NOTPROP);
                     self.emit(b, PT_CLIST);
@@ -1986,7 +1987,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
         // caseless matching ignores a set that starts with an ASCII
         // character. The Turkish rules have fixed sets for the letter i.
         if (utf || ucp) && b.options & PCRE2_CASELESS != 0 {
-            let caseset = Self::caseset_of(b.xoptions, c);
+            let caseset = caseset_of(b.xoptions, c);
             if caseset != 0 {
                 self.emit(b, OP_PROP);
                 self.emit(b, PT_CLIST);
@@ -2068,4 +2069,26 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
             b.reset_caseful = false;
         }
     }
+}
+
+/// The set of the cases of a character that has more than one other
+/// case, as an offset into the table of such sets, or zero. A
+/// restriction of caseless matching ignores a set that starts with an
+/// ASCII character. The Turkish rules have fixed sets for the letter i.
+pub(super) fn caseset_of(xoptions: u32, c: u32) -> u32 {
+    let turkish = PCRE2_EXTRA_TURKISH_CASING;
+    let restrict = PCRE2_EXTRA_CASELESS_RESTRICT;
+    if xoptions & (turkish | restrict) == turkish && ucd_any_i(c) {
+        return UCD_TURKISH_DOTTED_I_CASESET + if ucd_dotted_i(c) { 0 } else { 3 };
+    }
+    let caseset = u32::from(ucd_caseset(c));
+    if caseset != 0
+        && xoptions & restrict != 0
+        && UCD_CASELESS_SETS
+            .get(caseset as usize)
+            .is_some_and(|&first| first < 128)
+    {
+        return 0;
+    }
+    caseset
 }

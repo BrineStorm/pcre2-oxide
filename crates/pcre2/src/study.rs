@@ -690,11 +690,13 @@ impl<U: CodeUnit> MinLength<'_, U> {
     }
 }
 
+/// The error of `study` when a scan has no memory for its list of the
+/// groups it is inside. The original keeps them on its stack.
+pub(crate) const STUDY_NO_MEMORY: i32 = 4;
+
 /// Studies a compiled pattern and records the least length of a match.
 /// An error is the internal code of the original for a pattern whose code
-/// is broken, or 4 when a scan has no memory for its list of the groups it
-/// is inside. The original keeps them on its stack. `_pcre2_study()` of the
-/// original.
+/// is broken, or `STUDY_NO_MEMORY`. `_pcre2_study()` of the original.
 pub(crate) fn study<U: CodeUnit>(re: &mut RealCode<U>) -> Result<(), i32> {
     let utf = re.overall_options & PCRE2_UTF != 0;
     let ucp = re.overall_options & PCRE2_UCP != 0;
@@ -715,7 +717,7 @@ pub(crate) fn study<U: CodeUnit>(re: &mut RealCode<U>) -> Result<(), i32> {
         re.start_bitmap = scan.map;
         match found {
             start_bits::Found::Unknown => return Err(1),
-            start_bits::Found::NoMemory => return Err(4),
+            start_bits::Found::NoMemory => return Err(STUDY_NO_MEMORY),
             start_bits::Found::Done => use_start_bits(re, utf, ucp),
             _ => {}
         }
@@ -739,7 +741,7 @@ pub(crate) fn study<U: CodeUnit>(re: &mut RealCode<U>) -> Result<(), i32> {
             Err(NoLength::Unknown) => {}
             Err(NoLength::MissingGroup) => return Err(2),
             Err(NoLength::UnknownOpcode) => return Err(3),
-            Err(NoLength::NoMemory) => return Err(4),
+            Err(NoLength::NoMemory) => return Err(STUDY_NO_MEMORY),
         }
     }
     Ok(())
@@ -748,7 +750,7 @@ pub(crate) fn study<U: CodeUnit>(re: &mut RealCode<U>) -> Result<(), i32> {
 /// Sets the flag of the map of the start. A map of one code unit, or of
 /// the two cases of one character, becomes a first code unit instead. A
 /// required code unit that is the same goes, because its search would start
-/// at the first code unit. C 1950-2042.
+/// at the first code unit. The end of `_pcre2_study()` in pcre2_study.c.
 fn use_start_bits<U: CodeUnit>(re: &mut RealCode<U>, utf: bool, ucp: bool) {
     let mut first = None;
     let mut other_case = None;

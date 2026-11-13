@@ -126,13 +126,19 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                     let op_type = CHARTYPEOFFSET[usize::from(op_previous - OP_CHAR)];
                     let last = self.code[b.code.saturating_sub(1)];
 
-                    let character: Vec<U> = if utf && U::not_first_cu(last) {
+                    // A character has at most four code units, and the
+                    // buffer keeps it off the heap.
+                    let mut character = [U::default(); 8];
+                    let mut length = 1;
+                    if utf && U::not_first_cu(last) {
                         // A character of more than one code unit.
                         let mut lastchar = b.code - 1;
                         while lastchar > previous && U::not_first_cu(self.code[lastchar]) {
                             lastchar -= 1;
                         }
-                        self.code[lastchar..b.code].to_vec()
+                        let units = &self.code[lastchar..b.code];
+                        length = units.len().min(character.len());
+                        character[..length].copy_from_slice(&units[..length]);
                     } else {
                         // With a minimum above one the character is a
                         // required code unit. It may not be one yet when it
@@ -146,14 +152,14 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                                 b.cu.reqcuflags |= REQ_CASELESS;
                             }
                         }
-                        vec![last]
-                    };
+                        character[0] = last;
+                    }
                     if self.single_repeat(
                         b,
                         previous,
                         op_previous,
                         op_type,
-                        &character,
+                        &character[..length],
                         repeat_min,
                         repeat_max,
                         repeat_type,

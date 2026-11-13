@@ -827,6 +827,11 @@ impl<U: CodeUnit> Scan<'_, U> {
                 if self.op(end) == OP_ALT {
                     // All but the last branch are checked apart from the
                     // rest, like a call in the original.
+                    // Without memory for the list the repeat stays as it is,
+                    // as when the check goes too deep.
+                    if pending.try_reserve(1).is_err() {
+                        return false;
+                    }
                     pending.push(Resume::Branch { end });
                     *rec_limit -= 1;
                     if *rec_limit <= 0 {
@@ -845,6 +850,11 @@ impl<U: CodeUnit> Scan<'_, U> {
                 Step::Skipped(after) => {
                     // What follows the group is checked first, then the
                     // inside of the group.
+                    // Without memory for the list the repeat stays as it is,
+                    // as when the check goes too deep.
+                    if pending.try_reserve(1).is_err() {
+                        return false;
+                    }
                     pending.push(Resume::Inside { code, entered });
                     *rec_limit -= 1;
                     if *rec_limit <= 0 {

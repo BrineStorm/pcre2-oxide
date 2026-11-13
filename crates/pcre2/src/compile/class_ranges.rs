@@ -13,7 +13,7 @@
 
 use super::class::{HSPACE_LIST, VSPACE_LIST};
 use super::escape::{ESC_h, ESC_p, ESC_v, ESC_D, ESC_H, ESC_P, ESC_S, ESC_V, ESC_W};
-use super::generate::Generator;
+use super::generate::caseset_of;
 use super::meta::*;
 use crate::consts::*;
 use crate::internal::*;
@@ -101,7 +101,7 @@ fn utf_caseless_extend(
             continue;
         }
 
-        let caseset = Generator::<u8>::caseset_of(xoptions, c);
+        let caseset = caseset_of(xoptions, c);
         let mut pair = [c, NOTACHAR, NOTACHAR];
         let list = if caseset != 0 {
             UCD_CASELESS_SETS.get(caseset as usize..).unwrap_or(&[])

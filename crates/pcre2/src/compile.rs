@@ -326,8 +326,6 @@ pub(crate) struct CompileBlock<'a, U: CodeUnit = u8> {
     pub req_varyopt: u32,
     /// The count of open assertions.
     pub assert_depth: u16,
-    /// The greatest count of open groups that the pattern reaches.
-    pub max_nest_depth: u16,
     /// The count of groups that the code generator is inside.
     pub parens_depth: u16,
     /// The guard of the caller, which can stop the compilation of a deeply
@@ -386,11 +384,8 @@ struct Start {
     /// The offset of the real pattern after the pattern-start items.
     skipatstart: usize,
     utf: bool,
-    ucp: bool,
 }
 
-/// The first part of `pcre2_compile()`. Checks the options and reads the
-/// items at the start of the pattern.
 /// The pattern-start item for UTF that names the width of the library,
 /// `STRING_UTFn_RIGHTPAR` of the original.
 fn utf_item<U: CodeUnit>() -> &'static [u8] {
@@ -401,13 +396,24 @@ fn utf_item<U: CodeUnit>() -> &'static [u8] {
     }
 }
 
+#[cfg(test)]
 fn pattern_start<U: CodeUnit>(
     upattern: &[U],
+    options: u32,
+    ccontext: &CompileContext,
+) -> Result<Start, CompileError> {
+    start_of(upattern, &byte_view(upattern), options, ccontext)
+}
+
+/// The first part of `pcre2_compile()`. Checks the options and reads the
+/// items at the start of the pattern. `pattern` is its view as bytes, see
+/// `byte_view`.
+fn start_of<U: CodeUnit>(
+    upattern: &[U],
+    pattern: &[u8],
     mut options: u32,
     ccontext: &CompileContext,
 ) -> Result<Start, CompileError> {
-    let view = byte_view(upattern);
-    let pattern = &view[..];
     // PCRE2_MATCH_INVALID_UTF implies UTF.
     if options & PCRE2_MATCH_INVALID_UTF != 0 {
         options |= PCRE2_UTF;
@@ -581,7 +587,6 @@ fn pattern_start<U: CodeUnit>(
         optim_flags,
         skipatstart,
         utf,
-        ucp,
     })
 }
 
@@ -665,9 +670,9 @@ pub fn compile<U: CodeUnit>(
     let default_context = CompileContext::new();
     let ccontext = ccontext.unwrap_or(&default_context);
 
-    let start = pattern_start(upattern, options, ccontext)?;
     let view = byte_view(upattern);
     let pattern = &view[..];
+    let start = start_of(upattern, pattern, options, ccontext)?;
 
     // Put the newline convention into the form that the code tests. A
     // context accepts no other convention.
@@ -696,7 +701,6 @@ pub fn compile<U: CodeUnit>(
         name_table: Vec::new(),
         req_varyopt: 0,
         assert_depth: 0,
-        max_nest_depth: 0,
         parens_depth: 0,
         stack_guard: ccontext.stack_guard(),
         had_accept: false,
@@ -765,14 +769,7 @@ fn generate_code<U: CodeUnit>(
     // The first run of the code generator finds the length of the code.
     // An error that sets no offset of its own is at the end of the pattern.
     cb.erroroffset = pattern.len();
-    let mut generator = Generator {
-        cb: &mut *cb,
-        code: vec![U::default(); compile_work_size(U::LINK_SIZE)],
-        lengthrun: true,
-        open_caps: Vec::new(),
-        classbits: [0; 32],
-        overflow: false,
-    };
+    let mut generator = Generator::new(&mut *cb, compile_work_size(U::LINK_SIZE));
     let mut length = 1; // The opcode that ends the code.
     let mut ignored = 0;
     generator.put(0, OP_BRA);
@@ -1040,12 +1037,13 @@ fn finish_compile<U: CodeUnit>(
 
     if start.optim_flags & PCRE2_OPTIM_START_OPTIMIZE != 0 {
         // The study finds the least length of a match and the code units
-        // that can start one. It fails on code that is broken, and when
-        // its scans have no memory for the lists of the groups that they
-        // are inside. The original, which has them on its stack, gives
-        // this error for every failure of the study.
-        if crate::study::study(&mut re).is_err() {
-            return Err(CompileError::new(ERR31, 0));
+        // that can start one. Broken code is an internal error, as in the
+        // original. No memory for the lists of the groups that its scans
+        // are inside gives the error of the other lists of the compiler.
+        match crate::study::study(&mut re) {
+            Ok(()) => {}
+            Err(crate::study::STUDY_NO_MEMORY) => return Err(CompileError::new(ERR21, 0)),
+            Err(_) => return Err(CompileError::new(ERR31, 0)),
         }
         // A map of starting code units implies a length of one or more.
         if re.flags & PCRE2_FIRSTMAPSET != 0 && minminlength == 0 {
@@ -1097,7 +1095,6 @@ mod tests {
                 optim_flags: PCRE2_OPTIMIZATION_ALL,
                 skipatstart: 0,
                 utf: false,
-                ucp: false,
             }
         );
 
@@ -1175,7 +1172,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(found.external_options, PCRE2_UTF | PCRE2_UCP);
-        assert!(found.utf && found.ucp);
+        assert!(found.utf);
         assert_eq!(
             found.setflags,
             PCRE2_NOTEMPTY_SET | PCRE2_NOJIT | PCRE2_NL_SET | PCRE2_BSR_SET
