@@ -434,6 +434,15 @@ mod tests {
             wide_match::<u16>("[\u{100}-\u{200}]+", "a\u{150}\u{151}", 0),
             (1, vec![1, 3])
         );
+        // The first code unit that a lookahead asserts is the whole unit.
+        assert_eq!(
+            wide_match::<u16>("(?=\u{1234})", "a\u{1234}", 0),
+            (1, vec![1, 1])
+        );
+        assert_eq!(
+            wide_match::<u32>("(?=\u{10fffe})", "a\u{10fffe}", 0),
+            (1, vec![1, 1])
+        );
     }
 
     #[test]

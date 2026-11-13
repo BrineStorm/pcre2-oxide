@@ -6,14 +6,17 @@
 //! conversion without a buffer gets an output without a limit, which gives
 //! the same result as the two runs of the original, first for the length
 //! and then into memory of that length.
+//!
+//! The pattern and the output have code units of any width. The strings
+//! that a converter writes are ASCII.
 
+use crate::code_unit::{get_char_inc, CodeUnit};
 use crate::consts::*;
 use crate::context::ConvertContext;
 use crate::internal::{
     CBITS_OFFSET, CBIT_CNTRL, CBIT_DIGIT, CBIT_GRAPH, CBIT_LOWER, CBIT_PRINT, CBIT_PUNCT,
     CBIT_SPACE, CBIT_UPPER, CBIT_WORD, CBIT_XDIGIT, DEFAULT_TABLES,
 };
-use crate::utf::{get_char_inc, valid_utf};
 
 const TYPE_OPTIONS: u32 =
     PCRE2_CONVERT_GLOB | PCRE2_CONVERT_POSIX_BASIC | PCRE2_CONVERT_POSIX_EXTENDED;
@@ -55,14 +58,29 @@ fn is_escaped_literal(c: u32) -> bool {
     c < 255 && in_string(ESCAPED_LITERALS, c)
 }
 
+/// The code unit at a position as a value, `None` past the end.
+fn unit_at<U: CodeUnit>(pattern: &[U], pos: usize) -> Option<u32> {
+    pattern.get(pos).map(|unit| unit.to_u32())
+}
+
+/// Whether the code unit at a position is an ASCII character.
+fn unit_is<U: CodeUnit>(pattern: &[U], pos: usize, c: u8) -> bool {
+    unit_at(pattern, pos) == Some(u32::from(c))
+}
+
+/// The code units of an ASCII string.
+fn ascii_units<U: CodeUnit>(string: &[u8]) -> impl Iterator<Item = U> + '_ {
+    string.iter().map(|&c| U::from_u32(u32::from(c)))
+}
+
 /// Converts a glob or a POSIX pattern into a pattern of PCRE2.
 /// `pcre2_pattern_convert()` without a buffer. The options select one type
 /// of input and may add UTF and the variants of globs.
-pub fn pattern_convert(
-    pattern: &[u8],
+pub fn pattern_convert<U: CodeUnit>(
+    pattern: &[U],
     options: u32,
     context: Option<&ConvertContext>,
-) -> Result<Vec<u8>, ConvertError> {
+) -> Result<Vec<U>, ConvertError> {
     convert(pattern, options, None, context)
 }
 
@@ -70,25 +88,25 @@ pub fn pattern_convert(
 /// `pcre2_pattern_convert()` with a buffer of the caller. A converted
 /// pattern that leaves no room for the zero is refused with
 /// `PCRE2_ERROR_NOMEMORY`. Returns the length without the zero.
-pub fn pattern_convert_into(
-    pattern: &[u8],
+pub fn pattern_convert_into<U: CodeUnit>(
+    pattern: &[U],
     options: u32,
-    buffer: &mut [u8],
+    buffer: &mut [U],
     context: Option<&ConvertContext>,
 ) -> Result<usize, ConvertError> {
     let converted = convert(pattern, options, Some(buffer.len()), context)?;
     let length = converted.len();
     buffer[..length].copy_from_slice(&converted);
-    buffer[length] = 0;
+    buffer[length] = U::default();
     Ok(length)
 }
 
-fn convert(
-    pattern: &[u8],
+fn convert<U: CodeUnit>(
+    pattern: &[U],
     options: u32,
     room: Option<usize>,
     context: Option<&ConvertContext>,
-) -> Result<Vec<u8>, ConvertError> {
+) -> Result<Vec<U>, ConvertError> {
     let at_start = |code| ConvertError { code, offset: 0 };
     let utf = options & PCRE2_CONVERT_UTF != 0;
     let pattype = options & TYPE_OPTIONS;
@@ -99,7 +117,7 @@ fn convert(
     }
 
     if utf && options & PCRE2_CONVERT_NO_UTF_CHECK == 0 {
-        valid_utf(pattern).map_err(|error| ConvertError {
+        U::valid_utf(pattern).map_err(|error| ConvertError {
             code: error.code,
             offset: error.offset,
         })?;
@@ -116,20 +134,33 @@ fn convert(
 
 /// The output of a POSIX conversion. The room leaves a code unit for the
 /// zero at the end, and a write that does not fit fails at once.
-struct PosixOutput {
-    text: Vec<u8>,
+struct PosixOutput<U> {
+    text: Vec<U>,
     limit: Option<usize>,
 }
 
-impl PosixOutput {
-    fn put(&mut self, string: &[u8]) -> Result<(), i32> {
+impl<U: CodeUnit> PosixOutput<U> {
+    fn fits(&self, length: usize) -> Result<(), i32> {
         if self
             .limit
-            .is_some_and(|limit| self.text.len() + string.len() > limit)
+            .is_some_and(|limit| self.text.len() + length > limit)
         {
             return Err(PCRE2_ERROR_NOMEMORY);
         }
-        self.text.extend_from_slice(string);
+        Ok(())
+    }
+
+    /// Writes an ASCII string.
+    fn put(&mut self, string: &[u8]) -> Result<(), i32> {
+        self.fits(string.len())?;
+        self.text.extend(ascii_units::<U>(string));
+        Ok(())
+    }
+
+    /// Copies code units of the pattern.
+    fn put_units(&mut self, units: &[U]) -> Result<(), i32> {
+        self.fits(units.len())?;
+        self.text.extend_from_slice(units);
         Ok(())
     }
 }
@@ -160,12 +191,12 @@ enum PosixItem {
 
 /// Converts a basic or an extended POSIX pattern. `convert_posix()`. The
 /// offset of every error is the end of the pattern.
-fn convert_posix(
+fn convert_posix<U: CodeUnit>(
     pattype: u32,
-    pattern: &[u8],
+    pattern: &[U],
     utf: bool,
     room: Option<usize>,
-) -> Result<Vec<u8>, ConvertError> {
+) -> Result<Vec<U>, ConvertError> {
     let error = |code| ConvertError {
         code,
         offset: pattern.len(),
@@ -187,7 +218,7 @@ fn convert_posix(
         let start = pos;
         let c = get_char_inc(pattern, &mut pos, utf);
         let character = &pattern[start..pos];
-        let next = pattern.get(pos).copied();
+        let next = unit_at(pattern, pos);
         let sc = if nextisliteral { 0 } else { c };
         nextisliteral = false;
 
@@ -203,7 +234,7 @@ fn convert_posix(
                 && !(u32::from(b'a')..=u32::from(b'z')).contains(&c)
             {
                 posix_state = POSIX_CLASS_NOT_STARTED;
-                if c == u32::from(b':') && next == Some(b']') {
+                if c == u32::from(b':') && next == Some(u32::from(b']')) {
                     out.put(b":]").map_err(error)?;
                     pos += 1;
                     continue;
@@ -218,7 +249,7 @@ fn convert_posix(
             if c == u32::from(b'\\') {
                 out.put(b"\\").map_err(error)?;
             }
-            out.put(character).map_err(error)?;
+            out.put_units(character).map_err(error)?;
             continue;
         }
 
@@ -235,11 +266,11 @@ fn convert_posix(
                 out.put(b"[").map_err(error)?;
                 posix_state = POSIX_CLASS_NOT_STARTED;
                 // A `^` and then a `]` at the start of a class are literal.
-                if pattern.get(pos) == Some(&b'^') {
+                if unit_is(pattern, pos, b'^') {
                     pos += 1;
                     out.put(b"^").map_err(error)?;
                 }
-                if pattern.get(pos) == Some(&b']') {
+                if unit_is(pattern, pos, b']') {
                     pos += 1;
                     out.put(b"]").map_err(error)?;
                 }
@@ -249,14 +280,14 @@ fn convert_posix(
                 let Some(next) = next else {
                     return Err(error(PCRE2_ERROR_END_BACKSLASH));
                 };
-                if !extended && next < 255 && in_string(POSIX_META_ESCAPES, u32::from(next)) {
+                if !extended && next < 255 && in_string(POSIX_META_ESCAPES, next) {
                     // A back reference keeps its backslash, a group or a
                     // repeat loses it.
-                    if next.is_ascii_digit() {
+                    if (u32::from(b'0')..=u32::from(b'9')).contains(&next) {
                         out.put(b"\\").map_err(error)?;
                     }
-                    out.put(&[next]).map_err(error)?;
-                    lastspecial = u32::from(next);
+                    out.put_units(&pattern[pos..=pos]).map_err(error)?;
+                    lastspecial = next;
                     pos += 1;
                 } else {
                     nextisliteral = true;
@@ -300,14 +331,14 @@ fn convert_posix(
                     posix_state = POSIX_NOT_BRACKET;
                 }
                 lastspecial = c;
-                out.put(character).map_err(error)?;
+                out.put_units(character).map_err(error)?;
             }
             PosixItem::EscapedLiteral | PosixItem::Literal => {
                 if matches!(item, PosixItem::EscapedLiteral) {
                     out.put(b"\\").map_err(error)?;
                 }
                 lastspecial = 0xff;
-                out.put(character).map_err(error)?;
+                out.put_units(character).map_err(error)?;
                 posix_state = POSIX_NOT_BRACKET;
             }
         }
@@ -327,21 +358,33 @@ fn convert_posix(
 /// negative class in `parse_range` writes one code unit more from it than
 /// it sets. That unit is left over from an earlier string. The port keeps
 /// the buffer to give the same output.
-struct GlobOutput {
-    text: Vec<u8>,
+struct GlobOutput<U> {
+    text: Vec<U>,
     size: usize,
     room: Option<usize>,
     out_str: [u8; 8],
 }
 
-impl GlobOutput {
-    /// `convert_glob_write()`, for code units one by one.
-    fn write(&mut self, units: &[u8]) {
-        for &c in units {
-            self.size += 1;
-            if self.room.is_none_or(|room| self.text.len() < room) {
-                self.text.push(c);
-            }
+impl<U: CodeUnit> GlobOutput<U> {
+    /// `convert_glob_write()`, for one code unit.
+    fn push(&mut self, unit: U) {
+        self.size += 1;
+        if self.room.is_none_or(|room| self.text.len() < room) {
+            self.text.push(unit);
+        }
+    }
+
+    /// Writes an ASCII string.
+    fn write(&mut self, string: &[u8]) {
+        for unit in ascii_units(string) {
+            self.push(unit);
+        }
+    }
+
+    /// Copies code units of the pattern.
+    fn write_units(&mut self, units: &[U]) {
+        for &unit in units {
+            self.push(unit);
         }
     }
 
@@ -383,25 +426,30 @@ impl GlobOutput {
 /// Reads a POSIX class such as `[:alpha:]` inside a glob class and copies
 /// it. `convert_glob_parse_class()`. `from` is at the colon. Returns the
 /// number of the class, or 0 for none.
-fn glob_parse_class(pattern: &[u8], from: &mut usize, out: &mut GlobOutput) -> usize {
+fn glob_parse_class<U: CodeUnit>(
+    pattern: &[U],
+    from: &mut usize,
+    out: &mut GlobOutput<U>,
+) -> usize {
     let start = *from + 1;
+    let lowercase = u32::from(b'a')..=u32::from(b'z');
     let Some(length) = pattern[start..]
         .iter()
-        .position(|c| !c.is_ascii_lowercase())
+        .position(|c| !lowercase.contains(&c.to_u32()))
     else {
         return 0;
     };
     let colon = start + length;
-    if pattern[colon] != b':' || pattern.get(colon + 1) != Some(&b']') {
+    if !unit_is(pattern, colon, b':') || !unit_is(pattern, colon + 1, b']') {
         return 0;
     }
-    let Some(index) = POSIX_CLASSES
-        .iter()
-        .position(|&name| name == &pattern[start..colon])
-    else {
+    let name = &pattern[start..colon];
+    let Some(index) = POSIX_CLASSES.iter().position(|&class| {
+        class.len() == name.len() && ascii_units::<U>(class).eq(name.iter().copied())
+    }) else {
         return 0;
     };
-    out.write(&pattern[start - 2..colon + 2]);
+    out.write_units(&pattern[start - 2..colon + 2]);
     *from = colon + 2;
     index + 1
 }
@@ -475,7 +523,12 @@ impl Glob {
 
     /// Converts a class, from after its `[`. `convert_glob_parse_range()`.
     /// `from` moves to the end of the class, or to the place of an error.
-    fn parse_range(&self, pattern: &[u8], from: &mut usize, out: &mut GlobOutput) -> i32 {
+    fn parse_range<U: CodeUnit>(
+        &self,
+        pattern: &[U],
+        from: &mut usize,
+        out: &mut GlobOutput<U>,
+    ) -> i32 {
         let end = pattern.len();
         let separator = self.separator;
         let mut is_negative = false;
@@ -486,7 +539,7 @@ impl Glob {
             return PCRE2_ERROR_MISSING_SQUARE_BRACKET;
         }
 
-        if pattern[pos] == b'!' || pattern[pos] == b'^' {
+        if unit_is(pattern, pos, b'!') || unit_is(pattern, pos, b'^') {
             pos += 1;
             if pos >= end {
                 *from = pos;
@@ -513,7 +566,7 @@ impl Glob {
         let mut has_prev_c = false;
         let mut prev_c = 0;
 
-        if pattern[pos] == b']' {
+        if unit_is(pattern, pos, b']') {
             out.write_str(b"\\]");
             has_prev_c = true;
             prev_c = u32::from(b']');
@@ -541,7 +594,7 @@ impl Glob {
                 break;
             }
 
-            if c == u32::from(b'[') && pattern[pos] == b':' {
+            if c == u32::from(b'[') && unit_is(pattern, pos, b':') {
                 *from = pos;
                 let class_index = glob_parse_class(pattern, from, out);
                 if class_index != 0 {
@@ -553,7 +606,7 @@ impl Glob {
                     }
                     continue;
                 }
-            } else if c == u32::from(b'-') && has_prev_c && pattern[pos] != b']' {
+            } else if c == u32::from(b'-') && has_prev_c && !unit_is(pattern, pos, b']') {
                 out.write(b"-");
                 char_start = pos;
                 c = get_char_inc(pattern, &mut pos, self.utf);
@@ -563,7 +616,7 @@ impl Glob {
                 if self.escape != 0 && c == self.escape {
                     char_start = pos;
                     c = get_char_inc(pattern, &mut pos, self.utf);
-                } else if c == u32::from(b'[') && pattern[pos] == b':' {
+                } else if c == u32::from(b'[') && unit_is(pattern, pos, b':') {
                     *from = pos;
                     return PCRE2_ERROR_CONVERT_SYNTAX;
                 }
@@ -594,7 +647,7 @@ impl Glob {
             if c == separator {
                 separator_seen = true;
             }
-            out.write(&pattern[char_start..pos]);
+            out.write_units(&pattern[char_start..pos]);
         }
 
         *from = pos;
@@ -603,13 +656,13 @@ impl Glob {
 }
 
 /// Converts a glob of the bash shell. `convert_glob()`.
-fn convert_glob(
+fn convert_glob<U: CodeUnit>(
     options: u32,
-    pattern: &[u8],
+    pattern: &[U],
     utf: bool,
     room: Option<usize>,
     context: &ConvertContext,
-) -> Result<Vec<u8>, ConvertError> {
+) -> Result<Vec<U>, ConvertError> {
     let separator = context.glob_separator();
     let escape = context.glob_escape();
     let no_wildsep = options & PCRE2_CONVERT_GLOB_NO_WILD_SEPARATOR != 0;
@@ -632,7 +685,7 @@ fn convert_glob(
     };
     let sep = glob.separator_unit();
     let with_escape = glob.with_escape;
-    let is = |c: u8, value: u32| u32::from(c) == value;
+    let is = |c: U, value: u32| c.to_u32() == value;
     let end = pattern.len();
     let mut out = GlobOutput {
         text: Vec::new(),
@@ -650,17 +703,17 @@ fn convert_glob(
 
     // A glob that starts with a wildcard that may match the empty string
     // or a separator is not anchored by \A.
-    let mut is_start = !(pattern.first() == Some(&b'*')
-        && (no_wildsep || (!no_starstar && pattern.get(1) == Some(&b'*'))));
+    let mut is_start =
+        !(unit_is(pattern, 0, b'*') && (no_wildsep || (!no_starstar && unit_is(pattern, 1, b'*'))));
     if is_start {
         out.write_str(b"\\A");
     }
 
     while pos < end {
-        let mut c = pattern[pos];
+        let mut c = pattern[pos].to_u32();
         pos += 1;
 
-        if c == b'*' {
+        if c == u32::from(b'*') {
             is_start = pos == 1;
 
             if in_atomic {
@@ -669,10 +722,10 @@ fn convert_glob(
             }
 
             // A `**` matches across separators.
-            if !no_starstar && pattern.get(pos) == Some(&b'*') {
+            if !no_starstar && unit_is(pattern, pos, b'*') {
                 let after_separator = is_start || is(pattern[pos - 2], separator);
 
-                while pattern.get(pos) == Some(&b'*') {
+                while unit_is(pattern, pos, b'*') {
                     pos += 1;
                 }
                 if pos >= end {
@@ -715,7 +768,7 @@ fn convert_glob(
                 continue;
             }
 
-            while pattern.get(pos) == Some(&b'*') {
+            while unit_is(pattern, pos, b'*') {
                 pos += 1;
             }
 
@@ -748,7 +801,7 @@ fn convert_glob(
             continue;
         }
 
-        if c == b'?' {
+        if c == u32::from(b'?') {
             if no_wildsep {
                 out.write(b".");
             } else {
@@ -757,7 +810,7 @@ fn convert_glob(
             continue;
         }
 
-        if c == b'[' {
+        if c == u32::from(b'[') {
             result = glob.parse_range(pattern, &mut pos, &mut out);
             if result != 0 {
                 break;
@@ -765,8 +818,8 @@ fn convert_glob(
             continue;
         }
 
-        if escape != 0 && is(c, escape) {
-            let Some(&next) = pattern.get(pos) else {
+        if escape != 0 && c == escape {
+            let Some(next) = unit_at(pattern, pos) else {
                 result = PCRE2_ERROR_CONVERT_SYNTAX;
                 break;
             };
@@ -774,10 +827,10 @@ fn convert_glob(
             pos += 1;
         }
 
-        if is_escaped_literal(u32::from(c)) {
+        if is_escaped_literal(c) {
             out.write(b"\\");
         }
-        out.write(&[c]);
+        out.push(U::from_u32(c));
     }
 
     if result == 0 {
@@ -787,7 +840,7 @@ fn convert_glob(
         if in_atomic {
             out.write(b")");
         }
-        out.write(&[0]);
+        out.push(U::default());
         if room.is_some() && out.size != out.text.len() {
             result = PCRE2_ERROR_NOMEMORY;
         }
@@ -904,6 +957,61 @@ mod tests {
                 offset: 2
             })
         );
+    }
+
+    /// Converts the UTF text of a pattern in a width and gives the result
+    /// as text.
+    fn wide<U: CodeUnit>(pattern: &str, options: u32) -> Result<String, ConvertError> {
+        let units: Vec<U> = if U::WIDTH == 16 {
+            pattern
+                .encode_utf16()
+                .map(|u| U::from_u32(u32::from(u)))
+                .collect()
+        } else {
+            pattern.chars().map(|c| U::from_u32(c as u32)).collect()
+        };
+        let mut context = ConvertContext::new();
+        assert_eq!(context.set_glob_separator(u32::from(b'/')), 0);
+        let converted = pattern_convert(&units, options | PCRE2_CONVERT_UTF, Some(&context))?;
+        let mut pos = 0;
+        let mut text = String::new();
+        while pos < converted.len() {
+            let c = get_char_inc(&converted, &mut pos, true);
+            text.push(char::from_u32(c).expect("a character"));
+        }
+        Ok(text)
+    }
+
+    #[test]
+    fn wider_code_units_convert_like_utf_8() {
+        for (pattern, options) in [
+            ("a\u{1f600}*[\u{100}-\u{2000}]?", PCRE2_CONVERT_GLOB),
+            ("**/\u{e9}[!x]", PCRE2_CONVERT_GLOB),
+            ("[\u{1f600}]", PCRE2_CONVERT_GLOB),
+            ("^\u{1f600}(a|b)+\\1", PCRE2_CONVERT_POSIX_EXTENDED),
+            (
+                "\u{100}*\\(x\\)[[:alpha:]\u{2000}]",
+                PCRE2_CONVERT_POSIX_BASIC,
+            ),
+        ] {
+            let mut context = ConvertContext::new();
+            assert_eq!(context.set_glob_separator(u32::from(b'/')), 0);
+            let narrow = pattern_convert(
+                pattern.as_bytes(),
+                options | PCRE2_CONVERT_UTF,
+                Some(&context),
+            )
+            .map(|units| String::from_utf8(units).expect("UTF-8"));
+            assert_eq!(wide::<u16>(pattern, options), narrow, "{pattern}");
+            assert_eq!(wide::<u32>(pattern, options), narrow, "{pattern}");
+        }
+        // A lone surrogate is no UTF-16.
+        let error = pattern_convert(
+            &[0x61u16, 0xd800],
+            PCRE2_CONVERT_GLOB | PCRE2_CONVERT_UTF,
+            None,
+        );
+        assert_eq!(error.err().map(|e| e.offset), Some(1));
     }
 
     #[test]

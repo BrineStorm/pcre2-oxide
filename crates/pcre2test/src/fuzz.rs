@@ -19,7 +19,8 @@
 //! in hex. The answer is `V <error> <offset>` or `V 0 <converted pattern>`.
 //!
 //! A line that starts with `W16` or `W32` is a case of the first kind in 16
-//! or 32 bits, with four or eight hex digits for each code unit.
+//! or 32 bits, with four or eight hex digits for each code unit. In the same
+//! way `V16` and `V32` are conversions in 16 or 32 bits.
 //!
 //! A line that starts with `X` goes through the POSIX interface. Its fields
 //! are the flags of `regcomp()`, the pattern, the flags of `regexec()`, the
@@ -81,13 +82,13 @@ fn result<U: CodeUnit>(rc: i32, data: &MatchData<U>) -> String {
 }
 
 /// Converts a pattern with the settings of a `V` line.
-fn run_conversion(fields: &[&str]) -> String {
+fn run_conversion<U: CodeUnit>(fields: &[&str]) -> String {
     let [options, pattern, separator, escape] = fields[..] else {
         return "E bad line".to_string();
     };
     let (Ok(options), Some(pattern), Ok(separator), Ok(escape)) = (
         u32::from_str_radix(options, 16),
-        bytes(pattern),
+        units::<U>(pattern),
         u32::from_str_radix(separator, 16),
         u32::from_str_radix(escape, 16),
     ) else {
@@ -99,7 +100,11 @@ fn run_conversion(fields: &[&str]) -> String {
     }
     match pattern_convert(&pattern, options, Some(&context)) {
         Ok(converted) => {
-            let hex: String = converted.iter().map(|c| format!("{c:02x}")).collect();
+            let digits = U::WIDTH as usize / 4;
+            let hex: String = converted
+                .iter()
+                .map(|c| format!("{:0digits$x}", c.to_u32()))
+                .collect();
             format!("V 0 {}", if hex.is_empty() { "-" } else { &hex })
         }
         Err(error) => format!("V {} {}", error.code, error.offset),
@@ -149,7 +154,9 @@ fn run_posix(fields: &[&str]) -> String {
 pub fn run_case(line: &str) -> String {
     let fields: Vec<&str> = line.split(' ').collect();
     match fields.first() {
-        Some(&"V") => run_conversion(&fields[1..]),
+        Some(&"V") => run_conversion::<u8>(&fields[1..]),
+        Some(&"V16") => run_conversion::<u16>(&fields[1..]),
+        Some(&"V32") => run_conversion::<u32>(&fields[1..]),
         Some(&"X") => run_posix(&fields[1..]),
         Some(&"W16") => run_match::<u16>(&fields[1..]),
         Some(&"W32") => run_match::<u32>(&fields[1..]),

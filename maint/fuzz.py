@@ -209,8 +209,21 @@ def random_wide(rng, width):
     return ("W", width, copts, pattern, mopts, subject)
 
 
+def random_wide_conversion(rng, width):
+    _, options, pattern, separator, escape = random_conversion(rng)
+    utf = options & CONVERT_UTF != 0
+    # A byte that is no UTF-8 becomes a lone surrogate, which is no UTF.
+    pattern = encode_wide(pattern.decode("utf-8", "surrogateescape"), width, utf)
+    if not utf and rng.random() < 0.3:
+        top = 0xffff if width == 16 else 0xffffffff
+        pattern.insert(rng.randrange(len(pattern) + 1), rng.randrange(256, top + 1))
+    return (f"V{width}", options, pattern, separator, escape)
+
+
 def random_case(rng, wide=False):
     if rng.random() < CONVERT_SHARE:
+        if wide and rng.random() < WIDE_SHARE:
+            return random_wide_conversion(rng, rng.choice([16, 32]))
         return random_conversion(rng)
     if rng.random() < POSIX_SHARE:
         return random_posix(rng)
@@ -280,6 +293,30 @@ class Wide:
         function("pcre2_set_match_limit", ctypes.c_int, vp, u32)(self.context, LIMIT)
         function("pcre2_set_depth_limit", ctypes.c_int, vp, u32)(self.context, LIMIT)
         self.workspace = (ctypes.c_int * DFA_WORKSPACE)()
+        self.width = width
+        self.convert_context = function("pcre2_convert_context_create", vp, vp)
+        self.convert_context_free = function("pcre2_convert_context_free", None, vp)
+        self.set_separator = function("pcre2_set_glob_separator", ctypes.c_int, vp, u32)
+        self.set_escape = function("pcre2_set_glob_escape", ctypes.c_int, vp, u32)
+        self.pattern_convert = function("pcre2_pattern_convert", ctypes.c_int, vp, sz, u32,
+                                        ctypes.POINTER(vp), ctypes.POINTER(sz), vp)
+        self.converted_free = function("pcre2_converted_pattern_free", None, vp)
+
+    def convert(self, options, pattern, separator, escape):
+        context = self.convert_context(None)
+        self.set_separator(context, separator)
+        self.set_escape(context, escape)
+        units = (self.unit * max(len(pattern), 1))(*pattern)
+        buffer, length = ctypes.c_void_p(), ctypes.c_size_t()
+        rc = self.pattern_convert(units, len(pattern), options, ctypes.byref(buffer),
+                                  ctypes.byref(length), context)
+        self.convert_context_free(context)
+        if rc != 0:
+            return f"V {rc} {length.value}"
+        converted = ctypes.cast(buffer, ctypes.POINTER(self.unit))[:length.value]
+        self.converted_free(buffer)
+        digits = self.width // 4
+        return f"V 0 {''.join(f'{u:0{digits}x}' for u in converted) or '-'}"
 
     def result(self, rc, data):
         count = self.ovector_count(data)
@@ -404,6 +441,8 @@ class Library:
             return self.posix_run(*case[1:])
         if case[0] == "W":
             return self.wide[case[1]].run(*case[2:])
+        if case[0] in ("V16", "V32"):
+            return self.wide[int(case[0][1:])].convert(*case[1:])
         return self.run(*case)
 
     def run(self, copts, pattern, mopts, subject):
@@ -430,6 +469,11 @@ def line_of(case):
     if case[0] == "V":
         _, options, pattern, separator, escape = case
         return f"V {options:x} {pattern.hex() or '-'} {separator:x} {escape:x}"
+    if case[0] in ("V16", "V32"):
+        kind, options, pattern, separator, escape = case
+        digits = int(kind[1:]) // 4
+        units = "".join(f"{u:0{digits}x}" for u in pattern) or "-"
+        return f"{kind} {options:x} {units} {separator:x} {escape:x}"
     if case[0] == "X":
         _, cflags, pattern, eflags, subject, so, eo = case
         return f"X {cflags:x} {pattern.hex() or '-'} {eflags:x} {subject.hex() or '-'} {so} {eo}"
@@ -449,6 +493,8 @@ def describe(case):
     """The pattern and the subject or the kind of conversion, for a finding."""
     if case[0] == "V":
         return f"conversion {case[2]!r} with options {case[1]:x}"
+    if case[0] in ("V16", "V32"):
+        return f"{case[0][1:]}-bit conversion {case[2]!r} with options {case[1]:x}"
     if case[0] == "X":
         return f"POSIX {case[2]!r} on {case[4]!r}"
     if case[0] == "W":

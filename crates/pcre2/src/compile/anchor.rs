@@ -260,7 +260,7 @@ impl<U: CodeUnit> AnchorInfo<'_, U> {
                     if inassert == 0 {
                         return NONE;
                     }
-                    let unit = u32::from(self.op(scode + 1));
+                    let unit = reader::unit(self.code, scode + 1);
                     if cflags >= REQ_NONE {
                         (c, cflags) = (unit, 0);
                     } else if c != unit {
@@ -274,10 +274,15 @@ impl<U: CodeUnit> AnchorInfo<'_, U> {
                     if inassert == 0 {
                         return NONE;
                     }
-                    // The first byte of a character of several bytes cannot
-                    // stand for it in either case.
-                    let unit = u32::from(self.op(scode + 1));
-                    if unit >= 0x80 {
+                    // The first code unit of a character of several units
+                    // cannot stand for it in either case.
+                    let unit = reader::unit(self.code, scode + 1);
+                    let several = match U::WIDTH {
+                        8 => unit >= 0x80,
+                        16 => (0xd800..=0xdfff).contains(&unit),
+                        _ => false,
+                    };
+                    if several {
                         return NONE;
                     }
                     if cflags >= REQ_NONE {
