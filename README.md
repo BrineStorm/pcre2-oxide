@@ -8,7 +8,8 @@ original.
 
 ## Status
 
-See [STATUS.md](STATUS.md).
+See [STATUS.md](STATUS.md). The speed of the port against the original is in
+[PERFORMANCE.md](PERFORMANCE.md).
 
 ## Scope
 

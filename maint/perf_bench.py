@@ -12,6 +12,9 @@ processes, calibrates the loops and reports the mean with its deviation.
 
 The benchmarks are the matching cases of bench.py for pcre2_match() and
 pcre2_dfa_match(), and cases of pcre2_compile() and pcre2_substitute().
+The benchmark "call" is pcre2_match() without a pattern, which returns at
+once. Its time is the cost of a call from Python, which can be taken off
+the other times.
 """
 
 import ctypes
@@ -72,6 +75,14 @@ def time_match(loops, library, pattern, options, subject, dfa):
     return time.perf_counter() - start
 
 
+def time_call(loops, library):
+    match, length = library.match, len(TEXT)
+    start = time.perf_counter()
+    for _ in range(loops):
+        match(None, TEXT, length, 0, 0, None, None)
+    return time.perf_counter() - start
+
+
 def time_compile(loops, library, pattern):
     error, offset = ctypes.c_int(), ctypes.c_size_t()
     compile_, free, length = library.compile, library.free, len(pattern)
@@ -102,6 +113,7 @@ def main():
     library = Library(args.library)
     library.lib = ctypes.CDLL(args.library)
     setup(library)
+    runner.bench_time_func("call", time_call, library)
     for name, pattern, options, subject, dfa in CASES:
         runner.bench_time_func(name, time_match, library, pattern, options, subject, dfa)
     for name, pattern in COMPILE_CASES:
