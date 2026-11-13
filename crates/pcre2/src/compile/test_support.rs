@@ -91,3 +91,17 @@ pub(super) fn chars(text: &[u8]) -> Vec<u32> {
 pub(super) fn esc(escape: i32) -> u32 {
     META_ESCAPE + escape as u32
 }
+
+/// Runs a test in a thread with a stack of 64 KiB. That is too small for a
+/// part of the compiler that calls itself for each nested group, so the
+/// tests of deep patterns show that no part does.
+pub(crate) fn with_small_stack<R: Send>(run: impl FnOnce() -> R + Send) -> R {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(64 << 10)
+            .spawn_scoped(scope, run)
+            .expect("a thread")
+            .join()
+            .expect("no panic")
+    })
+}

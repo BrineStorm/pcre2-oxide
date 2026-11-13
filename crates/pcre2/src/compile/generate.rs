@@ -54,6 +54,18 @@ pub(super) const fn max_pattern_size<U: CodeUnit>() -> usize {
     }
 }
 
+/// What `compile_regex()` gives for the outermost group.
+pub(super) struct Compiled {
+    /// The pattern cannot match the empty string.
+    pub nonempty: bool,
+    /// Its first and required code units.
+    pub cu: CodeUnits,
+    /// The end of its code.
+    pub code_end: usize,
+    /// The length of the code that the first run counts.
+    pub length: usize,
+}
+
 /// The first code unit of every match and a code unit that every match
 /// has, as far as they are known, each with its flags. A flag value from
 /// `REQ_NONE` on means that there is no such code unit.
@@ -383,27 +395,20 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
     /// the depth of the pattern takes no stack. The order of the work is
     /// the one of the original, and so is the depth that the guard of the
     /// caller sees.
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// The outermost group starts at the start of the code and of the
+    /// parsed pattern. `length` is the length that the first run counts
+    /// before it.
     pub(super) fn compile_regex(
         &mut self,
         options: u32,
         xoptions: u32,
-        codeptr: &mut usize,
-        pptrptr: &mut usize,
-        skipunits: usize,
-        lengthptr: &mut usize,
-    ) -> Result<(bool, CodeUnits), i32> {
+        length: usize,
+    ) -> Result<Compiled, i32> {
         self.check_stack()?;
         let mut outermost = Regex::default();
-        self.open_regex(
-            &mut outermost,
-            options,
-            xoptions,
-            *codeptr,
-            *pptrptr,
-            skipunits,
-        );
-        outermost.caller_length = *lengthptr;
+        self.open_regex(&mut outermost, options, xoptions, 0, 0, 0);
+        outermost.caller_length = length;
         let mut outermost_branch = Branch::default();
         self.open_branch(&mut outermost, &mut outermost_branch);
         // The list of the deeper groups keeps its memory from the first run
@@ -451,12 +456,14 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
             // The group ended. What `compile_regex()` gives to its caller.
             let (tempcode, pptr, length) = (regex.code, regex.pptr, regex.caller_length);
             let Some(start) = open.pop() else {
-                *codeptr = tempcode;
-                *pptrptr = pptr;
-                *lengthptr = length;
                 open.far.clear();
                 self.far_groups = open.far;
-                return Ok((nonempty, cu));
+                return Ok(Compiled {
+                    nonempty,
+                    cu,
+                    code_end: tempcode,
+                    length,
+                });
             };
 
             // The branch around the group goes on after it.

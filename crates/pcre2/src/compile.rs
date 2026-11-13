@@ -770,19 +770,12 @@ fn generate_code<U: CodeUnit>(
     // An error that sets no offset of its own is at the end of the pattern.
     cb.erroroffset = pattern.len();
     let mut generator = Generator::new(&mut *cb, compile_work_size(U::LINK_SIZE));
-    let mut length = 1; // The opcode that ends the code.
-    let mut ignored = 0;
     generator.put(0, OP_BRA);
-    if let Err(code) = generator.compile_regex(
-        start.external_options,
-        start.xoptions,
-        &mut 0,
-        &mut 0,
-        0,
-        &mut length,
-    ) {
-        return Err(CompileError::new(code, generator.cb.erroroffset));
-    }
+    // The length starts with the opcode that ends the code.
+    let length = match generator.compile_regex(start.external_options, start.xoptions, 1) {
+        Ok(compiled) => compiled.length,
+        Err(code) => return Err(CompileError::new(code, generator.cb.erroroffset)),
+    };
     // The lists of characters are counted in bytes, the code in code units.
     let unit_bytes = U::WIDTH as usize / 8;
     let lists_size = generator.cb.char_lists_size;
@@ -834,18 +827,11 @@ fn generate_code<U: CodeUnit>(
     generator.code = vec![U::default(); length];
     generator.lengthrun = false;
     generator.put(0, OP_BRA);
-    let mut code = 0;
-    let (nonempty, units) = match generator.compile_regex(
-        start.external_options,
-        start.xoptions,
-        &mut code,
-        &mut 0,
-        0,
-        &mut ignored,
-    ) {
-        Ok(compiled) => compiled,
-        Err(code) => return Err(CompileError::new(code, generator.cb.erroroffset)),
-    };
+    let (nonempty, units, code) =
+        match generator.compile_regex(start.external_options, start.xoptions, 0) {
+            Ok(compiled) => (compiled.nonempty, compiled.cu, compiled.code_end),
+            Err(code) => return Err(CompileError::new(code, generator.cb.erroroffset)),
+        };
     generator.put(code, OP_END);
     let usedlength = code + 1;
     if usedlength > length || generator.overflow {
@@ -1059,6 +1045,7 @@ fn finish_compile<U: CodeUnit>(
 
 #[cfg(test)]
 mod tests {
+    use super::test_support::with_small_stack;
     use super::*;
     use crate::internal::{OP_CHAR, OP_KET, PCRE2_OPTIMIZATION_ALL};
     use std::sync::{Arc, Mutex};
@@ -1453,23 +1440,17 @@ mod tests {
         assert_eq!(run(b"(?<=", 65536, 100_000), Err(ERR22));
     }
 
-    /// Compiles a pattern of ASCII characters in one width, in a thread
-    /// with a stack of 64 KiB. That is too small for a code generator that
-    /// calls itself for each nested group. Returns the length of the code.
+    /// Compiles a pattern of ASCII characters in one width on a small
+    /// stack. Returns the length of the code.
     fn on_small_stack<U: CodeUnit>(pattern: Vec<u8>) -> Result<usize, i32> {
-        std::thread::Builder::new()
-            .stack_size(64 << 10)
-            .spawn(move || {
-                let units: Vec<U> = pattern.iter().map(|&c| U::from_u32(c.into())).collect();
-                let mut context = CompileContext::new();
-                context.set_parens_nest_limit(100_000);
-                compile(&units, 0, Some(&context))
-                    .map(|code| code.real_code().code.len())
-                    .map_err(|e| e.code)
-            })
-            .unwrap()
-            .join()
-            .unwrap()
+        with_small_stack(move || {
+            let units: Vec<U> = pattern.iter().map(|&c| U::from_u32(c.into())).collect();
+            let mut context = CompileContext::new();
+            context.set_parens_nest_limit(100_000);
+            compile(&units, 0, Some(&context))
+                .map(|code| code.real_code().code.len())
+                .map_err(|e| e.code)
+        })
     }
 
     /// `count` groups inside one another around one character.
@@ -1550,22 +1531,17 @@ mod tests {
     }
 
     /// What the study finds for a pattern of ASCII characters in one width,
-    /// compiled in a thread with a stack of 64 KiB. It is the least length
-    /// of a match and whether the pattern has a map of its start.
+    /// compiled on a small stack. It is the least length of a match and
+    /// whether the pattern has a map of its start.
     fn study_on_small_stack<U: CodeUnit>(pattern: Vec<u8>) -> Result<(u16, bool), i32> {
-        std::thread::Builder::new()
-            .stack_size(64 << 10)
-            .spawn(move || {
-                let units: Vec<U> = pattern.iter().map(|&c| U::from_u32(c.into())).collect();
-                let mut context = CompileContext::new();
-                context.set_parens_nest_limit(100_000);
-                compile(&units, 0, Some(&context))
-                    .map(|code| (code.re.minlength, code.re.flags & PCRE2_FIRSTMAPSET != 0))
-                    .map_err(|e| e.code)
-            })
-            .unwrap()
-            .join()
-            .unwrap()
+        with_small_stack(move || {
+            let units: Vec<U> = pattern.iter().map(|&c| U::from_u32(c.into())).collect();
+            let mut context = CompileContext::new();
+            context.set_parens_nest_limit(100_000);
+            compile(&units, 0, Some(&context))
+                .map(|code| (code.re.minlength, code.re.flags & PCRE2_FIRSTMAPSET != 0))
+                .map_err(|e| e.code)
+        })
     }
 
     /// `count` groups in a row. Each has `a` and what `link` gives for the
@@ -1673,12 +1649,8 @@ mod tests {
         ] {
             let pattern = pattern.to_vec();
             let here = compile(&pattern, 0, None).map(|code| code.real_code().clone());
-            let small = std::thread::Builder::new()
-                .stack_size(64 << 10)
-                .spawn(move || compile(&pattern, 0, None).map(|code| code.real_code().clone()))
-                .unwrap()
-                .join()
-                .unwrap();
+            let small =
+                with_small_stack(move || compile(&pattern, 0, None).map(|c| c.real_code().clone()));
             let (here, small) = (here.unwrap(), small.unwrap());
             assert_eq!(
                 (
@@ -1698,7 +1670,7 @@ mod tests {
     }
 
     #[test]
-    fn long_chain_of_calls_in_a_lookbehind_is_measured() {
+    fn long_chain_of_calls_inside_groups_is_measured() {
         // Each group calls the next one, inside groups of its own.
         let chain = |count: usize, wrap: usize| {
             let mut pattern = b"(?<=(?1))".to_vec();
@@ -1713,10 +1685,9 @@ mod tests {
             }
             compile(&pattern, 0, None).map(|code| code.real_code().max_lookbehind)
         };
-        // The values of the original, read from its library.
-        assert_eq!(chain(1500, 0), Ok(1500));
-        assert_eq!(chain(2000, 0), Ok(2000));
-        assert_eq!(chain(2001, 0), Err(CompileError::new(ERR35, 0)));
+        // The values of the original, read from its library. The test of
+        // the chain without the groups around each call is with the check
+        // of lookbehinds.
         assert_eq!(chain(400, 4), Ok(400));
         assert_eq!(chain(401, 4), Err(CompileError::new(ERR35, 0)));
     }

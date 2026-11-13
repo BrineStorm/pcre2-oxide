@@ -1511,14 +1511,7 @@ mod tests {
         let mut cb = block(pattern, LF);
         cb.parens_nest_limit = 5000;
         parse_regex(0, 0, 0, &mut cb).map_err(|code| (code, cb.erroroffset))?;
-        let result = std::thread::scope(|scope| {
-            std::thread::Builder::new()
-                .stack_size(64 << 10)
-                .spawn_scoped(scope, || check_lookbehinds(&mut cb))
-                .unwrap()
-                .join()
-                .unwrap()
-        });
+        let result = with_small_stack(|| check_lookbehinds(&mut cb));
         match result {
             Ok(()) => Ok(cb.max_lookbehind),
             Err(code) => Err((code, cb.erroroffset)),
