@@ -259,7 +259,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             return Ok(Step::Next);
         }
         if reptype == REPTYPE_MIN {
-            return Ok(self.try_rest(if caseless { RM25 } else { RM27 }));
+            return self.char_min_try(caseless);
         }
         self.fm().locals.start_eptr = self.fr().eptr;
         for _ in min..max {
@@ -302,7 +302,19 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if let Some(outcome) = self.char_min_step(caseless) {
             return outcome;
         }
-        Ok(self.try_rest(if caseless { RM25 } else { RM27 }))
+        self.char_min_try(caseless)
+    }
+
+    /// Tries the rest of the pattern after a minimizing repeat of a
+    /// character.
+    #[inline(never)]
+    fn char_min_try(&mut self, caseless: bool) -> Outcome {
+        self.lazy_try(if caseless { RM25 } else { RM27 }, move |m| {
+            if !m.count_up() {
+                return Some(Ok(Step::Return(MATCH_NOMATCH)));
+            }
+            m.char_min_step(caseless)
+        })
     }
 
     /// The backing off of a maximizing repeat of a character of one code

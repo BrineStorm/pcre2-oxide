@@ -492,6 +492,35 @@ impl<'a, U: CodeUnit> Matcher<'a, U> {
         }
     }
 
+    /// `RMATCH` to the rest of the pattern after a minimizing repeat, which
+    /// resumes at `rm`. While the rest fails in the simple opcodes at its
+    /// start, `next` takes one more item for the repeat as the resume
+    /// does, and gives the outcome when it cannot.
+    #[inline(always)]
+    pub(super) fn lazy_try(
+        &mut self,
+        rm: u8,
+        next: impl Fn(&mut Self) -> Option<Outcome>,
+    ) -> Outcome {
+        if !self.peekable(self.fr().ecode) {
+            return Ok(self.rmatch(self.fr().ecode, rm, 0));
+        }
+        self.lazy_loop(rm, next)
+    }
+
+    #[inline(never)]
+    fn lazy_loop(&mut self, rm: u8, next: impl Fn(&mut Self) -> Option<Outcome>) -> Outcome {
+        let hot = self.hot();
+        loop {
+            if let Some(start) = self.rest_start(&hot)? {
+                return Ok(self.rmatch_at(start, rm, 0));
+            }
+            if let Some(outcome) = next(self) {
+                return outcome;
+            }
+        }
+    }
+
     /// `RMATCH` from the current code position, as `frame_start()`.
     #[inline(always)]
     pub(super) fn rest_start(&mut self, hot: &Hot<'a, U>) -> Result<Option<(usize, usize)>, i32> {

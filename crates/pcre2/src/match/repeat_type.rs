@@ -102,7 +102,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             return Ok(Step::Next);
         }
         if reptype == REPTYPE_MIN {
-            return Ok(self.try_rest(self.type_min_resume_point()));
+            return self.type_min_try();
         }
         self.fm().locals.start_eptr = self.fr().eptr;
         self.type_max_scan(ctype, min, max)?;
@@ -209,18 +209,37 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if rrc != MATCH_NOMATCH {
             return Ok(Step::Return(rrc));
         }
-        if !self.count_up() {
+        if !self.type_min_next()? {
             return Ok(Step::Return(MATCH_NOMATCH));
+        }
+        self.type_min_try()
+    }
+
+    /// Tries the rest of the pattern after a minimizing type repeat.
+    #[inline(never)]
+    fn type_min_try(&mut self) -> Outcome {
+        self.lazy_try(self.type_min_resume_point(), |m| match m.type_min_next() {
+            Ok(true) => None,
+            Ok(false) => Some(Ok(Step::Return(MATCH_NOMATCH))),
+            Err(rc) => Some(Err(rc)),
+        })
+    }
+
+    /// Takes one more character for a minimizing type repeat after a try
+    /// of the rest that failed. False when the repeat can take no more.
+    fn type_min_next(&mut self) -> Result<bool, i32> {
+        if !self.count_up() {
+            return Ok(false);
         }
         let eptr = self.fr().eptr;
         let end = self.mb.end_subject;
         if eptr >= end {
             self.scheck_partial()?;
-            return Ok(Step::Return(MATCH_NOMATCH));
+            return Ok(false);
         }
         let ctype = self.fr().locals.c as u8;
         if ctype == OP_ANY && self.is_newline(eptr) {
-            return Ok(Step::Return(MATCH_NOMATCH));
+            return Ok(false);
         }
         let fc = self.next_char();
         let after = self.fr().eptr;
@@ -247,10 +266,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             }
             _ => self.has_type(ctype, fc).ok_or(PCRE2_ERROR_INTERNAL)?,
         };
-        if !ok {
-            return Ok(Step::Return(MATCH_NOMATCH));
-        }
-        Ok(self.try_rest(self.type_min_resume_point()))
+        Ok(ok)
     }
 
     /// Takes as many characters of a type as a maximizing repeat may, from

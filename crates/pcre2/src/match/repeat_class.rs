@@ -145,7 +145,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         }
         let (min_resume, max_resume) = self.class_resumes();
         if reptype == REPTYPE_MIN {
-            return Ok(self.try_rest(min_resume));
+            return self.class_min_try(min_resume);
         }
 
         self.fm().locals.start_eptr = self.fr().eptr;
@@ -216,7 +216,18 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if let Some(outcome) = self.class_step() {
             return outcome;
         }
-        Ok(self.try_rest(self.class_resumes().0))
+        self.class_min_try(self.class_resumes().0)
+    }
+
+    /// Tries the rest of the pattern after a minimizing class repeat.
+    #[inline(never)]
+    fn class_min_try(&mut self, rm: u8) -> Outcome {
+        self.lazy_try(rm, |m| {
+            if !m.count_up() {
+                return Some(Ok(Step::Return(MATCH_NOMATCH)));
+            }
+            m.class_step()
+        })
     }
 
     /// `RM24`, `RM101`, `RM103` and `RM201`, after a try of a maximizing
