@@ -29,11 +29,12 @@ use crate::consts::*;
 use crate::context::CompileContext;
 use crate::find_bracket::{find_bracket, find_recurse};
 use crate::internal::{
-    CBITS_OFFSET, CTYPES_OFFSET, FCC_OFFSET, MAX_UTF_CODE_POINT, OP_BRA, OP_END, PCRE2_BSR_SET,
-    PCRE2_DEREF_TABLES, PCRE2_FIRSTCASELESS, PCRE2_FIRSTMAPSET, PCRE2_FIRSTSET, PCRE2_HASACCEPT,
-    PCRE2_LASTCASELESS, PCRE2_LASTSET, PCRE2_MATCH_EMPTY, PCRE2_NE_ATST_SET, PCRE2_NL_SET,
-    PCRE2_NOJIT, PCRE2_NOTEMPTY_SET, PCRE2_OPTIM_AUTO_POSSESS, PCRE2_OPTIM_DOTSTAR_ANCHOR,
-    PCRE2_OPTIM_START_OPTIMIZE, PCRE2_STARTLINE,
+    CBITS_OFFSET, CTYPES_OFFSET, FCC_OFFSET, MAX_UTF_CODE_POINT, OP_ASSERT, OP_BRA, OP_END, OP_KET,
+    OP_KETRPOS, OP_SCOND, PCRE2_BSR_SET, PCRE2_DEREF_TABLES, PCRE2_FIRSTCASELESS,
+    PCRE2_FIRSTMAPSET, PCRE2_FIRSTSET, PCRE2_HASACCEPT, PCRE2_LASTCASELESS, PCRE2_LASTSET,
+    PCRE2_MATCH_EMPTY, PCRE2_NE_ATST_SET, PCRE2_NL_SET, PCRE2_NOJIT, PCRE2_NOTEMPTY_SET,
+    PCRE2_OPTIM_AUTO_POSSESS, PCRE2_OPTIM_DOTSTAR_ANCHOR, PCRE2_OPTIM_START_OPTIMIZE,
+    PCRE2_STARTLINE,
 };
 use crate::newline::Newline;
 use crate::reader;
@@ -778,6 +779,27 @@ fn with_stack<T: Send>(depth: usize, work: impl FnOnce() -> T + Send) -> Option<
     })
 }
 
+/// The deepest nesting of groups in compiled code. A repeat of a group
+/// with a limit nests copies of it, so the code can nest deeper than the
+/// pattern.
+fn code_nesting<U: CodeUnit>(code: &[U], utf: bool) -> usize {
+    let (mut depth, mut deepest, mut at) = (0usize, 0, 0);
+    while at < code.len() {
+        match reader::op(code, at) {
+            OP_END => break,
+            OP_ASSERT..=OP_SCOND => {
+                depth += 1;
+                deepest = deepest.max(depth);
+            }
+            OP_KET..=OP_KETRPOS => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        // Damaged code must not stop the walk.
+        at = reader::next_item(code, at, utf).max(at + 1);
+    }
+    deepest
+}
+
 /// The part of `pcre2_compile()` after the first pass. It sets the lengths
 /// of the lookbehinds, runs the code generator twice and makes the
 /// compiled pattern.
@@ -1049,11 +1071,21 @@ fn finish_compile<U: CodeUnit>(
     if start.optim_flags & PCRE2_OPTIM_START_OPTIMIZE != 0 {
         // The study finds the least length of a match. It fails only on
         // code that is broken. It calls itself for each group that it
-        // enters and for each call of a group that it follows, which can go
-        // deeper than the nesting of the pattern, as for a chain of calls
-        // or a group that a repeat copies into itself. Each level stands on
-        // an opcode with a link, so the code limits the depth.
-        let depth = (re.code.len() / (1 + U::LINK_SIZE)).min(STUDY_DEPTH_LIMIT);
+        // enters, which the nesting of the code limits, and for each
+        // call of a group or back reference that it follows. A chain of
+        // those enters each group once at most, and each group in it adds
+        // the nesting of the code again. A level of nesting takes two
+        // levels of the study, which runs the scan of the least length and
+        // the one of the start map. Most patterns stay on the stack of the
+        // caller.
+        let utf = re.overall_options & PCRE2_UTF != 0;
+        let nesting = 2 * (code_nesting(&re.code, utf) + 2);
+        let depth = if cb.had_recurse || cb.top_backref > 0 {
+            nesting.saturating_mul(cb.bracount as usize + 2)
+        } else {
+            nesting
+        };
+        let depth = depth.min(STUDY_DEPTH_LIMIT);
         match with_stack(depth, || crate::study::study(&mut re)) {
             Some(Ok(())) => {}
             Some(Err(_)) => return Err(CompileError::new(ERR31, 0)),
@@ -1074,7 +1106,7 @@ fn finish_compile<U: CodeUnit>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::internal::{OP_CHAR, OP_KET, PCRE2_OPTIMIZATION_ALL};
+    use crate::internal::{OP_CHAR, PCRE2_OPTIMIZATION_ALL};
     use std::sync::{Arc, Mutex};
 
     fn start(pattern: &[u8], options: u32) -> Result<Start, CompileError> {

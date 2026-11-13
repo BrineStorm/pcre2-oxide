@@ -201,9 +201,10 @@ and fuzzing with the answers of the original.
   list.
 - A DFA match takes no stack for nested assertions and calls of groups. Their memory is
   on the heap, within the heap limit, where the original also uses its stack.
-- A pattern that nests more than 32 groups is compiled in a thread of its own, with a
-  stack for its depth. The original uses the stack of the caller and leaves the check to
-  an optional stack guard.
+- A pattern that nests more than 32 groups, or whose lookbehinds or calls of groups can
+  take the compiler deeper than that, is compiled partly in a thread of its own, with a
+  stack for its depth. The compile recursion guard is then called in that thread. The
+  original uses the stack of the caller and leaves the check to an optional stack guard.
 
 - The driver knows the C locale only. A pattern with another locale is refused the way the
   original refuses a locale that the system lacks.
