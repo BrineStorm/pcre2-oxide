@@ -18,6 +18,7 @@ mod compile;
 mod context;
 mod convert;
 pub mod exports;
+mod locale;
 mod match_data;
 mod matcher;
 mod memctl;

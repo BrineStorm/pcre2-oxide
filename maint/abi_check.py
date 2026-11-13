@@ -7,7 +7,8 @@ of tests/original_code.txt are compiled and serialized, the patterns and
 subjects of tests/original_match.txt matched and the cases of
 tests/original_substitute.txt substituted, in all three widths, with
 random conversions of globs and POSIX patterns and random cases of the
-POSIX functions from fuzz.py.
+POSIX functions from fuzz.py. The character tables of pcre2_maketables()
+are compared in a few locales of the universal C runtime.
 
 Usage: abi_check.py [port library] [directory of the original libraries]
 
@@ -595,6 +596,34 @@ def first_difference(port, original, path=()):
     return path, port, original
 
 
+TABLES_LENGTH = 1088
+LC_CTYPE = 2
+LOCALES = ["C", "French_France.1252", "Russian_Russia.1251", "Greek_Greece.1253",
+           "Polish_Poland.1250", "Japanese_Japan.932"]
+
+
+def locale_tables(lib):
+    make, free = lib.pcre2_maketables_8, lib.pcre2_maketables_free_8
+    make.restype, make.argtypes = ctypes.c_void_p, [ctypes.c_void_p]
+    free.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    tables = make(None)
+    data = ctypes.string_at(tables, TABLES_LENGTH)
+    free(None, tables)
+    return data
+
+
+def compare_locales(port_lib, original_lib, failures):
+    ucrt = ctypes.CDLL("ucrtbase")
+    ucrt.setlocale.restype, ucrt.setlocale.argtypes = ctypes.c_char_p, [ctypes.c_int, ctypes.c_char_p]
+    for name in LOCALES:
+        if ucrt.setlocale(LC_CTYPE, name.encode()) is None:
+            print(f"locale {name} is missing")
+            continue
+        compare(f"maketables {name}", list(locale_tables(port_lib)), list(locale_tables(original_lib)),
+                failures)
+    ucrt.setlocale(LC_CTYPE, b"C")
+
+
 def compare(label, port, original, failures):
     if port != original:
         failures.append(label)
@@ -667,6 +696,7 @@ def main():
             compare(f"{width}-bit convert {options:08x} {pattern!r}",
                     port.run_conversion(options, units, separator, escape),
                     original.run_conversion(options, units, separator, escape), failures)
+    compare_locales(port_lib, ctypes.CDLL(str(original_dir / "libpcre2-8-0.dll")), failures)
     port_posix = posix_library(port_path)
     original_posix = posix_library(original_dir / "libpcre2-posix-3.dll")
     rng = random.Random(0)

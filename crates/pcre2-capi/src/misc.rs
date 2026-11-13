@@ -14,6 +14,7 @@ use pcre2_rs::*;
 
 use crate::compile::CodeBlock;
 use crate::context::{memctl_from, GeneralContext};
+use crate::locale::locale_tables;
 use crate::memctl;
 
 /// `pcre2_config()`. A string is written in code units of the width, and
@@ -79,8 +80,8 @@ pub unsafe fn error_message<U: CodeUnit>(enumber: c_int, buffer: *mut U, size: u
     get_error_message(enumber, buffer)
 }
 
-/// `pcre2_maketables()`. The tables are those of the C locale, the only
-/// locale of the port. The caller frees them with `pcre2_maketables_free()`.
+/// `pcre2_maketables()`. The tables are those of the current locale of the
+/// C library. The caller frees them with `pcre2_maketables_free()`.
 ///
 /// # Safety
 ///
@@ -89,7 +90,7 @@ pub unsafe fn make_tables(gcontext: *const GeneralContext) -> *const u8 {
     // SAFETY: the caller promises a live context.
     let block = memctl::malloc(&unsafe { memctl_from(gcontext) }, TABLES_LENGTH);
     if !block.is_null() {
-        let tables = maketables();
+        let tables = locale_tables();
         // SAFETY: the block has room for the tables.
         unsafe { ptr::copy_nonoverlapping(tables.as_ptr(), block, TABLES_LENGTH) };
     }

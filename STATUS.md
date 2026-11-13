@@ -223,8 +223,9 @@ and fuzzing with the answers of the original.
   frames of a match, from the allocator of Rust, and a lack of it there ends the process.
   A general context with only one of the two functions uses the allocator of Rust for
   both.
-- `pcre2_maketables()` of the C interface gives the tables of the C locale whatever the
-  locale of the C runtime is.
+- `pcre2_maketables()` of the C interface reads the locale of the universal C runtime on
+  Windows, which programs of current compilers use. A program on the older `msvcrt.dll`
+  gets the tables of the locale that the universal C runtime has.
 - `pcre2grep` reads files with the C locale alone and without zlib or libbz2. It joins
   paths with `/`, and a directory read as a file gives no data, as on Unix. With `-m` it
   leaves a file on its standard input after the last line it read, where the system lets
