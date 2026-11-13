@@ -178,7 +178,8 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   test driver, and every part of the script passes.
 
 The driver prints a `** Not implemented` line only for the `memory` modifier on a subject
-line, which shows the memory that a match takes in the original. No test file uses it.
+line, which shows the memory that a match takes in the original. Among the test files only
+`testinputheap` uses it, and the RunTest script runs that file on request.
 
 ## Next
 
@@ -222,8 +223,12 @@ and fuzzing with the answers of the original.
   65536 open atomic groups or assertions passes its parser as balanced. The port refuses
   such a pattern as nested too deeply. Capture groups past the limit get the error of the
   original.
-- The `-E` mode and the version banner of the driver are absent. The test suite runs
-  without them.
+- The driver has the options `-q`, `-8`, `-16`, `-32`, `-C` and `-error`. The other options
+  of the original are absent, such as `-E`, `-pattern`, `-subject`, `-LM` and `-help`, and so
+  are the version banner and the interactive mode. The test files run without them. Test 0 of
+  the RunTest script calls some of them.
+- The `framesize` modifier of a pattern prints nothing. Among the test files only
+  `testinputheap` uses it.
 - The bytes of padding between the names and the lists of characters are zero. The
   original leaves them as the memory had them.
 - When a memory function of the caller has no memory for the work of the library, the
