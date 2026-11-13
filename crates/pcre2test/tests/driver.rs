@@ -290,7 +290,11 @@ fn program(arguments: &[&str]) -> (Option<i32>, String, String) {
     (
         output.status.code(),
         String::from_utf8(output.stdout).unwrap(),
-        String::from_utf8(output.stderr).unwrap(),
+        // On Windows the standard error stream ends lines with CRLF, as
+        // the one of the original does.
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .replace("\r\n", "\n"),
     )
 }
 
@@ -325,9 +329,11 @@ fn error_option_of_the_program_shows_messages() {
             "pcre2test: Missing value for -error\n".to_string()
         )
     );
-    // The list is shown after all options are read.
+    // The list is shown after all options are read. An unknown option
+    // shows the usage text instead.
     let (code, output, _) = program(&["-error", "101", "-bogus"]);
-    assert_eq!((code, output), (Some(1), String::new()));
+    assert_eq!(code, Some(1));
+    assert!(output.starts_with("Usage:"));
 }
 
 #[test]

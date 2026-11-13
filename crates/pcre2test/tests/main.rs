@@ -2,6 +2,7 @@
 //! directory small.
 
 mod bytecode;
+mod cli;
 mod dfa;
 mod driver;
 mod header;

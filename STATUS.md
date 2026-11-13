@@ -238,10 +238,11 @@ The queue closes the known gaps below, in this order.
 - A repeat in an expanded pattern that does not fit into memory gives the message of the
   original with the size that the driver could not get, which depends on the memory of
   the system.
-- The driver has the options `-q`, `-8`, `-16`, `-32`, `-C` and `-error`. The other options
-  of the original are absent, such as `-E`, `-pattern`, `-subject`, `-LM` and `-help`, and so
-  are the version banner and the interactive mode. The test files run without them. Test 0 of
-  the RunTest script calls some of them.
+- The driver lacks the options `-LM`, `-LP`, `-LS`, `-unittest`, `-malloc`, `-t`, `-tm`,
+  `-T`, `-TM` and `--colour` of the original, and its interactive mode. Test 0 of the RunTest
+  script calls some of them. `tests/original_driver.txt`, written by
+  `maint/original_driver.py`, checks the other options against the test program of the
+  original.
 - The bytes of padding between the names and the lists of characters are zero. The
   original leaves them as the memory had them.
 - When a memory function of the caller has no memory for the work of the library, the

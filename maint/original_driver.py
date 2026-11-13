@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Writes tests/original_driver.txt, the answers of the test program of the
+original to command lines of the driver.
+
+Usage: original_driver.py <pcre2test of the original>
+
+The program must be PCRE2 of the version in upstream/. It runs in
+upstream/testdata, so that the file names of the cases are those of the
+test files. A case is a list of arguments and a standard input, and the
+answer is the exit code, the standard output and the standard error
+stream. The test `cli` of the driver gives the same cases to the driver
+and compares.
+
+A build of the original with libedit says so in its usage text, where the
+port says that it is not linked with readline(). That line is replaced by
+the one of a build without it. Cases whose answers depend on JIT are left
+out.
+"""
+
+import pathlib
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+OUTPUT = ROOT / "tests" / "original_driver.txt"
+TESTDATA = ROOT / "upstream" / "testdata"
+
+READLINE = b"If input is a terminal, readline() is used to read from it."
+NO_READLINE = b"This version of pcre2test is not linked with readline()."
+
+SIMPLE = b"/a(b)c/\n    abc\n    xyz\n\n/(?<n>x)+/I\n    xxx\n"
+COMMANDS = b"#pattern info\n#if !ebcdic\n/a/\n    a\n#endif\n#subject dfa\n/b|bb/\n    bb\n"
+
+CASES = [
+    ([], SIMPLE),
+    (["-q"], SIMPLE),
+    (["-16"], SIMPLE),
+    (["-32", "-q"], SIMPLE),
+    (["-help"], b""),
+    (["--help"], b""),
+    (["-v"], b""),
+    (["--version"], b""),
+    (["-vanything"], b""),
+    (["-16", "-v"], b""),
+    (["-x"], b""),
+    (["--"], b""),
+    (["-error"], b""),
+    (["-error", "1,2,101"], b""),
+    (["-16", "-error", "-1,0,99"], b""),
+    (["-error", "1,x"], b""),
+    (["-error", "99999999999"], b""),
+    (["-pattern"], b""),
+    (["-subject"], b""),
+    (["-pattern", "INVALID"], SIMPLE),
+    (["-subject", "INVALID"], SIMPLE),
+    (["-pattern", "debug", "-q"], SIMPLE),
+    (["-subject", "notempty,aftertext", "-q"], SIMPLE),
+    (["-pattern", "info", "-subject", "dfa", "-q"], SIMPLE),
+    (["-S", "1"], SIMPLE),
+    (["-S", "x"], SIMPLE),
+    (["-S"], SIMPLE),
+    (["-b", "-q"], SIMPLE),
+    (["-d", "-q"], SIMPLE),
+    (["-i", "-q"], SIMPLE),
+    (["-dfa", "-q"], SIMPLE),
+    (["-ac", "-q"], SIMPLE),
+    (["-AC", "-q"], SIMPLE),
+    (["-E", "-q"], COMMANDS),
+    (["-q"], COMMANDS),
+    (["-q", "-"], SIMPLE),
+    (["-q", "reallydoesnotexist"], b""),
+    (["-q", "-", "reallydoesnotexist/outfile"], SIMPLE),
+    (["-q", "testinput1", "reallydoesnotexist/outfile"], b""),
+    (["--color=bad"], b""),
+    (["--colour=xyz"], b""),
+    (["-C", "linksize"], b""),
+    (["-16", "-C", "linksize"], b""),
+    (["-32", "-C", "linksize"], b""),
+    (["-C", "unicode"], b""),
+    (["-C", "newline"], b""),
+    (["-C", "bsr"], b""),
+    (["-C", "backslash-C"], b""),
+    (["-C", "pcre2-16"], b""),
+    (["-C", "nonsense"], b""),
+    (["-q", "-8", "-16", "-8"], SIMPLE),
+]
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    program = str(pathlib.Path(sys.argv[1]).resolve())
+    lines = [
+        "# Answers of the test program of the original to command lines.",
+        "# Written by maint/original_driver.py. Fields in hex: the arguments, each",
+        "# ended by a zero, the standard input, the exit code, the standard output",
+        "# and the standard error stream. An empty field is a hyphen.",
+    ]
+    for args, stdin in CASES:
+        done = subprocess.run([program, *args], input=stdin, capture_output=True,
+                              cwd=TESTDATA, check=False)
+        stdout = done.stdout.replace(READLINE, NO_READLINE)
+        fields = [
+            b"".join(arg.encode() + b"\0" for arg in args),
+            stdin,
+            str(done.returncode).encode(),
+            stdout,
+            done.stderr,
+        ]
+        hexed = [field.hex() or "-" if i != 2 else field.decode() for i, field in enumerate(fields)]
+        lines.append(f"# {' '.join(args)}")
+        lines.append(" ".join(hexed))
+    OUTPUT.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    print(f"{len(CASES)} cases written to {OUTPUT}")
+
+
+if __name__ == "__main__":
+    main()

@@ -32,6 +32,7 @@ mod substitute;
 mod substring;
 
 pub use allocator::Allocator;
+pub use libc::fopen_error;
 pub use locale::tables_for_locale;
 
 #[cfg(test)]

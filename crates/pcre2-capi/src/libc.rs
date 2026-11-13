@@ -89,3 +89,90 @@ pub unsafe extern "C" fn free(block: *mut c_void, _data: *mut c_void) {
     // SAFETY: the caller promises a block of malloc().
     unsafe { c_free(block) }
 }
+
+/// Opens a file with `fopen()` of the C library, as the test program of the
+/// original opens its input and output files, and closes it again. Gives
+/// the text of `strerror()` for the error when the file cannot be opened.
+/// `write` opens it for writing, which creates the file or empties it.
+pub fn fopen_error(path: &std::path::Path, write: bool) -> Option<String> {
+    crt_files::fopen_error(path, write)
+}
+
+#[cfg(all(windows, not(miri)))]
+mod crt_files {
+    use std::ffi::{c_char, c_int, c_void, CStr};
+    use std::os::windows::ffi::OsStrExt;
+
+    use super::function;
+
+    type Wfopen = unsafe extern "C" fn(*const u16, *const u16) -> *mut c_void;
+    type Fclose = unsafe extern "C" fn(*mut c_void) -> c_int;
+    type Errno = unsafe extern "C" fn() -> *mut c_int;
+    type Strerror = unsafe extern "C" fn(c_int) -> *const c_char;
+
+    pub fn fopen_error(path: &std::path::Path, write: bool) -> Option<String> {
+        let (wfopen, fclose, errno, strerror) = (
+            function(c"_wfopen")?,
+            function(c"fclose")?,
+            function(c"_errno")?,
+            function(c"strerror")?,
+        );
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let mode: &[u16] = if write {
+            &[b'w' as u16, b'b' as u16, 0]
+        } else {
+            &[b'r' as u16, 0]
+        };
+        // SAFETY: the functions have these types, and the strings end with
+        // a zero. A stream that opens is closed at once.
+        unsafe {
+            let wfopen = std::mem::transmute::<*mut c_void, Wfopen>(wfopen);
+            let fclose = std::mem::transmute::<*mut c_void, Fclose>(fclose);
+            let errno = std::mem::transmute::<*mut c_void, Errno>(errno);
+            let strerror = std::mem::transmute::<*mut c_void, Strerror>(strerror);
+            let file = wfopen(wide.as_ptr(), mode.as_ptr());
+            if !file.is_null() {
+                fclose(file);
+                return None;
+            }
+            let text = strerror(*errno());
+            (!text.is_null()).then(|| CStr::from_ptr(text).to_string_lossy().into_owned())
+        }
+    }
+}
+
+#[cfg(all(not(windows), not(miri)))]
+mod crt_files {
+    use std::ffi::{c_char, c_int, c_void, CStr, CString};
+    use std::os::unix::ffi::OsStrExt;
+
+    unsafe extern "C" {
+        fn fopen(path: *const c_char, mode: *const c_char) -> *mut c_void;
+        fn fclose(file: *mut c_void) -> c_int;
+        fn strerror(errno: c_int) -> *const c_char;
+    }
+
+    pub fn fopen_error(path: &std::path::Path, write: bool) -> Option<String> {
+        let path = CString::new(path.as_os_str().as_bytes()).ok()?;
+        let mode = if write { c"wb" } else { c"rb" };
+        // SAFETY: the strings end with a zero. A stream that opens is
+        // closed at once.
+        unsafe {
+            let file = fopen(path.as_ptr(), mode.as_ptr());
+            if !file.is_null() {
+                fclose(file);
+                return None;
+            }
+            let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            let text = strerror(errno);
+            (!text.is_null()).then(|| CStr::from_ptr(text).to_string_lossy().into_owned())
+        }
+    }
+}
+
+#[cfg(miri)]
+mod crt_files {
+    pub fn fopen_error(_path: &std::path::Path, _write: bool) -> Option<String> {
+        None
+    }
+}

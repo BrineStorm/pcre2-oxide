@@ -15,6 +15,7 @@
 #![forbid(unsafe_code)]
 
 mod callout;
+pub mod cli;
 mod command;
 pub mod config;
 mod data;
@@ -94,8 +95,9 @@ pub fn run_in(input: &[u8], files: &Path) -> Run {
 
 /// The library that a run tests, by the width of its code units. The
 /// options `-8`, `-16` and `-32` of pcre2test select it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
+    #[default]
     Bits8,
     Bits16,
     Bits32,
@@ -108,6 +110,83 @@ pub fn run_in_mode(input: &[u8], files: &Path, mode: Mode) -> Run {
         Mode::Bits8 => run_session::<u8>(input, files),
         Mode::Bits16 => run_session::<u16>(input, files),
         Mode::Bits32 => run_session::<u32>(input, files),
+    }
+}
+
+/// What the command line of the original sets for a run, apart from the
+/// files.
+#[derive(Debug, Clone, Default)]
+pub struct Settings {
+    pub mode: Mode,
+    /// `-q`, no version banner.
+    pub quiet: bool,
+    /// `-E`, only the lines that start with `#` are acted on.
+    pub preprocess_only: bool,
+    /// Options for every pattern, `PCRE2_AUTO_CALLOUT` of `-ac` and `-AC`.
+    pub pattern_options: u32,
+    /// Controls for every pattern, of `-b`, `-d`, `-i` and `-jit...`.
+    pub pattern_control: u32,
+    /// `-jit`, `-jitfast` and `-jitverify`.
+    pub jit: bool,
+    /// Controls for every subject, of `-dfa`.
+    pub subject_control: u32,
+    /// More controls for every subject, of `-AC`.
+    pub subject_control2: u32,
+    /// The text of `-pattern` and of `-subject`.
+    pub pattern_modifiers: Option<Vec<u8>>,
+    pub subject_modifiers: Option<Vec<u8>>,
+}
+
+/// Processes a whole test file with the settings of a command line. Its
+/// banner, when not quiet, starts the output.
+pub fn run_with(input: &[u8], files: &Path, settings: &Settings) -> Run {
+    match settings.mode {
+        Mode::Bits8 => run_session_with::<u8>(input, files, settings),
+        Mode::Bits16 => run_session_with::<u16>(input, files, settings),
+        Mode::Bits32 => run_session_with::<u32>(input, files, settings),
+    }
+}
+
+/// The messages of the original for invalid `-pattern` and `-subject`
+/// texts, which it writes to the standard error stream before it opens any
+/// file. `None` when they are valid.
+pub fn default_modifier_errors(settings: &Settings) -> Option<Vec<u8>> {
+    let check = match settings.mode {
+        Mode::Bits8 => Session::<u8>::in_dir(b"", Path::new(".")).apply(settings),
+        Mode::Bits16 => Session::<u16>::in_dir(b"", Path::new(".")).apply(settings),
+        Mode::Bits32 => Session::<u32>::in_dir(b"", Path::new(".")).apply(settings),
+    };
+    check.err()
+}
+
+fn run_session_with<U: CodeUnit>(input: &[u8], files: &Path, settings: &Settings) -> Run {
+    let mut session = Session::<U>::in_dir(input, files);
+    if let Err(errors) = session.apply(settings) {
+        return Run {
+            output: Vec::new(),
+            errors,
+            echoes: Vec::new(),
+            test_starts: Vec::new(),
+            exit_code: 1,
+        };
+    }
+    if !settings.quiet {
+        // `print_version()` with the mode.
+        session.print(&format!(
+            "PCRE2 version {}.{} {} ({}-bit)\n",
+            pcre2_rs::PCRE2_MAJOR,
+            pcre2_rs::PCRE2_MINOR,
+            pcre2_rs::PCRE2_DATE,
+            U::WIDTH
+        ));
+    }
+    let exit_code = session.main_loop();
+    Run {
+        output: session.out,
+        errors: session.err,
+        echoes: session.echoes,
+        test_starts: session.test_starts,
+        exit_code,
     }
 }
 
@@ -139,6 +218,8 @@ enum Outcome {
 struct Session<'a, U: CodeUnit = u8> {
     reader: LineReader<'a>,
     out: Vec<u8>,
+    /// `-E`: only the lines that start with `#` are acted on.
+    preprocess_only: bool,
     /// What goes to the standard error stream.
     err: Vec<u8>,
     echoes: Vec<Echo>,
@@ -219,6 +300,7 @@ impl<'a, U: CodeUnit> Session<'a, U> {
         Session {
             reader: LineReader::new(input),
             out: Vec::new(),
+            preprocess_only: false,
             err: Vec::new(),
             echoes: Vec::new(),
             test_starts: Vec::new(),
@@ -307,6 +389,32 @@ impl<'a, U: CodeUnit> Session<'a, U> {
         self.out.extend_from_slice(line);
     }
 
+    /// Sets the defaults of a command line. The messages for invalid
+    /// `-pattern` and `-subject` texts are the error.
+    fn apply(&mut self, settings: &Settings) -> Result<(), Vec<u8>> {
+        self.preprocess_only = settings.preprocess_only;
+        self.def_patctl.shared.options |= settings.pattern_options;
+        self.def_patctl.shared.control |= settings.pattern_control;
+        if settings.jit {
+            self.def_patctl.jit = modifiers::JIT_DEFAULT;
+        }
+        self.def_datctl.shared.control |= settings.subject_control;
+        self.def_datctl.shared.control2 |= settings.subject_control2;
+        let start = self.out.len();
+        let valid = settings
+            .pattern_modifiers
+            .as_ref()
+            .is_none_or(|text| self.decode_modifiers(text, modifiers::Ctx::DefPat))
+            && settings
+                .subject_modifiers
+                .as_ref()
+                .is_none_or(|text| self.decode_modifiers(text, modifiers::Ctx::DefDat));
+        if valid {
+            return Ok(());
+        }
+        Err(self.out.split_off(start))
+    }
+
     /// The main loop of `main()` in pcre2test.c. Returns the exit code.
     fn main_loop(&mut self) -> i32 {
         let mut skipping = false;
@@ -338,6 +446,9 @@ impl<'a, U: CodeUnit> Session<'a, U> {
                 && not_space.get(2).is_none_or(|&c| is_space(c));
 
             self.echo(line);
+            if self.preprocess_only && line[0] != b'#' {
+                continue;
+            }
             self.buffer.clear();
             self.buffer.extend_from_slice(line);
 
