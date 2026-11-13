@@ -882,7 +882,9 @@ pub(super) fn new_parser<'a, 'b, U: CodeUnit>(
         xoptions,
         utf: options & PCRE2_UTF != 0,
         auto_callout: options & PCRE2_AUTO_CALLOUT != 0,
-        parsed: Vec::new(),
+        // Most items take one element per code unit of the pattern, as
+        // the original reckons the size of its parsed pattern.
+        parsed: Vec::with_capacity(cb.pattern.len() + 16),
         previous_callout: None,
         okquantifier: false,
         meta_quantifier: 0,

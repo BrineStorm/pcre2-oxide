@@ -10,7 +10,8 @@ symbol tables of the program and of the libraries it loads, which builds
 of the GNU toolchain keep, and their Rust names are shortened. Inlined
 functions count for the function they are inlined into.
 
-With --asm it also shows the hottest instructions. With --lines the samples of the program itself are also counted against
+With --module <name> the lines are those of a library, such as pcre2.dll,
+instead of the program. With --asm it also shows the hottest instructions. With --lines the samples of the program itself are also counted against
 lines of the source, the innermost line of inlined code, by the line tables
 that llvm-objdump of the llvm-tools component reads. The program needs line
 tables, such as a build with CARGO_PROFILE_RELEASE_DEBUG=line-tables-only.
@@ -228,7 +229,8 @@ def main():
     for label, hits in functions.most_common(top):
         print(f"{100 * hits / total:6.1f}%  {label[:150]}")
     if "--lines" in args or "--asm" in args:
-        base, path, _ = next(table for table in tables if table[1].lower().endswith(".exe"))
+        wanted = args[args.index("--module") + 1].lower() if "--module" in args else ".exe"
+        base, path, _ = next(table for table in tables if table[1].lower().endswith(wanted))
         lines = line_table(path)
         counted = collections.Counter()
         instructions = collections.Counter()

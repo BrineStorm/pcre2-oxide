@@ -32,9 +32,15 @@ pub fn with_memctl<R>(memctl: Memctl, call: impl FnOnce() -> R) -> R {
             let _ = CURRENT.try_with(|current| current.set(self.0));
         }
     }
-    let Ok(outer) = CURRENT.try_with(|current| current.replace(memctl)) else {
+    let Ok(outer) = CURRENT.try_with(Cell::get) else {
         return call();
     };
+    // The default functions inside the default functions change nothing,
+    // and each look at the thread is a call of the system on Windows.
+    if memctl.malloc.is_none() && outer.malloc.is_none() {
+        return call();
+    }
+    let _ = CURRENT.try_with(|current| current.set(memctl));
     let _restore = Restore(outer);
     call()
 }
@@ -53,7 +59,11 @@ unsafe impl GlobalAlloc for Allocator {
         }
         let memctl = CURRENT.try_with(Cell::get).unwrap_or(Memctl::DEFAULT);
         // Memory that a function of the caller takes from Rust comes from
-        // the system allocator.
+        // the system allocator. Without a function of the caller the thread
+        // needs no other look, which costs a call of the system on Windows.
+        if memctl.malloc.is_none() {
+            return memctl::malloc(&memctl, layout.size());
+        }
         with_memctl(Memctl::DEFAULT, || memctl::malloc(&memctl, layout.size()))
     }
 
@@ -62,8 +72,15 @@ unsafe impl GlobalAlloc for Allocator {
             // SAFETY: the block came from the system allocator.
             unsafe { System.dealloc(block, layout) };
         } else {
-            // SAFETY: the block came from `memctl::malloc`.
-            with_memctl(Memctl::DEFAULT, || unsafe { memctl::free(block) });
+            // SAFETY: the block came from `memctl::malloc`. A block of the
+            // system allocator goes back without a look at the thread.
+            unsafe {
+                if memctl::memctl_of(block).free.is_none() {
+                    memctl::free(block);
+                } else {
+                    with_memctl(Memctl::DEFAULT, || memctl::free(block));
+                }
+            }
         }
     }
 }
