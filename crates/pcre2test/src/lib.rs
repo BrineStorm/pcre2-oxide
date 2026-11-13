@@ -19,6 +19,7 @@ pub mod cli;
 mod colour;
 mod command;
 pub mod config;
+pub mod damage;
 mod data;
 mod display;
 mod errors;

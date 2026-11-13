@@ -213,10 +213,8 @@ way.
 
 The queue closes the known gaps below, in this order.
 
-1. The fuzzer of damaged serialized patterns becomes a mode of `pcre2fuzz` for all three
-   widths and runs every reader of code on what the check of deserialized code accepts.
-2. `pcre2grep` reads `.gz` and `.bz2` files.
-3. Memory. The library asks the memory functions of the caller for the same blocks as the
+1. `pcre2grep` reads `.gz` and `.bz2` files.
+2. Memory. The library asks the memory functions of the caller for the same blocks as the
    original, with the frames of a match in one buffer of the size of the original. The
    driver gets `\=memory`, `-malloc` and `-unittest`.
 
@@ -226,8 +224,11 @@ The queue closes the known gaps below, in this order.
   its code. Data with a header, a table of names or code that no compiler writes is refused
   as bad serialized data. Damage that leaves the code of another valid pattern passes, and
   a match on it returns a result or an internal error. A test accepts every pattern of the
-  corpora and of the test files in all three widths and damages a sample of them. The
-  fuzzer that covers the whole corpus is still outside the repository.
+  corpora and of the test files in all three widths and damages a sample of them.
+  `pcre2fuzz --damage tests/original_match.txt <width>` damages every pattern of the
+  corpus 20 times and runs every reader of code on what the check accepts, both matchers,
+  substitution, the listing of code, the information and the list of callouts. No reader
+  panics or hangs in any width.
 
 - A DFA restart with a count of states that ends past the workspace is refused as a bad
   restart. The original accepts the count and reads past the workspace.
