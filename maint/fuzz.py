@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Compares the port with the original on random patterns and subjects.
 
-Usage: fuzz.py <libpcre2-8 shared library> [--batches N] [--seed S]
+Usage: fuzz.py <libpcre2-8 shared library> [--batches N] [--seed S] [--now]
+
+--now starts at once in quiet hours and keeps on until they end. Later quiet
+hours are kept.
 
 Each batch has random cases. A case is a pattern with compile options and a
 subject with match options. The original compiles and matches it through
@@ -551,9 +554,11 @@ def culprits(cases):
     return culprits(cases[:middle]) + culprits(cases[middle:])
 
 
-def wait_for_working_hours(log):
+def wait_for_working_hours(log, allowed_until=None):
     start, end = QUIET_HOURS
     now = datetime.datetime.now()
+    if allowed_until is not None and now < allowed_until:
+        return
     if start <= now.hour < end:
         resume = now.replace(hour=end, minute=0, second=0, microsecond=0)
         log(f"quiet hours, waiting until {resume:%H:%M}")
@@ -582,10 +587,16 @@ def main():
         with (OUT / "log.txt").open("a", encoding="utf-8") as f:
             f.write(f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S} {text}\n")
 
-    log(f"start, seed {seed}")
+    allowed_until = None
+    if "--now" in args:
+        start, end = QUIET_HOURS
+        now = datetime.datetime.now()
+        if start <= now.hour < end:
+            allowed_until = now.replace(hour=end, minute=0, second=0, microsecond=0)
+    log(f"start, seed {seed}" + (f", quiet hours waived until {allowed_until:%H:%M}" if allowed_until else ""))
     number = 0
     while batches is None or number < batches:
-        wait_for_working_hours(log)
+        wait_for_working_hours(log, allowed_until)
         refresh_program()
         number += 1
         cases = [random_case(rng, bool(library.wide)) for _ in range(BATCH)]
