@@ -197,6 +197,14 @@ impl<U: CodeUnit> Code<U> {
         Code { re }
     }
 
+    /// Lets the pattern match in subjects with invalid UTF, as
+    /// `pcre2_jit_compile()` with `PCRE2_JIT_INVALID_UTF` does in the
+    /// original, also without JIT.
+    #[doc(hidden)]
+    pub fn allow_invalid_utf(&mut self) {
+        self.re.overall_options |= PCRE2_MATCH_INVALID_UTF;
+    }
+
     /// The contents of the compiled pattern, for the test driver.
     #[doc(hidden)]
     pub fn real_code(&self) -> &RealCode<U> {

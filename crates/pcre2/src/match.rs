@@ -27,7 +27,7 @@ use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF};
 use engine::*;
 
 /// The options that a match accepts, `PUBLIC_MATCH_OPTIONS`.
-const PUBLIC_MATCH_OPTIONS: u32 = PCRE2_ANCHORED
+pub const PUBLIC_MATCH_OPTIONS: u32 = PCRE2_ANCHORED
     | PCRE2_ENDANCHORED
     | PCRE2_NOTBOL
     | PCRE2_NOTEOL

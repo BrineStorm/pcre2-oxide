@@ -87,10 +87,23 @@ unsafe fn serialized_data<'a, U: CodeUnit>(bytes: *const u8, number_of_codes: us
         let size = unsafe {
             bytes
                 .add(length + BLOCKSIZE_OFFSET)
-                .cast::<u64>()
+                .cast::<[u8; 8]>()
                 .read_unaligned()
         };
-        length += size as usize;
+        // A size that cannot be a block ends the data there, where the
+        // library finds it damaged.
+        let size = u64::from_le_bytes(size);
+        match usize::try_from(size)
+            .ok()
+            .filter(|&size| size > BLOCKSIZE_OFFSET + 8)
+            .and_then(|size| length.checked_add(size))
+        {
+            Some(end) => length = end,
+            None => {
+                length += BLOCKSIZE_OFFSET + 8;
+                break;
+            }
+        }
     }
     // SAFETY: as above.
     unsafe { std::slice::from_raw_parts(bytes, length) }
@@ -129,7 +142,10 @@ pub unsafe fn decode<U: CodeUnit>(
         if block.is_null() {
             for j in 0..i {
                 // SAFETY: the patterns before were made here.
-                unsafe { memctl::free_object(codes.add(j).read()) };
+                unsafe {
+                    memctl::free_object(codes.add(j).read());
+                    codes.add(j).write(std::ptr::null_mut());
+                }
             }
             return PCRE2_ERROR_NOMEMORY;
         }

@@ -267,7 +267,11 @@ class Library:
         offsets = [vector[i] for i in range(2 * pairs)]
         start = self.get_startchar(md) if rc >= 0 or rc == -2 else None
         # The original sets the mark only for a match or a failure to match.
-        mark = self.string(self.get_mark(md)) if rc >= -2 else None
+        mark = None
+        if rc >= -2:
+            address = self.get_mark(md)
+            # The mark is a name in the code with its length before it.
+            mark = address and (self.units(address - ctypes.sizeof(self.unit), 1), self.string(address))
         return rc, offsets, mark, start
 
     def strings(self, md, rc_match, captures, names):
@@ -498,8 +502,12 @@ def posix_run(lib, cflags, pattern, eflags, subject, so, eo):
     if eflags & REG_STARTEND:
         pmatch[0] = RegMatch(so, eo)
     rc = lib.pcre2_regexec(ctypes.byref(preg), subject, POSIX_PAIRS, pmatch, eflags)
+    # The message of a failed match has no offset after a successful
+    # compilation.
+    size = lib.pcre2_regerror(rc, ctypes.byref(preg), message, 40)
     lib.pcre2_regfree(ctypes.byref(preg))
-    return ("match", nsub, rc, [(m.rm_so, m.rm_eo) for m in pmatch] if rc == 0 else None)
+    return ("match", nsub, rc, [(m.rm_so, m.rm_eo) for m in pmatch] if rc == 0 else None,
+            size, message.value)
 
 
 def posix_library(path):

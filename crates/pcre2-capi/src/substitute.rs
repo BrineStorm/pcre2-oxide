@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use pcre2_rs::{
     substitute, CodeUnit, SubstituteCallout, SubstituteCalloutBlock, SubstituteCaseCallout,
-    PCRE2_ERROR_NULL, PCRE2_UNSET,
+    PCRE2_ERROR_BADOFFSET, PCRE2_ERROR_BADOPTION, PCRE2_ERROR_NULL, PCRE2_PARTIAL_HARD,
+    PCRE2_PARTIAL_SOFT, PCRE2_SUBSTITUTE_REPLACEMENT_ONLY, PCRE2_UNSET,
 };
 
 use crate::compile::{code_ref, units, CodeBlock};
@@ -41,12 +42,23 @@ pub unsafe fn substitute_<U: CodeUnit>(
     };
     let room = *blength;
     *blength = PCRE2_UNSET;
+    // The original refuses a partial match without the replacement alone
+    // before it looks at the strings.
+    let partial = options & (PCRE2_PARTIAL_HARD | PCRE2_PARTIAL_SOFT) != 0;
+    if partial && options & PCRE2_SUBSTITUTE_REPLACEMENT_ONLY == 0 {
+        return PCRE2_ERROR_BADOPTION;
+    }
     if (replacement.is_null() && rlength != 0) || (subject.is_null() && length != 0) {
         return PCRE2_ERROR_NULL;
     }
     // SAFETY: the caller promises a live pattern.
     let code = match unsafe { code_ref(code) } {
         Ok(code) => code,
+        // The match of the original checks the offset before the pattern.
+        // SAFETY: the caller promises the subject.
+        Err(_) if start_offset > unsafe { units(subject, length) }.len() => {
+            return PCRE2_ERROR_BADOFFSET
+        }
         Err(error) => return error,
     };
     // SAFETY: the caller promises the strings, the blocks and the room.

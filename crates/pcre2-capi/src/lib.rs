@@ -9,6 +9,11 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![allow(clippy::missing_safety_doc)]
 
+// The sizes of the structures of the original that the interface reports,
+// and the layout of serialized data, are those of its 64-bit build.
+#[cfg(not(all(target_pointer_width = "64", target_endian = "little")))]
+compile_error!("the C interface follows the 64-bit little-endian build of the original");
+
 mod compile;
 mod context;
 mod convert;

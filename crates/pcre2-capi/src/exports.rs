@@ -703,8 +703,8 @@ macro_rules! exports {
         // The JIT compiler, absent as in a build of the original without it.
 
         #[export_name = concat!("pcre2_jit_compile_", $w)]
-        pub extern "C" fn jit_compile(_code: *mut CodeBlock<U>, _options: u32) -> c_int {
-            misc::jit_compile()
+        pub unsafe extern "C" fn jit_compile(code: *mut CodeBlock<U>, options: u32) -> c_int {
+            unsafe { misc::jit_compile(code, options) }
         }
 
         #[export_name = concat!("pcre2_jit_free_unused_memory_", $w)]

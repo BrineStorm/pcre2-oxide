@@ -94,9 +94,8 @@ unsafe fn release(memctl: &Memctl, base: *mut u8, total: usize) {
             // SAFETY: the block came from alloc() with this layout.
             unsafe { dealloc(base, Layout::from_size_align_unchecked(total, ALIGN)) }
         }
-        // Memory of the caller without a function to free it stays where
-        // it is, as the original would call a free() that does not match.
-        None => {}
+        // A general context has both functions of the caller or none.
+        None => unreachable!("memory of the caller without a function to free it"),
     }
 }
 
@@ -129,7 +128,8 @@ pub unsafe fn memctl_of(block: *const u8) -> Memctl {
 
 /// Moves a value into a new block. Returns null when there is no memory.
 pub fn new_object<T>(memctl: &Memctl, value: T) -> *mut T {
-    const { assert!(align_of::<T>() <= ALIGN) };
+    // Memory of the caller is checked for the alignment of the header.
+    const { assert!(align_of::<T>() <= align_of::<Header>()) };
     let block = malloc(memctl, size_of::<T>()).cast::<T>();
     if !block.is_null() {
         // SAFETY: the block has room for a T and is aligned for it.

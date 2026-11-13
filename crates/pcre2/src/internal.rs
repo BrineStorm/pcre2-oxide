@@ -282,3 +282,9 @@ pub const UCD_SCRIPTX_MASK: u16 = 0x3ff;
 pub const UCD_BIDICLASS_SHIFT: u32 = 11;
 /// The bits of the offset of the Boolean properties in a record.
 pub const UCD_BPROPS_MASK: u16 = 0xfff;
+
+/// The options that `pcre2_match()` accepts, `PUBLIC_MATCH_OPTIONS`.
+pub use crate::r#match::PUBLIC_MATCH_OPTIONS;
+
+/// The options that `pcre2_dfa_match()` accepts, `PUBLIC_DFA_MATCH_OPTIONS`.
+pub use crate::dfa_match::PUBLIC_DFA_MATCH_OPTIONS;

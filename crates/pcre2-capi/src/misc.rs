@@ -12,6 +12,7 @@ use pcre2_rs::config::{
 use pcre2_rs::internal::TABLES_LENGTH;
 use pcre2_rs::*;
 
+use crate::compile::CodeBlock;
 use crate::context::{memctl_from, GeneralContext};
 use crate::memctl;
 
@@ -106,7 +107,34 @@ pub unsafe fn free_tables(tables: *const u8) {
     unsafe { memctl::free(tables.cast_mut()) }
 }
 
-/// `pcre2_jit_compile()` of a build without JIT.
-pub fn jit_compile() -> c_int {
+/// `pcre2_jit_compile()` of a build without JIT. It checks the options and
+/// takes over `PCRE2_JIT_INVALID_UTF` into the pattern, so that matching
+/// supports invalid UTF, before it refuses.
+///
+/// # Safety
+///
+/// `code` is null or a live pattern.
+pub unsafe fn jit_compile<U: CodeUnit>(code: *mut CodeBlock<U>, options: u32) -> c_int {
+    const PUBLIC_JIT_COMPILE_OPTIONS: u32 = PCRE2_JIT_COMPLETE
+        | PCRE2_JIT_PARTIAL_SOFT
+        | PCRE2_JIT_PARTIAL_HARD
+        | PCRE2_JIT_INVALID_UTF;
+    if options & PCRE2_JIT_TEST_ALLOC != 0 {
+        return if options == PCRE2_JIT_TEST_ALLOC {
+            PCRE2_ERROR_JIT_UNSUPPORTED
+        } else {
+            PCRE2_ERROR_JIT_BADOPTION
+        };
+    }
+    // SAFETY: the caller promises a live pattern.
+    let Some(block) = (unsafe { code.as_mut() }) else {
+        return PCRE2_ERROR_NULL;
+    };
+    if options & !PUBLIC_JIT_COMPILE_OPTIONS != 0 {
+        return PCRE2_ERROR_JIT_BADOPTION;
+    }
+    if options & PCRE2_JIT_INVALID_UTF != 0 {
+        block.code.allow_invalid_utf();
+    }
     PCRE2_ERROR_JIT_BADOPTION
 }

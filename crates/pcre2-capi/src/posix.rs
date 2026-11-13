@@ -4,7 +4,9 @@
 use std::ffi::{c_char, c_int};
 use std::ptr;
 
-use pcre2_rs::posix::{regcomp, regerror, regexec, RegMatch, Regex, REG_PEND, REG_STARTEND};
+use pcre2_rs::posix::{
+    regcomp, regerror, regexec, RegMatch, Regex, REG_INVARG, REG_NOSUB, REG_PEND, REG_STARTEND,
+};
 use pcre2_rs::PCRE2_ZERO_TERMINATED;
 
 use crate::compile::units;
@@ -38,13 +40,20 @@ pub unsafe fn comp(preg: *mut RegexT, pattern: *const c_char, cflags: c_int) -> 
     } else {
         PCRE2_ZERO_TERMINATED
     };
+    preg.re_cflags = cflags;
+    // The compiler refuses a null pattern of some length, error 116, which
+    // is an invalid argument for POSIX.
+    if pattern.is_null() && length != 0 {
+        preg.re_erroffset = 0;
+        return REG_INVARG;
+    }
     // SAFETY: the caller promises the pattern.
     let pattern = unsafe { units(pattern.cast::<u8>(), length) };
-    preg.re_cflags = cflags;
     match regcomp(pattern, cflags) {
         Ok(regex) => {
             preg.re_nsub = regex.re_nsub;
-            preg.re_erroffset = 0;
+            // The offset has no meaning after a success.
+            preg.re_erroffset = usize::MAX;
             preg.re_pcre2_code = memctl::new_object(&Memctl::DEFAULT, regex);
             if preg.re_pcre2_code.is_null() {
                 return pcre2_rs::posix::REG_ESPACE;
@@ -73,10 +82,19 @@ pub unsafe fn exec(
 ) -> c_int {
     // SAFETY: the caller promises a compiled pattern.
     let Some(regex) = (unsafe { (*preg).re_pcre2_code.as_ref() }) else {
-        return pcre2_rs::posix::REG_INVARG;
+        return REG_INVARG;
     };
-    // The first entry gives the part of the string for `REG_STARTEND`, also
-    // when no offsets are asked for.
+    if string.is_null() || (eflags & REG_STARTEND != 0 && pmatch.is_null()) {
+        return REG_INVARG;
+    }
+    // With `REG_NOSUB` the entries are not there to be read. The first entry
+    // gives the part of the string for `REG_STARTEND`, also when no offsets
+    // are asked for.
+    let nmatch = if regex.re_cflags & REG_NOSUB != 0 {
+        0
+    } else {
+        nmatch
+    };
     let entries = if eflags & REG_STARTEND != 0 {
         nmatch.max(1)
     } else {

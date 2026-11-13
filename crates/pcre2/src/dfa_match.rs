@@ -25,7 +25,7 @@ use frame::Frame;
 use groups::{RecursionInfo, RwsBlock};
 
 /// The options that a DFA match accepts, `PUBLIC_DFA_MATCH_OPTIONS`.
-const PUBLIC_DFA_MATCH_OPTIONS: u32 = PCRE2_ANCHORED
+pub const PUBLIC_DFA_MATCH_OPTIONS: u32 = PCRE2_ANCHORED
     | PCRE2_ENDANCHORED
     | PCRE2_NOTBOL
     | PCRE2_NOTEOL

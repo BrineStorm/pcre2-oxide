@@ -5,7 +5,7 @@
 //! and copies of it use them too.
 
 use std::ffi::{c_int, c_void};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 
 use pcre2_rs::internal::TABLES_LENGTH;
 use pcre2_rs::{CodeUnit, Tables, PCRE2_ERROR_NULL};
@@ -21,6 +21,56 @@ pub struct GeneralContext {
 #[derive(Clone)]
 pub struct CompileContext {
     pub inner: pcre2_rs::CompileContext,
+    /// The character tables of the caller, which the original keeps as a
+    /// pointer and reads when it compiles. Null for the default tables.
+    pub tables: *const u8,
+}
+
+impl CompileContext {
+    /// The context of the library for a compilation, with the tables that
+    /// the pointer of the caller has now.
+    ///
+    /// # Safety
+    ///
+    /// The tables of the caller are still alive.
+    pub unsafe fn for_compile(&self) -> pcre2_rs::CompileContext {
+        let mut inner = self.inner.clone();
+        if !self.tables.is_null() {
+            // SAFETY: the caller promises the tables.
+            inner.set_character_tables(Some(unsafe { shared_tables(self.tables) }));
+        }
+        inner
+    }
+}
+
+/// The copies of the tables of callers, by their address. Patterns compiled
+/// with tables at one address and with the same contents share one copy, so
+/// that serialization takes them as the same tables like the original.
+static TABLE_COPIES: Mutex<Vec<(usize, Weak<[u8; TABLES_LENGTH]>)>> = Mutex::new(Vec::new());
+
+/// The shared copy of the tables at an address.
+///
+/// # Safety
+///
+/// `tables` points to tables of `TABLES_LENGTH` bytes.
+unsafe fn shared_tables(tables: *const u8) -> Tables {
+    // SAFETY: the caller promises tables of this length.
+    let contents = unsafe { tables.cast::<[u8; TABLES_LENGTH]>().read_unaligned() };
+    let mut copies = TABLE_COPIES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    copies.retain(|(_, copy)| copy.strong_count() > 0);
+    let found = copies
+        .iter()
+        .filter(|(address, _)| *address == tables.addr())
+        .filter_map(|(_, copy)| copy.upgrade())
+        .find(|copy| **copy == contents);
+    let copy = found.unwrap_or_else(|| {
+        let copy = Arc::new(contents);
+        copies.push((tables.addr(), Arc::downgrade(&copy)));
+        copy
+    });
+    Tables::Shared(copy)
 }
 
 /// `pcre2_match_context`.
@@ -119,6 +169,7 @@ pub fn general_context_create(
 pub unsafe fn compile_context_create(gcontext: *const GeneralContext) -> *mut CompileContext {
     let context = CompileContext {
         inner: pcre2_rs::CompileContext::new(),
+        tables: std::ptr::null(),
     };
     // SAFETY: the caller promises a live context.
     memctl::new_object(&unsafe { memctl_from(gcontext) }, context)
@@ -170,23 +221,21 @@ pub unsafe fn general_context_copy(gcontext: *const GeneralContext) -> *mut Gene
     }
 }
 
-/// `pcre2_set_character_tables()`. The tables are copied, so that they
-/// need not live as long as the patterns. Null selects the default tables.
+/// `pcre2_set_character_tables()`. The context keeps the pointer, and the
+/// tables are read when a pattern is compiled. A pattern has a copy of
+/// them, so that they need not live as long as the patterns. Null selects
+/// the default tables.
 ///
 /// # Safety
 ///
 /// `ccontext` is null or a live context, and `tables` is null or points to
-/// tables of `PCRE2_CONFIG_TABLES_LENGTH` bytes.
+/// tables of `PCRE2_CONFIG_TABLES_LENGTH` bytes while the context compiles.
 pub unsafe fn set_character_tables(ccontext: *mut CompileContext, tables: *const u8) -> c_int {
-    let tables = (!tables.is_null()).then(|| {
-        // SAFETY: the caller promises tables of this length.
-        let tables = unsafe { tables.cast::<[u8; TABLES_LENGTH]>().read_unaligned() };
-        Tables::Shared(Arc::new(tables))
-    });
     // SAFETY: the caller promises a live context.
     unsafe {
         set(ccontext, |context| {
-            context.inner.set_character_tables(tables)
+            context.tables = tables;
+            context.inner.set_character_tables(None)
         })
     }
 }

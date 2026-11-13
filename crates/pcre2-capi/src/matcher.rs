@@ -6,9 +6,10 @@ use std::ffi::{c_int, c_void};
 use std::ptr;
 use std::sync::Arc;
 
+use pcre2_rs::internal::{PUBLIC_DFA_MATCH_OPTIONS, PUBLIC_MATCH_OPTIONS};
 use pcre2_rs::{
-    dfa_match, match_pattern, Callout, CalloutBlock, Code, CodeUnit, PCRE2_ERROR_JIT_BADOPTION,
-    PCRE2_ERROR_NULL,
+    dfa_match, match_pattern, Callout, CalloutBlock, Code, CodeUnit, PCRE2_ERROR_BADOFFSET,
+    PCRE2_ERROR_BADOPTION, PCRE2_ERROR_DFA_WSSIZE, PCRE2_ERROR_JIT_BADOPTION, PCRE2_ERROR_NULL,
 };
 
 use crate::compile::{code_ref, units, CodeBlock};
@@ -18,8 +19,19 @@ use crate::match_data::MatchDataBlock;
 /// The pattern, the subject and the match data of a match.
 type Arguments<'a, U> = (&'a Code<U>, &'a [U], &'a mut MatchDataBlock<U>);
 
+/// The checks of a call that may match, in the order of the original.
+struct Checks {
+    start_offset: usize,
+    options: u32,
+    /// The options that the function accepts.
+    public_options: u32,
+    /// The size of the workspace of a DFA match.
+    wscount: Option<usize>,
+}
+
 /// The arguments of a match after the checks of the original, which keeps
-/// an error in them as the result of the match.
+/// an error in them as the result of the match. The options and the offset
+/// come before the magic number and the width of the pattern.
 ///
 /// # Safety
 ///
@@ -29,18 +41,30 @@ unsafe fn arguments<'a, U: CodeUnit>(
     subject: *const U,
     length: usize,
     match_data: *mut MatchDataBlock<U>,
+    checks: Checks,
 ) -> Result<Arguments<'a, U>, c_int> {
     // SAFETY: the caller promises a live block.
     let block = unsafe { match_data.as_mut() }.ok_or(PCRE2_ERROR_NULL)?;
-    let code = if subject.is_null() && length != 0 {
-        Err(PCRE2_ERROR_NULL)
-    } else {
-        // SAFETY: the caller promises a live pattern.
-        unsafe { code_ref(code) }
-    };
-    match code {
+    let checked = (|| {
+        if code.is_null() || (subject.is_null() && length != 0) {
+            return Err(PCRE2_ERROR_NULL);
+        }
+        if checks.options & !checks.public_options != 0 {
+            return Err(PCRE2_ERROR_BADOPTION);
+        }
         // SAFETY: the caller promises the subject.
-        Ok(code) => Ok((code, unsafe { units(subject, length) }, block)),
+        let subject = unsafe { units(subject, length) };
+        if checks.wscount.is_some_and(|wscount| wscount < 20) {
+            return Err(PCRE2_ERROR_DFA_WSSIZE);
+        }
+        if checks.start_offset > subject.len() {
+            return Err(PCRE2_ERROR_BADOFFSET);
+        }
+        // SAFETY: the caller promises a live pattern.
+        Ok((unsafe { code_ref(code) }?, subject))
+    })();
+    match checked {
+        Ok((code, subject)) => Ok((code, subject, block)),
         Err(error) => {
             block.data.set_rc(error);
             Err(error)
@@ -63,11 +87,18 @@ pub unsafe fn match_<U: CodeUnit>(
     match_data: *mut MatchDataBlock<U>,
     mcontext: *const MatchContext<U>,
 ) -> c_int {
-    // SAFETY: the caller promises valid pointers.
-    let (code, subject, block) = match unsafe { arguments(code, subject, length, match_data) } {
-        Ok(arguments) => arguments,
-        Err(error) => return error,
+    let checks = Checks {
+        start_offset,
+        options,
+        public_options: PUBLIC_MATCH_OPTIONS,
+        wscount: None,
     };
+    // SAFETY: the caller promises valid pointers.
+    let (code, subject, block) =
+        match unsafe { arguments(code, subject, length, match_data, checks) } {
+            Ok(arguments) => arguments,
+            Err(error) => return error,
+        };
     // The match works with a copy of the context, as the original copies
     // what it needs at the start. A callout may change or free the context.
     // SAFETY: as above.
@@ -107,11 +138,18 @@ pub unsafe fn dfa_match_<U: CodeUnit>(
     } else {
         code
     };
-    // SAFETY: the caller promises valid pointers.
-    let (code, subject, block) = match unsafe { arguments(code, subject, length, match_data) } {
-        Ok(arguments) => arguments,
-        Err(error) => return error,
+    let checks = Checks {
+        start_offset,
+        options,
+        public_options: PUBLIC_DFA_MATCH_OPTIONS,
+        wscount: Some(wscount),
     };
+    // SAFETY: the caller promises valid pointers.
+    let (code, subject, block) =
+        match unsafe { arguments(code, subject, length, match_data, checks) } {
+            Ok(arguments) => arguments,
+            Err(error) => return error,
+        };
     // The match works with a copy of the context, as the original copies
     // what it needs at the start. A callout may change or free the context.
     // SAFETY: as above.
