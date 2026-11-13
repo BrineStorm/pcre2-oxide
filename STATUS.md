@@ -170,6 +170,11 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   ctypes with the libraries of the original, for the patterns, subjects and substitutions
   of the corpora and for random conversions.
 
+- `pcre2grep`, in the crate of that name. It behaves like the original built for Unix
+  without JIT and without compressed files, with callouts that run programs.
+  `maint/grep_test.sh` runs the RunGrepTest script of the original with it and with the
+  test driver, and every part of the script passes.
+
 The driver prints a `** Not implemented` line only for the `memory` modifier on a subject
 line, which shows the memory that a match takes in the original. No test file uses it.
 
@@ -181,7 +186,7 @@ Line numbers are those of the original files.
 Every test file in scope passes in full, with the POSIX interface of `testinput18` and
 `testinput19`. The later stages come in this order.
 
-1. `pcre2grep`.
+Every stage that the plan names is done. Publishing is the decision of the author.
 
 `tests/regressions.txt`, written by `maint/regressions.py`, collects the cases of reviews
 and fuzzing with the answers of the original.
@@ -213,3 +218,9 @@ and fuzzing with the answers of the original.
   without them.
 - The bytes of padding between the names and the lists of characters are zero. The
   original leaves them as the memory had them.
+- `pcre2grep` reads files with the C locale alone and without zlib or libbz2. It joins
+  paths with `/`, and a directory read as a file gives no data, as on Unix. With `-m` it
+  leaves a file on its standard input after the last line it read, where the system lets
+  it have the standard input as a file.
+- `maint/grep_test.sh` runs a copy of RunGrepTest on Windows, with Windows paths for its
+  temporary files, `echo` of Git for Windows for `/bin/echo` and `NUL` for `/dev/null`.

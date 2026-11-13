@@ -1,0 +1,468 @@
+//! The text of `--output` and the callouts of patterns. After
+//! `decode_dollar_escape()`, `syntax_check_output_text()`,
+//! `display_output_text()` and `pcre2grep_callout()` of pcre2grep.c.
+
+use std::io::Write;
+use std::sync::Arc;
+
+use pcre2_rs::{Callout, CalloutBlock};
+
+use crate::grep::put;
+use crate::out;
+
+/// What `$n` stands for, a newline of the output. It is no character.
+const STDOUT_NL_CODE: u32 = 0x7fff_ffff;
+
+/// The result of `decode_dollar_escape()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dollar {
+    Error,
+    Capture(u32),
+    Char(u32),
+}
+
+/// The settings that the text of the output needs.
+#[derive(Clone)]
+pub struct Style {
+    pub utf: bool,
+    pub do_colour: bool,
+    pub colour_string: String,
+}
+
+impl Style {
+    /// `print_match()`.
+    fn print_match(&self, text: &[u8]) {
+        if text.is_empty() {
+            return;
+        }
+        let mut out = out();
+        if self.do_colour {
+            let _ = write!(out, "\x1b[{}m", self.colour_string);
+        }
+        let _ = out.write_all(text);
+        if self.do_colour {
+            let _ = out.write_all(b"\x1b[0m");
+        }
+    }
+}
+
+/// The byte at a position of a string, or zero past its end like the end
+/// of a C string.
+fn at(string: &[u8], i: usize) -> u8 {
+    string.get(i).copied().unwrap_or(0)
+}
+
+/// Writes a character in UTF-8, `ord2utf8()`, for code points up to
+/// 0x7fffffff.
+fn utf8_of(value: u32) -> Vec<u8> {
+    const LIMITS: [u32; 6] = [0x7f, 0x7ff, 0xffff, 0x1f_ffff, 0x3ff_ffff, 0x7fff_ffff];
+    const FIRST: [u8; 6] = [0, 0xc0, 0xe0, 0xf0, 0xf8, 0xfc];
+    let extra = LIMITS.iter().position(|&limit| value <= limit).unwrap_or(5);
+    let mut bytes = vec![0u8; extra + 1];
+    let mut value = value;
+    for byte in bytes[1..].iter_mut().rev() {
+        *byte = 0x80 | (value & 0x3f) as u8;
+        value >>= 6;
+    }
+    bytes[0] = FIRST[extra] | value as u8;
+    bytes
+}
+
+/// `decode_dollar_escape()`. Decodes the escape at the `$` at `i`. Gives
+/// what it is and the position of its last character. Errors are reported
+/// unless the text is a callout.
+pub fn decode_dollar_escape(
+    string: &[u8],
+    mut i: usize,
+    callout: bool,
+    utf: bool,
+) -> (Dollar, usize) {
+    let error = |at: usize, message: &str| {
+        if !callout {
+            eprintln!("pcre2grep: Error in output text at offset {at}: {message}");
+        }
+    };
+    let mut c: u32 = 0;
+    let mut base = 10;
+    let mut brace = false;
+    let mut rc;
+    i += 1;
+    match at(string, i) {
+        0 => {
+            error(i, "no character after $");
+            return (Dollar::Error, i);
+        }
+        b'&' => {
+            rc = if callout {
+                Dollar::Char(u32::from(b'0'))
+            } else {
+                Dollar::Capture(0)
+            };
+        }
+        first @ (b'{' | b'0'..=b'9') => {
+            if first == b'{' {
+                brace = true;
+                i += 1;
+            }
+            if !at(string, i).is_ascii_digit() {
+                error(i, "decimal number expected");
+                rc = Dollar::Error;
+            } else {
+                // Numbers past the largest group stop growing.
+                loop {
+                    if c <= 65535 {
+                        c = c * 10 + u32::from(at(string, i) - b'0');
+                    }
+                    i += 1;
+                    if !at(string, i).is_ascii_digit() {
+                        break;
+                    }
+                }
+                i -= 1;
+                rc = if callout && c == 0 {
+                    Dollar::Char(u32::from(b'0'))
+                } else {
+                    Dollar::Capture(c)
+                };
+            }
+        }
+        b'o' | b'x' => {
+            let octal = at(string, i) == b'o';
+            base = if octal { 8 } else { 16 };
+            i += 1;
+            let mut dcount = if octal { 3 } else { 2 };
+            if at(string, i) == b'{' {
+                brace = true;
+                i += 1;
+                dcount = if octal { 7 } else { 6 };
+            }
+            while dcount > 0 {
+                let d = at(string, i);
+                let digit = if octal {
+                    (b'0'..=b'7').contains(&d).then(|| u32::from(d - b'0'))
+                } else {
+                    char::from(d).to_digit(16)
+                };
+                let Some(digit) = digit else { break };
+                c = c * base + digit;
+                i += 1;
+                dcount -= 1;
+            }
+            i -= 1;
+            rc = Dollar::Char(c);
+        }
+        b'a' => rc = Dollar::Char(0x07),
+        b'b' => rc = Dollar::Char(0x08),
+        b'e' => rc = Dollar::Char(0x1b),
+        b'f' => rc = Dollar::Char(0x0c),
+        b'n' => rc = Dollar::Char(STDOUT_NL_CODE),
+        b'r' => rc = Dollar::Char(0x0d),
+        b't' => rc = Dollar::Char(0x09),
+        b'v' => rc = Dollar::Char(0x0b),
+        other => rc = Dollar::Char(u32::from(other)),
+    }
+    // The original checks the closing brace also after an error in the
+    // number, with a message of its own.
+    if brace {
+        let next = at(string, i + 1);
+        if next != b'}' {
+            let digit = (base == 8 && (b'0'..=b'7').contains(&next))
+                || (base == 16 && next.is_ascii_hexdigit());
+            if digit {
+                let kind = if base == 8 { "octal" } else { "hex" };
+                error(i, &format!("too many {kind} digits"));
+            } else {
+                error(i, "missing closing brace");
+            }
+            rc = Dollar::Error;
+        } else {
+            i += 1;
+        }
+    }
+    if let Dollar::Char(value) = rc {
+        let max = if utf { 0x10_ffff } else { 0xff };
+        if value != STDOUT_NL_CODE && value > max {
+            error(i, &format!("code point greater than 0x{max:x} is invalid"));
+            rc = Dollar::Error;
+        }
+    }
+    (rc, i)
+}
+
+/// `syntax_check_output_text()`.
+pub fn syntax_check_output_text(string: &[u8], callout: bool, utf: bool) -> bool {
+    let mut i = 0;
+    while i < string.len() && string[i] != 0 {
+        if string[i] == b'$' {
+            let (rc, last) = decode_dollar_escape(string, i, callout, utf);
+            if rc == Dollar::Error {
+                return false;
+            }
+            i = last;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The offsets of a group in order, as `\K` can put the end first.
+fn group(ovector: &[usize], n: usize) -> (usize, usize) {
+    let (start, end) = (ovector[2 * n], ovector[2 * n + 1]);
+    (start.min(end), start.max(end))
+}
+
+/// `display_output_text()`. Writes a checked text with its escapes, and
+/// says whether it wrote something after the last newline.
+pub fn display_output_text(
+    style: &Style,
+    string: &[u8],
+    callout: bool,
+    subject: &[u8],
+    ovector: &[usize],
+    capture_top: usize,
+) -> bool {
+    let mut printed = false;
+    let mut i = 0;
+    while i < string.len() && string[i] != 0 {
+        let value = if string[i] == b'$' {
+            let (rc, last) = decode_dollar_escape(string, i, callout, style.utf);
+            i = last;
+            match rc {
+                Dollar::Char(STDOUT_NL_CODE) => {
+                    put(b"\n");
+                    printed = false;
+                    i += 1;
+                    continue;
+                }
+                Dollar::Char(value) => value,
+                Dollar::Capture(n) => {
+                    if (n as usize) < capture_top {
+                        let (start, end) = group(ovector, n as usize);
+                        if end > start {
+                            style.print_match(&subject[start..end]);
+                            printed = true;
+                        }
+                    }
+                    i += 1;
+                    continue;
+                }
+                Dollar::Error => 0,
+            }
+        } else {
+            u32::from(string[i])
+        };
+        if !style.utf || value <= 127 {
+            put(&[value as u8]);
+        } else {
+            put(&utf8_of(value));
+        }
+        printed = true;
+        i += 1;
+    }
+    printed
+}
+
+impl crate::Grep {
+    /// The settings for the text of the output.
+    pub fn style(&self) -> Style {
+        Style {
+            utf: self.utf,
+            do_colour: self.do_colour,
+            colour_string: self.colour_string.clone(),
+        }
+    }
+
+    /// `display_output_text()` for `--output`.
+    pub fn display_output_text(
+        &self,
+        string: &[u8],
+        callout: bool,
+        subject: &[u8],
+        ovector: &[usize],
+        capture_top: i32,
+    ) -> bool {
+        display_output_text(
+            &self.style(),
+            string,
+            callout,
+            subject,
+            ovector,
+            capture_top.max(0) as usize,
+        )
+    }
+}
+
+/// The arguments of a callout that runs a program: the program and its
+/// arguments, which `|` separates, with their escapes. Nothing for a
+/// string with an error or with too many arguments.
+fn program_arguments(
+    style: &Style,
+    string: &[u8],
+    subject: &[u8],
+    ovector: &[usize],
+    capture_top: usize,
+) -> Option<Vec<Vec<u8>>> {
+    let mut arguments = vec![Vec::new()];
+    let mut i = 0;
+    while i < string.len() {
+        match string[i] {
+            b'|' => {
+                arguments.push(Vec::new());
+                if arguments.len() + 1 > 10000 {
+                    return None;
+                }
+            }
+            b'$' => {
+                let (rc, last) = decode_dollar_escape(string, i, true, style.utf);
+                let current = arguments.last_mut().expect("one argument");
+                match rc {
+                    Dollar::Capture(n) => {
+                        if (n as usize) < capture_top {
+                            let (start, end) = group(ovector, n as usize);
+                            current.extend_from_slice(&subject[start..end]);
+                        }
+                    }
+                    Dollar::Char(STDOUT_NL_CODE) => current.push(b'\n'),
+                    Dollar::Char(value) if style.utf && value > 127 => {
+                        current.extend(utf8_of(value))
+                    }
+                    Dollar::Char(value) => current.push(value as u8),
+                    Dollar::Error => return None,
+                }
+                i = last;
+            }
+            c => arguments.last_mut().expect("one argument").push(c),
+        }
+        i += 1;
+    }
+    Some(arguments)
+}
+
+/// Runs a program with arguments and waits for it. Gives whether it
+/// failed, which fails the match at this point.
+fn run_program(arguments: &[Vec<u8>]) -> bool {
+    let _ = out().flush();
+    let text = |bytes: &Vec<u8>| String::from_utf8_lossy(bytes).into_owned();
+    let mut command = std::process::Command::new(text(&arguments[0]));
+    for argument in &arguments[1..] {
+        add_argument(&mut command, &text(argument));
+    }
+    !matches!(command.status(), Ok(status) if status.success())
+}
+
+/// Adds an argument to a command. Windows passes one command line, in which
+/// every argument is quoted here, so that a newline in it stays.
+fn add_argument(command: &mut std::process::Command, argument: &str) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.raw_arg(quote_windows(argument));
+    }
+    #[cfg(not(windows))]
+    command.arg(argument);
+}
+
+/// An argument in quotes, with the backslashes and quotes in it escaped by
+/// the rules of the C runtime of Windows.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn quote_windows(argument: &str) -> String {
+    let mut quoted = String::from("\"");
+    let mut backslashes = 0;
+    for c in argument.chars() {
+        match c {
+            '\\' => backslashes += 1,
+            '"' => {
+                quoted.extend(std::iter::repeat_n('\\', 2 * backslashes + 1));
+                quoted.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                quoted.extend(std::iter::repeat_n('\\', backslashes));
+                quoted.push(c);
+                backslashes = 0;
+            }
+        }
+    }
+    quoted.extend(std::iter::repeat_n('\\', 2 * backslashes));
+    quoted.push('"');
+    quoted
+}
+
+/// `pcre2grep_callout()`. A callout with a string that starts with `|`
+/// writes the rest like `--output`. Any other string runs a program. A
+/// callout with a number does nothing.
+pub fn callout(style: Style) -> Callout {
+    Arc::new(move |block: &CalloutBlock| {
+        let Some(string) = block.callout_string.filter(|string| !string.is_empty()) else {
+            return 0;
+        };
+        let capture_top = block.capture_top as usize;
+        if let Some(text) = string.strip_prefix(b"|") {
+            if syntax_check_output_text(text, true, style.utf) {
+                display_output_text(
+                    &style,
+                    text,
+                    true,
+                    block.subject,
+                    block.offset_vector,
+                    capture_top,
+                );
+            }
+            return 0;
+        }
+        match program_arguments(
+            &style,
+            string,
+            block.subject,
+            block.offset_vector,
+            capture_top,
+        ) {
+            Some(arguments) => i32::from(run_program(&arguments)),
+            None => 0,
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escapes_decode_like_the_original() {
+        assert_eq!(
+            decode_dollar_escape(b"$12x", 0, true, false),
+            (Dollar::Capture(12), 2)
+        );
+        assert_eq!(
+            decode_dollar_escape(b"${3}", 0, true, false),
+            (Dollar::Capture(3), 3)
+        );
+        assert_eq!(
+            decode_dollar_escape(b"$x41", 0, true, false),
+            (Dollar::Char(0x41), 3)
+        );
+        assert_eq!(
+            decode_dollar_escape(b"$o{101}", 0, true, false),
+            (Dollar::Char(0o101), 6)
+        );
+        assert_eq!(
+            decode_dollar_escape(b"$0", 0, true, false),
+            (Dollar::Char(u32::from(b'0')), 1)
+        );
+        assert_eq!(
+            decode_dollar_escape(b"$x{100}", 0, true, false).0,
+            Dollar::Error
+        );
+        assert_eq!(
+            decode_dollar_escape(b"$x{100}", 0, true, true).0,
+            Dollar::Char(0x100)
+        );
+        assert_eq!(decode_dollar_escape(b"$", 0, true, false).0, Dollar::Error);
+    }
+
+    #[test]
+    fn utf8_covers_long_forms() {
+        assert_eq!(utf8_of(0xa6), [0xc2, 0xa6]);
+        assert_eq!(utf8_of(0x10_ffff), [0xf4, 0x8f, 0xbf, 0xbf]);
+    }
+}

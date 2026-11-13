@@ -14,6 +14,13 @@ name = "pcre2-rs"
 version = "0.0.0"
 
 [[package]]
+name = "pcre2grep"
+version = "0.0.0"
+dependencies = [
+ "pcre2-rs",
+]
+
+[[package]]
 name = "pcre2test"
 version = "0.0.0"
 dependencies = [
