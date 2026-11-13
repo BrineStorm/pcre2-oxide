@@ -11,11 +11,15 @@
 //! of names and the code have code units of the width of the library.
 //!
 //! The original checks a serialized pattern only for its magic number and
-//! for limits on its names. The port checks also that the parts of a block
-//! fit into it, so that bad data cannot make it read past the data.
+//! for limits on its names, and trusts its code. The port checks also that
+//! the parts of a block fit into it and that the header, the names and the
+//! code are ones that a compiler could have written, so that bad data
+//! cannot make a matcher read or jump anywhere. Data that fails a check is
+//! refused as bad serialized data.
 
 use std::sync::Arc;
 
+use crate::code_check::{self, CodeError};
 use crate::code_unit::CodeUnit;
 use crate::compile::{Code, RealCode, REAL_CODE_SIZE};
 use crate::config::{MAX_NAME_COUNT, MAX_NAME_SIZE};
@@ -284,13 +288,18 @@ fn decode_code<U: CodeUnit>(block: &[u8], tables: Tables) -> Result<(RealCode<U>
         char_lists: block[CODE_HEADER_SIZE + names..code_start].to_vec(),
         code: get_units(&block[code_start..]),
     };
-    Ok((re, blocksize))
+    match code_check::check(&re) {
+        Ok(()) => Ok((re, blocksize)),
+        Err(CodeError::Damaged(..)) => Err(BAD),
+        Err(CodeError::NoMemory) => Err(PCRE2_ERROR_NOMEMORY),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::context::CompileContext;
+    use crate::opcodes::OP_END;
     use crate::{match_pattern, MatchData};
 
     fn pattern(text: &[u8]) -> Code {
@@ -405,11 +414,11 @@ mod tests {
         );
     }
 
-    /// The code of a deserialized pattern is trusted like in the original.
-    /// Whatever a changed code unit makes of it, a match ends with a result
-    /// or an error.
+    /// A changed code unit is refused, or it leaves code that the check
+    /// passes. Whatever that code does, a match ends with a result or an
+    /// error.
     #[test]
-    fn damaged_code_ends_a_match_without_a_panic() {
+    fn damaged_code_is_refused_or_ends_a_match_without_a_panic() {
         let patterns: [(&[u8], u32); 6] = [
             (b"^(a|bc)+(?<n>x)\\k<n>$", 0),
             (b"\\((?>[^()]+|(?R))*\\)", 0),
@@ -426,6 +435,7 @@ mod tests {
         context.set_match_limit(2000);
         context.set_depth_limit(200);
         let block = DATA_HEADER_SIZE + TABLES_LENGTH;
+        let (mut refused, mut accepted) = (0, 0);
         for (text, options) in patterns {
             let code = crate::compile(text, options, None).expect("a valid pattern");
             let data = serialize_encode(&[&code]).expect("data");
@@ -450,7 +460,15 @@ mod tests {
                 ] {
                     let mut bad = data.clone();
                     bad[at] = value;
-                    let codes = serialize_decode::<u8>(&bad, 1).expect("a pattern");
+                    let codes = match serialize_decode::<u8>(&bad, 1) {
+                        Ok(codes) => codes,
+                        Err(error) => {
+                            assert_eq!(error, PCRE2_ERROR_BADSERIALIZEDDATA);
+                            refused += 1;
+                            continue;
+                        }
+                    };
+                    accepted += 1;
                     let _ = crate::callout_enumerate(&codes[0], |_| 0);
                     for subject in subjects {
                         let mut match_data = MatchData::from_pattern(&codes[0]);
@@ -476,6 +494,38 @@ mod tests {
                 }
             }
         }
+        // A change of an opcode or of a link is refused. A change of a
+        // character or of a count leaves code of another pattern.
+        assert!(refused > accepted && accepted > 0, "{refused} {accepted}");
+    }
+
+    /// Damage in each part of a block is refused as bad data.
+    #[test]
+    fn damaged_parts_of_a_block_are_refused() {
+        let code = pattern(b"(?<word>[a-z]+)\\s+(\\d+)\\k<word>");
+        let data = serialize_encode(&[&code]).expect("data");
+        let block = DATA_HEADER_SIZE + TABLES_LENGTH;
+        let start = block + code.real_code().block_size() - code.real_code().code.len();
+        let refused = |at: usize, value: u8| {
+            let mut bad = data.clone();
+            bad[at] = value;
+            serialize_decode::<u8>(&bad, 1).err()
+        };
+        let bad_data = Some(PCRE2_ERROR_BADSERIALIZEDDATA);
+        assert_eq!(
+            serialize_decode::<u8>(&data, 1).map(|codes| codes.len()),
+            Ok(1)
+        );
+        // The flag of the width, the newline convention, the highest group,
+        // the number of a name, an opcode and the link of the first group.
+        assert_eq!(refused(block + OPTIONS + 12, 2), bad_data);
+        assert_eq!(refused(block + CONVENTIONS + 2, 9), bad_data);
+        assert_eq!(refused(block + CONVENTIONS + 8, 0), bad_data);
+        assert_eq!(refused(block + CODE_HEADER_SIZE + 1, 7), bad_data);
+        assert_eq!(refused(start, OP_END), bad_data);
+        assert_eq!(refused(start + 2, 1), bad_data);
+        // A change of the least length leaves a pattern.
+        assert_eq!(refused(block + CONVENTIONS + 6, 9), None);
     }
 
     /// A pattern of 16 or 32 bits with names and lists of characters comes

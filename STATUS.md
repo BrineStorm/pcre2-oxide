@@ -209,7 +209,8 @@ way.
 
 The queue closes the known gaps below, in this order.
 
-1. Deserialized code is checked before it is trusted, with a fuzzer for all three widths.
+1. The fuzzer of damaged serialized patterns becomes a mode of `pcre2fuzz` for all three
+   widths and runs every reader of code on what the check of deserialized code accepts.
 2. `pcre2grep` on Windows behaves like the original built there, reads `.gz` and `.bz2`
    files and passes `RunGrepTest.bat`.
 3. Memory. The library asks the memory functions of the caller for the same blocks as the
@@ -218,10 +219,12 @@ The queue closes the known gaps below, in this order.
 
 ## Known gaps
 
-- A deserialized pattern is checked for the layout of its block, and its code is trusted
-  like in the original. A match on damaged code returns an internal error at every place
-  where a fuzzer of damaged patterns found a panic or an endless loop. That fuzzer covered
-  the 8-bit library.
+- A deserialized pattern is checked before a matcher sees it, where the original trusts
+  its code. Data with a header, a table of names or code that no compiler writes is refused
+  as bad serialized data. Damage that leaves the code of another valid pattern passes, and
+  a match on it returns a result or an internal error. A test accepts every pattern of the
+  corpora and of the test files in all three widths and damages a sample of them. The
+  fuzzer that covers the whole corpus is still outside the repository.
 
 - A DFA restart with a count of states that ends past the workspace is refused as a bad
   restart. The original accepts the count and reads past the workspace.

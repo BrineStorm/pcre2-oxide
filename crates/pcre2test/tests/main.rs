@@ -3,6 +3,7 @@
 
 mod bytecode;
 mod cli;
+mod code_check;
 mod dfa;
 mod driver;
 mod header;

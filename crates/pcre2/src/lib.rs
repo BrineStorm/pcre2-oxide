@@ -6,6 +6,8 @@
 #![forbid(unsafe_code)]
 
 mod auto_possess;
+#[doc(hidden)]
+pub mod code_check;
 mod code_unit;
 mod compile;
 pub mod config;

@@ -228,6 +228,15 @@ fn substitution_and_serialization_round_trip() {
             bits32::serialize_decode(decoded.as_mut_ptr(), 1, bytes, ptr::null()),
             1
         );
+        // Data whose code does not end with its last code unit is refused,
+        // and no pattern is made.
+        bytes.add(size - 4).write(1);
+        let mut refused = [ptr::null_mut(); 1];
+        assert_eq!(
+            bits32::serialize_decode(refused.as_mut_ptr(), 1, bytes, ptr::null()),
+            PCRE2_ERROR_BADSERIALIZEDDATA
+        );
+        assert!(refused[0].is_null());
         bits32::serialize_free(bytes);
         let mut size_of_copy = 0usize;
         bits32::pattern_info(decoded[0], PCRE2_INFO_SIZE, (&raw mut size_of_copy).cast());
