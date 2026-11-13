@@ -13,8 +13,8 @@ use crate::modifiers::{
 use std::cell::RefCell;
 
 use crate::{
-    default_modifier_errors, error_list_in_mode, run_interactive, run_with, Interactive,
-    LineSource, Mode, Settings,
+    default_modifier_errors, error_list_in_mode, run_interactive, run_with, ColourSetting,
+    Interactive, LineSource, Mode, Settings,
 };
 
 /// Where the input comes from and where the output goes.
@@ -37,6 +37,31 @@ pub trait Streams {
     fn terminal_lines(&mut self) -> Option<LineSource<'static>> {
         None
     }
+    /// Whether the standard output and the standard error stream are
+    /// terminals, where colour is on by default.
+    fn stdout_is_terminal(&mut self) -> bool {
+        false
+    }
+    fn stderr_is_terminal(&mut self) -> bool {
+        false
+    }
+    /// The environment variable NO_COLOR is set and not empty.
+    fn no_color(&mut self) -> bool {
+        false
+    }
+}
+
+/// Writes a message of the program to the standard error stream in the
+/// colour of a test error, as `cfprintf(clr_test_error, stderr, ...)`.
+fn test_error(streams: &mut dyn Streams, colour: ColourSetting, text: &[u8]) {
+    let on = match colour {
+        ColourSetting::Always => true,
+        ColourSetting::Never => false,
+        ColourSetting::Auto => streams.stderr_is_terminal(),
+    };
+    let mut out = Vec::new();
+    crate::colour::coloured(&mut out, on, crate::colour::Clr::TestError, text);
+    streams.stderr(&out);
 }
 
 /// The text of `usage()` for a build without JIT and without readline.
@@ -120,6 +145,12 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
 
     let mut settings = Settings::default();
     let mut error_list: Option<OsString> = None;
+    // NO_COLOR turns colour off unless an option turns it on.
+    let mut colour = if streams.no_color() {
+        ColourSetting::Never
+    } else {
+        ColourSetting::Auto
+    };
     let mut op = 0;
 
     // Options end at the first argument that does not start with '-' or
@@ -143,14 +174,14 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
                 return 0;
             }
             b"-unittest" | b"-malloc" => {
-                streams.stderr(not_implemented(bytes).as_bytes());
+                test_error(streams, colour, not_implemented(bytes).as_bytes());
                 return 1;
             }
             b"-C" => {
                 let name = next.and_then(|name| name.to_str());
                 let config = crate::config::c_option(name, settings.mode);
                 streams.stdout(config.output.as_bytes());
-                streams.stderr(config.error.as_bytes());
+                test_error(streams, colour, config.error.as_bytes());
                 return config.exit_code;
             }
             b"-8" => settings.mode = Mode::Bits8,
@@ -160,9 +191,13 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
             b"-q" => settings.quiet = true,
             b"-S" if more && whole_number(next.unwrap().as_encoded_bytes()).is_some() => {
                 if cfg!(windows) {
-                    streams.stderr(b"pcre2test: -S is not supported on this OS\n");
+                    test_error(
+                        streams,
+                        colour,
+                        b"pcre2test: -S is not supported on this OS\n",
+                    );
                 } else {
-                    streams.stderr(not_implemented(bytes).as_bytes());
+                    test_error(streams, colour, not_implemented(bytes).as_bytes());
                 }
                 return 1;
             }
@@ -182,7 +217,9 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
                     settings.pattern_control |= CTL_JITFAST;
                 }
                 settings.jit = true;
-                streams.stderr(
+                test_error(
+                    streams,
+                    colour,
                     b"pcre2test: Warning: JIT support is not available: \
                       -jit[fast|verify] calls functions that do nothing.\n",
                 );
@@ -194,7 +231,9 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
                 let repeats = match count {
                     Some(0) => {
                         let arg = String::from_utf8_lossy(bytes);
-                        streams.stderr(
+                        test_error(
+                            streams,
+                            colour,
                             format!("pcre2test: Argument for {arg} must not be zero\n").as_bytes(),
                         );
                         return 1;
@@ -202,7 +241,9 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
                     Some(value) => {
                         if u32_overflow(value) {
                             let arg = String::from_utf8_lossy(bytes);
-                            streams.stderr(
+                            test_error(
+                                streams,
+                                colour,
                                 format!("pcre2test: Argument for {arg} is too big\n").as_bytes(),
                             );
                             return 1;
@@ -229,7 +270,11 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
             b"-error" | b"-subject" | b"-pattern" => {
                 let Some(value) = next else {
                     let arg = String::from_utf8_lossy(bytes);
-                    streams.stderr(format!("pcre2test: Missing value for {arg}\n").as_bytes());
+                    test_error(
+                        streams,
+                        colour,
+                        format!("pcre2test: Missing value for {arg}\n").as_bytes(),
+                    );
                     return 1;
                 };
                 let value = value.clone();
@@ -240,24 +285,27 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
                 }
                 op += 1;
             }
-            b"--color" | b"--colour" => {
-                streams.stderr(not_implemented(bytes).as_bytes());
-                return 1;
-            }
+            b"--color" | b"--colour" => colour = ColourSetting::Always,
             _ if bytes.starts_with(b"--color=") || bytes.starts_with(b"--colour=") => {
                 let equals = bytes.iter().position(|&c| c == b'=').unwrap_or(0);
                 let value = &bytes[equals + 1..];
-                if !matches!(value, b"always" | b"never" | b"auto") {
-                    let name = String::from_utf8_lossy(&bytes[..equals]);
-                    streams.stderr(format!("pcre2test: Invalid value for \"{name}\"\n").as_bytes());
-                    return 1;
-                }
-                streams.stderr(not_implemented(bytes).as_bytes());
-                return 1;
+                colour = match value {
+                    b"always" => ColourSetting::Always,
+                    b"never" => ColourSetting::Never,
+                    b"auto" => ColourSetting::Auto,
+                    _ => {
+                        let name = String::from_utf8_lossy(&bytes[..equals]);
+                        let message = format!("pcre2test: Invalid value for \"{name}\"\n");
+                        test_error(streams, colour, message.as_bytes());
+                        return 1;
+                    }
+                };
             }
             _ => {
                 let arg = String::from_utf8_lossy(bytes);
-                streams.stderr(
+                test_error(
+                    streams,
+                    colour,
                     format!("pcre2test: Unknown or malformed option \"{arg}\"\n").as_bytes(),
                 );
                 streams.stdout(USAGE.as_bytes());
@@ -268,14 +316,25 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
         op += 1;
     }
 
-    // The list of error numbers is shown once the mode is known.
+    let on = |colour: ColourSetting, terminal: bool| match colour {
+        ColourSetting::Always => true,
+        ColourSetting::Never => false,
+        ColourSetting::Auto => terminal,
+    };
+    settings.colour_errors = on(colour, streams.stderr_is_terminal());
+    let output_to_stdout = args[op..].len() < 2;
+    settings.colour_output = on(colour, output_to_stdout && streams.stdout_is_terminal());
+
+    // The list of error numbers is shown once the mode is known, on the
+    // standard output.
     if let Some(list) = error_list {
+        crate::colour::set_output_colour(on(colour, streams.stdout_is_terminal()));
         let (output, complaint) = error_list_in_mode(&list.to_string_lossy(), settings.mode);
         streams.stdout(&output);
         return match complaint {
             None => 0,
             Some(complaint) => {
-                streams.stderr(complaint.as_bytes());
+                test_error(streams, colour, complaint.as_bytes());
                 1
             }
         };
@@ -297,7 +356,7 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
         Some(name) => {
             let path = Path::new(name);
             if let Some(error) = streams.open_error(path, false) {
-                streams.stderr(failed_to_open(name, &error).as_bytes());
+                test_error(streams, colour, failed_to_open(name, &error).as_bytes());
                 return 1;
             }
             streams.read_file(path).map(read_mode)
@@ -308,19 +367,25 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
     let output_name = files.get(1);
     if let Some(name) = output_name {
         if let Some(error) = streams.open_error(Path::new(name), true) {
-            streams.stderr(failed_to_open(name, &error).as_bytes());
+            test_error(streams, colour, failed_to_open(name, &error).as_bytes());
             return 1;
         }
     }
     let input = match input {
         Ok(input) => input,
         Err(error) => {
-            streams.stderr(format!("pcre2test: Failed to read the input: {error}\n").as_bytes());
+            test_error(
+                streams,
+                colour,
+                format!("pcre2test: Failed to read the input: {error}\n").as_bytes(),
+            );
             return 1;
         }
     };
     if let Some(lines) = terminal {
-        return on_terminal(lines, output_name, &settings, streams);
+        // The prompts go to the standard output in the colour of prompts.
+        let prompt_colour = on(colour, streams.stdout_is_terminal());
+        return on_terminal(lines, output_name, &settings, prompt_colour, streams);
     }
 
     let run = run_with(&input, Path::new("."), &settings);
@@ -344,6 +409,7 @@ fn on_terminal(
     lines: LineSource<'static>,
     output_name: Option<&OsString>,
     settings: &Settings,
+    prompt_colour: bool,
     streams: &mut dyn Streams,
 ) -> u8 {
     let streams = RefCell::new(streams);
@@ -354,7 +420,16 @@ fn on_terminal(
             None => streams.borrow_mut().stdout(bytes),
         }),
         errors: Box::new(|bytes| streams.borrow_mut().stderr(bytes)),
-        prompt: Box::new(|bytes| streams.borrow_mut().stdout(bytes)),
+        prompt: Box::new(|bytes| {
+            let mut prompt = Vec::new();
+            crate::colour::coloured(
+                &mut prompt,
+                prompt_colour,
+                crate::colour::Clr::Prompt,
+                bytes,
+            );
+            streams.borrow_mut().stdout(&prompt);
+        }),
     };
     let exit_code = run_interactive(lines, interactive, settings);
     if let Some(name) = output_name {

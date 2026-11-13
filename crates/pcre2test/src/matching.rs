@@ -2,6 +2,7 @@
 //! `process_data()` in pcre2test_inc.h, from the setup of the match data to
 //! the end of the loop for global matching.
 
+use crate::colour::Clr;
 use pcre2_rs::{
     dfa_match, match_pattern, next_match, substring_copy_byname, substring_copy_bynumber,
     substring_get_byname, substring_get_bynumber, substring_length_byname,
@@ -13,7 +14,7 @@ use pcre2_rs::{
 
 use crate::callout::{callout_function, CalloutSettings, CalloutState};
 use crate::errors::print_error_message;
-use crate::info::pchars;
+use crate::info::{pchars, pchars_in};
 use crate::modifiers::*;
 use crate::{Outcome, Session};
 use std::sync::Arc;
@@ -58,7 +59,10 @@ impl<U: CodeUnit> Session<'_, U> {
         let control2 = self.dat_datctl.shared.control2;
 
         if self.dat_datctl.startend[0] != CFORE_UNSET {
-            self.print("** \\=posix_startend ignored for non-POSIX matching\n");
+            self.cprint(
+                Clr::TestError,
+                "** \\=posix_startend ignored for non-POSIX matching\n",
+            );
         }
         if control & CTL_MEMORY != 0 {
             self.not_implemented("memory");
@@ -83,7 +87,7 @@ impl<U: CodeUnit> Session<'_, U> {
             && control & CTL_DFA != 0
             && control2 & CTL2_SUBSTITUTE_MATCHED == 0
         {
-            self.print("** Ignored for DFA matching: replace\n");
+            self.cprint(Clr::TestError, "** Ignored for DFA matching: replace\n");
             self.dat_datctl.shared.replacement = None;
         }
         // Each callout is shown, unless callout_none asks for no function.
@@ -135,7 +139,7 @@ impl<U: CodeUnit> Session<'_, U> {
             // the output of callouts suppressed.
             if self.timing.timeitm > 0 {
                 if control & CTL_DFA != 0 && options & pcre2_rs::PCRE2_DFA_RESTART != 0 {
-                    self.print("** Timing DFA restarts is not supported\n");
+                    self.cprint(Clr::TestError, "** Timing DFA restarts is not supported\n");
                     return Outcome::Abend;
                 }
                 if control & CTL_DFA != 0 {
@@ -169,7 +173,10 @@ impl<U: CodeUnit> Session<'_, U> {
                 self.callouts().out.clear();
                 self.timing.total_match_time += time_taken;
                 let shown = crate::timing::microseconds(time_taken, self.timing.timeitm);
-                self.print(&format!("Match time {shown:7.4} microseconds\n"));
+                self.cprint(
+                    Clr::Profiling,
+                    &format!("Match time {shown:7.4} microseconds\n"),
+                );
             }
 
             let mut capcount;
@@ -188,7 +195,10 @@ impl<U: CodeUnit> Session<'_, U> {
                         self.check_match_limit(&code, matched_text, offset, options, error, what);
                 }
                 if capcount == 0 {
-                    self.print("Matched, but offsets vector is too small to show all matches\n");
+                    self.cprint(
+                        Clr::ApiError,
+                        "Matched, but offsets vector is too small to show all matches\n",
+                    );
                     capcount = oveccount as i32;
                 }
             } else {
@@ -227,20 +237,26 @@ impl<U: CodeUnit> Session<'_, U> {
                     rc
                 };
                 if capcount == 0 {
-                    self.print(if control & CTL_DFA != 0 {
-                        "Matched, but offsets vector is too small to show all matches\n"
-                    } else {
-                        "Matched, but too many substrings\n"
-                    });
+                    self.cprint(
+                        Clr::ApiError,
+                        if control & CTL_DFA != 0 {
+                            "Matched, but offsets vector is too small to show all matches\n"
+                        } else {
+                            "Matched, but too many substrings\n"
+                        },
+                    );
                     capcount = oveccount as i32;
                 }
             }
             if capcount >= 0 {
                 if capcount as usize > oveccount {
-                    self.print(&format!(
+                    self.cprint(
+                        Clr::TestError,
+                        &format!(
                         "** PCRE2 error: returned count {capcount} is too big for ovector count \
                          {oveccount}\n"
-                    ));
+                    ),
+                    );
                     return Outcome::Abend;
                 }
                 let ovector = self.match_data.ovector().to_vec();
@@ -255,12 +271,18 @@ impl<U: CodeUnit> Session<'_, U> {
                     && base + start == ovecsave.0
                     && base + end == ovecsave.1;
                 if duplicate {
-                    self.print("global repeat returned the same match as previous\n");
+                    self.cprint(
+                        Clr::ApiError,
+                        "global repeat returned the same match as previous\n",
+                    );
                 } else {
                     let progress = base + end > ovecsave.1
                         || (end == start && ovecsave.1 != ovecsave.0 && base + end == ovecsave.1);
                     if gmatched > 0 && well_behaved && !progress {
-                        self.print("** PCRE2 error: global repeat did not make progress\n");
+                        self.cprint(
+                            Clr::TestError,
+                            "** PCRE2 error: global repeat did not make progress\n",
+                        );
                         return Outcome::Abend;
                     }
                     ovecsave = (base + start, base + end);
@@ -305,7 +327,10 @@ impl<U: CodeUnit> Session<'_, U> {
 
         if control2 & CTL2_HEAPFRAMES_SIZE != 0 && control & CTL_DFA == 0 {
             let size = self.match_data.heapframes_size();
-            self.print(&format!("Heapframes size in match_data: {size}\n"));
+            self.cprint(
+                Clr::Profiling,
+                &format!("Heapframes size in match_data: {size}\n"),
+            );
         }
         Outcome::Ok
     }
@@ -378,9 +403,12 @@ impl<U: CodeUnit> Session<'_, U> {
             };
             if capcount == error {
                 if mid & 0x8000_0000 != 0 {
-                    self.print(&format!(
-                        "** Can't find minimum {what} limit: check pattern for restriction\n"
-                    ));
+                    self.cprint(
+                        Clr::TestError,
+                        &format!(
+                            "** Can't find minimum {what} limit: check pattern for restriction\n"
+                        ),
+                    );
                     break capcount;
                 }
                 min = mid;
@@ -453,7 +481,8 @@ impl<U: CodeUnit> Session<'_, U> {
             // `\K` in an assertion can put the start after the end.
             if start > end {
                 (start, end) = (end, start);
-                self.print(
+                self.cprint(
+                    Clr::ApiError,
                     "Start of matched string is beyond its end - displaying from end to \
                      start.\n",
                 );
@@ -468,9 +497,10 @@ impl<U: CodeUnit> Session<'_, U> {
                 if beyond && start == JUNK_OFFSET && end == JUNK_OFFSET {
                     self.print("<unchanged>\n");
                 } else {
-                    self.print(&format!(
-                        "** ERROR: bad value(s) for offset(s): {start:#x} {end:#x}\n"
-                    ));
+                    self.cprint(
+                        Clr::TestError,
+                        &format!("** ERROR: bad value(s) for offset(s): {start:#x} {end:#x}\n"),
+                    );
                 }
                 continue;
             }
@@ -502,9 +532,10 @@ impl<U: CodeUnit> Session<'_, U> {
     /// Reports a copy or a get that failed, with the message of the error.
     /// Returns false when the error has no message.
     fn substring_failed(&mut self, what: &str, id: &[u8], detail: &str, rc: i32) -> bool {
-        self.print(&format!("{what} substring "));
-        self.out.extend_from_slice(id);
-        self.print(&format!("{detail} failed ({rc}): "));
+        let mut message = format!("{what} substring ").into_bytes();
+        message.extend_from_slice(id);
+        message.extend_from_slice(format!("{detail} failed ({rc}): ").as_bytes());
+        self.cprint_bytes(Clr::ApiError, &message);
         print_error_message::<U>(&mut self.out, rc, "", "\n", false)
     }
 
@@ -619,7 +650,10 @@ impl<U: CodeUnit> Session<'_, U> {
         if self.dat_datctl.shared.control & CTL_GETALL != 0 {
             match substring_list_get(&self.match_data, subject) {
                 Err(rc) => {
-                    self.print(&format!("get substring list failed ({rc}): "));
+                    self.cprint(
+                        Clr::ApiError,
+                        &format!("get substring list failed ({rc}): "),
+                    );
                     if !print_error_message::<U>(&mut self.out, rc, "", "\n", false) {
                         return false;
                     }
@@ -631,7 +665,7 @@ impl<U: CodeUnit> Session<'_, U> {
                         self.print("\n");
                     }
                     if list.len() > capcount {
-                        self.print("** string list not terminated by NULL\n");
+                        self.cprint(Clr::TestError, "** string list not terminated by NULL\n");
                     }
                 }
             }
@@ -651,9 +685,10 @@ impl<U: CodeUnit> Session<'_, U> {
     fn group_of_name(&mut self, code: &Code<U>, name: &[u8], units: &[U]) -> Result<u32, i32> {
         let group = substring_number_from_name(code, units);
         if matches!(group, Err(rc) if rc != PCRE2_ERROR_NOUNIQUESUBSTRING) {
-            self.print("Number not found for group \"");
-            self.out.extend_from_slice(name);
-            self.print("\"\n");
+            let mut message = b"Number not found for group \"".to_vec();
+            message.extend_from_slice(name);
+            message.extend_from_slice(b"\"\n");
+            self.cprint_bytes(Clr::ApiError, &message);
         }
         group
     }
@@ -671,9 +706,10 @@ impl<U: CodeUnit> Session<'_, U> {
     fn check_length(&mut self, copied: Result<usize, i32>, length: usize) {
         if let Ok(copied) = copied {
             if copied != length {
-                self.print(&format!(
-                    "** Mismatched substring lengths: {copied} {length}\n"
-                ));
+                self.cprint(
+                    Clr::TestError,
+                    &format!("** Mismatched substring lengths: {copied} {length}\n"),
+                );
             }
         }
     }
@@ -717,7 +753,7 @@ impl<U: CodeUnit> Session<'_, U> {
         } else {
             ovector[0]
         };
-        self.print("Partial match");
+        self.cprint(Clr::ApiError, "Partial match");
         let mut rubric = 0;
         if control & CTL_MARK != 0 {
             if let Some(mark) = self.match_data.mark().map(<[U]>::to_vec) {
@@ -728,19 +764,32 @@ impl<U: CodeUnit> Session<'_, U> {
         self.print(": ");
         rubric += 15;
 
-        let back = pchars(&mut self.out, part(text, leftchar, ovector[0]), utf);
-        pchars(&mut self.out, part(text, ovector[0], ovector[1]), utf);
+        let back = pchars_in(
+            &mut self.out,
+            Clr::Input,
+            part(text, leftchar, ovector[0]),
+            utf,
+        );
+        pchars_in(
+            &mut self.out,
+            Clr::Input,
+            part(text, ovector[0], ovector[1]),
+            utf,
+        );
         self.print("\n");
         if back != 0 {
             let marks = format!("{}{}\n", " ".repeat(rubric), "<".repeat(back));
             self.print(&marks);
         }
         if text.len() != ovector[1] {
-            self.print(&format!(
-                "** ovector[1] is not equal to the subject length: {} != {}\n",
-                ovector[1],
-                text.len()
-            ));
+            self.cprint(
+                Clr::TestError,
+                &format!(
+                    "** ovector[1] is not equal to the subject length: {} != {}\n",
+                    ovector[1],
+                    text.len()
+                ),
+            );
         }
     }
 
@@ -751,7 +800,7 @@ impl<U: CodeUnit> Session<'_, U> {
             PCRE2_ERROR_NOMATCH => {
                 // A global match shows nothing after its first match.
                 if gmatched == 0 {
-                    self.print("No match");
+                    self.cprint(Clr::ApiError, "No match");
                     if control & CTL_MARK != 0 {
                         if let Some(mark) = self.match_data.mark().map(<[U]>::to_vec) {
                             self.print(", mark = ");
@@ -766,16 +815,19 @@ impl<U: CodeUnit> Session<'_, U> {
                 }
             }
             PCRE2_ERROR_BADUTFOFFSET => {
-                self.print(&format!("Error {rc} (bad UTF-{} offset)\n", U::WIDTH));
+                self.cprint(
+                    Clr::ApiError,
+                    &format!("Error {rc} (bad UTF-{} offset)\n", U::WIDTH),
+                );
             }
             _ => {
-                self.print(&format!("Failed: error {rc}: "));
+                self.cprint(Clr::ApiError, &format!("Failed: error {rc}: "));
                 if !print_error_message::<U>(&mut self.out, rc, "", "", false) {
                     return false;
                 }
                 if (PCRE2_ERROR_UTF32_ERR2..=PCRE2_ERROR_UTF8_ERR1).contains(&rc) {
                     let startchar = self.match_data.startchar();
-                    self.print(&format!(" at offset {startchar}"));
+                    self.cprint(Clr::ApiError, &format!(" at offset {startchar}"));
                 }
                 self.print("\n");
             }

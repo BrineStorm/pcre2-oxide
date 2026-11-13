@@ -49,6 +49,18 @@ impl Streams for System {
         std::fs::write(path, bytes)
     }
 
+    fn stdout_is_terminal(&mut self) -> bool {
+        std::io::stdout().is_terminal()
+    }
+
+    fn stderr_is_terminal(&mut self) -> bool {
+        std::io::stderr().is_terminal()
+    }
+
+    fn no_color(&mut self) -> bool {
+        std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty())
+    }
+
     fn terminal_lines(&mut self) -> Option<pcre2test::LineSource<'static>> {
         if !std::io::stdin().is_terminal() {
             return None;

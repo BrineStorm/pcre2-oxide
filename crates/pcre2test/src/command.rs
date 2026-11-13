@@ -1,6 +1,7 @@
 //! Command lines, which start with `#`. After `process_command()` in
 //! pcre2test_inc.h.
 
+use crate::colour::Clr;
 use pcre2_rs::config::NEWLINE_DEFAULT;
 
 use crate::errors::print_error_message;
@@ -92,13 +93,17 @@ impl<U: CodeUnit> Session<'_, U> {
                 Some(Command::Pattern | Command::Subject | Command::If | Command::Endif)
             )
         {
-            self.print(&format!("** #{name} is not allowed after #perltest\n"));
+            self.cprint(
+                Clr::TestError,
+                &format!("** #{name} is not allowed after #perltest\n"),
+            );
             return Outcome::Abend;
         }
 
         let Some(command) = command else {
-            self.out.extend_from_slice(b"** Unknown command: ");
-            self.out.extend_from_slice(line);
+            let mut message = b"** Unknown command: ".to_vec();
+            message.extend_from_slice(line);
+            self.cprint_bytes(Clr::TestError, &message);
             return Outcome::Ok;
         };
 
@@ -109,7 +114,7 @@ impl<U: CodeUnit> Session<'_, U> {
             Command::If => return self.command_if(argument, line),
             Command::Endif => {
                 if !self.inside_if {
-                    self.print("** Unexpected #endif\n");
+                    self.cprint(Clr::TestError, "** Unexpected #endif\n");
                     return Outcome::Abend;
                 }
                 self.inside_if = false;
@@ -142,7 +147,7 @@ impl<U: CodeUnit> Session<'_, U> {
     /// that leave the compiled pattern as it is are allowed.
     fn pop_pattern(&mut self, argument: &[u8], copy: bool) -> Outcome {
         if self.patstack.is_empty() {
-            self.print("** Can't pop off an empty stack\n");
+            self.cprint(Clr::TestError, "** Can't pop off an empty stack\n");
             return Outcome::Skip;
         }
         self.pat_patctl = PatCtl::default();
@@ -165,7 +170,7 @@ impl<U: CodeUnit> Session<'_, U> {
     /// Reports an error of a function for serialized patterns.
     /// `serial_error()` of pcre2test_inc.h.
     fn serial_error(&mut self, rc: i32, function: &str) -> Outcome {
-        self.print(&format!("{function} failed: error {rc}: "));
+        self.cprint(Clr::ApiError, &format!("{function} failed: error {rc}: "));
         if print_error_message::<U>(&mut self.out, rc, "", "\n", false) {
             Outcome::Ok
         } else {
@@ -178,7 +183,7 @@ impl<U: CodeUnit> Session<'_, U> {
     /// four bytes, the lowest first.
     fn save_patterns(&mut self, argument: &[u8]) -> Outcome {
         if self.patstack.is_empty() {
-            self.print("** No stacked patterns to save\n");
+            self.cprint(Clr::TestError, "** No stacked patterns to save\n");
             return Outcome::Ok;
         }
         let (name, path) = match self.file_name(argument, "#save") {
@@ -214,7 +219,7 @@ impl<U: CodeUnit> Session<'_, U> {
             u32::from_le_bytes(length.try_into().expect("four bytes"))
         });
         let Some(data) = file.get(4..4 + length as usize) else {
-            self.print("** Wrong return from fread()\n");
+            self.cprint(Clr::TestError, "** Wrong return from fread()\n");
             return Outcome::Abend;
         };
 
@@ -225,12 +230,18 @@ impl<U: CodeUnit> Session<'_, U> {
         let room = (PATSTACKSIZE - self.patstack.len()) as i32;
         let plural = |count: i32| if count == 1 { "" } else { "s" };
         if count > room {
-            self.print(&format!(
-                "** Not enough space on pattern stack for {count} pattern{}\n",
-                plural(count)
-            ));
+            self.cprint(
+                Clr::TestError,
+                &format!(
+                    "** Not enough space on pattern stack for {count} pattern{}\n",
+                    plural(count)
+                ),
+            );
             count = room;
-            self.print(&format!("** Decoding {count} pattern{}\n", plural(count)));
+            self.cprint(
+                Clr::TestError,
+                &format!("** Decoding {count} pattern{}\n", plural(count)),
+            );
         }
         match serialize_decode(data, count.max(0) as usize) {
             Ok(codes) => self.patstack.extend(codes.into_iter().map(Rc::new)),
@@ -249,7 +260,10 @@ impl<U: CodeUnit> Session<'_, U> {
         let start = argument.iter().position(|&c| !is_space(c));
         let end = argument.iter().rposition(|&c| !is_space(c));
         let (Some(start), Some(end)) = (start, end) else {
-            self.print(&format!("** File name expected after {command}\n"));
+            self.cprint(
+                Clr::TestError,
+                &format!("** File name expected after {command}\n"),
+            );
             return Err(Outcome::Abend);
         };
         let name = String::from_utf8_lossy(&argument[start..=end]).into_owned();
@@ -265,7 +279,10 @@ impl<U: CodeUnit> Session<'_, U> {
             std::io::ErrorKind::PermissionDenied => "Permission denied".to_string(),
             _ => error.to_string(),
         };
-        self.print(&format!("** Failed to open \"{name}\": {reason}\n"));
+        self.cprint(
+            Clr::TestError,
+            &format!("** Failed to open \"{name}\": {reason}\n"),
+        );
         Outcome::Abend
     }
 
@@ -289,7 +306,7 @@ impl<U: CodeUnit> Session<'_, U> {
                 Outcome::Ok
             }
             None => {
-                self.print("** Wrong return from fread()\n");
+                self.cprint(Clr::TestError, "** Wrong return from fread()\n");
                 Outcome::Abend
             }
         }
@@ -297,7 +314,7 @@ impl<U: CodeUnit> Session<'_, U> {
 
     fn command_if(&mut self, argument: &[u8], line: &[u8]) -> Outcome {
         if self.inside_if {
-            self.print("** Nested #if not supported\n");
+            self.cprint(Clr::TestError, "** Nested #if not supported\n");
             return Outcome::Abend;
         }
 
@@ -312,9 +329,10 @@ impl<U: CodeUnit> Session<'_, U> {
             argument.starts_with(name.as_bytes()) && skip_space(&argument[name.len()..]).is_empty()
         });
         let Some(&(_, value)) = found else {
-            self.out.extend_from_slice(b"** Unknown condition: ");
-            self.out.extend_from_slice(line);
-            self.out.push(b'\n');
+            let mut message = b"** Unknown condition: ".to_vec();
+            message.extend_from_slice(line);
+            message.push(b'\n');
+            self.cprint_bytes(Clr::TestError, &message);
             return Outcome::Abend;
         };
 

@@ -2,6 +2,7 @@
 //! `show_pattern_info()` of pcre2test_inc.h, and the printing of characters
 //! and options that it uses, after pcre2test.c.
 
+use crate::colour::{self, Clr};
 use pcre2_rs::internal::*;
 use pcre2_rs::*;
 
@@ -29,10 +30,24 @@ pub(crate) fn pchar(out: &mut Vec<u8>, c: u32, utf: bool) -> usize {
     out.len() - start
 }
 
-/// Prints a string, `pchars()`. In UTF mode a character can have several
-/// code units. A code unit that starts no valid character is printed by
-/// itself. Returns the number of characters written.
+/// Prints a string to the output file, `pchars()` with `clr_none`, which
+/// resets the colour at its end.
 pub(crate) fn pchars<U: CodeUnit>(out: &mut Vec<u8>, text: &[U], utf: bool) -> usize {
+    pchars_in(out, Clr::None, text, utf)
+}
+
+/// Prints a string to the output file in a colour, `pchars()`.
+pub(crate) fn pchars_in<U: CodeUnit>(out: &mut Vec<u8>, clr: Clr, text: &[U], utf: bool) -> usize {
+    colour::coloured_with(out, colour::output_colour(), clr, |out| {
+        pchars_plain(out, text, utf)
+    })
+}
+
+/// Prints a string without colour, or counts its printed characters. In
+/// UTF mode a character can have several code units. A code unit that
+/// starts no valid character is printed by itself. Returns the number of
+/// characters written.
+pub(crate) fn pchars_plain<U: CodeUnit>(out: &mut Vec<u8>, text: &[U], utf: bool) -> usize {
     let mut written = 0;
     let mut p = 0;
     while p < text.len() {
@@ -286,31 +301,36 @@ pub fn show_info<U: CodeUnit>(out: &mut Vec<u8>, re: &RealCode<U>, modifiers: Pa
     }
     if compile_options | overall_options != 0 {
         if compile_options == overall_options {
-            put(
+            colour::cout(
                 out,
-                &show_compile_options(compile_options, "Options:", "\n"),
+                Clr::None,
+                show_compile_options(compile_options, "Options:", "\n").as_bytes(),
             );
         } else {
-            put(
+            colour::cout(
                 out,
-                &show_compile_options(compile_options, "Compile options:", "\n"),
+                Clr::None,
+                show_compile_options(compile_options, "Compile options:", "\n").as_bytes(),
             );
-            put(
+            colour::cout(
                 out,
-                &show_compile_options(overall_options, "Overall options:", "\n"),
+                Clr::None,
+                show_compile_options(overall_options, "Overall options:", "\n").as_bytes(),
             );
         }
     }
     if re.extra_options != 0 {
-        put(
+        colour::cout(
             out,
-            &show_compile_extra_options(re.extra_options, "Extra options:", "\n"),
+            Clr::None,
+            show_compile_extra_options(re.extra_options, "Extra options:", "\n").as_bytes(),
         );
     }
     if re.optimization_flags != PCRE2_OPTIMIZATION_ALL {
-        put(
+        colour::cout(
             out,
-            &show_optimize_flags(re.optimization_flags, "Optimizations: ", "\n"),
+            Clr::None,
+            show_optimize_flags(re.optimization_flags, "Optimizations: ", "\n").as_bytes(),
         );
     }
 

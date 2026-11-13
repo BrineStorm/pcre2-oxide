@@ -16,9 +16,10 @@ use pcre2_rs::{
 };
 
 use crate::callout::CalloutState;
-use crate::display::{ptrunc, utf8_to_ord};
+use crate::colour::Clr;
+use crate::display::{ptrunc_in, utf8_to_ord};
 use crate::errors::print_error_message;
-use crate::info::pchars;
+use crate::info::{pchars, pchars_in};
 use crate::matching::JUNK_OFFSET;
 use crate::modifiers::*;
 use crate::{Outcome, Session};
@@ -224,10 +225,16 @@ impl<U: CodeUnit> Session<'_, U> {
         // The offsets start as junk, to show the ones that are not set.
         self.match_data.fill_ovector(JUNK_OFFSET);
         if self.timing.timeitm > 0 {
-            self.print("** Timing is not supported with replace: ignored\n");
+            self.cprint(
+                Clr::TestError,
+                "** Timing is not supported with replace: ignored\n",
+            );
         }
         if control & CTL_ALTGLOBAL != 0 {
-            self.print("** Altglobal is not supported with replace: ignored\n");
+            self.cprint(
+                Clr::TestError,
+                "** Altglobal is not supported with replace: ignored\n",
+            );
         }
 
         // The subject is kept in one place, as a match that is passed in
@@ -319,14 +326,15 @@ impl<U: CodeUnit> Session<'_, U> {
                 n.wrapping_mul(10).wrapping_add(usize::from(c - b'0'))
             });
             if text.get(digits + 1) != Some(&b']') {
-                self.print("** Bad buffer size in replacement string\n");
+                self.cprint(Clr::TestError, "** Bad buffer size in replacement string\n");
                 return Outcome::Ok;
             }
             text = &text[digits + 2..];
             if n > nsize {
-                self.print(&format!(
-                    "** Replacement buffer setting ({n}) is too large (max {nsize})\n"
-                ));
+                self.cprint(
+                    Clr::TestError,
+                    &format!("** Replacement buffer setting ({n}) is too large (max {nsize})\n"),
+                );
                 return Outcome::Ok;
             }
             nsize = n;
@@ -342,7 +350,10 @@ impl<U: CodeUnit> Session<'_, U> {
         if let Some(changed) = &self.dat_datctl.substitute_subject {
             let changed: Vec<U> = copy_substitute_string(utf, changed);
             if changed.len() > ulen {
-                self.print("** substitute_subject is longer than match subject buffer\n");
+                self.cprint(
+                    Clr::TestError,
+                    "** substitute_subject is longer than match subject buffer\n",
+                );
                 return Outcome::Ok;
             }
             if !null_subject {
@@ -396,33 +407,39 @@ impl<U: CodeUnit> Session<'_, U> {
 
         if rc < 0 {
             let in_replacement = rc != PCRE2_ERROR_NOMEMORY && length != PCRE2_UNSET;
-            self.print(&format!("Failed: error {rc}"));
+            self.cprint(Clr::ApiError, &format!("Failed: error {rc}"));
             if in_replacement {
-                self.print(&format!(" at offset {length} in replacement"));
+                self.cprint(
+                    Clr::ApiError,
+                    &format!(" at offset {length} in replacement"),
+                );
             }
-            self.print(": ");
+            self.cprint(Clr::ApiError, ": ");
             if !print_error_message::<U>(&mut self.out, rc, "", "", false) {
                 return Outcome::Abend;
             }
             if rc == PCRE2_ERROR_NOMEMORY && xoptions & PCRE2_SUBSTITUTE_OVERFLOW_LENGTH != 0 {
-                self.print(&format!(": {} code units are needed", length as i64));
+                self.cprint(
+                    Clr::ApiError,
+                    &format!(": {} code units are needed", length as i64),
+                );
             }
             // The place of the error, with the replacement around it.
             if in_replacement {
-                self.print("\n        here: ");
+                self.cprint(Clr::ApiError, "\n        here: ");
                 if length > 0 {
-                    ptrunc(&mut self.out, &text, length, true, utf);
+                    ptrunc_in(&mut self.out, Clr::Input, &text, length, true, utf);
                     self.print(" ");
                 }
-                self.print("|<--|");
+                self.cprint(Clr::ApiError, "|<--|");
                 if length < text.len() {
                     self.print(" ");
-                    ptrunc(&mut self.out, &text, length, false, utf);
+                    ptrunc_in(&mut self.out, Clr::Input, &text, length, false, utf);
                 }
             }
         } else {
-            self.print(&format!("{rc:2}: "));
-            pchars(&mut self.out, part(&result, 0, length), utf);
+            self.cprint(Clr::ApiError, &format!("{rc:2}: "));
+            pchars_in(&mut self.out, Clr::ApiError, part(&result, 0, length), utf);
         }
         self.print("\n");
 
@@ -432,7 +449,10 @@ impl<U: CodeUnit> Session<'_, U> {
         }
         if control2 & CTL2_HEAPFRAMES_SIZE != 0 {
             let size = self.match_data.heapframes_size();
-            self.print(&format!("Heapframes size in match_data: {size}\n"));
+            self.cprint(
+                Clr::Profiling,
+                &format!("Heapframes size in match_data: {size}\n"),
+            );
         }
         Outcome::Ok
     }

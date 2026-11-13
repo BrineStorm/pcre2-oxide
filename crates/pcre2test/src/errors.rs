@@ -3,7 +3,8 @@
 
 use pcre2_rs::{get_error_message, CodeUnit, PCRE2_ERROR_BADDATA};
 
-use crate::info::pchars;
+use crate::colour::{cout, Clr};
+use crate::info::pchars_in;
 use crate::modifiers::{s32_overflow, strtol};
 use crate::Mode;
 
@@ -21,11 +22,15 @@ pub(crate) fn print_error_message<U: CodeUnit>(
     let mut buffer = [U::default(); 128];
     let length = get_error_message(errorcode, &mut buffer);
     if length == PCRE2_ERROR_BADDATA && badcode_ok {
-        out.extend_from_slice(
+        cout(
+            out,
+            Clr::ApiError,
             format!("{before}PCRE2_ERROR_BADDATA (unknown error number){after}").as_bytes(),
         );
     } else if length < 0 {
-        out.extend_from_slice(
+        cout(
+            out,
+            Clr::TestError,
             format!(
                 "\n** pcre2test internal error: cannot interpret error number\n\
                  ** Unexpected return ({length}) from pcre2_get_error_message()\n"
@@ -35,7 +40,9 @@ pub(crate) fn print_error_message<U: CodeUnit>(
     } else {
         let message_length = buffer.iter().position(|&c| c == U::default());
         if message_length != Some(length as usize) {
-            out.extend_from_slice(
+            cout(
+                out,
+                Clr::TestError,
                 format!(
                     "\n** pcre2test: unexpected length {length} from pcre2_get_error_message()\n"
                 )
@@ -43,9 +50,9 @@ pub(crate) fn print_error_message<U: CodeUnit>(
             );
             return false;
         }
-        out.extend_from_slice(before.as_bytes());
-        pchars(out, &buffer[..length as usize], false);
-        out.extend_from_slice(after.as_bytes());
+        cout(out, Clr::ApiError, before.as_bytes());
+        pchars_in(out, Clr::ApiError, &buffer[..length as usize], false);
+        cout(out, Clr::ApiError, after.as_bytes());
     }
     length >= 0
 }

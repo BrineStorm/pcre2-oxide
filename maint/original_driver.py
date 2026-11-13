@@ -96,6 +96,12 @@ CASES = [
     (["-q"], b"/a/parens_nest_limit=-5\n    a\n\n/a\\[b]{4294967295}/expand\n\n"
              b"/a\\[b]{-4294967290}/expand,info\n"),
     (["-q", "-error", "2147483647,-2147483648"], b""),
+    # Colour, in the output and in the standard error stream.
+    (["--colour=always", "-q"], SIMPLE + b"/a(/\n\n/b/\n    x\\=bad\n    \\[a]{0}\n"),
+    (["--color", "-q", "-error", "1,x"], b""),
+    (["--color=never", "-q"], b"/a(/\n"),
+    (["--color", "-pattern", "bad"], b""),
+    (["--colour=always", "-q", "-x"], b""),
     # Timing, with the measured times left out.
     (["-t", "0"], b""),
     (["-tm", "4294967296"], b""),

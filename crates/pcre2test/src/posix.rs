@@ -3,6 +3,7 @@
 //! `process_data()` in pcre2test_inc.h that call `regcomp()` and
 //! `regexec()`.
 
+use crate::colour::Clr;
 use pcre2_rs::posix::{
     regcomp, regerror, regexec, RegMatch, REG_DOTALL, REG_ICASE, REG_INVARG, REG_NEWLINE,
     REG_NOSPEC, REG_NOSUB, REG_NOTBOL, REG_NOTEMPTY, REG_NOTEOL, REG_STARTEND, REG_UCP,
@@ -14,7 +15,9 @@ use pcre2_rs::{
     PCRE2_UNSET, PCRE2_UTF,
 };
 
-use crate::info::{pchars, show_compile_extra_options, show_compile_options, show_match_options};
+use crate::info::{
+    pchars, pchars_in, show_compile_extra_options, show_compile_options, show_match_options,
+};
 use crate::modifiers::*;
 use crate::{Outcome, Session, PARENS_NEST_DEFAULT};
 
@@ -48,7 +51,7 @@ impl<U: CodeUnit> Session<'_, U> {
     /// Names a modifier that the POSIX interface ignores, `prmsg()`. The
     /// heading comes before the first one only.
     fn ignored(&mut self, heading: &mut &'static str, name: &str) {
-        self.print(&format!("{heading} {name}"));
+        self.cprint(Clr::TestError, &format!("{heading} {name}"));
         *heading = "";
     }
 
@@ -80,18 +83,18 @@ impl<U: CodeUnit> Session<'_, U> {
         }
         if options & !SUPPORTED_COMPILE_OPTIONS != 0 {
             let text = show_compile_options(options & !SUPPORTED_COMPILE_OPTIONS, heading, "");
-            self.print(&text);
+            self.cprint(Clr::TestError, &text);
             heading = "";
         }
         let extra = self.pat_context.compile_extra_options();
         if extra != 0 {
             let text = show_compile_extra_options(extra, heading, "");
-            self.print(&text);
+            self.cprint(Clr::TestError, &text);
             heading = "";
         }
         if control & !SUPPORTED_COMPILE_CONTROLS != 0 || control2 != 0 {
             let text = show_controls(control & !SUPPORTED_COMPILE_CONTROLS, control2, heading);
-            self.print(&text);
+            self.cprint(Clr::TestError, &text);
             heading = "";
             // The controls that also act on subjects are not named again.
             self.pat_patctl.shared.control &= SUPPORTED_COMPILE_CONTROLS;
@@ -155,14 +158,17 @@ impl<U: CodeUnit> Session<'_, U> {
                     .unwrap_or(self.pbuffer_size);
                 let mut buffer = vec![0; size];
                 let needed = regerror(error.code, Some(error.erroffset), &mut buffer);
-                self.print(&format!("Failed: POSIX code {}: ", error.code));
+                self.cprint(
+                    Clr::ApiError,
+                    &format!("Failed: POSIX code {}: ", error.code),
+                );
                 if size > 0 {
                     let length = needed.min(size) - 1;
-                    pchars(&mut self.out, &buffer[..length], utf);
+                    pchars_in(&mut self.out, Clr::ApiError, &buffer[..length], utf);
                 }
                 self.print("\n");
                 if needed > size {
-                    self.print("** regerror() message truncated\n");
+                    self.cprint(Clr::TestError, "** regerror() message truncated\n");
                 }
                 Outcome::Skip
             }
@@ -202,9 +208,9 @@ impl<U: CodeUnit> Session<'_, U> {
             }
         }
         if options & !SUPPORTED_MATCH_OPTIONS != 0 {
-            self.print(heading);
+            self.cprint(Clr::TestError, heading);
             let text = show_match_options(options & !SUPPORTED_MATCH_OPTIONS);
-            self.print(&text);
+            self.cprint(Clr::TestError, &text);
             heading = "";
         }
         if control & !SUPPORTED_MATCH_CONTROLS != 0 || control2 & !SUPPORTED_MATCH_CONTROLS2 != 0 {
@@ -213,7 +219,7 @@ impl<U: CodeUnit> Session<'_, U> {
                 control2 & !SUPPORTED_MATCH_CONTROLS2,
                 heading,
             );
-            self.print(&text);
+            self.cprint(Clr::TestError, &text);
             heading = "";
         }
         if heading.is_empty() {
@@ -262,8 +268,8 @@ impl<U: CodeUnit> Session<'_, U> {
         if rc != 0 {
             let mut buffer = vec![0; self.pbuffer_size];
             let length = regerror(rc, None, &mut buffer) - 1;
-            self.print(&format!("No match: POSIX code {rc}: "));
-            pchars(&mut self.out, &buffer[..length], utf);
+            self.cprint(Clr::ApiError, &format!("No match: POSIX code {rc}: "));
+            pchars_in(&mut self.out, Clr::ApiError, &buffer[..length], utf);
             self.print("\n");
         } else if self.pat_patctl.shared.control & CTL_POSIX_NOSUB != 0 {
             self.print("Matched with REG_NOSUB\n");
@@ -291,7 +297,8 @@ impl<U: CodeUnit> Session<'_, U> {
             }
             last_printed = i;
             let (start, end) = if so > eo {
-                self.print(
+                self.cprint(
+                    Clr::ApiError,
                     "Start of matched string is beyond its end - displaying from end to start.\n",
                 );
                 (eo, so)

@@ -12,7 +12,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::callout::end_delimiter;
-use crate::display::{error_direction, ptrunc, utf8_to_ord, utf_to_ord};
+use crate::colour::Clr;
+use crate::display::{error_direction, ptrunc_in, utf8_to_ord, utf_to_ord};
 use crate::errors::print_error_message;
 use crate::info::{pchars, show_info, PatternModifiers};
 use crate::input::is_space;
@@ -140,7 +141,10 @@ impl<U: CodeUnit> Session<'_, U> {
 
         // The perltest.sh script supports only / as a delimiter.
         if self.restrict_for_perl_test && delimiter != b'/' {
-            self.print("** The only allowed delimiter after #perltest is '/'\n");
+            self.cprint(
+                Clr::TestError,
+                "** The only allowed delimiter after #perltest is '/'\n",
+            );
             return Ok(Outcome::Abend);
         }
 
@@ -164,10 +168,10 @@ impl<U: CodeUnit> Session<'_, U> {
                 break;
             }
             let Some(line) = self.read_line(self.buffer.len(), "    > ")? else {
-                self.print("** Unexpected EOF\n");
+                self.cprint(Clr::TestError, "** Unexpected EOF\n");
                 return Ok(Outcome::Abend);
             };
-            self.echo(&line);
+            self.echo(Clr::Input, &line);
             self.buffer.extend_from_slice(&line);
         }
 
@@ -195,17 +199,26 @@ impl<U: CodeUnit> Session<'_, U> {
         // without UTF mode.
         if control & CTL_UTF8_INPUT != 0 {
             if U::WIDTH == 8 {
-                self.print("** The utf8_input modifier is not allowed in 8-bit mode\n");
+                self.cprint(
+                    Clr::TestError,
+                    "** The utf8_input modifier is not allowed in 8-bit mode\n",
+                );
                 return Ok(Outcome::Skip);
             }
             if utf {
-                self.print("** The utf and utf8_input modifiers are mutually exclusive\n");
+                self.cprint(
+                    Clr::TestError,
+                    "** The utf and utf8_input modifiers are mutually exclusive\n",
+                );
                 return Ok(Outcome::Skip);
             }
         }
 
         if self.pat_patctl.convert_type != CONVERT_UNSET && control & CTL_POSIX != 0 {
-            self.print("** The convert and posix modifiers are mutually exclusive\n");
+            self.cprint(
+                Clr::TestError,
+                "** The convert and posix modifiers are mutually exclusive\n",
+            );
             return Ok(Outcome::Skip);
         }
 
@@ -214,7 +227,7 @@ impl<U: CodeUnit> Session<'_, U> {
             let set = control & exclusive;
             if set.count_ones() > 1 {
                 let text = show_controls(set, 0, "** Not allowed together:");
-                self.print(&text);
+                self.cprint(Clr::TestError, &text);
                 self.print("\n");
                 return Ok(Outcome::Skip);
             }
@@ -232,7 +245,7 @@ impl<U: CodeUnit> Session<'_, U> {
             match hex_pattern(&text) {
                 Ok(pattern) => pattern,
                 Err(message) => {
-                    self.out.extend_from_slice(&message);
+                    self.cprint_bytes(Clr::TestError, &message);
                     return Ok(Outcome::Skip);
                 }
             }
@@ -241,7 +254,7 @@ impl<U: CodeUnit> Session<'_, U> {
             let pattern = match expand_pattern(&text, tail, &mut self.pbuffer_size) {
                 Ok(pattern) => pattern,
                 Err(ExpandError::Message(message)) => {
-                    self.print(message);
+                    self.cprint(Clr::TestError, message);
                     return Ok(Outcome::Skip);
                 }
                 // The original stops when it cannot get the memory.
@@ -278,7 +291,10 @@ impl<U: CodeUnit> Session<'_, U> {
         // program of the original.
         if let Some(locale) = self.pat_patctl.locale.clone() {
             if self.pat_patctl.tables_id != 0 {
-                self.print("** 'Locale' and 'tables' must not both be set\n");
+                self.cprint(
+                    Clr::TestError,
+                    "** 'Locale' and 'tables' must not both be set\n",
+                );
                 return Ok(Outcome::Skip);
             }
             let tables = match &self.locale_tables {
@@ -289,7 +305,7 @@ impl<U: CodeUnit> Session<'_, U> {
                 let mut message = b"** Failed to set locale \"".to_vec();
                 message.extend_from_slice(&locale);
                 message.extend_from_slice(b"\"\n");
-                self.out.extend_from_slice(&message);
+                self.cprint_bytes(Clr::TestError, &message);
                 return Ok(Outcome::Skip);
             };
             self.pat_context
@@ -308,7 +324,8 @@ impl<U: CodeUnit> Session<'_, U> {
                 }
                 3 => {
                     let Some(tables) = self.tables3.clone() else {
-                        self.print(
+                        self.cprint(
+                            Clr::TestError,
                             "** 'Tables = 3' is invalid: binary tables have not been loaded\n",
                         );
                         return Ok(Outcome::Skip);
@@ -317,7 +334,7 @@ impl<U: CodeUnit> Session<'_, U> {
                         .set_character_tables(Some(Tables::Shared(tables)));
                 }
                 _ => {
-                    self.print("** 'Tables' must specify 0, 1, 2, or 3.\n");
+                    self.cprint(Clr::TestError, "** 'Tables' must specify 0, 1, 2, or 3.\n");
                     return Ok(Outcome::Skip);
                 }
             }
@@ -333,7 +350,10 @@ impl<U: CodeUnit> Session<'_, U> {
 
         if control & CTL_POSIX != 0 {
             if U::WIDTH != 8 {
-                self.print("** The POSIX interface is available only in 8-bit mode\n");
+                self.cprint(
+                    Clr::TestError,
+                    "** The POSIX interface is available only in 8-bit mode\n",
+                );
                 return Ok(Outcome::Skip);
             }
             self.pattern = text.iter().map(|&c| U::from_u32(u32::from(c))).collect();
@@ -344,7 +364,10 @@ impl<U: CodeUnit> Session<'_, U> {
         // locked out.
         if control & (CTL_PUSH | CTL_PUSHCOPY | CTL_PUSHTABLESCOPY) != 0 {
             if self.pat_patctl.shared.replacement.is_some() {
-                self.print("** Replacement text is not supported with 'push'.\n");
+                self.cprint(
+                    Clr::TestError,
+                    "** Replacement text is not supported with 'push'.\n",
+                );
                 return Ok(Outcome::Ok);
             }
             let ignored = control & !PUSH_SUPPORTED_COMPILE_CONTROLS;
@@ -355,7 +378,7 @@ impl<U: CodeUnit> Session<'_, U> {
                     ignored2,
                     "** Ignored when compiled pattern is stacked with 'push':",
                 );
-                self.print(&text);
+                self.cprint(Clr::TestError, &text);
                 self.print("\n");
             }
             if control & PUSH_COMPILE_ONLY_CONTROLS != 0 {
@@ -364,7 +387,7 @@ impl<U: CodeUnit> Session<'_, U> {
                     0,
                     "** Applies only to compile when pattern is stacked with 'push':",
                 );
-                self.print(&text);
+                self.cprint(Clr::TestError, &text);
                 self.print("\n");
             }
         }
@@ -373,18 +396,21 @@ impl<U: CodeUnit> Session<'_, U> {
         self.pattern = match self.units_of(&text, utf) {
             Ok(pattern) => pattern,
             Err(error) => {
-                self.print(&match error {
-                    WideError::Malformed => format!(
+                self.cprint(
+                    Clr::TestError,
+                    &match error {
+                        WideError::Malformed => format!(
                         "** Failed: invalid UTF-8 string cannot be converted to {}-bit string\n",
                         U::WIDTH
                     ),
-                    WideError::AboveUtf => "** Failed: character value greater than 0x10ffff \
+                        WideError::AboveUtf => "** Failed: character value greater than 0x10ffff \
                                             cannot be converted to UTF\n"
-                        .to_string(),
-                    WideError::AboveUnit => "** Failed: character value greater than 0xffff \
+                            .to_string(),
+                        WideError::AboveUnit => "** Failed: character value greater than 0xffff \
                                              cannot be converted to 16-bit in non-UTF mode\n"
-                        .to_string(),
-                });
+                            .to_string(),
+                    },
+                );
                 return Ok(Outcome::Skip);
             }
         };
@@ -442,7 +468,10 @@ impl<U: CodeUnit> Session<'_, U> {
         if let Some(time_taken) = compile_time {
             self.timing.total_compile_time += time_taken;
             let shown = crate::timing::microseconds(time_taken, self.timing.timeit);
-            self.print(&format!("Compile time {shown:8.4} microseconds\n"));
+            self.cprint(
+                Clr::Profiling,
+                &format!("Compile time {shown:8.4} microseconds\n"),
+            );
         }
 
         match compiled {
@@ -451,7 +480,7 @@ impl<U: CodeUnit> Session<'_, U> {
                 // This build has no JIT, so the JIT compilation fails as in
                 // a build of the original without it.
                 if self.pat_patctl.jit != 0 && control & CTL_JITVERIFY != 0 {
-                    self.print("JIT compilation was not successful");
+                    self.cprint(Clr::ApiError, "JIT compilation was not successful");
                     if !print_error_message::<U>(
                         &mut self.out,
                         PCRE2_ERROR_JIT_BADOPTION,
@@ -465,7 +494,8 @@ impl<U: CodeUnit> Session<'_, U> {
 
                 // After #forbid_utf the Unicode items are refused too.
                 if self.forbid_utf && code.real_code().flags & PCRE2_HASBKPORX != 0 {
-                    self.print(
+                    self.cprint(
+                        Clr::TestError,
                         "** \\P, \\p, and \\X are not allowed after the #forbid_utf command\n",
                     );
                     return Ok(Outcome::Skip);
@@ -485,9 +515,10 @@ impl<U: CodeUnit> Session<'_, U> {
 
                 // Each pattern is checked to serialize.
                 if let Err(rc) = serialize_encode(&[&code]) {
-                    self.print(&format!(
-                        "** pcre2_serialize_encode() returned {rc} instead of 1\n"
-                    ));
+                    self.cprint(
+                        Clr::TestError,
+                        &format!("** pcre2_serialize_encode() returned {rc} instead of 1\n"),
+                    );
                     return Ok(Outcome::Abend);
                 }
 
@@ -500,9 +531,10 @@ impl<U: CodeUnit> Session<'_, U> {
                 // subject lines.
                 if control & (CTL_PUSH | CTL_PUSHCOPY | CTL_PUSHTABLESCOPY) != 0 {
                     if self.patstack.len() >= PATSTACKSIZE {
-                        self.print(&format!(
-                            "** Too many pushed patterns (max {PATSTACKSIZE})\n"
-                        ));
+                        self.cprint(
+                            Clr::TestError,
+                            &format!("** Too many pushed patterns (max {PATSTACKSIZE})\n"),
+                        );
                         return Ok(Outcome::Abend);
                     }
                     let pushed = if control & CTL_PUSH != 0 {
@@ -548,15 +580,17 @@ impl<U: CodeUnit> Session<'_, U> {
         let convert_length = patctl.convert_length;
         let value = if escape == u32::from(b'0') { 0 } else { escape };
         if escape != 0 && context.set_glob_escape(value) != 0 {
-            self.print("** Invalid glob escape '");
-            self.out.push(escape as u8);
-            self.print("'\n");
+            let mut message = b"** Invalid glob escape '".to_vec();
+            message.push(escape as u8);
+            message.extend_from_slice(b"'\n");
+            self.cprint_bytes(Clr::TestError, &message);
             return Some(Outcome::Skip);
         }
         if separator != 0 && context.set_glob_separator(separator) != 0 {
-            self.print("** Invalid glob separator '");
-            self.out.push(separator as u8);
-            self.print("'\n");
+            let mut message = b"** Invalid glob separator '".to_vec();
+            message.push(separator as u8);
+            message.extend_from_slice(b"'\n");
+            self.cprint_bytes(Clr::TestError, &message);
             return Some(Outcome::Skip);
         }
 
@@ -585,10 +619,10 @@ impl<U: CodeUnit> Session<'_, U> {
 
         match converted {
             Err(error) => {
-                self.print(&format!(
-                    "** Pattern conversion error at offset {}: ",
-                    error.offset
-                ));
+                self.cprint(
+                    Clr::ApiError,
+                    &format!("** Pattern conversion error at offset {}: ", error.offset),
+                );
                 if print_error_message::<U>(&mut self.out, error.code, "", "\n", false) {
                     Some(Outcome::Skip)
                 } else {
@@ -600,7 +634,10 @@ impl<U: CodeUnit> Session<'_, U> {
                 self.print("\n");
                 // The original copies the result into its pattern buffer.
                 if (converted.len() + 1) * (U::WIDTH as usize / 8) > self.pattern_buffer_size() {
-                    self.print("** Pattern conversion is too long for the buffer\n");
+                    self.cprint(
+                        Clr::TestError,
+                        "** Pattern conversion is too long for the buffer\n",
+                    );
                     return Some(Outcome::Skip);
                 }
                 self.pattern = converted;
@@ -636,10 +673,16 @@ impl<U: CodeUnit> Session<'_, U> {
             // The lists of characters count as code, as in the original.
             let unit_bytes = U::WIDTH as usize / 8;
             let code_size = re.code.len() * unit_bytes + re.char_lists.len();
-            self.print(&format!("Memory allocation - code size : {code_size}\n"));
+            self.cprint(
+                Clr::Profiling,
+                &format!("Memory allocation - code size : {code_size}\n"),
+            );
             if !re.name_table.is_empty() {
                 let data_size = re.name_table.len() * unit_bytes;
-                self.print(&format!("Memory allocation - data size : {data_size}\n"));
+                self.cprint(
+                    Clr::Profiling,
+                    &format!("Memory allocation - data size : {data_size}\n"),
+                );
             }
         }
         // `show_framesize()`.
@@ -647,7 +690,10 @@ impl<U: CodeUnit> Session<'_, U> {
             if let Ok(pcre2_rs::PatternInfo::Size(size)) =
                 pcre2_rs::pattern_info(code, pcre2_rs::PCRE2_INFO_FRAMESIZE)
             {
-                self.print(&format!("Frame size for pcre2_match(): {size}\n"));
+                self.cprint(
+                    Clr::Profiling,
+                    &format!("Frame size for pcre2_match(): {size}\n"),
+                );
             }
         }
         if control & (CTL_BINCODE | CTL_FULLBINCODE) != 0 {
@@ -668,7 +714,10 @@ impl<U: CodeUnit> Session<'_, U> {
             };
             show_info(&mut self.out, re, modifiers);
             if self.pat_patctl.jit != 0 && control & CTL_JITVERIFY != 0 {
-                self.print("JIT support is not available in this version of PCRE2\n");
+                self.cprint(
+                    Clr::ApiError,
+                    "JIT support is not available in this version of PCRE2\n",
+                );
             }
         }
         if control & CTL_CALLOUT_INFO != 0 {
@@ -706,7 +755,10 @@ impl<U: CodeUnit> Session<'_, U> {
             0
         });
         if rc != 0 {
-            self.print(&format!("Callout enumerate failed: error {rc}: "));
+            self.cprint(
+                Clr::ApiError,
+                &format!("Callout enumerate failed: error {rc}: "),
+            );
             print_error_message::<U>(&mut self.out, rc, "", "\n", false);
         }
     }
@@ -717,7 +769,10 @@ impl<U: CodeUnit> Session<'_, U> {
         let CompileError { code, offset } = error;
         let direction = error_direction(code, offset);
 
-        self.print(&format!("Failed: error {code} at offset {offset}: "));
+        self.cprint(
+            Clr::ApiError,
+            &format!("Failed: error {code} at offset {offset}: "),
+        );
         if !print_error_message::<U>(&mut self.out, code, "", "\n", false) {
             return Outcome::Abend;
         }
@@ -730,7 +785,10 @@ impl<U: CodeUnit> Session<'_, U> {
             while !rest.is_empty() {
                 let (length, _) = utf_to_ord(rest);
                 if length <= 0 {
-                    self.print(&format!("** Erroroffset {offset} splits a UTF character\n"));
+                    self.cprint(
+                        Clr::TestError,
+                        &format!("** Erroroffset {offset} splits a UTF character\n"),
+                    );
                     return Outcome::Abend;
                 }
                 rest = &rest[length as usize..];
@@ -739,32 +797,43 @@ impl<U: CodeUnit> Session<'_, U> {
 
         // Show the surroundings of the error offset.
         if direction < 0 {
-            self.print(&format!(
-                "** Error code {code} not implemented in error_direction().\n"
-            ));
-            self.print("   error_direction() should usually return '1' for newly-added errors,\n");
-            self.print("   and the offset should be just to the right of the bad character.\n");
+            self.cprint(
+                Clr::TestError,
+                &format!("** Error code {code} not implemented in error_direction().\n"),
+            );
+            self.cprint(
+                Clr::TestError,
+                "   error_direction() should usually return '1' for newly-added errors,\n",
+            );
+            self.cprint(
+                Clr::TestError,
+                "   and the offset should be just to the right of the bad character.\n",
+            );
             return Outcome::Abend;
         } else if direction != 0 {
-            self.print("        here: ");
+            self.cprint(Clr::ApiError, "        here: ");
             if offset > 0 {
-                ptrunc(&mut self.out, &self.pattern, offset, true, utf);
+                ptrunc_in(&mut self.out, Clr::Input, &self.pattern, offset, true, utf);
                 self.print(" ");
             }
-            self.print(match direction {
-                1 => "|<--|",
-                2 => "|-->|",
-                _ => "|<-->|",
-            });
+            self.cprint(
+                Clr::ApiError,
+                match direction {
+                    1 => "|<--|",
+                    2 => "|-->|",
+                    _ => "|<-->|",
+                },
+            );
             if offset < self.pattern.len() {
                 self.print(" ");
-                ptrunc(&mut self.out, &self.pattern, offset, false, utf);
+                ptrunc_in(&mut self.out, Clr::Input, &self.pattern, offset, false, utf);
             }
             self.print("\n");
         } else if offset != 0 {
-            self.print(&format!(
-                "** Unexpected non-zero erroroffset {offset} for error code {code}\n"
-            ));
+            self.cprint(
+                Clr::TestError,
+                &format!("** Unexpected non-zero erroroffset {offset} for error code {code}\n"),
+            );
             return Outcome::Abend;
         }
 

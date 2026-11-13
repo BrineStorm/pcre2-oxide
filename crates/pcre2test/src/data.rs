@@ -3,6 +3,7 @@
 //! The line is turned into the subject string, with its escapes and
 //! repeated parts resolved, and the modifiers after `\=` are decoded.
 
+use crate::colour::Clr;
 use pcre2_rs::internal::MAX_UTF_CODE_POINT;
 use pcre2_rs::CodeUnit;
 
@@ -177,7 +178,8 @@ impl<U: CodeUnit> Session<'_, U> {
             while p < end {
                 let (n, _) = utf8_to_ord(&line[p..]);
                 if n <= 0 {
-                    self.print(
+                    self.cprint(
+                        Clr::TestError,
                         "** Failed: invalid UTF-8 string cannot be used as input in UTF mode\n",
                     );
                     return Stop::Dropped;
@@ -203,23 +205,23 @@ impl<U: CodeUnit> Session<'_, U> {
             // ] may mark the end of a repeated sequence.
             if let (b']', Some(rep)) = (c as u8, start_rep) {
                 if at(p) != b'{' {
-                    self.print("** Expected '{' after \\[....]\n");
+                    self.cprint(Clr::TestError, "** Expected '{' after \\[....]\n");
                     return Stop::Dropped;
                 }
                 p += 1;
                 let (count, used) = strtol(&line[p.min(end)..]);
                 if crate::modifiers::s32_overflow(count) {
-                    self.print("** Repeat count too large\n");
+                    self.cprint(Clr::TestError, "** Repeat count too large\n");
                     return Stop::Dropped;
                 }
                 p += used;
                 if at(p) != b'}' {
-                    self.print("** Expected '}' after \\[...]{...\n");
+                    self.cprint(Clr::TestError, "** Expected '}' after \\[...]{...\n");
                     return Stop::Dropped;
                 }
                 p += 1;
                 if count <= 0 {
-                    self.print("** Zero or negative repeat not allowed\n");
+                    self.cprint(Clr::TestError, "** Zero or negative repeat not allowed\n");
                     return Stop::Dropped;
                 }
 
@@ -228,7 +230,7 @@ impl<U: CodeUnit> Session<'_, U> {
                 let units = q.len() - rep;
                 let replen = units * unit_bytes;
                 if copies > 0 && replen > (usize::MAX - needlen) / copies {
-                    self.print("** Expanded content too large\n");
+                    self.cprint(Clr::TestError, "** Expanded content too large\n");
                     return Stop::Dropped;
                 }
                 needlen += replen * copies;
@@ -302,7 +304,7 @@ impl<U: CodeUnit> Session<'_, U> {
                             c = 0;
                             while (b'0'..b'8').contains(&at(pt)) {
                                 if c >= 0x2000_0000 {
-                                    self.print("** \\o{ escape too large\n");
+                                    self.cprint(Clr::TestError, "** \\o{ escape too large\n");
                                     return Stop::Dropped;
                                 }
                                 c = c * 8 + u32::from(at(pt) - b'0');
@@ -310,7 +312,7 @@ impl<U: CodeUnit> Session<'_, U> {
                                 pt += 1;
                             }
                             if i == 0 || at(pt) != b'}' {
-                                self.print("** Malformed \\o{ escape\n");
+                                self.cprint(Clr::TestError, "** Malformed \\o{ escape\n");
                                 return Stop::Dropped;
                             }
                             p = pt + 1;
@@ -324,7 +326,8 @@ impl<U: CodeUnit> Session<'_, U> {
                             while at(pt).is_ascii_hexdigit() {
                                 i += 1;
                                 if i == 9 {
-                                    self.print(
+                                    self.cprint(
+                                        Clr::TestError,
                                         "** Too many hex digits in \\x{...} item; \
                                          using only the first eight.\n",
                                     );
@@ -337,7 +340,7 @@ impl<U: CodeUnit> Session<'_, U> {
                                 pt += 1;
                             }
                             if i == 0 || at(pt) != b'}' {
-                                self.print("** Malformed \\x{ escape\n");
+                                self.cprint(Clr::TestError, "** Malformed \\x{ escape\n");
                                 return Stop::Dropped;
                             }
                             p = pt + 1;
@@ -373,7 +376,7 @@ impl<U: CodeUnit> Session<'_, U> {
                             }
                         }
                         if !found {
-                            self.print("** Malformed \\N{U+ escape\n");
+                            self.cprint(Clr::TestError, "** Malformed \\N{U+ escape\n");
                             return Stop::Dropped;
                         }
                     }
@@ -392,7 +395,7 @@ impl<U: CodeUnit> Session<'_, U> {
                     // `\[` starts a sequence to repeat.
                     b'[' => {
                         if start_rep.is_some() {
-                            self.print("** Nested replication is not supported\n");
+                            self.cprint(Clr::TestError, "** Nested replication is not supported\n");
                             return Stop::Dropped;
                         }
                         start_rep = Some(q.len());
@@ -401,7 +404,7 @@ impl<U: CodeUnit> Session<'_, U> {
 
                     other => {
                         if other.is_ascii_alphanumeric() {
-                            self.print("** Unrecognized escape sequence \"\\");
+                            self.cprint(Clr::TestError, "** Unrecognized escape sequence \"\\");
                             self.out.push(other);
                             self.print("\"\n");
                             return Stop::Dropped;
@@ -431,64 +434,91 @@ impl<U: CodeUnit> Session<'_, U> {
             // mode. The wide modes have no such form.
             8 if encoding == Encoding::Raw || !as_utf => {
                 if c > 0xff {
-                    self.print(&format!(
-                        "** Character \\x{{{c:x}}} is greater than 255 and UTF-8 mode is not \
+                    self.cprint(
+                        Clr::TestError,
+                        &format!(
+                            "** Character \\x{{{c:x}}} is greater than 255 and UTF-8 mode is not \
                          enabled.\n"
-                    ));
-                    self.print("** Truncation will probably give the wrong result.\n");
+                        ),
+                    );
+                    self.cprint(
+                        Clr::TestError,
+                        "** Truncation will probably give the wrong result.\n",
+                    );
                 }
                 q.push(U::from_u32(c));
             }
             8 => {
                 if c > 0x7fff_ffff {
-                    self.print(&format!(
-                        "** Character \\N{{U+{c:x}}} is greater than 0x7fffffff and therefore \
+                    self.cprint(
+                        Clr::TestError,
+                        &format!(
+                            "** Character \\N{{U+{c:x}}} is greater than 0x7fffffff and therefore \
                          cannot be encoded as UTF-8\n"
-                    ));
+                        ),
+                    );
                     return false;
                 }
                 if encoding == Encoding::Utf && c > MAX_UTF_CODE_POINT {
-                    self.print(&format!(
-                        "** Warning: character \\N{{U+{c:x}}} is greater than \
+                    self.cprint(
+                        Clr::TestError,
+                        &format!(
+                            "** Warning: character \\N{{U+{c:x}}} is greater than \
                          0x{MAX_UTF_CODE_POINT:x} and should not be encoded as UTF-8\n"
-                    ));
+                        ),
+                    );
                 }
                 let length = U::ord2utf(c, &mut units);
                 q.extend_from_slice(&units[..length]);
             }
             16 if !as_utf => {
                 if c > 0xffff {
-                    self.print(&format!(
+                    self.cprint(
+                        Clr::TestError,
+                        &format!(
                         "** Character \\x{{{c:x}}} is greater than 0xffff and UTF-16 mode is not \
                          enabled.\n"
-                    ));
-                    self.print("** Truncation will probably give the wrong result.\n");
+                    ),
+                    );
+                    self.cprint(
+                        Clr::TestError,
+                        "** Truncation will probably give the wrong result.\n",
+                    );
                 }
                 q.push(U::from_u32(c));
             }
             16 => {
                 if c > MAX_UTF_CODE_POINT {
-                    self.print(&format!(
-                        "** Failed: character \\N{{U+{c:x}}} is greater than \
+                    self.cprint(
+                        Clr::TestError,
+                        &format!(
+                            "** Failed: character \\N{{U+{c:x}}} is greater than \
                          0x{MAX_UTF_CODE_POINT:x} and therefore cannot be encoded as UTF-16\n"
-                    ));
+                        ),
+                    );
                     return false;
                 }
                 if encoding == Encoding::Utf && (0xd800..0xe000).contains(&c) {
-                    self.print(&format!(
+                    self.cprint(
+                        Clr::TestError,
+                        &format!(
                         "** Warning: character \\N{{U+{c:x}}} is a surrogate and should not be \
                          encoded as UTF-16\n"
-                    ));
+                    ),
+                    );
                 }
                 let length = U::ord2utf(c, &mut units);
                 q.extend_from_slice(&units[..length]);
             }
             _ => {
                 if encoding == Encoding::Utf && c > MAX_UTF_CODE_POINT {
-                    self.print(&format!(
-                        "** Warning: character \\N{{U+{c:x}}} is greater than \
+                    self.cprint(
+                        Clr::TestError,
+                        &format!(
+                            "** Warning: character \\N{{U+{c:x}}} is greater than \
                          0x{MAX_UTF_CODE_POINT:x} and should not be encoded as UTF-32\n"
-                    ));
+                        ),
+                    );
                 }
                 q.push(U::from_u32(c));
             }
@@ -515,7 +545,7 @@ impl<U: CodeUnit> Session<'_, U> {
             let set = control & exclusive;
             if set.count_ones() > 1 {
                 let text = show_controls(set, 0, "** Not allowed together:");
-                self.print(&text);
+                self.cprint(Clr::TestError, &text);
                 self.print("\n");
                 return false;
             }
@@ -523,32 +553,50 @@ impl<U: CodeUnit> Session<'_, U> {
 
         if has_replacement {
             if control2 & CTL2_SUBSTITUTE_CALLOUT != 0 && control & CTL_NULLCONTEXT != 0 {
-                self.print("** Replacement callouts are not supported with null_context.\n");
+                self.cprint(
+                    Clr::TestError,
+                    "** Replacement callouts are not supported with null_context.\n",
+                );
                 return false;
             }
             if control2 & CTL2_SUBSTITUTE_CASE_CALLOUT != 0 && control & CTL_NULLCONTEXT != 0 {
-                self.print("** Replacement case callouts are not supported with null_context.\n");
+                self.cprint(
+                    Clr::TestError,
+                    "** Replacement case callouts are not supported with null_context.\n",
+                );
                 return false;
             }
             if control & CTL_ALLCAPTURES != 0 {
-                self.print("** Ignored with replacement text: allcaptures\n");
+                self.cprint(
+                    Clr::TestError,
+                    "** Ignored with replacement text: allcaptures\n",
+                );
             }
             if has_substitute_subject && control2 & CTL2_SUBSTITUTE_MATCHED == 0 {
-                self.print("** substitute_subject requires substitute_matched.\n");
+                self.cprint(
+                    Clr::TestError,
+                    "** substitute_subject requires substitute_matched.\n",
+                );
                 return false;
             }
         } else if has_substitute_subject {
-            self.print("** substitute_subject requires replacement text.\n");
+            self.cprint(
+                Clr::TestError,
+                "** substitute_subject requires replacement text.\n",
+            );
             return false;
         }
 
         // Warn for the modifiers that DFA matching ignores.
         if control & CTL_DFA != 0 {
             if control & CTL_ALLCAPTURES != 0 {
-                self.print("** Ignored for DFA matching: allcaptures\n");
+                self.cprint(Clr::TestError, "** Ignored for DFA matching: allcaptures\n");
             }
             if control2 & CTL2_HEAPFRAMES_SIZE != 0 {
-                self.print("** Ignored for DFA matching: heapframes_size\n");
+                self.cprint(
+                    Clr::TestError,
+                    "** Ignored for DFA matching: heapframes_size\n",
+                );
             }
         }
         true

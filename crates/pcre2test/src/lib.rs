@@ -16,6 +16,7 @@
 
 mod callout;
 pub mod cli;
+mod colour;
 mod command;
 pub mod config;
 mod data;
@@ -34,6 +35,7 @@ mod substitute;
 mod tables;
 mod timing;
 
+use crate::colour::Clr;
 pub use errors::{error_list, error_list_in_mode};
 pub use info::{show_info, PatternModifiers};
 pub use input::LineSource;
@@ -143,7 +145,12 @@ pub struct Settings {
     pub timeit: i32,
     pub timeitm: i32,
     pub show_total_times: bool,
+    /// Colour in the output and in the standard error stream.
+    pub colour_output: bool,
+    pub colour_errors: bool,
 }
+
+pub use colour::ColourSetting;
 
 /// The streams of a run whose input comes from a terminal, `INTERACTIVE()`
 /// of the original: the output, the standard error stream and the prompts,
@@ -281,6 +288,9 @@ struct Session<'a, U: CodeUnit = u8> {
     preprocess_only: bool,
     /// The input comes from a terminal.
     interactive: Option<Interactive<'a>>,
+    /// Colour in the output and in the standard error stream.
+    colour_output: bool,
+    colour_errors: bool,
     /// The timing of `-t` and the like.
     timing: timing::Timing,
     /// What goes to the standard error stream.
@@ -358,6 +368,7 @@ impl<'a> Session<'a> {
 
 impl<'a, U: CodeUnit> Session<'a, U> {
     fn in_dir(input: &'a [u8], files: &Path) -> Self {
+        colour::set_output_colour(false);
         let mut default_pat_context = CompileContext::new();
         default_pat_context.set_parens_nest_limit(PARENS_NEST_DEFAULT);
         Session {
@@ -365,6 +376,8 @@ impl<'a, U: CodeUnit> Session<'a, U> {
             out: Vec::new(),
             preprocess_only: false,
             interactive: None,
+            colour_output: false,
+            colour_errors: false,
             timing: timing::Timing::default(),
             err: Vec::new(),
             echoes: Vec::new(),
@@ -405,8 +418,17 @@ impl<'a, U: CodeUnit> Session<'a, U> {
         self.out.extend_from_slice(text.as_bytes());
     }
 
+    /// Prints in a colour, `cfprintf()` to the output file.
+    fn cprint(&mut self, clr: colour::Clr, text: &str) {
+        self.cprint_bytes(clr, text.as_bytes());
+    }
+
+    fn cprint_bytes(&mut self, clr: colour::Clr, text: &[u8]) {
+        colour::cout(&mut self.out, clr, text);
+    }
+
     fn not_implemented(&mut self, what: &str) {
-        self.print(&format!("** Not implemented: {what}\n"));
+        self.cprint(Clr::TestError, &format!("** Not implemented: {what}\n"));
     }
 
     /// Reads the next input line into the buffer from `start` on. `Err` is
@@ -423,8 +445,8 @@ impl<'a, U: CodeUnit> Session<'a, U> {
                 Ok(line)
             }
             Err(BinaryZero) => {
-                self.print("** Binary zero encountered in input\n");
-                self.print("** pcre2test run abandoned\n");
+                self.cprint(Clr::TestError, "** Binary zero encountered in input\n");
+                self.cprint(Clr::TestError, "** pcre2test run abandoned\n");
                 Err(1)
             }
         }
@@ -450,7 +472,7 @@ impl<'a, U: CodeUnit> Session<'a, U> {
 
     /// Copies an input line to the output and records where it went. Lines
     /// typed at a terminal are not copied.
-    fn echo(&mut self, line: &[u8]) {
+    fn echo(&mut self, clr: colour::Clr, line: &[u8]) {
         if self.interactive.is_some() {
             return;
         }
@@ -458,13 +480,16 @@ impl<'a, U: CodeUnit> Session<'a, U> {
             line: self.reader.line_number(),
             offset: self.out.len(),
         });
-        self.out.extend_from_slice(line);
+        self.cprint_bytes(clr, line);
     }
 
     /// Sets the defaults of a command line. The messages for invalid
     /// `-pattern` and `-subject` texts are the error.
     fn apply(&mut self, settings: &Settings) -> Result<(), Vec<u8>> {
         self.preprocess_only = settings.preprocess_only;
+        self.colour_output = settings.colour_output;
+        self.colour_errors = settings.colour_errors;
+        colour::set_output_colour(self.colour_output);
         self.timing.timeit = settings.timeit;
         self.timing.timeitm = settings.timeitm;
         self.timing.show_totals = settings.show_total_times;
@@ -475,6 +500,8 @@ impl<'a, U: CodeUnit> Session<'a, U> {
         }
         self.def_datctl.shared.control |= settings.subject_control;
         self.def_datctl.shared.control2 |= settings.subject_control2;
+        // The messages go to the standard error stream, with its colour.
+        colour::set_output_colour(self.colour_errors);
         let start = self.out.len();
         let valid = settings
             .pattern_modifiers
@@ -484,6 +511,7 @@ impl<'a, U: CodeUnit> Session<'a, U> {
                 .subject_modifiers
                 .as_ref()
                 .is_none_or(|text| self.decode_modifiers(text, modifiers::Ctx::DefDat));
+        colour::set_output_colour(self.colour_output);
         if valid {
             return Ok(());
         }
@@ -523,7 +551,12 @@ impl<'a, U: CodeUnit> Session<'a, U> {
                 && not_space.starts_with(b"\\=")
                 && not_space.get(2).is_none_or(|&c| is_space(c));
 
-            self.echo(line);
+            let clr = if is_pattern_comment || is_data_comment {
+                colour::Clr::Comment
+            } else {
+                colour::Clr::Input
+            };
+            self.echo(clr, line);
             if self.preprocess_only && line[0] != b'#' {
                 continue;
             }
@@ -560,10 +593,10 @@ impl<'a, U: CodeUnit> Session<'a, U> {
             } else if !not_space.is_empty() {
                 self.test_starts.push(self.reader.line_number());
                 let c = line[0];
-                self.out
-                    .extend_from_slice(b"** Invalid pattern delimiter '");
-                self.out.push(c);
-                self.print(&format!("' (x{c:x}).\n"));
+                let mut message = b"** Invalid pattern delimiter '".to_vec();
+                message.push(c);
+                message.extend_from_slice(format!("' (x{c:x}).\n").as_bytes());
+                self.cprint_bytes(colour::Clr::TestError, &message);
                 outcome = Outcome::Skip;
             }
 
@@ -575,14 +608,14 @@ impl<'a, U: CodeUnit> Session<'a, U> {
                 Outcome::Skip => skipping = true,
                 Outcome::Endif => skipping_endif = true,
                 Outcome::Abend => {
-                    self.print("** pcre2test run abandoned\n");
+                    self.cprint(Clr::TestError, "** pcre2test run abandoned\n");
                     return 1;
                 }
             }
         }
 
         if skipping_endif {
-            self.print("** Expected #endif\n");
+            self.cprint(Clr::TestError, "** Expected #endif\n");
             return 1;
         }
         if self.interactive.is_some() {

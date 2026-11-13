@@ -196,8 +196,8 @@ for any allocator with headers in Rust, so its test runs without Miri.
 and fuzzing with the answers of the original.
 
 `maint/driver_check.sh` runs every test file through the test program of the original and
-through the driver in the three widths and compares the outputs. On Windows they are the
-same for every file.
+through the driver in the three widths and compares the outputs, also with options such as
+`--colour=always`. On Windows they are the same for every file.
 
 The queue closes the known gaps below, in this order.
 
@@ -238,8 +238,8 @@ The queue closes the known gaps below, in this order.
 - A repeat in an expanded pattern that does not fit into memory gives the message of the
   original with the size that the driver could not get, which depends on the memory of
   the system.
-- The driver lacks the options `-unittest`, `-malloc` and `--colour` of the original. At a
-  terminal it reads lines like the original built without readline. Test 0 of the RunTest
+- The driver lacks the options `-unittest` and `-malloc` of the original. At a terminal it
+  reads lines like the original built without readline. Test 0 of the RunTest
   script calls some of them. `tests/original_driver.txt`, written by
   `maint/original_driver.py`, checks the other options against the test program of the
   original.

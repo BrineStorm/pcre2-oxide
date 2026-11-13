@@ -2,6 +2,7 @@
 //! pcre2test.c and `check_modifier()` and `decode_modifiers()` in
 //! pcre2test_inc.h.
 
+use crate::colour::Clr;
 use pcre2_rs::config::{BSR_DEFAULT, MAX_NAME_SIZE, NEWLINE_DEFAULT};
 use pcre2_rs::*;
 
@@ -725,10 +726,13 @@ impl<U: CodeUnit> Session<'_, U> {
         if self.restrict_for_perl_test
             && !matches!(m.which, Which::Pndp | Which::Patp | Which::Datp)
         {
-            self.print(&format!(
-                "** \"{}\" is not allowed in a Perl-compatible test\n",
-                m.name
-            ));
+            self.cprint(
+                Clr::TestError,
+                &format!(
+                    "** \"{}\" is not allowed in a Perl-compatible test\n",
+                    m.name
+                ),
+            );
             return None;
         }
 
@@ -746,11 +750,15 @@ impl<U: CodeUnit> Session<'_, U> {
 
         if target.is_none() {
             match single {
-                None => self.print(&format!("** \"{}\" is not valid here\n", m.name)),
+                None => self.cprint(
+                    Clr::TestError,
+                    &format!("** \"{}\" is not valid here\n", m.name),
+                ),
                 Some(c) => {
-                    self.out.extend_from_slice(b"** /");
-                    self.out.push(c);
-                    self.print(" is not valid here\n");
+                    let mut message = b"** /".to_vec();
+                    message.push(c);
+                    message.extend_from_slice(b" is not valid here\n");
+                    self.cprint_bytes(Clr::TestError, &message);
                 }
             }
         }
@@ -855,11 +863,15 @@ impl<U: CodeUnit> Session<'_, U> {
             // modifiers. They have no data, they set option or control bits.
             let Some(m) = scan_modifiers(&list.bytes[p..pp]) else {
                 if !first {
-                    self.out.extend_from_slice(b"** Unrecognized modifier \"");
-                    self.out.extend_from_slice(&list.bytes[p..ep]);
-                    self.print("\"\n");
+                    let mut message = b"** Unrecognized modifier \"".to_vec();
+                    message.extend_from_slice(&list.bytes[p..ep]);
+                    message.extend_from_slice(b"\"\n");
+                    self.cprint_bytes(Clr::TestError, &message);
                     if ep - p == 1 {
-                        self.print("** Single-character modifiers must come first\n");
+                        self.cprint(
+                            Clr::TestError,
+                            "** Single-character modifiers must come first\n",
+                        );
                     }
                     return false;
                 }
@@ -873,18 +885,22 @@ impl<U: CodeUnit> Session<'_, U> {
                     }
                     let Some(&(_, full_name)) = C1MODLIST.iter().find(|&&(letter, _)| letter == c)
                     else {
-                        self.out.extend_from_slice(b"** Unrecognized modifier '");
-                        self.out.push(c);
-                        self.out.extend_from_slice(b"' in modifier string \"");
-                        self.out.extend_from_slice(&list.bytes[start..ep]);
-                        self.print("\"\n");
+                        let mut message = b"** Unrecognized modifier '".to_vec();
+                        message.push(c);
+                        message.extend_from_slice(b"' in modifier string \"");
+                        message.extend_from_slice(&list.bytes[start..ep]);
+                        message.extend_from_slice(b"\"\n");
+                        self.cprint_bytes(Clr::TestError, &message);
                         return false;
                     };
                     let Some(m) = scan_modifiers(full_name.as_bytes()) else {
-                        self.print(&format!(
-                            "** Internal error: single-character equivalent modifier \
+                        self.cprint(
+                            Clr::TestError,
+                            &format!(
+                                "** Internal error: single-character equivalent modifier \
                              \"{full_name}\" not found\n"
-                        ));
+                            ),
+                        );
                         return false;
                     };
                     let Some(target) = self.check_modifier(m, ctx, Some(c)) else {
@@ -909,18 +925,25 @@ impl<U: CodeUnit> Session<'_, U> {
             let on_off = matches!(m.kind, Kind::Ctl | Kind::Opt | Kind::Optmz);
             if !on_off && (m.kind != Kind::Ind || list.at(pp) == b'=') {
                 if list.at(pp) != b'=' {
-                    self.print(&format!("** '=' expected after \"{}\"\n", m.name));
+                    self.cprint(
+                        Clr::TestError,
+                        &format!("** '=' expected after \"{}\"\n", m.name),
+                    );
                     return false;
                 }
                 pp += 1;
                 if off {
-                    self.print(&format!("** '-' is not valid for \"{}\"\n", m.name));
+                    self.cprint(
+                        Clr::TestError,
+                        &format!("** '-' is not valid for \"{}\"\n", m.name),
+                    );
                     return false;
                 }
             } else if !ends_item(list.at(pp)) {
-                self.out.extend_from_slice(b"** Unrecognized modifier '");
-                self.out.extend_from_slice(&list.bytes[p..ep]);
-                self.print("'\n");
+                let mut message = b"** Unrecognized modifier '".to_vec();
+                message.extend_from_slice(&list.bytes[p..ep]);
+                message.extend_from_slice(b"'\n");
+                self.cprint_bytes(Clr::TestError, &message);
                 return false;
             }
 
@@ -932,18 +955,19 @@ impl<U: CodeUnit> Session<'_, U> {
                 Ok(end) => pp = end,
                 Err(SetError::Reported) => return false,
                 Err(SetError::InvalidValue) => {
-                    self.out.extend_from_slice(b"** Invalid value in \"");
-                    self.out.extend_from_slice(&list.bytes[p..ep]);
-                    self.print("\"\n");
+                    let mut message = b"** Invalid value in \"".to_vec();
+                    message.extend_from_slice(&list.bytes[p..ep]);
+                    message.extend_from_slice(b"\"\n");
+                    self.cprint_bytes(Clr::TestError, &message);
                     return false;
                 }
             }
 
             if !ends_item(list.at(pp)) {
-                self.print(&format!(
-                    "** Comma expected after modifier item \"{}\"\n",
-                    m.name
-                ));
+                self.cprint(
+                    Clr::TestError,
+                    &format!("** Comma expected after modifier item \"{}\"\n", m.name),
+                );
                 return false;
             }
             p = pp;
@@ -955,7 +979,10 @@ impl<U: CodeUnit> Session<'_, U> {
                     || pctl.locale.is_some()
                     || pctl.shared.control & NOTPOP_CONTROLS != 0
                 {
-                    self.print(&format!("** \"{}\" is not valid here\n", m.name));
+                    self.cprint(
+                        Clr::TestError,
+                        &format!("** \"{}\" is not valid here\n", m.name),
+                    );
                     return false;
                 }
             }
@@ -1182,7 +1209,10 @@ impl<U: CodeUnit> Session<'_, U> {
                         index += 1;
                     }
                     if room <= 0 {
-                        self.print(&format!("** Too many numeric \"{}\" modifiers\n", m.name));
+                        self.cprint(
+                            Clr::TestError,
+                            &format!("** Too many numeric \"{}\" modifiers\n", m.name),
+                        );
                         return Err(SetError::Reported);
                     }
                 }
@@ -1204,7 +1234,10 @@ impl<U: CodeUnit> Session<'_, U> {
                 let mut start = 0;
                 if !value.is_empty() {
                     if value.len() > MAX_NAME_SIZE {
-                        self.print(&format!("** Group name in \"{}\" is too long\n", m.name));
+                        self.cprint(
+                            Clr::TestError,
+                            &format!("** Group name in \"{}\" is too long\n", m.name),
+                        );
                         return Err(SetError::Reported);
                     }
                     while names[start] != 0 {
@@ -1217,10 +1250,10 @@ impl<U: CodeUnit> Session<'_, U> {
                         start += length + 1;
                     }
                     if start + value.len() + 2 > LENCPYGET {
-                        self.print(&format!(
-                            "** Too many characters in named \"{}\" modifiers\n",
-                            m.name
-                        ));
+                        self.cprint(
+                            Clr::TestError,
+                            &format!("** Too many characters in named \"{}\" modifiers\n", m.name),
+                        );
                         return Err(SetError::Reported);
                     }
                     names[start..start + value.len()].copy_from_slice(value);
@@ -1232,11 +1265,14 @@ impl<U: CodeUnit> Session<'_, U> {
 
             Kind::Str => {
                 if value.len() + 1 > m.value as usize {
-                    self.print(&format!(
-                        "** Overlong value for \"{}\" (max {} code units)\n",
-                        m.name,
-                        m.value - 1
-                    ));
+                    self.cprint(
+                        Clr::TestError,
+                        &format!(
+                            "** Overlong value for \"{}\" (max {} code units)\n",
+                            m.name,
+                            m.value - 1
+                        ),
+                    );
                     return Err(SetError::Reported);
                 }
                 let slot = match m.field {
@@ -1254,10 +1290,13 @@ impl<U: CodeUnit> Session<'_, U> {
     /// Reports a table entry whose field does not fit its type. A test walks
     /// the table, so this is not reached.
     fn internal_error(&mut self, m: &Modifier) -> SetError {
-        self.print(&format!(
-            "** Internal error: modifier \"{}\" has no field for its type\n",
-            m.name
-        ));
+        self.cprint(
+            Clr::TestError,
+            &format!(
+                "** Internal error: modifier \"{}\" has no field for its type\n",
+                m.name
+            ),
+        );
         SetError::Reported
     }
 

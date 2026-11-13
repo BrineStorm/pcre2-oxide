@@ -127,6 +127,21 @@ pub(crate) fn error_direction(code: i32, offset: usize) -> i32 {
     }
 }
 
+/// `ptrunc()` in a colour of the output file.
+pub(crate) fn ptrunc_in<U: CodeUnit>(
+    out: &mut Vec<u8>,
+    clr: crate::colour::Clr,
+    pattern: &[U],
+    offset: usize,
+    left: bool,
+    utf: bool,
+) {
+    let on = crate::colour::output_colour();
+    crate::colour::coloured_with(out, on, clr, |out| {
+        ptrunc(out, pattern, offset, left, utf);
+    });
+}
+
 /// Appends up to ten characters of a pattern, the ones before the offset
 /// when `left` is set and the ones after it otherwise. Three dots mark the
 /// side on which the pattern goes on. `ptrunc_8()`, `ptrunc_16()` and

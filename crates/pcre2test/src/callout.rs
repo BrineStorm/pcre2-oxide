@@ -70,7 +70,7 @@ fn pchars_if<U: CodeUnit>(out: &mut Vec<u8>, text: &[U], utf: bool, print: bool)
     if print {
         pchars(out, text, utf)
     } else {
-        pchars(&mut Vec::new(), text, utf)
+        crate::info::pchars_plain(&mut Vec::new(), text, utf)
     }
 }
 
