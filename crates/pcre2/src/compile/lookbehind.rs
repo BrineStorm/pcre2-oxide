@@ -30,9 +30,9 @@ const GI_NOT_FIXED_LENGTH: u32 = 0x4000_0000;
 const GI_FIXED_LENGTH_MASK: u32 = 0x0000_ffff;
 
 /// The number of branches that may be measured before a lookbehind counts
-/// as too complicated. It limits the depth of the measuring as well, which
-/// calls itself for each branch inside another.
-pub(super) const LOOP_LIMIT: u32 = 2000;
+/// as too complicated. It limits the list of waiting functions as well,
+/// since each branch inside another adds a few of them.
+const LOOP_LIMIT: u32 = 2000;
 
 /// The count of extra elements after each code, `meta_extra_lengths` of
 /// the original. For some codes a variable amount comes on top.
@@ -124,20 +124,122 @@ enum Skip {
     Ket,
 }
 
-/// A link of the chain of groups that are being measured through a
-/// reference or a call. It catches recursion among them.
-/// `parsed_recurse_check` of the original.
-struct RecurseCheck<'r> {
-    prev: Option<&'r RecurseCheck<'r>>,
-    /// The index of the group in the parsed pattern.
-    group: usize,
-}
-
 /// The lengths of a branch or a group, in characters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Lengths {
     max: i32,
     min: i32,
+}
+
+impl Lengths {
+    /// The lengths of something that takes no character.
+    const ZERO: Lengths = Lengths { max: 0, min: 0 };
+    /// The lengths of a group before its first branch is measured.
+    const NO_BRANCH: Lengths = Lengths {
+        max: -1,
+        min: i32::MAX,
+    };
+}
+
+/// The variables of `check_lookbehinds()`.
+struct Scan {
+    pptr: usize,
+    nestlevel: i32,
+}
+
+/// The variables of `set_lookbehind_lengths()`.
+struct Lookbehind {
+    /// The index of the lookbehind.
+    gbptr: usize,
+    /// The item that starts the branch being measured, which is the
+    /// lookbehind or an alternation.
+    bptr: usize,
+    /// The place of the lookbehind in the pattern, for the messages.
+    offset: usize,
+    maxlength: i32,
+    minlength: i32,
+    variable: bool,
+}
+
+/// The variables of `get_grouplength()`.
+struct Group {
+    /// The first element after the start of the group.
+    pptr: usize,
+    /// The number of a capture group, and zero for any other group.
+    group: u32,
+    /// False for a reference or a call, for which the end of the group
+    /// need not be found.
+    isinline: bool,
+    lengths: Lengths,
+}
+
+/// The call in `get_branchlength()` that a branch waits for. It tells
+/// where the branch goes on when the call returns.
+#[derive(Clone, Copy)]
+enum CallSite {
+    /// `check_lookbehinds()` for a lookahead.
+    Lookahead,
+    /// `set_lookbehind_lengths()` for a lookbehind inside the branch.
+    Lookbehind,
+    /// `get_grouplength()` for a group in place.
+    Group,
+    /// `get_grouplength()` for the group of a reference or a call.
+    Reference,
+}
+
+/// The variables of `get_branchlength()`.
+struct Branch {
+    pptr: usize,
+    branchlength: i32,
+    branchminlength: i32,
+    lastitemlength: u32,
+    lastitemminlength: u32,
+    /// The last call of the branch. A branch that has made no call yet
+    /// does not read it.
+    site: CallSite,
+}
+
+impl Branch {
+    /// A call of `get_branchlength()` for the branch whose first element
+    /// is at `pptr`.
+    fn call(pptr: usize) -> Action {
+        Action::Call(Frame::Branch(Branch {
+            pptr,
+            branchlength: 0,
+            branchminlength: 0,
+            lastitemlength: 0,
+            lastitemminlength: 0,
+            site: CallSite::Group,
+        }))
+    }
+}
+
+/// One of the four functions of the original with its variables. In the
+/// original they call one another as deep as the pattern nests and as far
+/// as its references lead. Here the ones that wait for a call are kept in
+/// a list on the heap, so the depth takes no stack.
+enum Frame {
+    Scan(Scan),
+    Lookbehind(Lookbehind),
+    Group(Group),
+    Branch(Branch),
+}
+
+/// What a function gives back to the one that called it.
+#[derive(Clone, Copy)]
+struct Returned {
+    /// The index in the parsed pattern at which the function stopped.
+    end: usize,
+    /// The lengths of the branch or the group that it measured.
+    lengths: Lengths,
+}
+
+/// How a function stops running.
+enum Action {
+    /// It calls another function and waits for it.
+    Call(Frame),
+    /// It returns to its caller.
+    Return(Returned),
 }
 
 struct Checker<'a, 'b, U: CodeUnit = u8> {
@@ -147,18 +249,36 @@ struct Checker<'a, 'b, U: CodeUnit = u8> {
     groupinfo: Vec<u32>,
     /// The count of branches measured so far.
     loopcount: u32,
+    /// The functions that wait for a call, the outermost first.
+    frames: Vec<Frame>,
+    /// The groups that are being measured through a reference or a call,
+    /// by their indexes in the parsed pattern. A reference to one of them
+    /// is a recursion. This is the chain of `parsed_recurse_check` of the
+    /// original, in which every function passes its chain on and a
+    /// reference adds a link for as long as its group is measured.
+    recurses: Vec<usize>,
 }
 
 /// Sets the lengths of all lookbehinds of the parsed pattern. On an error
 /// its number is returned and `cb.erroroffset` is set.
 pub(crate) fn check_lookbehinds<U: CodeUnit>(cb: &mut CompileBlock<U>) -> Result<(), i32> {
-    let groupinfo = vec![0; 2 * (cb.bracount as usize + 1)];
+    // Without memory for the lengths of the groups the original gives
+    // this error, in `pcre2_compile()`.
+    let size = 2 * (cb.bracount as usize + 1);
+    let mut groupinfo = Vec::new();
+    if groupinfo.try_reserve_exact(size).is_err() {
+        cb.erroroffset = 0;
+        return Err(ERR21);
+    }
+    groupinfo.resize(size, 0);
     let mut checker = Checker {
         cb,
         groupinfo,
         loopcount: 0,
+        frames: Vec::new(),
+        recurses: Vec::new(),
     };
-    checker.check(0, None).map(|_| ())
+    checker.run()
 }
 
 impl<U: CodeUnit> Checker<'_, '_, U> {
@@ -253,79 +373,138 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
         }
     }
 
+    /// Runs `check_lookbehinds()` for the whole parsed pattern. A function
+    /// runs until it calls another one or returns, and this loop passes
+    /// the call or the result on. The order of the work is the one of the
+    /// calls in the original.
+    fn run(&mut self) -> Result<(), i32> {
+        let mut frame = Frame::Scan(Scan {
+            pptr: 0,
+            nestlevel: 0,
+        });
+        // The result of the call that the function waited for.
+        let mut returned = None;
+        loop {
+            let result = returned.take();
+            let action = match &mut frame {
+                Frame::Scan(scan) => self.check(scan, result),
+                Frame::Lookbehind(lookbehind) => self.set_lookbehind_lengths(lookbehind, result),
+                Frame::Group(group) => self.get_grouplength(group, result),
+                Frame::Branch(branch) => self.get_branchlength(branch, result),
+            };
+            match action {
+                Ok(Action::Call(called)) => {
+                    if self.frames.try_reserve(1).is_err() {
+                        return Err(self.no_memory());
+                    }
+                    self.frames.push(frame);
+                    frame = called;
+                }
+                Ok(Action::Return(result)) => match self.frames.pop() {
+                    Some(caller) => {
+                        frame = caller;
+                        returned = Some(result);
+                    }
+                    None => return Ok(()),
+                },
+                Err(code) => {
+                    self.fail_callers();
+                    return Err(code);
+                }
+            }
+        }
+    }
+
+    /// Passes an error through the functions that wait for a call, from
+    /// the innermost one, as their returns do in the original. A capture
+    /// group is marked as one without a length. A lookbehind gives its
+    /// place to an error that has no offset yet. A lookbehind further
+    /// inside or the error itself may have set one.
+    fn fail_callers(&mut self) {
+        while let Some(frame) = self.frames.pop() {
+            match frame {
+                Frame::Group(group) if group.group > 0 => {
+                    self.groupinfo[2 * group.group as usize] |= GI_NOT_FIXED_LENGTH;
+                }
+                Frame::Lookbehind(lookbehind) if self.cb.erroroffset == PCRE2_UNSET => {
+                    self.cb.erroroffset = lookbehind.offset;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The error for a list that cannot grow. It is the error and the
+    /// offset that the original has for the memory of this check.
+    fn no_memory(&mut self) -> i32 {
+        self.cb.erroroffset = 0;
+        ERR21
+    }
+
     /// Finds the lengths of a group inside a lookbehind,
-    /// `get_grouplength()` of the original. `pptr` is the first element
-    /// after the start of the group and is left at its closing.
+    /// `get_grouplength()` of the original. It returns the lengths and the
+    /// index of the closing of the group. `branch` is the result of the
+    /// branch that was measured last, and nothing at the start.
     ///
     /// The lengths of a capture group are kept, because a group may be
     /// referred to many times. That is no good when two groups can have
-    /// one number. `isinline` is false for a reference or a call, for which
-    /// the end of the group need not be found.
+    /// one number.
     fn get_grouplength(
         &mut self,
-        pptr: &mut usize,
-        isinline: bool,
-        group: u32,
-        recurses: Option<&RecurseCheck>,
-    ) -> Result<Lengths, i32> {
-        let gi = 2 * group as usize;
-        if group > 0 && self.cb.external_flags & PCRE2_DUPCAPUSED == 0 {
-            let groupinfo = self.groupinfo[gi];
-            if groupinfo & GI_NOT_FIXED_LENGTH != 0 {
-                return Err(ERR25);
-            }
-            if groupinfo & GI_SET_FIXED_LENGTH != 0 {
-                if isinline {
-                    *pptr = self.parsed_skip(*pptr, Skip::Ket).ok_or(ERR90)?;
+        group: &mut Group,
+        branch: Option<Returned>,
+    ) -> Result<Action, i32> {
+        let gi = 2 * group.group as usize;
+        let Some(branch) = branch else {
+            if group.group > 0 && self.cb.external_flags & PCRE2_DUPCAPUSED == 0 {
+                let groupinfo = self.groupinfo[gi];
+                if groupinfo & GI_NOT_FIXED_LENGTH != 0 {
+                    return Err(ERR25);
                 }
-                return Ok(Lengths {
-                    max: (groupinfo & GI_FIXED_LENGTH_MASK) as i32,
-                    min: self.groupinfo[gi + 1] as i32,
-                });
-            }
-        }
-
-        // Scan the group, which finds its end as well.
-        let mut lengths = Lengths {
-            max: -1,
-            min: i32::MAX,
-        };
-        loop {
-            let branch = match self.get_branchlength(pptr, recurses) {
-                Ok(branch) => branch,
-                Err(code) => {
-                    if group > 0 {
-                        self.groupinfo[gi] |= GI_NOT_FIXED_LENGTH;
+                if groupinfo & GI_SET_FIXED_LENGTH != 0 {
+                    let mut end = group.pptr;
+                    if group.isinline {
+                        end = self.parsed_skip(end, Skip::Ket).ok_or(ERR90)?;
                     }
-                    return Err(code);
+                    return Ok(Action::Return(Returned {
+                        end,
+                        lengths: Lengths {
+                            max: (groupinfo & GI_FIXED_LENGTH_MASK) as i32,
+                            min: self.groupinfo[gi + 1] as i32,
+                        },
+                    }));
                 }
-            };
-            lengths.max = lengths.max.max(branch.max);
-            lengths.min = lengths.min.min(branch.min);
-            if self.at(*pptr) == META_KET {
-                break;
             }
-            *pptr += 1;
+            // Scan the group, which finds its end as well.
+            return Ok(Branch::call(group.pptr));
+        };
+
+        group.lengths.max = group.lengths.max.max(branch.lengths.max);
+        group.lengths.min = group.lengths.min.min(branch.lengths.min);
+        if self.at(branch.end) != META_KET {
+            return Ok(Branch::call(branch.end + 1));
         }
 
-        if group > 0 {
-            self.groupinfo[gi] |= GI_SET_FIXED_LENGTH | lengths.max as u32;
-            self.groupinfo[gi + 1] = lengths.min as u32;
+        if group.group > 0 {
+            self.groupinfo[gi] |= GI_SET_FIXED_LENGTH | group.lengths.max as u32;
+            self.groupinfo[gi + 1] = group.lengths.min as u32;
         }
-        Ok(lengths)
+        Ok(Action::Return(Returned {
+            end: branch.end,
+            lengths: group.lengths,
+        }))
     }
 
-    /// Finds the lengths of the group that a back reference or a call
-    /// refers to. `RECURSE_OR_BACKREF_LENGTH` in `get_branchlength()` of
-    /// the original. `pptr` is the index of the reference, `offset` its
-    /// place in the pattern.
-    fn referenced_length(
+    /// Calls `get_grouplength()` for the group that a back reference or a
+    /// call refers to. `RECURSE_OR_BACKREF_LENGTH` in `get_branchlength()`
+    /// of the original. The index of the branch is at the reference,
+    /// `offset` is the place of the reference in the pattern.
+    fn call_referenced_group(
         &mut self,
-        pptr: usize,
+        branch: &mut Branch,
         group: u32,
         offset: usize,
-        recurses: Option<&RecurseCheck>,
-    ) -> Result<Lengths, i32> {
+    ) -> Result<Action, i32> {
         if group > self.cb.bracount {
             self.cb.erroroffset = offset;
             return Err(ERR15);
@@ -352,65 +531,113 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
         // inside the group is a recursion, and so is a group that is being
         // measured already.
         let gptrend = self.parsed_skip(gptr + 1, Skip::Ket).ok_or(ERR90)?;
-        if pptr > gptr && pptr < gptrend {
+        if branch.pptr > gptr && branch.pptr < gptrend {
             return Err(ERR25);
         }
-        let mut link = recurses;
-        while let Some(check) = link {
-            if check.group == gptr {
-                return Err(ERR25);
-            }
-            link = check.prev;
+        if self.recurses.contains(&gptr) {
+            return Err(ERR25);
         }
-        let this_recurse = RecurseCheck {
-            prev: recurses,
-            group: gptr,
-        };
+        if self.recurses.try_reserve(1).is_err() {
+            return Err(self.no_memory());
+        }
+        self.recurses.push(gptr);
 
-        let mut inside = gptr + 1;
-        self.get_grouplength(&mut inside, false, group, Some(&this_recurse))
+        branch.site = CallSite::Reference;
+        Ok(Action::Call(Frame::Group(Group {
+            pptr: gptr + 1,
+            group,
+            isinline: false,
+            lengths: Lengths::NO_BRANCH,
+        })))
+    }
+
+    /// Adds the lengths of an item to its branch and goes to the next
+    /// item. The end of the loop of `get_branchlength()` in the original.
+    /// The limit is the one for any lookbehind. The smaller limit for a
+    /// lookbehind of variable length is checked later.
+    fn add_item(branch: &mut Branch, itemlength: u32, itemminlength: u32) -> Result<(), i32> {
+        if i32::MAX.wrapping_sub(branch.branchlength) < itemlength as i32 {
+            return Err(ERR87);
+        }
+        branch.branchlength = branch.branchlength.wrapping_add(itemlength as i32);
+        if branch.branchlength > LOOKBEHIND_MAX {
+            return Err(ERR87);
+        }
+        branch.branchminlength = branch.branchminlength.wrapping_add(itemminlength as i32);
+
+        // A quantifier that follows repeats this item.
+        branch.lastitemlength = itemlength;
+        branch.lastitemminlength = itemminlength;
+        branch.pptr += 1;
+        Ok(())
     }
 
     /// Finds the lengths of a branch of a lookbehind, `get_branchlength()`
-    /// of the original. `pptrptr` is the first element of the branch and
-    /// is left at the alternation or the closing that ends it.
+    /// of the original. It returns the lengths and the index of the
+    /// alternation or the closing that ends the branch. `called` is the
+    /// result of the call that the branch waited for, and nothing at the
+    /// start.
     fn get_branchlength(
         &mut self,
-        pptrptr: &mut usize,
-        recurses: Option<&RecurseCheck>,
-    ) -> Result<Lengths, i32> {
-        // A large pattern can take too long. That happens more with groups
-        // that reset the numbers, whose lengths cannot be kept.
-        let count = self.loopcount;
-        self.loopcount += 1;
-        if count > LOOP_LIMIT {
-            return Err(ERR35);
-        }
-        self.measure_branch(pptrptr, recurses)
-    }
+        b: &mut Branch,
+        called: Option<Returned>,
+    ) -> Result<Action, i32> {
+        match called {
+            // A large pattern can take too long. That happens more with
+            // groups that reset the numbers, whose lengths cannot be kept.
+            None => {
+                let count = self.loopcount;
+                self.loopcount += 1;
+                if count > LOOP_LIMIT {
+                    return Err(ERR35);
+                }
+            }
 
-    /// The scan of a branch for `get_branchlength`.
-    fn measure_branch(
-        &mut self,
-        pptrptr: &mut usize,
-        recurses: Option<&RecurseCheck>,
-    ) -> Result<Lengths, i32> {
-        let mut branchlength: i32 = 0;
-        let mut branchminlength: i32 = 0;
-        let mut lastitemlength: u32 = 0;
-        let mut lastitemminlength: u32 = 0;
-        let mut pptr = *pptrptr;
+            // The item that the call was made for is complete.
+            Some(called) => {
+                let mut lengths = Lengths::ZERO;
+                match b.site {
+                    // The scan ends at the closing of the lookahead. At
+                    // the end of the pattern the index stays, as in the
+                    // original. Quantifiers after a lookahead are ignored.
+                    CallSite::Lookahead => {
+                        if meta_code(self.at(called.end)) == META_KET {
+                            b.pptr = called.end;
+                        }
+                        match self.at(b.pptr + 1) {
+                            META_ASTERISK | META_ASTERISK_PLUS | META_ASTERISK_QUERY
+                            | META_PLUS | META_PLUS_PLUS | META_PLUS_QUERY | META_QUERY
+                            | META_QUERY_PLUS | META_QUERY_QUERY => b.pptr += 1,
+                            META_MINMAX | META_MINMAX_PLUS | META_MINMAX_QUERY => b.pptr += 3,
+                            _ => {}
+                        }
+                    }
+                    CallSite::Lookbehind => b.pptr = called.end,
+                    CallSite::Group => {
+                        b.pptr = called.end;
+                        lengths = called.lengths;
+                    }
+                    // The group is no longer being measured. The index
+                    // stays at the reference.
+                    CallSite::Reference => {
+                        self.recurses.pop();
+                        lengths = called.lengths;
+                    }
+                }
+                Self::add_item(b, lengths.max as u32, lengths.min as u32)?;
+            }
+        }
 
         loop {
             let mut group = 0;
             let mut itemlength: u32 = 0;
             let mut itemminlength: u32 = 0;
-            let item = self.at(pptr);
+            let item = self.at(b.pptr);
             let meta = meta_code(item);
 
             // What a quantifier repeats, when the item is one.
             let mut repeat = None;
-            // The item is a group to measure, which starts at `pptr`.
+            // The item is a group to measure, which starts at the index.
             let mut is_group = false;
 
             if item < META_END {
@@ -423,28 +650,28 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
                     // (*ACCEPT) and (*FAIL) end the branch. Its real end is
                     // still to find.
                     META_ACCEPT | META_FAIL => {
-                        pptr = self.parsed_skip(pptr, Skip::Alt).ok_or(ERR90)?;
+                        b.pptr = self.parsed_skip(b.pptr, Skip::Alt).ok_or(ERR90)?;
                         break;
                     }
 
                     META_MARK | META_COMMIT_ARG | META_PRUNE_ARG | META_SKIP_ARG
-                    | META_THEN_ARG => pptr += self.at(pptr + 1) as usize + 1,
+                    | META_THEN_ARG => b.pptr += self.at(b.pptr + 1) as usize + 1,
 
                     META_CIRCUMFLEX | META_COMMIT | META_DOLLAR | META_PRUNE | META_SKIP
                     | META_THEN => {}
 
-                    META_OPTIONS => pptr += 2,
+                    META_OPTIONS => b.pptr += 2,
 
                     META_BIGVALUE => {
                         itemlength = 1;
                         itemminlength = 1;
-                        pptr += 1;
+                        b.pptr += 1;
                     }
 
                     META_CLASS | META_CLASS_NOT => {
                         itemlength = 1;
                         itemminlength = 1;
-                        pptr = self.parsed_skip(pptr, Skip::Class).ok_or(ERR90)?;
+                        b.pptr = self.parsed_skip(b.pptr, Skip::Class).ok_or(ERR90)?;
                     }
 
                     META_CLASS_EMPTY_NOT | META_DOT => {
@@ -452,8 +679,8 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
                         itemminlength = 1;
                     }
 
-                    META_CALLOUT_NUMBER => pptr += 3,
-                    META_CALLOUT_STRING => pptr += 3 + SIZEOFFSET,
+                    META_CALLOUT_NUMBER => b.pptr += 3,
+                    META_CALLOUT_STRING => b.pptr += 3 + SIZEOFFSET,
 
                     // Only some escapes take a character. \R takes one or
                     // two. \X takes an unknown number, and \C takes a part
@@ -477,31 +704,27 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
                             itemlength = 1;
                             itemminlength = 1;
                             if escape == ESC_p || escape == ESC_P {
-                                pptr += 1;
+                                b.pptr += 1;
                             }
                         }
                     }
 
                     // A lookahead adds no length, but it may contain
-                    // lookbehinds. Quantifiers after it are ignored.
+                    // lookbehinds.
                     META_LOOKAHEAD | META_LOOKAHEADNOT | META_LOOKAHEAD_NA | META_SCS => {
-                        if let Some(ket) = self.check(pptr + 1, recurses)? {
-                            pptr = ket;
-                        }
-                        match self.at(pptr + 1) {
-                            META_ASTERISK | META_ASTERISK_PLUS | META_ASTERISK_QUERY
-                            | META_PLUS | META_PLUS_PLUS | META_PLUS_QUERY | META_QUERY
-                            | META_QUERY_PLUS | META_QUERY_QUERY => pptr += 1,
-                            META_MINMAX | META_MINMAX_PLUS | META_MINMAX_QUERY => pptr += 3,
-                            _ => {}
-                        }
+                        b.site = CallSite::Lookahead;
+                        return Ok(Action::Call(Frame::Scan(Scan {
+                            pptr: b.pptr + 1,
+                            nestlevel: 0,
+                        })));
                     }
 
                     // A lookbehind inside adds no length either. Its own
                     // lengths are set, which leaves the index at its
                     // closing.
                     META_LOOKBEHIND | META_LOOKBEHINDNOT | META_LOOKBEHIND_NA => {
-                        self.set_lookbehind_lengths(&mut pptr, recurses)?;
+                        b.site = CallSite::Lookbehind;
+                        return Ok(self.call_lookbehind(b.pptr));
                     }
 
                     // References and calls by name. The list of names tells
@@ -513,10 +736,10 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
                         {
                             return Err(ERR25);
                         }
-                        pptr += 1;
-                        let length = self.at(pptr) as usize;
-                        let offset = self.offset_after(pptr);
-                        pptr += SIZEOFFSET;
+                        b.pptr += 1;
+                        let length = self.at(b.pptr) as usize;
+                        let offset = self.offset_after(b.pptr);
+                        b.pptr += SIZEOFFSET;
 
                         let name = self.cb.upattern.get(offset..offset.saturating_add(length));
                         let found = name
@@ -536,9 +759,7 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
                         {
                             return Err(ERR25);
                         }
-                        let lengths = self.referenced_length(pptr, number, offset, recurses)?;
-                        itemlength = lengths.max as u32;
-                        itemminlength = lengths.min as u32;
+                        return self.call_referenced_group(b, number, offset);
                     }
 
                     // A reference by number has a length when one group
@@ -555,49 +776,47 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
                         let offset = if meta == META_BACKREF && number < 10 {
                             self.cb.small_ref_offset[number as usize]
                         } else {
-                            let offset = self.offset_after(pptr);
-                            pptr += SIZEOFFSET;
+                            let offset = self.offset_after(b.pptr);
+                            b.pptr += SIZEOFFSET;
                             offset
                         };
-                        let lengths = self.referenced_length(pptr, number, offset, recurses)?;
-                        itemlength = lengths.max as u32;
-                        itemminlength = lengths.min as u32;
+                        return self.call_referenced_group(b, number, offset);
                     }
 
                     // A DEFINE group is never run in place, so it adds no
                     // length.
                     META_COND_DEFINE => {
-                        pptr = self.parsed_skip(pptr + 1, Skip::Ket).ok_or(ERR90)?;
+                        b.pptr = self.parsed_skip(b.pptr + 1, Skip::Ket).ok_or(ERR90)?;
                     }
 
                     // The other groups. The index goes past the data of
                     // the start of the group.
                     META_COND_NAME | META_COND_NUMBER | META_COND_RNAME | META_COND_RNUMBER => {
-                        pptr += 2 + SIZEOFFSET;
+                        b.pptr += 2 + SIZEOFFSET;
                         is_group = true;
                     }
                     META_COND_ASSERT => {
-                        pptr += 1;
+                        b.pptr += 1;
                         is_group = true;
                     }
                     META_COND_VERSION => {
-                        pptr += 4;
+                        b.pptr += 4;
                         is_group = true;
                     }
                     META_CAPTURE => {
                         group = meta_data(item);
-                        pptr += 1;
+                        b.pptr += 1;
                         is_group = true;
                     }
                     META_ATOMIC | META_NOCAPTURE | META_SCRIPT_RUN => {
-                        pptr += 1;
+                        b.pptr += 1;
                         is_group = true;
                     }
 
                     META_QUERY | META_QUERY_PLUS | META_QUERY_QUERY => repeat = Some((0, 1)),
                     META_MINMAX | META_MINMAX_PLUS | META_MINMAX_QUERY => {
-                        repeat = Some((self.at(pptr + 1), self.at(pptr + 2)));
-                        pptr += 2;
+                        repeat = Some((self.at(b.pptr + 1), self.at(b.pptr + 2)));
+                        b.pptr += 2;
                     }
 
                     // Any other item means that the branch has no limited
@@ -607,9 +826,13 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
             }
 
             if is_group {
-                let lengths = self.get_grouplength(&mut pptr, true, group, recurses)?;
-                itemlength = lengths.max as u32;
-                itemminlength = lengths.min as u32;
+                b.site = CallSite::Group;
+                return Ok(Action::Call(Frame::Group(Group {
+                    pptr: b.pptr,
+                    group,
+                    isinline: true,
+                    lengths: Lengths::NO_BRANCH,
+                })));
             }
 
             // A repeat with a limit is fine. The item before is counted
@@ -618,52 +841,52 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
                 if max == REPEAT_UNLIMITED {
                     return Err(ERR25);
                 }
-                if lastitemlength != 0
+                if b.lastitemlength != 0
                     && max != 0
-                    && (i32::MAX - branchlength) as u32 / lastitemlength < max - 1
+                    && (i32::MAX - b.branchlength) as u32 / b.lastitemlength < max - 1
                 {
                     return Err(ERR87);
                 }
                 if min == 0 {
-                    branchminlength = branchminlength.wrapping_sub(lastitemminlength as i32);
+                    b.branchminlength = b.branchminlength.wrapping_sub(b.lastitemminlength as i32);
                 } else {
-                    itemminlength = (min - 1).wrapping_mul(lastitemminlength);
+                    itemminlength = (min - 1).wrapping_mul(b.lastitemminlength);
                 }
                 if max == 0 {
-                    branchlength = branchlength.wrapping_sub(lastitemlength as i32);
+                    b.branchlength = b.branchlength.wrapping_sub(b.lastitemlength as i32);
                 } else {
-                    itemlength = (max - 1).wrapping_mul(lastitemlength);
+                    itemlength = (max - 1).wrapping_mul(b.lastitemlength);
                 }
             }
 
-            // Add the length of the item, with a check of the limit for
-            // any lookbehind. The smaller limit for a lookbehind of
-            // variable length is checked later.
-            if i32::MAX.wrapping_sub(branchlength) < itemlength as i32 {
-                return Err(ERR87);
-            }
-            branchlength = branchlength.wrapping_add(itemlength as i32);
-            if branchlength > LOOKBEHIND_MAX {
-                return Err(ERR87);
-            }
-            branchminlength = branchminlength.wrapping_add(itemminlength as i32);
-
-            // A quantifier that follows repeats this item.
-            lastitemlength = itemlength;
-            lastitemminlength = itemminlength;
-            pptr += 1;
+            Self::add_item(b, itemlength, itemminlength)?;
         }
 
-        *pptrptr = pptr;
-        Ok(Lengths {
-            max: branchlength,
-            min: branchminlength,
-        })
+        Ok(Action::Return(Returned {
+            end: b.pptr,
+            lengths: Lengths {
+                max: b.branchlength,
+                min: b.branchminlength,
+            },
+        }))
+    }
+
+    /// A call of `set_lookbehind_lengths()` for the lookbehind at `pptr`.
+    fn call_lookbehind(&self, pptr: usize) -> Action {
+        Action::Call(Frame::Lookbehind(Lookbehind {
+            gbptr: pptr,
+            bptr: pptr,
+            offset: self.offset_after(pptr),
+            maxlength: 0,
+            minlength: i32::MAX,
+            variable: false,
+        }))
     }
 
     /// Sets the lengths in the branches of a lookbehind,
-    /// `set_lookbehind_lengths()` of the original. `pptrptr` is the index
-    /// of the lookbehind and is left at its closing.
+    /// `set_lookbehind_lengths()` of the original. It returns the index of
+    /// the closing of the lookbehind. `branch` is the result of the branch
+    /// that was measured last, and nothing at the start.
     ///
     /// Each branch gets its greatest length. The least length of all
     /// branches takes the place of the first half of the offset after the
@@ -671,98 +894,83 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
     /// a fixed length goes there.
     fn set_lookbehind_lengths(
         &mut self,
-        pptrptr: &mut usize,
-        recurses: Option<&RecurseCheck>,
-    ) -> Result<(), i32> {
-        let gbptr = *pptrptr;
-        let mut bptr = gbptr;
-        let mut maxlength = 0;
-        let mut minlength = i32::MAX;
-        let mut variable = false;
+        lookbehind: &mut Lookbehind,
+        branch: Option<Returned>,
+    ) -> Result<Action, i32> {
+        let Some(branch) = branch else {
+            // The first branch starts after the offset.
+            return Ok(Branch::call(lookbehind.gbptr + SIZEOFFSET + 1));
+        };
 
-        // The offset is for the messages.
-        let offset = self.offset_after(bptr);
-        *pptrptr += SIZEOFFSET;
-
-        loop {
-            *pptrptr += 1;
-            let branch = match self.get_branchlength(pptrptr, recurses) {
-                Ok(branch) => branch,
-                Err(code) => {
-                    // A lookbehind further inside may have set the offset.
-                    if self.cb.erroroffset == PCRE2_UNSET {
-                        self.cb.erroroffset = offset;
-                    }
-                    return Err(code);
-                }
-            };
-
-            if branch.max != branch.min {
-                variable = true;
-            }
-            minlength = minlength.min(branch.min);
-            maxlength = maxlength.max(branch.max);
-            self.cb.max_lookbehind = self.cb.max_lookbehind.max(branch.max);
-            if let Some(start) = self.cb.parsed_pattern.get_mut(bptr) {
-                *start |= branch.max as u32;
-            }
-            bptr = *pptrptr;
-            if meta_code(self.at(bptr)) != META_ALT {
-                break;
-            }
+        let Lengths { max, min } = branch.lengths;
+        if max != min {
+            lookbehind.variable = true;
+        }
+        lookbehind.minlength = lookbehind.minlength.min(min);
+        lookbehind.maxlength = lookbehind.maxlength.max(max);
+        self.cb.max_lookbehind = self.cb.max_lookbehind.max(max);
+        if let Some(start) = self.cb.parsed_pattern.get_mut(lookbehind.bptr) {
+            *start |= max as u32;
+        }
+        lookbehind.bptr = branch.end;
+        if meta_code(self.at(lookbehind.bptr)) == META_ALT {
+            return Ok(Branch::call(lookbehind.bptr + 1));
         }
 
-        let marker = if variable {
-            minlength as u32
+        let marker = if lookbehind.variable {
+            lookbehind.minlength as u32
         } else {
             LOOKBEHIND_MAX as u32
         };
-        if let Some(element) = self.cb.parsed_pattern.get_mut(gbptr + 1) {
+        if let Some(element) = self.cb.parsed_pattern.get_mut(lookbehind.gbptr + 1) {
             *element = marker;
         }
-        if variable && maxlength as u32 > self.cb.max_varlookbehind {
-            self.cb.erroroffset = offset;
+        if lookbehind.variable && lookbehind.maxlength as u32 > self.cb.max_varlookbehind {
+            self.cb.erroroffset = lookbehind.offset;
             return Err(ERR100);
         }
-        Ok(())
+        Ok(Action::Return(Returned {
+            end: lookbehind.bptr,
+            lengths: Lengths::ZERO,
+        }))
     }
 
     /// Scans a parsed pattern for lookbehinds and sets their lengths,
     /// `check_lookbehinds()` of the original. From the start of a
     /// lookahead the scan ends at the closing of the lookahead, whose
-    /// index is returned.
-    fn check(
-        &mut self,
-        mut pptr: usize,
-        recurses: Option<&RecurseCheck>,
-    ) -> Result<Option<usize>, i32> {
-        let mut nestlevel: i32 = 0;
-        self.cb.erroroffset = PCRE2_UNSET;
+    /// index is returned. `lookbehind` is the result of the lookbehind
+    /// that was found last, and nothing at the start.
+    fn check(&mut self, scan: &mut Scan, lookbehind: Option<Returned>) -> Result<Action, i32> {
+        match lookbehind {
+            // The lookbehind left the index at its closing.
+            Some(lookbehind) => scan.pptr = lookbehind.end + 1,
+            None => self.cb.erroroffset = PCRE2_UNSET,
+        }
 
         loop {
-            let item = self.at(pptr);
+            let item = self.at(scan.pptr);
             if item == META_END {
-                return Ok(None);
+                break;
             }
             if item > META_END {
                 match meta_code(item) {
                     META_ESCAPE => {
                         let escape = meta_data(item) as i32;
                         if escape == ESC_P || escape == ESC_p {
-                            pptr += 1;
+                            scan.pptr += 1;
                         }
                     }
 
                     META_KET => {
-                        nestlevel -= 1;
-                        if nestlevel < 0 {
-                            return Ok(Some(pptr));
+                        scan.nestlevel -= 1;
+                        if scan.nestlevel < 0 {
+                            break;
                         }
                     }
 
                     META_ATOMIC | META_CAPTURE | META_COND_ASSERT | META_SCS | META_LOOKAHEAD
                     | META_LOOKAHEADNOT | META_LOOKAHEAD_NA | META_NOCAPTURE | META_SCRIPT_RUN => {
-                        nestlevel += 1
+                        scan.nestlevel += 1
                     }
 
                     META_ACCEPT | META_ALT | META_ASTERISK | META_ASTERISK_PLUS
@@ -774,40 +982,42 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
                     | META_QUERY_PLUS | META_QUERY_QUERY | META_RANGE_ESCAPED
                     | META_RANGE_LITERAL | META_SKIP | META_THEN => {}
 
-                    META_OFFSET | META_RECURSE => pptr += SIZEOFFSET,
+                    META_OFFSET | META_RECURSE => scan.pptr += SIZEOFFSET,
 
-                    META_BACKREF_BYNAME | META_RECURSE_BYNAME => pptr += 1 + SIZEOFFSET,
+                    META_BACKREF_BYNAME | META_RECURSE_BYNAME => scan.pptr += 1 + SIZEOFFSET,
 
                     META_COND_DEFINE => {
-                        pptr += SIZEOFFSET;
-                        nestlevel += 1;
+                        scan.pptr += SIZEOFFSET;
+                        scan.nestlevel += 1;
                     }
 
                     META_COND_NAME | META_COND_NUMBER | META_COND_RNAME | META_COND_RNUMBER => {
-                        pptr += 1 + SIZEOFFSET;
-                        nestlevel += 1;
+                        scan.pptr += 1 + SIZEOFFSET;
+                        scan.nestlevel += 1;
                     }
 
                     META_COND_VERSION => {
-                        pptr += 3;
-                        nestlevel += 1;
+                        scan.pptr += 3;
+                        scan.nestlevel += 1;
                     }
 
-                    META_CALLOUT_STRING => pptr += 3 + SIZEOFFSET,
+                    META_CALLOUT_STRING => scan.pptr += 3 + SIZEOFFSET,
 
                     META_BIGVALUE | META_POSIX | META_POSIX_NEG | META_CAPTURE_NAME
-                    | META_CAPTURE_NUMBER => pptr += 1,
+                    | META_CAPTURE_NUMBER => scan.pptr += 1,
 
-                    META_MINMAX | META_MINMAX_QUERY | META_MINMAX_PLUS | META_OPTIONS => pptr += 2,
+                    META_MINMAX | META_MINMAX_QUERY | META_MINMAX_PLUS | META_OPTIONS => {
+                        scan.pptr += 2
+                    }
 
-                    META_CALLOUT_NUMBER => pptr += 3,
+                    META_CALLOUT_NUMBER => scan.pptr += 3,
 
                     META_MARK | META_COMMIT_ARG | META_PRUNE_ARG | META_SKIP_ARG
-                    | META_THEN_ARG => pptr += 1 + self.at(pptr + 1) as usize,
+                    | META_THEN_ARG => scan.pptr += 1 + self.at(scan.pptr + 1) as usize,
 
-                    // The index is left at the closing of the lookbehind.
+                    // The scan goes on after the closing of the lookbehind.
                     META_LOOKBEHIND | META_LOOKBEHINDNOT | META_LOOKBEHIND_NA => {
-                        self.set_lookbehind_lengths(&mut pptr, recurses)?;
+                        return Ok(self.call_lookbehind(scan.pptr));
                     }
 
                     // An unknown code. The offset is a safe one.
@@ -817,8 +1027,13 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
                     }
                 }
             }
-            pptr += 1;
+            scan.pptr += 1;
         }
+
+        Ok(Action::Return(Returned {
+            end: scan.pptr,
+            lengths: Lengths::ZERO,
+        }))
     }
 }
 
@@ -1294,6 +1509,28 @@ mod tests {
         assert_eq!(checked(&pattern), Err((ERR35, 2006)));
     }
 
+    /// Parses a pattern and sets the lengths of its lookbehinds in a thread
+    /// with a stack of 64 KiB, which is too small for a function that
+    /// calls itself for each level. Returns the length of the longest
+    /// lookbehind, or the error with its offset.
+    fn on_small_stack(pattern: &[u8]) -> Result<i32, (i32, usize)> {
+        let mut cb = block(pattern, LF);
+        cb.parens_nest_limit = 5000;
+        parse_regex(0, 0, 0, &mut cb).map_err(|code| (code, cb.erroroffset))?;
+        let result = std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(64 << 10)
+                .spawn_scoped(scope, || check_lookbehinds(&mut cb))
+                .unwrap()
+                .join()
+                .unwrap()
+        });
+        match result {
+            Ok(()) => Ok(cb.max_lookbehind),
+            Err(code) => Err((code, cb.erroroffset)),
+        }
+    }
+
     #[test]
     fn long_chain_of_calls_is_measured() {
         // Each group calls the next one.
@@ -1306,8 +1543,49 @@ mod tests {
             pattern
         };
         assert_eq!(lengths(&chain(299)), Ok((299, FIXED)));
-        // Longer chains need a stack that only compile() sets up. They are
-        // tested there.
+        // The count of branches limits the chain.
+        assert_eq!(on_small_stack(&chain(2000)), Ok(2000));
+        assert_eq!(on_small_stack(&chain(2001)), Err((ERR35, 0)));
+        // A group without a length ends the measuring from any depth.
+        let mut endless = chain(1999);
+        endless.truncate(endless.len() - 3);
+        endless.extend(b"(a+)");
+        assert_eq!(on_small_stack(&endless), Err((ERR25, 0)));
+    }
+
+    #[test]
+    fn deep_nesting_takes_no_stack() {
+        // Groups inside one another, each with one branch.
+        let groups = |count: usize, inside: &[u8]| {
+            let mut pattern = b"(?<=".to_vec();
+            pattern.extend(b"(".repeat(count));
+            pattern.extend(inside);
+            pattern.extend(b")".repeat(count + 1));
+            pattern
+        };
+        assert_eq!(on_small_stack(&groups(2000, b"ab")), Ok(2));
+        assert_eq!(on_small_stack(&groups(2001, b"ab")), Err((ERR35, 0)));
+        assert_eq!(on_small_stack(&groups(2000, b"a+")), Err((ERR25, 0)));
+        assert_eq!(on_small_stack(&groups(1999, b"a|bc")), Ok(2));
+        assert_eq!(on_small_stack(&groups(2000, b"a|bc")), Err((ERR35, 0)));
+
+        // Lookbehinds inside lookaheads inside groups inside lookbehinds.
+        // An error is at the innermost lookbehind that has begun.
+        let assertions = |count: usize, inside: &[u8]| {
+            let mut pattern = b"(?<=((((((((((a(?=".repeat(count);
+            pattern.extend(inside);
+            pattern.extend(b")".repeat(12 * count));
+            pattern
+        };
+        assert_eq!(on_small_stack(&assertions(180, b"(?<=bcd)")), Ok(3));
+        assert_eq!(
+            on_small_stack(&assertions(180, b"(?<=b+)")),
+            Err((ERR25, 18 * 180))
+        );
+        assert_eq!(
+            on_small_stack(&assertions(182, b"(?<=b)")),
+            Err((ERR35, 18 * 181))
+        );
     }
 
     #[test]
@@ -1317,6 +1595,8 @@ mod tests {
         let checker = Checker {
             groupinfo: Vec::new(),
             loopcount: 0,
+            frames: Vec::new(),
+            recurses: Vec::new(),
             cb: &mut cb,
         };
         let parsed = &checker.cb.parsed_pattern;

@@ -724,26 +724,15 @@ pub fn compile<U: CodeUnit>(
         return Err(CompileError::new(code, cb.erroroffset));
     }
 
-    // The rest calls itself for every nested group, and the check of the
-    // lookbehinds for every group that it measures inside another. It gets
-    // a stack for the depth that this pattern can reach. The measuring
-    // follows a chain of references through different groups, each with
-    // its own nesting, and its count of branches limits it as well.
-    let nesting = usize::from(cb.max_nest_depth);
-    let measuring = if cb.has_lookbehind {
-        (nesting + 1)
-            .saturating_mul(cb.bracount as usize + 1)
-            .min(lookbehind::LOOP_LIMIT as usize + 2)
-    } else {
-        0
-    };
-    // The code generator cannot go deeper than its workspace has room for
-    // the starts of nested groups.
-    let nesting = nesting.min(compile_work_size(U::LINK_SIZE) / (1 + U::LINK_SIZE));
-    with_stack(nesting.max(measuring), || {
-        finish_compile(&mut cb, &start, ccontext)
-    })
-    .unwrap_or(Err(CompileError::new(ERR21, 0)))
+    // The code generator calls itself for every nested group. It gets a
+    // stack for the depth that this pattern can reach. The check of the
+    // lookbehinds before it takes no stack for its depth. The generator
+    // cannot go deeper than its workspace has room for the starts of
+    // nested groups.
+    let nesting =
+        usize::from(cb.max_nest_depth).min(compile_work_size(U::LINK_SIZE) / (1 + U::LINK_SIZE));
+    with_stack(nesting, || finish_compile(&mut cb, &start, ccontext))
+        .unwrap_or(Err(CompileError::new(ERR21, 0)))
 }
 
 /// The stack that one level of nesting may take in the code generator. A
