@@ -6,14 +6,14 @@ use std::ffi::{c_int, c_void};
 use std::sync::Arc;
 
 use pcre2_rs::{
-    substitute, CodeUnit, SubstituteCallout, SubstituteCalloutBlock, SubstituteCaseCallout,
-    PCRE2_ERROR_BADOFFSET, PCRE2_ERROR_BADOPTION, PCRE2_ERROR_NULL, PCRE2_PARTIAL_HARD,
-    PCRE2_PARTIAL_SOFT, PCRE2_SUBSTITUTE_REPLACEMENT_ONLY, PCRE2_UNSET,
+    substitute, CodeUnit, MatchData, SubstituteCallout, SubstituteCalloutBlock,
+    SubstituteCaseCallout, PCRE2_ERROR_BADOFFSET, PCRE2_ERROR_BADOPTION, PCRE2_ERROR_NULL,
+    PCRE2_PARTIAL_HARD, PCRE2_PARTIAL_SOFT, PCRE2_SUBSTITUTE_REPLACEMENT_ONLY, PCRE2_UNSET,
 };
 
 use crate::compile::{code_ref, units, CodeBlock};
 use crate::context::{set, Data, MatchContext};
-use crate::match_data::MatchDataBlock;
+use crate::match_data::{run_on, MatchDataBlock};
 
 /// `pcre2_substitute()`. `blength` has the room of the buffer and gets the
 /// length of the result, or an offset or a length that an error needs.
@@ -70,24 +70,34 @@ pub unsafe fn substitute_<U: CodeUnit>(
         } else {
             std::slice::from_raw_parts_mut(buffer, room)
         };
-        let mut block = match_data.as_mut();
         // A copy of the context, as for a match.
         let context = mcontext.as_ref().map(|context| context.inner.clone());
-        let before = block.as_mut().map(|block| block.point_to(code, subject));
-        let rc = substitute(
-            code,
-            subject,
-            start_offset,
-            options,
-            block.as_mut().map(|block| &mut block.data),
-            context.as_ref(),
-            replacement,
-            buffer,
-            blength,
-        );
-        if let (Some(block), Some(before)) = (block, before) {
-            block.record(before, code, subject);
-        }
+        let callouts = context
+            .as_ref()
+            .is_some_and(pcre2_rs::MatchContext::has_callouts);
+        let mut call = |data: Option<&mut MatchData<U>>| {
+            substitute(
+                code,
+                subject,
+                start_offset,
+                options,
+                data,
+                context.as_ref(),
+                replacement,
+                buffer,
+                blength,
+            )
+        };
+        // Each reference to the block ends within its statement, so that
+        // callouts can read it.
+        let Some(before) = match_data
+            .as_mut()
+            .map(|block| block.point_to(code, subject))
+        else {
+            return call(None);
+        };
+        let rc = run_on(match_data, callouts, |data| call(Some(data)));
+        (*match_data).record(before, code, subject);
         rc
     }
 }

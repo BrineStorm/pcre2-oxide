@@ -329,6 +329,15 @@ impl<U: CodeUnit> MatchContext<U> {
         self.substitute_case_callout.as_deref()
     }
 
+    /// Whether a match or a substitution with the context can call a
+    /// function of the caller.
+    #[doc(hidden)]
+    pub fn has_callouts(&self) -> bool {
+        self.callout.is_some()
+            || self.substitute_callout.is_some()
+            || self.substitute_case_callout.is_some()
+    }
+
     /// The greatest offset at which a match may start, or `PCRE2_UNSET`.
     pub fn offset_limit(&self) -> usize {
         self.offset_limit

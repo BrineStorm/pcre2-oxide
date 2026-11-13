@@ -181,17 +181,23 @@ mod tests {
     unsafe extern "C" fn counting_malloc(size: usize, data: *mut c_void) -> *mut c_void {
         CALLS.fetch_add(1, Ordering::SeqCst);
         assert_eq!(data.addr(), 7);
-        // SAFETY: an ordinary allocation that `counting_free` gives back.
+        // SAFETY: an ordinary allocation with its size in front, which
+        // `counting_free` gives back.
         unsafe {
-            alloc(Layout::from_size_align(size + 16, 16).unwrap())
-                .add(16)
-                .cast()
+            let block = alloc(Layout::from_size_align(size + 16, 16).unwrap());
+            block.cast::<usize>().write(size);
+            block.add(16).cast()
         }
     }
 
     unsafe extern "C" fn counting_free(block: *mut c_void, _data: *mut c_void) {
         CALLS.fetch_add(1, Ordering::SeqCst);
-        let _ = block;
+        // SAFETY: the block comes from `counting_malloc`.
+        unsafe {
+            let block = block.cast::<u8>().sub(16);
+            let size = block.cast::<usize>().read();
+            dealloc(block, Layout::from_size_align(size + 16, 16).unwrap());
+        }
     }
 
     #[test]

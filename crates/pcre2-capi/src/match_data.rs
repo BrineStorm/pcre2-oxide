@@ -114,6 +114,38 @@ impl<U: CodeUnit> MatchDataBlock<U> {
     }
 }
 
+/// Runs a call of the library on the results of a block. With functions
+/// of the caller in the context, the library works on the results apart
+/// from the block, which shows a copy of them from before the call. A
+/// callout can then read the block through the interface while the
+/// library writes the results. The original also writes most of them at
+/// the end of a match.
+///
+/// # Safety
+///
+/// `block` is a live block, and no reference to it is alive.
+pub unsafe fn run_on<U: CodeUnit, R>(
+    block: *mut MatchDataBlock<U>,
+    callouts: bool,
+    run: impl FnOnce(&mut MatchData<U>) -> R,
+) -> R {
+    if !callouts {
+        // SAFETY: the caller promises the block, and no function of the
+        // caller runs during the call.
+        return run(unsafe { &mut (*block).data });
+    }
+    // SAFETY: the caller promises the block. The references end before
+    // the call.
+    let mut data = unsafe {
+        let shown = (*block).data.clone();
+        std::mem::replace(&mut (*block).data, shown)
+    };
+    let result = run(&mut data);
+    // SAFETY: as above.
+    unsafe { (*block).data = data };
+    result
+}
+
 /// `pcre2_match_data_create()`.
 ///
 /// # Safety
@@ -170,7 +202,7 @@ pub fn size<U: CodeUnit>(block: &MatchDataBlock<U>) -> usize {
 pub unsafe fn mark<U: CodeUnit>(block: &MatchDataBlock<U>) -> *const U {
     // SAFETY: the caller promises the pattern.
     match (unsafe { block.code.as_ref() }, block.data.mark_offset()) {
-        (Some(code), Some(at)) => code.real_code().code[at..].as_ptr(),
+        (Some(code), Some(at)) => code.real_code().code.as_ptr().wrapping_add(at),
         _ => ptr::null(),
     }
 }

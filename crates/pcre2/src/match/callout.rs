@@ -44,6 +44,11 @@ pub struct CalloutBlock<'a, U: CodeUnit = u8> {
     /// The delimiter that the string starts with in the pattern. The
     /// original finds it in the byte before the string.
     pub callout_string_delimiter: u8,
+    /// The code of the pattern, which the mark and the string are parts
+    /// of. The C interface hands out pointers that reach the code units
+    /// around them, as the original does.
+    #[doc(hidden)]
+    pub pattern_code: &'a [U],
     /// `PCRE2_CALLOUT_STARTMATCH` for the first callout of a try at a new
     /// position, `PCRE2_CALLOUT_BACKTRACK` after a backtrack.
     pub callout_flags: u32,
@@ -116,6 +121,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             callout_string_offset: string_offset,
             callout_string: string,
             callout_string_delimiter: delimiter,
+            pattern_code: self.code,
             callout_flags: self.mb.callout_flags,
         };
         let rc = callout(&block);

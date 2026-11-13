@@ -269,6 +269,89 @@ fn mark_points_into_the_pattern() {
 }
 
 #[test]
+fn callouts_may_read_the_match_data_and_the_pattern() {
+    use std::ffi::c_void;
+    unsafe extern "C" fn callout(
+        block: *mut crate::matcher::CalloutBlockC<u8>,
+        data: *mut c_void,
+    ) -> c_int {
+        // SAFETY: the block comes from the match, the data is its match
+        // data, which shows the results of the match before.
+        unsafe {
+            let block = &*block;
+            let mark = block.mark;
+            assert_eq!((*mark.sub(1), *mark, *mark.add(2)), (2, b'a', 0));
+            let string = block.callout_string;
+            assert_eq!(*string.sub(1), b'"');
+            assert_eq!(*string.add(block.callout_string_length), 0);
+            let data = data.cast();
+            assert_eq!(bits8::get_ovector_count(data), 2);
+            assert_eq!(*bits8::get_ovector_pointer(data), 7);
+        }
+        0
+    }
+    unsafe extern "C" fn substitute_callout(
+        _: *mut crate::substitute::SubstituteCalloutBlockC<u8>,
+        data: *mut c_void,
+    ) -> c_int {
+        // SAFETY: the data is the match data of the substitution.
+        unsafe { *bits8::get_ovector_pointer(data.cast()) as c_int }
+    }
+    let (mut error, mut offset) = (0, 0);
+    let pattern = b"(*MARK:ab)x(?C\"str\")y";
+    // SAFETY: the pattern, the subject and the blocks live through the test.
+    unsafe {
+        let code = bits8::compile(
+            pattern.as_ptr(),
+            pattern.len(),
+            0,
+            &mut error,
+            &mut offset,
+            ptr::null(),
+        );
+        let data = bits8::match_data_create(2, ptr::null());
+        let subject = b"0123456xyxy";
+        assert_eq!(
+            bits8::match_(code, subject.as_ptr(), 11, 0, 0, data, ptr::null()),
+            1
+        );
+        let context = bits8::match_context_create(ptr::null());
+        bits8::set_callout(context, Some(callout), data.cast());
+        assert_eq!(
+            bits8::match_(code, subject.as_ptr(), 11, 8, 0, data, context),
+            1
+        );
+        assert_eq!(*bits8::get_ovector_pointer(data), 9);
+        // The substitute callout sees the results of the match before the
+        // substitution, which starts at 9.
+        bits8::set_callout(context, None, ptr::null_mut());
+        bits8::set_substitute_callout(context, Some(substitute_callout), data.cast());
+        let mut buffer = [0u8; 16];
+        let mut length = buffer.len();
+        let rc = bits8::substitute(
+            code,
+            subject.as_ptr(),
+            11,
+            9,
+            0,
+            data,
+            context,
+            b"-".as_ptr(),
+            1,
+            buffer.as_mut_ptr(),
+            &mut length,
+        );
+        // A positive result of the callout keeps the matched text, and the
+        // substitution counts as in the original.
+        assert_eq!((rc, length), (1, 11));
+        assert_eq!(buffer[9..11], *b"xy");
+        bits8::match_context_free(context);
+        bits8::match_data_free(data);
+        bits8::code_free(code);
+    }
+}
+
+#[test]
 fn callout_may_change_its_own_context() {
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicU32, Ordering};

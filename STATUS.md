@@ -180,13 +180,12 @@ line, which shows the memory that a match takes in the original. No test file us
 
 ## Next
 
-Stage 2 first, then stage 3. Steps marked hard are larger or more intricate.
-Line numbers are those of the original files.
-
 Every test file in scope passes in full, with the POSIX interface of `testinput18` and
-`testinput19`. The later stages come in this order.
+`testinput19`. Every stage that the plan names is done. Publishing is the decision of the
+author.
 
-Every stage that the plan names is done. Publishing is the decision of the author.
+The tests of the C interface pass under Miri with both borrow models, with
+`cargo +nightly miri test -p pcre2-capi` and `MIRIFLAGS=-Zmiri-tree-borrows`.
 
 `tests/regressions.txt`, written by `maint/regressions.py`, collects the cases of reviews
 and fuzzing with the answers of the original.
@@ -226,9 +225,6 @@ and fuzzing with the answers of the original.
   both.
 - `pcre2_maketables()` of the C interface gives the tables of the C locale whatever the
   locale of the C runtime is.
-- While a match runs, the C interface holds a mutable reference to the match data. A
-  callout that reads the same match data through the interface reads memory that Rust
-  counts as borrowed. It works, as the reads go through C, but Miri would refuse it.
 - `pcre2grep` reads files with the C locale alone and without zlib or libbz2. It joins
   paths with `/`, and a directory read as a file gives no data, as on Unix. With `-m` it
   leaves a file on its standard input after the last line it read, where the system lets

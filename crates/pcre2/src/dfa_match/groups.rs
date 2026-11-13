@@ -494,6 +494,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
             callout_string_offset: string_offset,
             callout_string: string,
             callout_string_delimiter: delimiter,
+            pattern_code: self.code,
             callout_flags: 0,
         };
         (callout(&block), length)

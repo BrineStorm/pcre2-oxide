@@ -8,16 +8,17 @@ use std::sync::Arc;
 
 use pcre2_rs::internal::{PUBLIC_DFA_MATCH_OPTIONS, PUBLIC_MATCH_OPTIONS};
 use pcre2_rs::{
-    dfa_match, match_pattern, Callout, CalloutBlock, Code, CodeUnit, PCRE2_ERROR_BADOFFSET,
-    PCRE2_ERROR_BADOPTION, PCRE2_ERROR_DFA_WSSIZE, PCRE2_ERROR_JIT_BADOPTION, PCRE2_ERROR_NULL,
+    dfa_match, match_pattern, Callout, CalloutBlock, Code, CodeUnit, MatchData,
+    PCRE2_ERROR_BADOFFSET, PCRE2_ERROR_BADOPTION, PCRE2_ERROR_DFA_WSSIZE,
+    PCRE2_ERROR_JIT_BADOPTION, PCRE2_ERROR_NULL,
 };
 
-use crate::compile::{code_ref, units, CodeBlock};
+use crate::compile::{code_ref, units, within, CodeBlock};
 use crate::context::{set, Data, MatchContext};
-use crate::match_data::MatchDataBlock;
+use crate::match_data::{run_on, MatchDataBlock};
 
-/// The pattern, the subject and the match data of a match.
-type Arguments<'a, U> = (&'a Code<U>, &'a [U], &'a mut MatchDataBlock<U>);
+/// The pattern and the subject of a match.
+type Arguments<'a, U> = (&'a Code<U>, &'a [U]);
 
 /// The checks of a call that may match, in the order of the original.
 struct Checks {
@@ -43,8 +44,9 @@ unsafe fn arguments<'a, U: CodeUnit>(
     match_data: *mut MatchDataBlock<U>,
     checks: Checks,
 ) -> Result<Arguments<'a, U>, c_int> {
-    // SAFETY: the caller promises a live block.
-    let block = unsafe { match_data.as_mut() }.ok_or(PCRE2_ERROR_NULL)?;
+    if match_data.is_null() {
+        return Err(PCRE2_ERROR_NULL);
+    }
     let checked = (|| {
         if code.is_null() || (subject.is_null() && length != 0) {
             return Err(PCRE2_ERROR_NULL);
@@ -63,12 +65,37 @@ unsafe fn arguments<'a, U: CodeUnit>(
         // SAFETY: the caller promises a live pattern.
         Ok((unsafe { code_ref(code) }?, subject))
     })();
-    match checked {
-        Ok((code, subject)) => Ok((code, subject, block)),
-        Err(error) => {
-            block.data.set_rc(error);
-            Err(error)
-        }
+    checked.inspect_err(|&error| {
+        // SAFETY: the caller promises a live block.
+        unsafe { (*match_data).data.set_rc(error) };
+    })
+}
+
+/// Runs a match on a block and notes the pattern and the subject in it.
+///
+/// # Safety
+///
+/// `match_data` is a live block, and no reference to it is alive.
+unsafe fn run_match<U: CodeUnit>(
+    (code, subject): Arguments<'_, U>,
+    match_data: *mut MatchDataBlock<U>,
+    mcontext: *const MatchContext<U>,
+    run: impl FnOnce(&mut MatchData<U>, Option<&pcre2_rs::MatchContext<U>>) -> c_int,
+) -> c_int {
+    // The match works with a copy of the context, as the original copies
+    // what it needs at the start. A callout may change or free the context.
+    // SAFETY: the caller promises a live context or null.
+    let context = unsafe { mcontext.as_ref() }.map(|context| context.inner.clone());
+    let callouts = context
+        .as_ref()
+        .is_some_and(pcre2_rs::MatchContext::has_callouts);
+    // SAFETY: the caller promises the block. Each reference to it ends
+    // within its statement.
+    unsafe {
+        let before = (*match_data).last();
+        let rc = run_on(match_data, callouts, |data| run(data, context.as_ref()));
+        (*match_data).record(before, code, subject);
+        rc
     }
 }
 
@@ -94,26 +121,16 @@ pub unsafe fn match_<U: CodeUnit>(
         wscount: None,
     };
     // SAFETY: the caller promises valid pointers.
-    let (code, subject, block) =
-        match unsafe { arguments(code, subject, length, match_data, checks) } {
-            Ok(arguments) => arguments,
-            Err(error) => return error,
-        };
-    // The match works with a copy of the context, as the original copies
-    // what it needs at the start. A callout may change or free the context.
+    let (code, subject) = match unsafe { arguments(code, subject, length, match_data, checks) } {
+        Ok(arguments) => arguments,
+        Err(error) => return error,
+    };
     // SAFETY: as above.
-    let context = unsafe { mcontext.as_ref() }.map(|context| context.inner.clone());
-    let before = block.last();
-    let rc = match_pattern(
-        code,
-        subject,
-        start_offset,
-        options,
-        &mut block.data,
-        context.as_ref(),
-    );
-    block.record(before, code, subject);
-    rc
+    unsafe {
+        run_match((code, subject), match_data, mcontext, |data, context| {
+            match_pattern(code, subject, start_offset, options, data, context)
+        })
+    }
 }
 
 /// `pcre2_dfa_match()`.
@@ -145,29 +162,25 @@ pub unsafe fn dfa_match_<U: CodeUnit>(
         wscount: Some(wscount),
     };
     // SAFETY: the caller promises valid pointers.
-    let (code, subject, block) =
-        match unsafe { arguments(code, subject, length, match_data, checks) } {
-            Ok(arguments) => arguments,
-            Err(error) => return error,
-        };
-    // The match works with a copy of the context, as the original copies
-    // what it needs at the start. A callout may change or free the context.
-    // SAFETY: as above.
-    let context = unsafe { mcontext.as_ref() }.map(|context| context.inner.clone());
-    let before = block.last();
-    // SAFETY: the caller promises the workspace.
-    let workspace = unsafe { std::slice::from_raw_parts_mut(workspace, wscount) };
-    let rc = dfa_match(
-        code,
-        subject,
-        start_offset,
-        options,
-        &mut block.data,
-        context.as_ref(),
-        workspace,
-    );
-    block.record(before, code, subject);
-    rc
+    let (code, subject) = match unsafe { arguments(code, subject, length, match_data, checks) } {
+        Ok(arguments) => arguments,
+        Err(error) => return error,
+    };
+    // SAFETY: as above, and the caller promises the workspace.
+    unsafe {
+        let workspace = std::slice::from_raw_parts_mut(workspace, wscount);
+        run_match((code, subject), match_data, mcontext, |data, context| {
+            dfa_match(
+                code,
+                subject,
+                start_offset,
+                options,
+                data,
+                context,
+                workspace,
+            )
+        })
+    }
 }
 
 /// `pcre2_jit_match()` of a build without JIT.
@@ -216,13 +229,14 @@ pub unsafe fn set_callout<U: CodeUnit>(
     let callout = callout.map(|callout| -> Callout<U> {
         Arc::new(move |block: &CalloutBlock<U>| {
             let data = data;
+            let in_code = |part: &[U]| within(block.pattern_code, part);
             let mut block = CalloutBlockC {
                 version: block.version,
                 callout_number: block.callout_number,
                 capture_top: block.capture_top,
                 capture_last: block.capture_last,
                 offset_vector: block.offset_vector.as_ptr().cast_mut(),
-                mark: block.mark.map_or(ptr::null(), <[U]>::as_ptr),
+                mark: block.mark.map_or(ptr::null(), in_code),
                 subject: block.subject.as_ptr(),
                 subject_length: block.subject.len(),
                 start_match: block.start_match,
@@ -231,7 +245,7 @@ pub unsafe fn set_callout<U: CodeUnit>(
                 next_item_length: block.next_item_length,
                 callout_string_offset: block.callout_string_offset,
                 callout_string_length: block.callout_string.map_or(0, <[U]>::len),
-                callout_string: block.callout_string.map_or(ptr::null(), <[U]>::as_ptr),
+                callout_string: block.callout_string.map_or(ptr::null(), in_code),
                 callout_flags: block.callout_flags,
             };
             // SAFETY: the caller of the setter promises the function.
