@@ -83,6 +83,19 @@ CASES = [
     (["-C", "pcre2-16"], b""),
     (["-C", "nonsense"], b""),
     (["-q", "-8", "-16", "-8"], SIMPLE),
+    (["-LM"], b""),
+    (["-LP"], b""),
+    (["-LS"], b""),
+    (["-16", "-LS"], b""),
+    # The helpers of RunGrepTest.bat, in the Windows build alone.
+    (["-printf", r"a\\b\n%s\r\n\0\200\x", "arg"], b""),
+    (["-printf", r"\400"], b""),
+    (["-printf"], b""),
+    (["-tr", "a", r"\101"], b"banana\r\n"),
+    (["-tr", "ab", "c"], b"x"),
+    (["-tr", "a"], b"x"),
+    (["-fixcrlf"], b"a\r\r\nb\r\nc\r\r\rd\r\r"),
+    (["-fixcrlf", "x"], b""),
 ]
 
 

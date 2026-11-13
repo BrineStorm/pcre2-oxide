@@ -220,7 +220,7 @@ pub(crate) enum Ctx {
 /// What a modifier applies to, the first group of `MOD_` values. The
 /// variants that end in `p` are allowed after `#perltest`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Which {
+pub(crate) enum Which {
     /// A compile context.
     Ctc,
     /// A match context.
@@ -514,6 +514,22 @@ const C1MODLIST: &[(u8, &str)] = &[
     (b's', "dotall"),
     (b'x', "extended"),
 ];
+
+/// The names of the modifiers with what they apply to, in the order of
+/// `modlist`.
+pub(crate) fn modifier_list() -> impl Iterator<Item = (&'static str, Which)> {
+    MODLIST
+        .iter()
+        .map(|modifier| (modifier.name, modifier.which))
+}
+
+/// The single letter of a modifier that has a short form.
+pub(crate) fn single_letter_of(name: &str) -> Option<u8> {
+    C1MODLIST
+        .iter()
+        .find(|&&(_, full_name)| full_name == name)
+        .map(|&(letter, _)| letter)
+}
 
 /// Finds a modifier by its full name, `scan_modifiers()` in pcre2test.c.
 fn scan_modifiers(name: &[u8]) -> Option<&'static Modifier> {

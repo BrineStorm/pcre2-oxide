@@ -18,7 +18,7 @@ struct Recorded {
 
 impl Streams for Recorded {
     fn read_stdin(&mut self) -> std::io::Result<Vec<u8>> {
-        Ok(cli::read_mode(std::mem::take(&mut self.stdin)))
+        Ok(std::mem::take(&mut self.stdin))
     }
 
     fn stdout(&mut self, bytes: &[u8]) {
@@ -35,7 +35,7 @@ impl Streams for Recorded {
     }
 
     fn read_file(&mut self, path: &Path) -> std::io::Result<Vec<u8>> {
-        std::fs::read(self.testdata.join(path)).map(cli::read_mode)
+        std::fs::read(self.testdata.join(path))
     }
 
     fn write_file(&mut self, _path: &Path, _bytes: &[u8]) -> std::io::Result<()> {
@@ -53,6 +53,8 @@ fn unhex(field: &str) -> Vec<u8> {
         .collect()
 }
 
+// The answers come from the build of the original for Windows.
+#[cfg(windows)]
 #[test]
 fn command_line_gives_the_answers_of_the_original() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

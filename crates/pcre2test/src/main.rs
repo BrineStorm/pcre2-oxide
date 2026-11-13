@@ -8,16 +8,15 @@ use std::process::ExitCode;
 
 use pcre2test::cli::{self, Streams};
 
-/// The streams and files of the system, with the modes of the C library
-/// that the original uses on Windows: the input in text mode, the standard
-/// output in binary mode and the standard error stream in text mode.
+/// The streams and files of the system. The standard error stream has the
+/// text mode of the C library on Windows, as in the original.
 struct System;
 
 impl Streams for System {
     fn read_stdin(&mut self) -> std::io::Result<Vec<u8>> {
         let mut input = Vec::new();
         std::io::stdin().read_to_end(&mut input)?;
-        Ok(cli::read_mode(input))
+        Ok(input)
     }
 
     fn stdout(&mut self, bytes: &[u8]) {
@@ -43,7 +42,7 @@ impl Streams for System {
     }
 
     fn read_file(&mut self, path: &Path) -> std::io::Result<Vec<u8>> {
-        std::fs::read(path).map(cli::read_mode)
+        std::fs::read(path)
     }
 
     fn write_file(&mut self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {

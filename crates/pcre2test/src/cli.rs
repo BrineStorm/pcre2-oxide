@@ -14,7 +14,7 @@ use crate::{default_modifier_errors, error_list_in_mode, run_with, Mode, Setting
 
 /// Where the input comes from and where the output goes.
 pub trait Streams {
-    /// Reads the whole standard input.
+    /// Reads the whole standard input as bytes.
     fn read_stdin(&mut self) -> std::io::Result<Vec<u8>>;
     /// Writes to the standard output.
     fn stdout(&mut self, bytes: &[u8]);
@@ -23,8 +23,7 @@ pub trait Streams {
     /// Opens a file as the C library of the original does, which may
     /// create an output file. Gives the text of `strerror()` on failure.
     fn open_error(&mut self, path: &Path, write: bool) -> Option<String>;
-    /// Reads an input file, as the C library reads it in text mode on
-    /// Windows.
+    /// Reads a whole file as bytes.
     fn read_file(&mut self, path: &Path) -> std::io::Result<Vec<u8>>;
     /// Writes an output file.
     fn write_file(&mut self, path: &Path, bytes: &[u8]) -> std::io::Result<()>;
@@ -98,6 +97,17 @@ fn whole_number(text: &[u8]) -> Option<u64> {
 /// Runs the test program with its arguments, without the name of the
 /// program. Returns the exit code.
 pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
+    // The helpers of the grep test script for Windows come first.
+    if cfg!(windows) {
+        let first = args.first().map(|arg| arg.as_encoded_bytes());
+        match first {
+            Some(b"-printf") if args.len() > 1 => return helper_printf(&args[1..], streams),
+            Some(b"-tr") if args.len() > 1 => return helper_tr(&args[1..], streams),
+            Some(b"-fixcrlf") if args.len() == 1 => return helper_fixcrlf(streams),
+            _ => {}
+        }
+    }
+
     let mut settings = Settings::default();
     let mut error_list: Option<OsString> = None;
     let mut op = 0;
@@ -113,7 +123,16 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
         // There is an argument after this one, `argc > 2` of the original.
         let more = next.is_some();
         match bytes {
-            b"-LM" | b"-LP" | b"-LS" | b"-unittest" | b"-malloc" => {
+            b"-LM" => {
+                streams.stdout(crate::lists::modifiers_text().as_bytes());
+                return 0;
+            }
+            b"-LP" | b"-LS" => {
+                let text = crate::lists::properties_text(bytes == b"-LS");
+                streams.stdout(text.as_bytes());
+                return 0;
+            }
+            b"-unittest" | b"-malloc" => {
                 streams.stderr(not_implemented(bytes).as_bytes());
                 return 1;
             }
@@ -240,9 +259,9 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
                 streams.stderr(failed_to_open(name, &error).as_bytes());
                 return 1;
             }
-            streams.read_file(path)
+            streams.read_file(path).map(read_mode)
         }
-        None => streams.read_stdin(),
+        None => streams.read_stdin().map(read_mode),
     };
     let output_name = files.get(1);
     if let Some(name) = output_name {
@@ -340,14 +359,149 @@ pub fn error_mode(bytes: &[u8]) -> Vec<u8> {
     text
 }
 
+/// A byte given as itself or as a backslash with up to three octal
+/// digits, `helper_byte()`.
+fn helper_byte(text: &[u8]) -> Option<u8> {
+    if text.first() == Some(&b'\\') && text.get(1).is_some_and(|c| (b'0'..=b'7').contains(c)) {
+        let digits = text[1..]
+            .iter()
+            .take(3)
+            .take_while(|c| (b'0'..=b'7').contains(c))
+            .count();
+        let value = text[1..=digits]
+            .iter()
+            .fold(0u32, |value, &c| value * 8 + u32::from(c - b'0'));
+        return if text.len() == digits + 1 {
+            u8::try_from(value).ok()
+        } else {
+            None
+        };
+    }
+    match text {
+        [byte] => Some(*byte),
+        _ => None,
+    }
+}
+
+/// `-printf`, which the grep test script for Windows uses: the format with
+/// `\n`, `\r`, `\\`, octal escapes and `%s` for the second argument.
+fn helper_printf(args: &[OsString], streams: &mut dyn Streams) -> u8 {
+    let format = args[0].as_encoded_bytes();
+    let argument = args.get(1).map_or(&b""[..], |arg| arg.as_encoded_bytes());
+    let at = |i: usize| format.get(i).copied().unwrap_or(0);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < format.len() && format[i] != 0 {
+        let c = format[i];
+        if c == b'%' && at(i + 1) == b's' {
+            let end = argument
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(argument.len());
+            out.extend_from_slice(&argument[..end]);
+            i += 1;
+        } else if c == b'\\' && (b'0'..=b'7').contains(&at(i + 1)) {
+            let mut value = 0u32;
+            let mut n = 0;
+            while n < 3 && (b'0'..=b'7').contains(&at(i + 1)) {
+                i += 1;
+                value = value * 8 + u32::from(format[i] - b'0');
+                n += 1;
+            }
+            let Ok(byte) = u8::try_from(value) else {
+                streams.stdout(&out);
+                streams.stderr(b"pcre2test: -printf octal escape is greater than \\377\n");
+                return 1;
+            };
+            out.push(byte);
+        } else if c == b'\\' && matches!(at(i + 1), b'n' | b'r' | b'\\') {
+            i += 1;
+            out.push(match format[i] {
+                b'n' => b'\n',
+                b'r' => b'\r',
+                _ => b'\\',
+            });
+        } else {
+            out.push(c);
+        }
+        i += 1;
+    }
+    streams.stdout(&out);
+    0
+}
+
+/// `-tr`, which copies the standard input and changes one byte into
+/// another.
+fn helper_tr(args: &[OsString], streams: &mut dyn Streams) -> u8 {
+    if args.len() < 2 {
+        streams.stderr(b"pcre2test: -tr needs two arguments\n");
+        return 1;
+    }
+    let (Some(from), Some(to)) = (
+        helper_byte(args[0].as_encoded_bytes()),
+        helper_byte(args[1].as_encoded_bytes()),
+    ) else {
+        streams.stderr(b"pcre2test: -tr arguments must each be a single byte\n");
+        return 1;
+    };
+    let Ok(input) = streams.read_stdin() else {
+        streams.stderr(b"pcre2test: -tr copy failed\n");
+        return 1;
+    };
+    let output: Vec<u8> = input
+        .iter()
+        .map(|&c| if c == from { to } else { c })
+        .collect();
+    streams.stdout(&output);
+    0
+}
+
+/// `-fixcrlf`, which copies the standard input and drops one carriage
+/// return of a run of them that ends a line.
+fn helper_fixcrlf(streams: &mut dyn Streams) -> u8 {
+    let Ok(input) = streams.read_stdin() else {
+        streams.stderr(b"pcre2test: -fixcrlf copy failed\n");
+        return 1;
+    };
+    let mut output = Vec::with_capacity(input.len());
+    let mut returns = 0usize;
+    for &c in &input {
+        if c == b'\r' {
+            returns += 1;
+            continue;
+        }
+        if c == b'\n' && returns >= 2 {
+            returns -= 1;
+        }
+        output.extend(std::iter::repeat_n(b'\r', returns));
+        returns = 0;
+        output.push(c);
+    }
+    output.extend(std::iter::repeat_n(b'\r', returns));
+    streams.stdout(&output);
+    0
+}
+
 #[cfg(test)]
 mod tests {
-    use super::text_mode;
+    use super::{helper_byte, text_mode};
 
     #[test]
     fn text_mode_drops_the_return_of_a_line_end_and_stops_at_ctrl_z() {
         assert_eq!(text_mode(b"a\r\nb\rc\r\r\nd"), b"a\nb\rc\r\nd");
         assert_eq!(text_mode(b"ab\x1acd\r\n"), b"ab");
         assert_eq!(text_mode(b"\r"), b"\r");
+    }
+
+    #[test]
+    fn helper_byte_is_a_byte_or_an_octal_escape() {
+        assert_eq!(helper_byte(b"x"), Some(b'x'));
+        assert_eq!(helper_byte(b"\\0"), Some(0));
+        assert_eq!(helper_byte(b"\\377"), Some(255));
+        assert_eq!(helper_byte(b"\\400"), None);
+        assert_eq!(helper_byte(b"\\1234"), None);
+        assert_eq!(helper_byte(b"xy"), None);
+        assert_eq!(helper_byte(b""), None);
+        assert_eq!(helper_byte(b"\\"), Some(b'\\'));
     }
 }

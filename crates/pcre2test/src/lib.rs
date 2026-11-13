@@ -24,6 +24,7 @@ mod errors;
 pub mod fuzz;
 mod info;
 mod input;
+mod lists;
 mod matching;
 mod modifiers;
 mod pattern;
