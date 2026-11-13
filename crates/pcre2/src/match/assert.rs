@@ -29,11 +29,11 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// Tries a branch of an assertion. The code position is at the start of
     /// the assertion or at an alternation.
     fn assertion_branch(&self, start: usize, rm: u8, group: u32) -> Step {
-        Step::Recurse {
-            ecode: start + U::OP_LENGTHS[usize::from(self.op(start))],
+        self.rmatch(
+            start + U::OP_LENGTHS[usize::from(self.op(start))],
             rm,
             group,
-        }
+        )
     }
 
     /// `OP_ASSERT`, `OP_ASSERTBACK`, `OP_ASSERT_NA` and `OP_ASSERTBACK_NA`.
@@ -135,11 +135,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         self.mb.end_subject = end;
         self.mb.true_end_subject = end;
         self.mb.moptions &= !PCRE2_NOTEOL;
-        Step::Recurse {
-            ecode,
-            rm: RM38,
-            group: GF_NOCAPTURE,
-        }
+        self.rmatch(ecode, RM38, GF_NOCAPTURE)
     }
 
     /// Puts back the end of the subject and the options from outside a
@@ -177,11 +173,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             self.leave_scs();
             return Ok(Step::Return(MATCH_NOMATCH));
         }
-        Ok(Step::Recurse {
-            ecode: next + 1 + U::LINK_SIZE,
-            rm: RM38,
-            group: GF_NOCAPTURE,
-        })
+        Ok(self.rmatch(next + 1 + U::LINK_SIZE, RM38, GF_NOCAPTURE))
     }
 
     /// `RM39`, after the rest of the pattern behind a scan of a substring.
@@ -275,11 +267,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         };
         self.fm().ecode = next;
         if self.fr().op == OP_SCOND {
-            return Step::Recurse {
-                ecode: next,
-                rm: RM35,
-                group: GF_NOCAPTURE,
-            };
+            return self.rmatch(next, RM35, GF_NOCAPTURE);
         }
         Step::Next
     }
@@ -379,11 +367,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         frame.eptr = eptr;
         frame.locals.min = min;
         frame.locals.max = max;
-        Step::Recurse {
-            ecode: ecode + 1 + 2 * U::IMM2_SIZE,
-            rm: RM37,
-            group: 0,
-        }
+        self.rmatch(ecode + 1 + 2 * U::IMM2_SIZE, RM37, 0)
     }
 
     /// `RM37`, after a try of a branch of a lookbehind of varying length.
@@ -401,10 +385,6 @@ impl<U: CodeUnit> Matcher<'_, U> {
             eptr = self.across_char(eptr);
         }
         self.fm().eptr = eptr;
-        Step::Recurse {
-            ecode: self.fr().ecode + 1 + 2 * U::IMM2_SIZE,
-            rm: RM37,
-            group: 0,
-        }
+        self.rmatch(self.fr().ecode + 1 + 2 * U::IMM2_SIZE, RM37, 0)
     }
 }

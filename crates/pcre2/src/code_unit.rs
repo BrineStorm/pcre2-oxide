@@ -90,12 +90,14 @@ pub trait CodeUnit:
 }
 
 /// Reads the character at a position, `GETCHARINC`.
+#[inline]
 pub(crate) fn get_char_inc<U: CodeUnit>(text: &[U], ptr: &mut usize, utf: bool) -> u32 {
     U::get_char_inc(text, ptr, utf)
 }
 
 /// Reads the character at a position without a move and tells its length
 /// in code units, `GETCHARLEN`.
+#[inline]
 pub(crate) fn get_char_len<U: CodeUnit>(text: &[U], ptr: usize, utf: bool) -> (u32, usize) {
     let mut end = ptr;
     let c = U::get_char_inc(text, &mut end, utf);
@@ -151,6 +153,7 @@ impl CodeUnit for u8 {
         utf::valid_utf(text)
     }
 
+    #[inline]
     fn get_char_inc(text: &[Self], ptr: &mut usize, utf: bool) -> u32 {
         utf::get_char_inc(text, ptr, utf)
     }
@@ -242,6 +245,7 @@ impl CodeUnit for u16 {
         Ok(())
     }
 
+    #[inline]
     fn get_char_inc(text: &[Self], ptr: &mut usize, utf: bool) -> u32 {
         let c = u32::from(text[*ptr]);
         *ptr += 1;
@@ -326,6 +330,7 @@ impl CodeUnit for u32 {
         Ok(())
     }
 
+    #[inline]
     fn get_char_inc(text: &[Self], ptr: &mut usize, _utf: bool) -> u32 {
         let c = text[*ptr];
         *ptr += 1;

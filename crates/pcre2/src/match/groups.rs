@@ -151,11 +151,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             return Step::Next;
         }
         self.fm().ecode = next;
-        Step::Recurse {
-            ecode: current + 1 + U::LINK_SIZE,
-            rm: RM1,
-            group: 0,
-        }
+        self.rmatch(current + 1 + U::LINK_SIZE, RM1, 0)
     }
 
     /// `RM1`, after a branch of `OP_BRA`.
@@ -171,11 +167,11 @@ impl<U: CodeUnit> Matcher<'_, U> {
     pub(super) fn group_loop(&mut self, frame_type: u32) -> Step {
         self.fm().locals.frame_type = frame_type;
         let ecode = self.fr().ecode;
-        Step::Recurse {
-            ecode: ecode + U::OP_LENGTHS[usize::from(self.op(ecode))],
-            rm: RM2,
-            group: frame_type,
-        }
+        self.rmatch(
+            ecode + U::OP_LENGTHS[usize::from(self.op(ecode))],
+            RM2,
+            frame_type,
+        )
     }
 
     /// `RM2`, after a branch of a group loop. (*THEN) in the branch moves
@@ -196,11 +192,11 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if self.op(next) != OP_ALT {
             return Step::Return(MATCH_NOMATCH);
         }
-        Step::Recurse {
-            ecode: next + U::OP_LENGTHS[usize::from(OP_ALT)],
-            rm: RM2,
-            group: self.fr().locals.frame_type,
-        }
+        self.rmatch(
+            next + U::OP_LENGTHS[usize::from(OP_ALT)],
+            RM2,
+            self.fr().locals.frame_type,
+        )
     }
 
     /// The closing of the group whose first branch starts at `ecode`.
@@ -218,11 +214,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// tried first.
     pub(super) fn brazero(&mut self) -> Step {
         self.fm().ecode += 1;
-        Step::Recurse {
-            ecode: self.fr().ecode,
-            rm: RM9,
-            group: 0,
-        }
+        self.rmatch(self.fr().ecode, RM9, 0)
     }
 
     /// `RM9`. Without a match through the group, the match goes on after
@@ -239,11 +231,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// group is tried first.
     pub(super) fn braminzero(&mut self) -> Step {
         self.fm().ecode += 1;
-        Step::Recurse {
-            ecode: self.after_group(self.fr().ecode),
-            rm: RM10,
-            group: 0,
-        }
+        self.rmatch(self.after_group(self.fr().ecode), RM10, 0)
     }
 
     /// `RM10`. Without a match of the rest, the match goes through the
@@ -289,11 +277,11 @@ impl<U: CodeUnit> Matcher<'_, U> {
         frame.locals.start_eptr = frame.eptr;
         let ecode = frame.ecode;
         let group = frame.locals.frame_type;
-        Step::Recurse {
-            ecode: ecode + U::OP_LENGTHS[usize::from(self.op(ecode))],
-            rm: RM8,
+        self.rmatch(
+            ecode + U::OP_LENGTHS[usize::from(self.op(ecode))],
+            RM8,
             group,
-        }
+        )
     }
 
     /// `RM8`, after a branch of a possessive group. A repetition that
@@ -472,11 +460,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
                 self.mb.end_subject = outside.saved_end_subject;
                 self.mb.true_end_subject = outside.saved_end_subject + outside.true_end_extra;
                 self.fm().eptr = outside.start_eptr;
-                return Ok(Step::Recurse {
-                    ecode: ecode + 1 + U::LINK_SIZE,
-                    rm: RM39,
-                    group: 0,
-                });
+                return Ok(self.rmatch(ecode + 1 + U::LINK_SIZE, RM39, 0));
             }
             OP_SCRIPT_RUN => {
                 let start = self.frames[p.ok_or(PCRE2_ERROR_INTERNAL)?].eptr;
@@ -515,17 +499,9 @@ impl<U: CodeUnit> Matcher<'_, U> {
         let empty = p.is_some_and(|start| eptr == self.frames[start].eptr);
         if op != OP_KET && !empty {
             if op == OP_KETRMIN {
-                return Ok(Step::Recurse {
-                    ecode: ecode + 1 + U::LINK_SIZE,
-                    rm: RM6,
-                    group: 0,
-                });
+                return Ok(self.rmatch(ecode + 1 + U::LINK_SIZE, RM6, 0));
             }
-            return Ok(Step::Recurse {
-                ecode: bracode,
-                rm: RM7,
-                group: 0,
-            });
+            return Ok(self.rmatch(bracode, RM7, 0));
         }
         self.fm().ecode = ecode + 1 + U::LINK_SIZE;
         Ok(Step::Next)

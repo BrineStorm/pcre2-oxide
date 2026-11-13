@@ -30,6 +30,55 @@ impl<U: CodeUnit> Matcher<'_, U> {
         class_matches(frame.op, fc, data, &self.re.char_lists, self.utf)
     }
 
+    /// The longest run of up to `count` characters of a class with a bitmap
+    /// alone, `OP_CLASS` or `OP_NCLASS`, from the current position, as the
+    /// loop of the original over its byte map. The bitmap at `data` is
+    /// read once. `OP_NCLASS` matches every character above 255.
+    fn map_class_max(&mut self, data: usize, count: u32) -> Result<(), i32> {
+        let units = self
+            .code
+            .get(data..data + U::CLASS_MAP_SIZE)
+            .unwrap_or_default();
+        let mut map = [0u8; 32];
+        for (index, byte) in map.iter_mut().enumerate() {
+            *byte = U::byte_of(units, index).unwrap_or(0);
+        }
+        let above = self.fr().op == OP_NCLASS;
+        let in_map = |c: u32| match usize::try_from(c) {
+            Ok(c) if c < 256 => map[c / 8] & (1 << (c & 7)) != 0,
+            _ => above,
+        };
+
+        let end = self.mb.end_subject;
+        let mut eptr = self.fr().eptr;
+        let mut left = count;
+        if self.utf {
+            while left > 0 && eptr < end {
+                let (c, length) = get_char_len(self.subject, eptr, true);
+                if !in_map(c) {
+                    break;
+                }
+                eptr += length;
+                left -= 1;
+            }
+        } else {
+            let room = (end - eptr).min(usize::try_from(left).unwrap_or(usize::MAX));
+            let units = &self.subject[eptr..eptr + room];
+            let run = units
+                .iter()
+                .position(|unit| !in_map(unit.to_u32()))
+                .unwrap_or(room);
+            eptr += run;
+            // `left` only tells whether the run stopped at the end.
+            left -= u32::try_from(run).unwrap_or(left);
+        }
+        self.fm().eptr = eptr;
+        if left > 0 && eptr >= end {
+            self.scheck_partial()?;
+        }
+        Ok(())
+    }
+
     /// The places where a minimizing and a maximizing repeat of the class
     /// of the current frame resume, with the numbers of the original.
     fn class_resumes(&self) -> (u8, u8) {
@@ -100,17 +149,21 @@ impl<U: CodeUnit> Matcher<'_, U> {
         }
 
         self.fm().locals.start_eptr = self.fr().eptr;
-        for _ in min..max {
-            let eptr = self.fr().eptr;
-            if eptr >= self.mb.end_subject {
-                self.scheck_partial()?;
-                break;
+        if matches!(self.fr().op, OP_CLASS | OP_NCLASS) {
+            self.map_class_max(data, max - min)?;
+        } else {
+            for _ in min..max {
+                let eptr = self.fr().eptr;
+                if eptr >= self.mb.end_subject {
+                    self.scheck_partial()?;
+                    break;
+                }
+                let (fc, length) = get_char_len(self.subject, eptr, self.utf);
+                if !self.in_class(fc) {
+                    break;
+                }
+                self.fm().eptr += length;
             }
-            let (fc, length) = get_char_len(self.subject, eptr, self.utf);
-            if !self.in_class(fc) {
-                break;
-            }
-            self.fm().eptr += length;
         }
         if reptype == REPTYPE_POS {
             return Ok(Step::Next);

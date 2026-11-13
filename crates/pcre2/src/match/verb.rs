@@ -68,11 +68,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
                 return Step::Next;
             }
         }
-        Step::Recurse {
-            ecode: next,
-            rm,
-            group: 0,
-        }
+        self.rmatch(next, rm, 0)
     }
 
     /// `RM12`, after the rest of the pattern behind a mark. A (*SKIP) with

@@ -146,12 +146,27 @@ pub fn ord2utf(cvalue: u32, buffer: &mut [u8; 6]) -> usize {
 /// before, unless the caller asked for no check. A character that is cut
 /// off by the end of the string is then completed with zero bits, and the
 /// position stays inside the string.
+#[inline]
 pub(crate) fn get_char_inc(text: &[u8], ptr: &mut usize, utf: bool) -> u32 {
     let first = text[*ptr];
     *ptr += 1;
     if !utf || first < 0xc0 {
         return u32::from(first);
     }
+    // A character of two bytes, such as a Cyrillic or a Greek letter.
+    if first < 0xe0 {
+        if let Some(&next) = text.get(*ptr) {
+            *ptr += 1;
+            return u32::from(first & 0x1f) << 6 | u32::from(next & 0x3f);
+        }
+    }
+    get_char_rest(text, ptr, first)
+}
+
+/// The rest of a character of several bytes after its first byte. Out of
+/// line, so that the reading of one byte stays small where it is inlined.
+#[inline(never)]
+fn get_char_rest(text: &[u8], ptr: &mut usize, first: u8) -> u32 {
     let (additional, mut c) = match first {
         0xc0..=0xdf => (1, u32::from(first & 0x1f)),
         0xe0..=0xef => (2, u32::from(first & 0x0f)),

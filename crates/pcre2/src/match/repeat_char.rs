@@ -68,11 +68,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
 
     /// `RMATCH` from the current code position.
     pub(super) fn try_rest(&self, rm: u8) -> Step {
-        Step::Recurse {
-            ecode: self.fr().ecode,
-            rm,
-            group: 0,
-        }
+        self.rmatch(self.fr().ecode, rm, 0)
     }
 
     /// One more character for a minimizing repeat, `Lmin++ >= Lmax` of the

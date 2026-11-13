@@ -15,6 +15,7 @@ mod convert;
 mod dfa_match;
 mod error;
 mod extuni;
+mod find;
 mod find_bracket;
 #[doc(hidden)]
 pub mod internal;

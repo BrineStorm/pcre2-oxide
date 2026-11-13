@@ -21,6 +21,7 @@ use crate::code_unit::{back_char, skip_continuation};
 use crate::compile::Code;
 use crate::consts::*;
 use crate::context::MatchContext;
+use crate::find::find_unit;
 use crate::internal::*;
 use crate::match_data::MatchData;
 use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF};
@@ -240,6 +241,7 @@ fn run_match<U: CodeUnit>(
         ovector: &mut match_data.ovector[..2 * usize::from(match_data.oveccount)],
         assert_accept_frame: None,
         branch_end: None,
+        rmatch: Default::default(),
         callout: mcontext.callout(),
         callout_subject_length: end_subject,
         callout_start_match: 0,
@@ -515,6 +517,7 @@ impl StartUnits {
 
     /// Tells whether a code unit is in the map of the start. A code unit
     /// above 255 looks at the bit of 255, which the study sets for them.
+    #[inline]
     fn in_bits(bits: &[u8; 32], c: u32) -> bool {
         let c = c.min(255);
         bits[(c / 8) as usize] & (1 << (c & 7)) != 0
@@ -557,9 +560,7 @@ impl StartUnits {
                 }
             }
         } else if let Some((cu, cu2)) = self.first {
-            start_match = subject[start_match..end]
-                .iter()
-                .position(|&c| c.to_u32() == cu || c.to_u32() == cu2)
+            start_match = find_unit(&subject[start_match..end], cu, cu2)
                 .map_or(end, |found| start_match + found);
             // A partial match may still begin at the end, as in a
             // lookbehind before the first code unit.
@@ -620,10 +621,10 @@ impl StartUnits {
         }
         let check_length = end - start_match;
         if check_length < REQ_CU_MAX || (!anchored && check_length < REQ_CU_MAX * 1000) {
-            let found = matcher.subject.get(p..end).and_then(|rest| {
-                rest.iter()
-                    .position(|&c| c.to_u32() == cu || c.to_u32() == cu2)
-            });
+            let found = matcher
+                .subject
+                .get(p..end)
+                .and_then(|rest| find_unit(rest, cu, cu2));
             match found {
                 Some(offset) => *req_cu_ptr = Some(p + offset),
                 None => return false,

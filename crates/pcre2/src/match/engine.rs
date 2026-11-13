@@ -5,7 +5,7 @@
 //! code of a group or with the rest of the pattern. `RRETURN` drops back
 //! to an earlier frame and jumps to the place after the `RMATCH` that made
 //! the frame after it. Here an opcode returns a `Step`. `Step::Recurse`
-//! makes the new frame and notes in the current one where it resumes, and
+//! from `rmatch()` makes the new frame and notes in the current one where it resumes, and
 //! `resume()` takes the work up there when the new frame returns.
 
 use crate::code_unit::CodeUnit;
@@ -212,14 +212,24 @@ impl Frame {
 pub(crate) enum Step {
     /// Go on with the opcode at the code position of the current frame.
     Next,
-    /// `RMATCH`. A new frame goes on at `ecode`, with a group frame type
-    /// or 0, and the current frame resumes at `rm` when it returns.
-    Recurse { ecode: usize, rm: u8, group: u32 },
+    /// `RMATCH`, made by `Matcher::rmatch()`, which keeps its arguments
+    /// in the matcher. The step stays small enough to be returned in a
+    /// register, which matters for each opcode.
+    Recurse,
     /// `RRETURN`. The frame gives its result back to the frame before.
     Return(i32),
 }
 
 pub(crate) type Outcome = Result<Step, i32>;
+
+/// The arguments of `RMATCH`. A new frame goes on at `ecode`, with a group
+/// frame type or 0, and the current frame resumes at `rm` when it returns.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Rmatch {
+    pub ecode: usize,
+    pub rm: u8,
+    pub group: u32,
+}
 
 /// The data that does not change between the frames of a match,
 /// `match_block` of the original.
@@ -306,6 +316,8 @@ pub(crate) struct Matcher<'a, U: CodeUnit = u8> {
     pub assert_accept_frame: Option<usize>,
     /// The end of the branch before the closing of a group.
     pub branch_end: Option<usize>,
+    /// The arguments of the last `Step::Recurse`.
+    pub rmatch: std::cell::Cell<Rmatch>,
     /// The callout function of the match context, the part of the subject
     /// that callouts see and the start of the current try.
     pub callout: Option<&'a super::callout::CalloutFn<U>>,
@@ -318,6 +330,13 @@ pub(crate) struct Matcher<'a, U: CodeUnit = u8> {
 
 impl<U: CodeUnit> Matcher<'_, U> {
     /// The current frame.
+    /// `RMATCH`. A new frame goes on at `ecode`, with a group frame type
+    /// or 0, and the current frame resumes at `rm` when it returns.
+    pub fn rmatch(&self, ecode: usize, rm: u8, group: u32) -> Step {
+        self.rmatch.set(Rmatch { ecode, rm, group });
+        Step::Recurse
+    }
+
     pub fn fr(&self) -> &Frame {
         &self.frames[self.f]
     }
@@ -463,7 +482,8 @@ impl<U: CodeUnit> Matcher<'_, U> {
         loop {
             let next = match step {
                 Step::Next => self.execute(),
-                Step::Recurse { ecode, rm, group } => {
+                Step::Recurse => {
+                    let Rmatch { ecode, rm, group } = self.rmatch.get();
                     self.recurse(ecode, rm, group).map(|()| Step::Next)
                 }
                 Step::Return(rrc) => {
@@ -513,12 +533,16 @@ impl<U: CodeUnit> Matcher<'_, U> {
             self.ovectors.resize(needed, PCRE2_UNSET);
         }
 
-        let parent = *self.fr();
-        let frame = &mut self.frames[n];
-        frame.copy_tail(&parent);
+        // The parent is the frame before the new one.
+        let (before, after) = self.frames.split_at_mut(n);
+        let (parent, frame) = (&before[self.f], &mut after[0]);
+        frame.copy_tail(parent);
         frame.rdepth = parent.rdepth + 1;
-        let from = self.ovec(self.f);
-        self.ovectors.copy_within(from, n * self.ovec_len);
+        // The vectors are short, and a loop saves the call of memmove().
+        let (from, to) = (self.f * self.ovec_len, n * self.ovec_len);
+        for i in 0..self.ovec_len {
+            self.ovectors[to + i] = self.ovectors[from + i];
+        }
         self.f = n;
         self.new_frame(ecode, group)
     }
