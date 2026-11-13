@@ -18,14 +18,35 @@ mkdir -p "$root/target/greptest"
 # `pwd -W`. The callouts of the tests run /bin/echo, which the copy finds
 # where Git for Windows has it, and the last tests read /dev/null, which is
 # NUL for Windows.
+#
+# On Windows a callout joins the arguments of a program into one command
+# line, and the program splits it again at white space. The newline at the
+# end of the argument of Test 4 of the callouts is lost there, as with the
+# original built for Windows, so the expected output of that test loses the
+# empty line after each line of echo. The command line is also in the ANSI
+# code page, which echo reads as such, so the UTF-8 bytes of the argument
+# of the UTF-8 test come back converted from that code page.
 if [ -x "$root/target/$profile/pcre2grep.exe" ]; then
   suffix=.exe
+  acp=$(reg query 'HKLM\SYSTEM\CurrentControlSet\Control\Nls\CodePage' //v ACP |
+    awk '/ACP/ { print $3 }')
+  broken=$(printf '0:\302\246' | iconv -f "CP$acp" -t UTF-8)
   root=$(cd "$root" && pwd -W)
   echo=$(cygpath -m /usr/bin/echo)
   export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
+  for name in grepoutputC grepoutputCU; do
+    awk -v broken="$broken" '
+      /^--- Test / { echoed = ($0 == "--- Test 4 ---" && FILENAME ~ /C$/) ||
+                              ($0 == "--- Test 2 ---" && FILENAME ~ /CU$/) }
+      echoed && last ~ /^0:/ && $0 == "" { last = $0; next }
+      echoed && $0 == "0:\302\246" { $0 = broken }
+      { last = $0; print }' \
+      "$root/upstream/testdata/$name" >"$root/target/greptest/$name"
+  done
   sed -e 's/^builddir=`pwd`$/builddir=`pwd -W`/' \
       -e "s#/bin/echo#$echo#g" \
       -e 's#^\(checkspecial .*\)/dev/null#\1NUL#' \
+      -e 's#\$srcdir/testdata/\(grepoutputCU*\) testtrygrep#'"$root"'/target/greptest/\1 testtrygrep#' \
       "$script" >"$root/target/greptest/RunGrepTest"
   script="$root/target/greptest/RunGrepTest"
 fi
