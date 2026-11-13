@@ -4,8 +4,11 @@
 //! `is_anchored()`, `is_startline()` and `find_firstassertedcu()` in
 //! pcre2_compile.c.
 //!
-//! The passes call themselves for each group inside another. They run on
-//! the stack that `compile()` sets up for the depth of the pattern.
+//! The functions of the original call themselves for each group inside
+//! another. Here the groups that wait to be looked at are kept in a list on
+//! the heap, so that the depth of a pattern takes no stack. A group that
+//! cannot be listed for lack of memory counts as not anchored, which only
+//! leaves out an optimization.
 
 use super::generate::{REQ_CASELESS, REQ_NONE};
 use crate::code_unit::CodeUnit;
@@ -113,112 +116,185 @@ impl<U: CodeUnit> AnchorInfo<'_, U> {
     /// The `.*` does not count inside a group that a back reference refers
     /// to, inside an atomic group or an assertion, or with (*PRUNE) or
     /// (*SKIP) in the pattern.
+    ///
+    /// The original combines the answers of the groups inside with "and",
+    /// so the pattern is anchored when every group that the scan reaches
+    /// is. They are looked at from a list in place of the calls.
     pub fn is_anchored(
         &self,
-        mut code: usize,
+        code: usize,
         bracket_map: u32,
         atomcount: u32,
         inassert: bool,
     ) -> bool {
-        loop {
-            let scode = self.first_significant_code(code + self.length(code), false);
-            let op = self.op(scode);
-            let anchored = match op {
-                OP_BRA | OP_BRAPOS | OP_SBRA | OP_SBRAPOS => {
-                    self.is_anchored(scode, bracket_map, atomcount, inassert)
-                }
-                OP_CBRA | OP_CBRAPOS | OP_SCBRA | OP_SCBRAPOS => self.is_anchored(
-                    scode,
-                    self.with_group(scode, bracket_map),
+        let mut pending = Vec::new();
+        let mut next = Some(Scope {
+            code,
+            bracket_map,
+            atomcount,
+            inassert,
+        });
+        while let Some(Scope {
+            mut code,
+            bracket_map,
+            atomcount,
+            inassert,
+        }) = next.take().or_else(|| pending.pop())
+        {
+            loop {
+                let scode = self.first_significant_code(code + self.length(code), false);
+                let op = self.op(scode);
+                let inside = |bracket_map, atomcount, inassert| Scope {
+                    code: scode,
+                    bracket_map,
                     atomcount,
                     inassert,
-                ),
-                OP_ASSERT | OP_ASSERT_NA => self.is_anchored(scode, bracket_map, atomcount, true),
-                // A condition without a second branch cannot be anchored.
-                OP_COND | OP_SCOND => {
-                    self.op(scode + self.link(scode + 1)) == OP_ALT
-                        && self.is_anchored(scode, bracket_map, atomcount, inassert)
+                };
+                let group = match op {
+                    OP_BRA | OP_BRAPOS | OP_SBRA | OP_SBRAPOS => {
+                        Some(inside(bracket_map, atomcount, inassert))
+                    }
+                    OP_CBRA | OP_CBRAPOS | OP_SCBRA | OP_SCBRAPOS => Some(inside(
+                        self.with_group(scode, bracket_map),
+                        atomcount,
+                        inassert,
+                    )),
+                    OP_ASSERT | OP_ASSERT_NA => Some(inside(bracket_map, atomcount, true)),
+                    // A condition without a second branch cannot be anchored.
+                    OP_COND | OP_SCOND => {
+                        if self.op(scode + self.link(scode + 1)) != OP_ALT {
+                            return false;
+                        }
+                        Some(inside(bracket_map, atomcount, inassert))
+                    }
+                    OP_ONCE => Some(inside(bracket_map, atomcount + 1, inassert)),
+                    OP_TYPESTAR | OP_TYPEMINSTAR | OP_TYPEPOSSTAR => {
+                        if self.op(scode + 1) != OP_ALLANY
+                            || !self.dotstar_counts(bracket_map, atomcount, inassert)
+                        {
+                            return false;
+                        }
+                        None
+                    }
+                    _ if op == OP_SOD || op == OP_SOM || op == OP_CIRC => None,
+                    _ => return false,
+                };
+                if let Some(group) = group {
+                    if pending.try_reserve(1).is_err() {
+                        return false;
+                    }
+                    pending.push(group);
                 }
-                OP_ONCE => self.is_anchored(scode, bracket_map, atomcount + 1, inassert),
-                OP_TYPESTAR | OP_TYPEMINSTAR | OP_TYPEPOSSTAR => {
-                    self.op(scode + 1) == OP_ALLANY
-                        && self.dotstar_counts(bracket_map, atomcount, inassert)
+                code += self.link(code + 1);
+                if self.op(code) != OP_ALT {
+                    break;
                 }
-                _ => op == OP_SOD || op == OP_SOM || op == OP_CIRC,
-            };
-            if !anchored {
-                return false;
-            }
-            code += self.link(code + 1);
-            if self.op(code) != OP_ALT {
-                return true;
             }
         }
+        true
     }
 
     /// Tells whether every branch of the group at `code` starts a line, by
     /// `^` or a leading `.*` without DOTALL, `is_startline()`. A condition
     /// counts when it is an assertion that starts a line and what follows
-    /// it starts one too.
+    /// it starts one too. As for `is_anchored()`, every group that the scan
+    /// reaches must start a line, and they are looked at from a list.
     pub fn is_startline(
         &self,
-        mut code: usize,
+        code: usize,
         bracket_map: u32,
         atomcount: u32,
         inassert: bool,
     ) -> bool {
-        loop {
-            let mut scode = self.first_significant_code(code + self.length(code), false);
-            let mut op = self.op(scode);
+        let mut pending: Vec<Scope> = Vec::new();
+        let mut next = Some(Scope {
+            code,
+            bracket_map,
+            atomcount,
+            inassert,
+        });
+        while let Some(Scope {
+            mut code,
+            bracket_map,
+            atomcount,
+            inassert,
+        }) = next.take().or_else(|| pending.pop())
+        {
+            loop {
+                let mut scode = self.first_significant_code(code + self.length(code), false);
+                let mut op = self.op(scode);
 
-            if op == OP_COND {
-                scode += 1 + U::LINK_SIZE;
-                match self.op(scode) {
-                    OP_CALLOUT => scode += U::OP_LENGTHS[usize::from(OP_CALLOUT)],
-                    OP_CALLOUT_STR => scode += self.link(scode + 1 + 2 * U::LINK_SIZE),
-                    _ => {}
-                }
-                match self.op(scode) {
-                    OP_CREF | OP_DNCREF | OP_RREF | OP_DNRREF | OP_FAIL | OP_FALSE | OP_TRUE => {
-                        return false;
+                if op == OP_COND {
+                    scode += 1 + U::LINK_SIZE;
+                    match self.op(scode) {
+                        OP_CALLOUT => scode += U::OP_LENGTHS[usize::from(OP_CALLOUT)],
+                        OP_CALLOUT_STR => scode += self.link(scode + 1 + 2 * U::LINK_SIZE),
+                        _ => {}
                     }
-                    _ => {
-                        if !self.is_startline(scode, bracket_map, atomcount, true) {
+                    match self.op(scode) {
+                        OP_CREF | OP_DNCREF | OP_RREF | OP_DNRREF | OP_FAIL | OP_FALSE
+                        | OP_TRUE => {
                             return false;
                         }
-                        scode = self.group_end(scode) + 1 + U::LINK_SIZE;
+                        _ => {
+                            // The condition must start a line as well.
+                            if pending.try_reserve(1).is_err() {
+                                return false;
+                            }
+                            pending.push(Scope {
+                                code: scode,
+                                bracket_map,
+                                atomcount,
+                                inassert: true,
+                            });
+                            scode = self.group_end(scode) + 1 + U::LINK_SIZE;
+                        }
                     }
+                    scode = self.first_significant_code(scode, false);
+                    op = self.op(scode);
                 }
-                scode = self.first_significant_code(scode, false);
-                op = self.op(scode);
-            }
 
-            let startline = match op {
-                OP_BRA | OP_BRAPOS | OP_SBRA | OP_SBRAPOS => {
-                    self.is_startline(scode, bracket_map, atomcount, inassert)
-                }
-                OP_CBRA | OP_CBRAPOS | OP_SCBRA | OP_SCBRAPOS => self.is_startline(
-                    scode,
-                    self.with_group(scode, bracket_map),
+                let inside = |bracket_map, atomcount, inassert| Scope {
+                    code: scode,
+                    bracket_map,
                     atomcount,
                     inassert,
-                ),
-                OP_ASSERT | OP_ASSERT_NA => self.is_startline(scode, bracket_map, atomcount, true),
-                OP_ONCE => self.is_startline(scode, bracket_map, atomcount + 1, inassert),
-                OP_TYPESTAR | OP_TYPEMINSTAR | OP_TYPEPOSSTAR => {
-                    self.op(scode + 1) == OP_ANY
-                        && self.dotstar_counts(bracket_map, atomcount, inassert)
+                };
+                let group = match op {
+                    OP_BRA | OP_BRAPOS | OP_SBRA | OP_SBRAPOS => {
+                        Some(inside(bracket_map, atomcount, inassert))
+                    }
+                    OP_CBRA | OP_CBRAPOS | OP_SCBRA | OP_SCBRAPOS => Some(inside(
+                        self.with_group(scode, bracket_map),
+                        atomcount,
+                        inassert,
+                    )),
+                    OP_ASSERT | OP_ASSERT_NA => Some(inside(bracket_map, atomcount, true)),
+                    OP_ONCE => Some(inside(bracket_map, atomcount + 1, inassert)),
+                    OP_TYPESTAR | OP_TYPEMINSTAR | OP_TYPEPOSSTAR => {
+                        if self.op(scode + 1) != OP_ANY
+                            || !self.dotstar_counts(bracket_map, atomcount, inassert)
+                        {
+                            return false;
+                        }
+                        None
+                    }
+                    _ if op == OP_CIRC || op == OP_CIRCM => None,
+                    _ => return false,
+                };
+                if let Some(group) = group {
+                    if pending.try_reserve(1).is_err() {
+                        return false;
+                    }
+                    pending.push(group);
                 }
-                _ => op == OP_CIRC || op == OP_CIRCM,
-            };
-            if !startline {
-                return false;
-            }
-            code += self.link(code + 1);
-            if self.op(code) != OP_ALT {
-                return true;
+                code += self.link(code + 1);
+                if self.op(code) != OP_ALT {
+                    break;
+                }
             }
         }
+        true
     }
 
     /// The code unit that every branch of the group at `code` asserts at
@@ -226,77 +302,135 @@ impl<U: CodeUnit> AnchorInfo<'_, U> {
     /// flags, `find_firstassertedcu()`. A code unit counts only inside a
     /// positive assertion. A caseless one must be a character of one code
     /// unit.
-    pub fn find_firstassertedcu(&self, mut code: usize, inassert: u32) -> (u32, u32) {
+    ///
+    /// A group inside gives its code unit to the branch it is in. The
+    /// original calls itself for it. Here the groups whose branches are
+    /// still to be looked at wait in a list, and the answer of a group goes
+    /// to the one below it in the list. Without a code unit anywhere there
+    /// is none for the whole pattern.
+    pub fn find_firstassertedcu(&self, code: usize, inassert: u32) -> (u32, u32) {
         const NONE: (u32, u32) = (0, REQ_NONE);
-        let mut c = 0;
-        let mut cflags = REQ_NONE;
+        let mut waiting: Vec<Asserted> = Vec::new();
+        let mut current = Asserted {
+            code,
+            inassert,
+            c: 0,
+            cflags: REQ_NONE,
+        };
+        // The answer of the group that has just been looked at, for the
+        // branch of the one that waits for it.
+        let mut answer: Option<(u32, u32)> = None;
         loop {
-            let op = self.op(code);
-            let xl = if matches!(op, OP_CBRA | OP_SCBRA | OP_CBRAPOS | OP_SCBRAPOS) {
-                U::IMM2_SIZE
+            if let Some((d, dflags)) = answer.take() {
+                if dflags >= REQ_NONE {
+                    return NONE;
+                }
+                if current.cflags >= REQ_NONE {
+                    (current.c, current.cflags) = (d, dflags);
+                } else if current.c != d || current.cflags != dflags {
+                    return NONE;
+                }
             } else {
-                0
-            };
-            let mut scode = self.first_significant_code(code + 1 + U::LINK_SIZE + xl, true);
-            let op = self.op(scode);
-            match op {
-                OP_BRA | OP_BRAPOS | OP_CBRA | OP_SCBRA | OP_CBRAPOS | OP_SCBRAPOS | OP_ASSERT
-                | OP_ASSERT_NA | OP_ONCE | OP_SCRIPT_RUN => {
-                    let deeper = inassert + u32::from(op == OP_ASSERT || op == OP_ASSERT_NA);
-                    let (d, dflags) = self.find_firstassertedcu(scode, deeper);
-                    if dflags >= REQ_NONE {
-                        return NONE;
+                let op = self.op(current.code);
+                let xl = if matches!(op, OP_CBRA | OP_SCBRA | OP_CBRAPOS | OP_SCBRAPOS) {
+                    U::IMM2_SIZE
+                } else {
+                    0
+                };
+                let mut scode =
+                    self.first_significant_code(current.code + 1 + U::LINK_SIZE + xl, true);
+                let op = self.op(scode);
+                match op {
+                    OP_BRA | OP_BRAPOS | OP_CBRA | OP_SCBRA | OP_CBRAPOS | OP_SCBRAPOS
+                    | OP_ASSERT | OP_ASSERT_NA | OP_ONCE | OP_SCRIPT_RUN => {
+                        let deeper =
+                            current.inassert + u32::from(op == OP_ASSERT || op == OP_ASSERT_NA);
+                        if waiting.try_reserve(1).is_err() {
+                            return NONE;
+                        }
+                        let inside = Asserted {
+                            code: scode,
+                            inassert: deeper,
+                            c: 0,
+                            cflags: REQ_NONE,
+                        };
+                        waiting.push(std::mem::replace(&mut current, inside));
+                        continue;
                     }
-                    if cflags >= REQ_NONE {
-                        (c, cflags) = (d, dflags);
-                    } else if c != d || cflags != dflags {
-                        return NONE;
+                    OP_EXACT | OP_CHAR | OP_PLUS | OP_MINPLUS | OP_POSPLUS => {
+                        if op == OP_EXACT {
+                            scode += U::IMM2_SIZE;
+                        }
+                        if current.inassert == 0 {
+                            return NONE;
+                        }
+                        let unit = reader::unit(self.code, scode + 1);
+                        if current.cflags >= REQ_NONE {
+                            (current.c, current.cflags) = (unit, 0);
+                        } else if current.c != unit {
+                            return NONE;
+                        }
                     }
+                    OP_EXACTI | OP_CHARI | OP_PLUSI | OP_MINPLUSI | OP_POSPLUSI => {
+                        if op == OP_EXACTI {
+                            scode += U::IMM2_SIZE;
+                        }
+                        if current.inassert == 0 {
+                            return NONE;
+                        }
+                        // The first code unit of a character of several
+                        // units cannot stand for it in either case.
+                        let unit = reader::unit(self.code, scode + 1);
+                        let several = match U::WIDTH {
+                            8 => unit >= 0x80,
+                            16 => (0xd800..=0xdfff).contains(&unit),
+                            _ => false,
+                        };
+                        if several {
+                            return NONE;
+                        }
+                        if current.cflags >= REQ_NONE {
+                            (current.c, current.cflags) = (unit, REQ_CASELESS);
+                        } else if current.c != unit {
+                            return NONE;
+                        }
+                    }
+                    _ => return NONE,
                 }
-                OP_EXACT | OP_CHAR | OP_PLUS | OP_MINPLUS | OP_POSPLUS => {
-                    if op == OP_EXACT {
-                        scode += U::IMM2_SIZE;
-                    }
-                    if inassert == 0 {
-                        return NONE;
-                    }
-                    let unit = reader::unit(self.code, scode + 1);
-                    if cflags >= REQ_NONE {
-                        (c, cflags) = (unit, 0);
-                    } else if c != unit {
-                        return NONE;
-                    }
-                }
-                OP_EXACTI | OP_CHARI | OP_PLUSI | OP_MINPLUSI | OP_POSPLUSI => {
-                    if op == OP_EXACTI {
-                        scode += U::IMM2_SIZE;
-                    }
-                    if inassert == 0 {
-                        return NONE;
-                    }
-                    // The first code unit of a character of several units
-                    // cannot stand for it in either case.
-                    let unit = reader::unit(self.code, scode + 1);
-                    let several = match U::WIDTH {
-                        8 => unit >= 0x80,
-                        16 => (0xd800..=0xdfff).contains(&unit),
-                        _ => false,
-                    };
-                    if several {
-                        return NONE;
-                    }
-                    if cflags >= REQ_NONE {
-                        (c, cflags) = (unit, REQ_CASELESS);
-                    } else if c != unit {
-                        return NONE;
-                    }
-                }
-                _ => return NONE,
             }
-            code += self.link(code + 1);
-            if self.op(code) != OP_ALT {
-                return (c, cflags);
+
+            // The branch is done. The next one follows, or the group gives
+            // its answer to the one that waits for it.
+            current.code += self.link(current.code + 1);
+            if self.op(current.code) == OP_ALT {
+                continue;
+            }
+            let result = (current.c, current.cflags);
+            match waiting.pop() {
+                Some(outer) => {
+                    current = outer;
+                    answer = Some(result);
+                }
+                None => return result,
             }
         }
     }
+}
+
+/// A group whose branches must all be anchored or start a line, with what
+/// the groups around it say about a leading `.*`.
+struct Scope {
+    code: usize,
+    bracket_map: u32,
+    atomcount: u32,
+    inassert: bool,
+}
+
+/// A group of `find_firstassertedcu()` with the code unit that its
+/// branches so far assert.
+struct Asserted {
+    code: usize,
+    inassert: u32,
+    c: u32,
+    cflags: u32,
 }
