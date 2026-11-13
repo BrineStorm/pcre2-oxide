@@ -28,13 +28,67 @@ enum NoLength {
     MissingGroup,
     /// An opcode that the scan does not know.
     UnknownOpcode,
+    /// No memory for the list of the scans that wait for another one.
+    NoMemory,
 }
 
-/// A group that is being measured for a reference or a call, with the ones
-/// that led to it. `recurse_check` of the original.
-struct RecurseCheck<'a> {
-    prev: Option<&'a RecurseCheck<'a>>,
-    group: usize,
+/// What the scan of a group waits for from the scan of another one. These
+/// are the places where `find_minlength()` of the original calls itself.
+#[derive(Clone, Copy)]
+enum Wait {
+    /// A group without a number in the branch.
+    Group,
+    /// A capture group in the branch.
+    Capture,
+    /// The group of a back reference by number.
+    Reference { recno: usize },
+    /// The group of one entry of a back reference by name. `next` is the
+    /// index of the entry after it and `least` the shortest length of the
+    /// entries before it.
+    NamedReference {
+        recno: usize,
+        next: usize,
+        least: i32,
+    },
+    /// The group that is called.
+    Recurse,
+}
+
+/// The scan of one group, with the local variables of `find_minlength()`
+/// of the original. The scans that wait for this one are in a list, where
+/// the original has them on its stack.
+struct Frame {
+    /// The group, when a reference or a call led to its scan. A reference
+    /// or a call to it from inside this scan is a recursion.
+    /// `recurse_check` of the original.
+    referred: Option<usize>,
+    length: i32,
+    branchlength: i32,
+    prev_cap_recno: usize,
+    prev_cap_d: i32,
+    prev_recurse_recno: usize,
+    prev_recurse_d: i32,
+    once_fudge: usize,
+    had_recurse: bool,
+    nextbranch: usize,
+    cc: usize,
+    wait: Wait,
+}
+
+/// How a scan goes on.
+enum Step {
+    /// The group at `code` is scanned first, for a reference or a call
+    /// when `referred` is set.
+    Call { code: usize, referred: bool },
+    /// The scan is complete with this length.
+    Return(i32),
+}
+
+/// Where the length of what a back reference matches comes from.
+enum Lookup {
+    Length(i32),
+    /// The scan of the group at this index.
+    Group(usize),
 }
 
 /// The index of the opcode that closes the group at `index`, after its last
@@ -100,54 +154,35 @@ impl<U: CodeUnit> MinLength<'_, U> {
         }
     }
 
-    /// The least length of the group from `cs` to `ce` for the reference or
-    /// the call at `cc`. Nothing when the reference is inside the group or
-    /// the group is being measured already, which is a recursion.
-    fn group_length(
-        &mut self,
-        cs: usize,
-        ce: usize,
-        cc: usize,
-        recurses: Option<&RecurseCheck>,
-    ) -> Result<Option<i32>, NoLength> {
-        if cc > cs && cc < ce {
-            return Ok(None);
-        }
-        let mut check = recurses;
-        while let Some(outer) = check {
-            if outer.group == cs {
-                return Ok(None);
-            }
-            check = outer.prev;
-        }
-        let this_recurse = RecurseCheck {
-            prev: recurses,
-            group: cs,
-        };
-        self.find_minlength(cs, Some(&this_recurse)).map(Some)
+    /// Tells whether the reference or the call at `cc` to the group from
+    /// `cs` to `ce` is a recursion. It is one inside the group, and when
+    /// the group is being scanned for a reference or a call already.
+    fn is_recursion(cs: usize, ce: usize, cc: usize, frame: &Frame, callers: &[Frame]) -> bool {
+        (cc > cs && cc < ce)
+            || frame.referred == Some(cs)
+            || callers.iter().any(|caller| caller.referred == Some(cs))
     }
 
-    /// The least length of what the back reference at `cc` to the group
-    /// `recno` matches. It is remembered for the next reference to the
-    /// group. pcre2_study.c, OP_REF and OP_DNREF.
+    /// Finds the least length of what the back reference at the place of
+    /// the scan to the group `recno` matches. It is a known length, or the
+    /// one that the scan of the group gives, which `remember()` gets then.
+    /// pcre2_study.c, OP_REF and OP_DNREF.
     fn reference_length(
         &mut self,
-        cc: usize,
         recno: usize,
-        recurses: Option<&RecurseCheck>,
-        had_recurse: &mut bool,
-    ) -> Result<i32, NoLength> {
+        frame: &mut Frame,
+        callers: &[Frame],
+    ) -> Result<Lookup, NoLength> {
         // `study` runs the scan only when all references fit.
         if recno > MAX_CACHE_BACKREF {
             return Err(NoLength::Unknown);
         }
         let top = self.backref_cache[0] as usize;
         if recno <= top && self.backref_cache[recno] >= 0 {
-            return Ok(self.backref_cache[recno]);
+            return Ok(Lookup::Length(self.backref_cache[recno]));
         }
 
         // A reference to an unset group may match the empty string.
-        let mut d = 0;
         if self.re.overall_options & PCRE2_MATCH_UNSET_BACKREF == 0 {
             let re = self.re;
             let number = recno as i32;
@@ -158,72 +193,212 @@ impl<U: CodeUnit> MinLength<'_, U> {
             if re.flags & PCRE2_DUPCAPUSED == 0
                 || find_bracket(&re.code, ce, self.utf, number).is_none()
             {
-                match self.group_length(cs, ce, cc, recurses)? {
-                    Some(length) => d = length,
-                    None => *had_recurse = true,
+                if !Self::is_recursion(cs, ce, frame.cc, frame, callers) {
+                    return Ok(Lookup::Group(cs));
                 }
+                frame.had_recurse = true;
             }
         }
+        self.remember(recno, 0);
+        Ok(Lookup::Length(0))
+    }
 
+    /// Remembers the least length of the group `recno` for the next
+    /// reference to it.
+    fn remember(&mut self, recno: usize, d: i32) {
         // The scan of the group may have moved the top of the cache, so it
-        // is read again. It moves to this group even from a higher one, as
-        // in the original.
+        // is read here, after it. It moves to this group even from a
+        // higher one, as in the original.
         let top = self.backref_cache[0] as usize;
         self.backref_cache[recno] = d;
         if top + 1 < recno {
             self.backref_cache[top + 1..recno].fill(-1);
         }
         self.backref_cache[0] = recno as i32;
-        Ok(d)
     }
 
-    /// The least count of characters that the group at `code` matches.
-    /// The whole pattern is the group at the start of the code.
-    /// `find_minlength()` of the original.
-    fn find_minlength(
-        &mut self,
-        code: usize,
-        recurses: Option<&RecurseCheck>,
-    ) -> Result<i32, NoLength> {
-        let re = self.re;
-        let units = &re.code[..];
-        let dupcapused = re.flags & PCRE2_DUPCAPUSED != 0;
-        let mut length = -1;
-        let mut branchlength = 0;
-        let mut prev_cap_recno = usize::MAX;
-        let mut prev_cap_d = 0;
-        let mut prev_recurse_recno = usize::MAX;
-        let mut prev_recurse_d = 0;
-        let mut once_fudge = 0;
-        let mut had_recurse = false;
-        let mut nextbranch = code + link(units, code + 1);
-        let mut cc = code + 1 + U::LINK_SIZE;
+    /// Moves the scan past the back reference at its place and its repeat,
+    /// and adds the copies of the `d` characters that it matches.
+    fn after_reference(&self, frame: &mut Frame, d: i32) {
+        let units = &self.re.code[..];
+        let cc = frame.cc + U::OP_LENGTHS[usize::from(at(units, frame.cc))];
+        (frame.cc, frame.branchlength) = repeated_reference(units, cc, d, frame.branchlength);
+    }
 
-        // A group that could be empty has a least length of zero.
+    /// Goes through the groups of the back reference by name at the place
+    /// of the scan, from the entry `index` of the name on. `d` is the
+    /// shortest length of the entries before it. Gives the scan of a group
+    /// whose length is not known yet. Without one the scan is past the
+    /// reference. pcre2_study.c, OP_DNREF.
+    fn named_reference(
+        &mut self,
+        frame: &mut Frame,
+        callers: &[Frame],
+        index: usize,
+        mut d: i32,
+    ) -> Result<Option<Step>, NoLength> {
+        let re = self.re;
+        let first = imm2(&re.code, frame.cc + 1) as usize;
+        let count = imm2(&re.code, frame.cc + 1 + U::IMM2_SIZE) as usize;
+        let numbers = NameTable::of(re).numbers(first, count);
+        for (entry, recno) in numbers.enumerate().skip(index) {
+            // The shortest of the groups counts, and none is shorter than
+            // an empty one.
+            if d <= 0 {
+                break;
+            }
+            let recno = recno as usize;
+            match self.reference_length(recno, frame, callers)? {
+                Lookup::Length(dd) => d = d.min(dd),
+                Lookup::Group(code) => {
+                    frame.wait = Wait::NamedReference {
+                        recno,
+                        next: entry + 1,
+                        least: d,
+                    };
+                    return Ok(Some(Step::Call {
+                        code,
+                        referred: true,
+                    }));
+                }
+            }
+        }
+        self.after_reference(frame, d);
+        Ok(None)
+    }
+
+    /// Starts the scan of the group at `code`, for a reference or a call
+    /// when `referred` is set. Gives nothing for a group that could be
+    /// empty, whose least length is zero. The start of `find_minlength()`
+    /// of the original.
+    fn open(&mut self, code: usize, referred: bool) -> Result<Option<Frame>, NoLength> {
+        let units = &self.re.code[..];
+        let mut cc = code + 1 + U::LINK_SIZE;
         let group = at(units, code);
         if (OP_SBRA..=OP_SCOND).contains(&group) {
-            return Ok(0);
+            return Ok(None);
         }
         // The number of a capture group is skipped.
         if group == OP_CBRA || group == OP_CBRAPOS {
             cc += U::IMM2_SIZE;
         }
-        // A large pattern can take too long.
+        // A large pattern can take too long. The count also limits the
+        // scans that wait for another one.
         let scanned = self.count;
         self.count += 1;
         if scanned > 1000 {
             return Err(NoLength::Unknown);
         }
+        Ok(Some(Frame {
+            referred: referred.then_some(code),
+            length: -1,
+            branchlength: 0,
+            prev_cap_recno: usize::MAX,
+            prev_cap_d: 0,
+            prev_recurse_recno: usize::MAX,
+            prev_recurse_d: 0,
+            once_fudge: 0,
+            had_recurse: false,
+            nextbranch: code + link(units, code + 1),
+            cc,
+            wait: Wait::Group,
+        }))
+    }
+
+    /// The least count of characters that the group at `code` matches.
+    /// The whole pattern is the group at the start of the code.
+    /// `find_minlength()` of the original.
+    ///
+    /// The original calls itself for a group in a branch and for the group
+    /// of a reference or a call. Here the scan of a group runs until it
+    /// needs the length of another group. It waits in a list then, and
+    /// gets the length when the other scan is complete. The order of the
+    /// scans is the one of the calls in the original.
+    fn find_minlength(&mut self, code: usize) -> Result<i32, NoLength> {
+        let Some(mut frame) = self.open(code, false)? else {
+            return Ok(0);
+        };
+        let mut callers: Vec<Frame> = Vec::new();
+        // The length of the group that the scan waited for.
+        let mut returned = None;
+        loop {
+            match self.scan(&mut frame, &callers, returned.take())? {
+                Step::Call { code, referred } => match self.open(code, referred)? {
+                    Some(inner) => {
+                        if callers.try_reserve(1).is_err() {
+                            return Err(NoLength::NoMemory);
+                        }
+                        callers.push(std::mem::replace(&mut frame, inner));
+                    }
+                    None => returned = Some(0),
+                },
+                Step::Return(length) => match callers.pop() {
+                    Some(caller) => {
+                        frame = caller;
+                        returned = Some(length);
+                    }
+                    None => return Ok(length),
+                },
+            }
+        }
+    }
+
+    /// Scans the group of `frame` until it is complete or needs the length
+    /// of another group. `returned` is the length of the group that it
+    /// waited for, and nothing at its start. The loop of
+    /// `find_minlength()` of the original.
+    fn scan(
+        &mut self,
+        frame: &mut Frame,
+        callers: &[Frame],
+        returned: Option<i32>,
+    ) -> Result<Step, NoLength> {
+        let re = self.re;
+        let units = &re.code[..];
+        let dupcapused = re.flags & PCRE2_DUPCAPUSED != 0;
+
+        // The scan goes on after the call for which it waited.
+        if let Some(d) = returned {
+            match frame.wait {
+                Wait::Group => {
+                    frame.branchlength += d;
+                    frame.cc = group_end(units, frame.cc)? + 1 + U::LINK_SIZE;
+                }
+                Wait::Capture => {
+                    frame.prev_cap_d = d;
+                    frame.branchlength += d;
+                    frame.cc = group_end(units, frame.cc)? + 1 + U::LINK_SIZE;
+                }
+                Wait::Reference { recno } => {
+                    self.remember(recno, d);
+                    self.after_reference(frame, d);
+                }
+                Wait::NamedReference { recno, next, least } => {
+                    self.remember(recno, d);
+                    if let Some(step) = self.named_reference(frame, callers, next, least.min(d))? {
+                        return Ok(step);
+                    }
+                }
+                Wait::Recurse => {
+                    let cs = link(units, frame.cc + 1);
+                    frame.prev_recurse_d = d;
+                    frame.prev_recurse_recno = imm2(units, cs + 1 + U::LINK_SIZE) as usize;
+                    frame.branchlength += d;
+                    frame.cc += 1 + U::LINK_SIZE + frame.once_fudge;
+                    frame.once_fudge = 0;
+                }
+            }
+        }
 
         loop {
             // A branch that reaches the highest length is not scanned
             // further.
-            if branchlength >= MAX_LENGTH {
-                branchlength = MAX_LENGTH;
-                cc = nextbranch;
+            if frame.branchlength >= MAX_LENGTH {
+                frame.branchlength = MAX_LENGTH;
+                frame.cc = frame.nextbranch;
             }
 
-            let op = at(units, cc);
+            let op = at(units, frame.cc);
             match op {
                 OP_COND | OP_SCOND | OP_BRA | OP_ONCE | OP_SCRIPT_RUN | OP_SBRA | OP_BRAPOS
                 | OP_SBRAPOS => {
@@ -231,9 +406,9 @@ impl<U: CodeUnit> MinLength<'_, U> {
                     // is empty, so the condition adds nothing. This covers
                     // a DEFINE as well.
                     if op == OP_COND || op == OP_SCOND {
-                        let cs = cc + link(units, cc + 1);
+                        let cs = frame.cc + link(units, frame.cc + 1);
                         if at(units, cs) != OP_ALT {
-                            cc = cs + 1 + U::LINK_SIZE;
+                            frame.cc = cs + 1 + U::LINK_SIZE;
                             continue;
                         }
                     }
@@ -242,27 +417,34 @@ impl<U: CodeUnit> MinLength<'_, U> {
                     // remembered, and the end of the wrapper is skipped
                     // after it.
                     if op == OP_BRA
-                        && at(units, cc + 1 + U::LINK_SIZE) == OP_RECURSE
-                        && at(units, cc + 2 * (1 + U::LINK_SIZE)) == OP_KET
+                        && at(units, frame.cc + 1 + U::LINK_SIZE) == OP_RECURSE
+                        && at(units, frame.cc + 2 * (1 + U::LINK_SIZE)) == OP_KET
                     {
-                        once_fudge = 1 + U::LINK_SIZE;
-                        cc += 1 + U::LINK_SIZE;
+                        frame.once_fudge = 1 + U::LINK_SIZE;
+                        frame.cc += 1 + U::LINK_SIZE;
                         continue;
                     }
-                    branchlength += self.find_minlength(cc, recurses)?;
-                    cc = group_end(units, cc)? + 1 + U::LINK_SIZE;
+                    frame.wait = Wait::Group;
+                    return Ok(Step::Call {
+                        code: frame.cc,
+                        referred: false,
+                    });
                 }
 
                 // The length of a capture group is remembered for the next
                 // repeat of it. With (?| the groups of one number differ.
                 OP_CBRA | OP_SCBRA | OP_CBRAPOS | OP_SCBRAPOS => {
-                    let recno = imm2(units, cc + 1 + U::LINK_SIZE) as usize;
-                    if dupcapused || recno != prev_cap_recno {
-                        prev_cap_recno = recno;
-                        prev_cap_d = self.find_minlength(cc, recurses)?;
+                    let recno = imm2(units, frame.cc + 1 + U::LINK_SIZE) as usize;
+                    if dupcapused || recno != frame.prev_cap_recno {
+                        frame.prev_cap_recno = recno;
+                        frame.wait = Wait::Capture;
+                        return Ok(Step::Call {
+                            code: frame.cc,
+                            referred: false,
+                        });
                     }
-                    branchlength += prev_cap_d;
-                    cc = group_end(units, cc)? + 1 + U::LINK_SIZE;
+                    frame.branchlength += frame.prev_cap_d;
+                    frame.cc = group_end(units, frame.cc)? + 1 + U::LINK_SIZE;
                 }
 
                 // (*ACCEPT) ends a match anywhere. `study` does not scan a
@@ -274,22 +456,23 @@ impl<U: CodeUnit> MinLength<'_, U> {
                 // A branch with a recursion counts only when it is the
                 // first, because another branch must end the recursion.
                 OP_ALT | OP_KET | OP_KETRMAX | OP_KETRMIN | OP_KETRPOS | OP_END => {
-                    if length < 0 || (!had_recurse && branchlength < length) {
-                        length = branchlength;
+                    if frame.length < 0 || (!frame.had_recurse && frame.branchlength < frame.length)
+                    {
+                        frame.length = frame.branchlength;
                     }
-                    if op != OP_ALT || length == 0 {
-                        return Ok(length);
+                    if op != OP_ALT || frame.length == 0 {
+                        return Ok(Step::Return(frame.length));
                     }
-                    nextbranch = cc + link(units, cc + 1);
-                    cc += 1 + U::LINK_SIZE;
-                    branchlength = 0;
-                    had_recurse = false;
+                    frame.nextbranch = frame.cc + link(units, frame.cc + 1);
+                    frame.cc += 1 + U::LINK_SIZE;
+                    frame.branchlength = 0;
+                    frame.had_recurse = false;
                 }
 
                 // An assertion matches no characters.
                 OP_ASSERT | OP_ASSERT_NOT | OP_ASSERTBACK | OP_ASSERTBACK_NOT | OP_ASSERT_NA
                 | OP_ASSERT_SCS | OP_ASSERTBACK_NA => {
-                    cc = group_end(units, cc)? + 1 + U::LINK_SIZE;
+                    frame.cc = group_end(units, frame.cc)? + 1 + U::LINK_SIZE;
                 }
 
                 OP_REVERSE
@@ -312,35 +495,35 @@ impl<U: CodeUnit> MinLength<'_, U> {
                 | OP_NOT_WORD_BOUNDARY
                 | OP_WORD_BOUNDARY
                 | OP_NOT_UCP_WORD_BOUNDARY
-                | OP_UCP_WORD_BOUNDARY => cc += U::OP_LENGTHS[usize::from(op)],
+                | OP_UCP_WORD_BOUNDARY => frame.cc += U::OP_LENGTHS[usize::from(op)],
 
                 OP_CALLOUT_STR => {
-                    let size = link(units, cc + 1 + 2 * U::LINK_SIZE);
+                    let size = link(units, frame.cc + 1 + 2 * U::LINK_SIZE);
                     if size == 0 {
                         return Err(NoLength::UnknownOpcode);
                     }
-                    cc += size;
+                    frame.cc += size;
                 }
 
                 // A group that may be skipped adds nothing.
                 OP_BRAZERO | OP_BRAMINZERO | OP_BRAPOSZERO | OP_SKIPZERO => {
-                    cc += U::OP_LENGTHS[usize::from(op)];
-                    cc = group_end(units, cc)? + 1 + U::LINK_SIZE;
+                    frame.cc += U::OP_LENGTHS[usize::from(op)];
+                    frame.cc = group_end(units, frame.cc)? + 1 + U::LINK_SIZE;
                 }
 
                 // A character and a repeat of one or more.
                 OP_CHAR | OP_CHARI | OP_NOT | OP_NOTI | OP_PLUS | OP_PLUSI | OP_MINPLUS
                 | OP_MINPLUSI | OP_POSPLUS | OP_POSPLUSI | OP_NOTPLUS | OP_NOTPLUSI
                 | OP_NOTMINPLUS | OP_NOTMINPLUSI | OP_NOTPOSPLUS | OP_NOTPOSPLUSI => {
-                    branchlength += 1;
-                    cc += 2;
-                    cc += self.extra_length(cc);
+                    frame.branchlength += 1;
+                    frame.cc += 2;
+                    frame.cc += self.extra_length(frame.cc);
                 }
 
                 OP_TYPEPLUS | OP_TYPEMINPLUS | OP_TYPEPOSPLUS => {
-                    branchlength += 1;
-                    let item = at(units, cc + 1);
-                    cc += if item == OP_PROP || item == OP_NOTPROP {
+                    frame.branchlength += 1;
+                    let item = at(units, frame.cc + 1);
+                    frame.cc += if item == OP_PROP || item == OP_NOTPROP {
                         4
                     } else {
                         2
@@ -349,32 +532,32 @@ impl<U: CodeUnit> MinLength<'_, U> {
 
                 // An exact count is in characters.
                 OP_EXACT | OP_EXACTI | OP_NOTEXACT | OP_NOTEXACTI => {
-                    branchlength += imm2(units, cc + 1) as i32;
-                    cc += 2 + U::IMM2_SIZE;
-                    cc += self.extra_length(cc);
+                    frame.branchlength += imm2(units, frame.cc + 1) as i32;
+                    frame.cc += 2 + U::IMM2_SIZE;
+                    frame.cc += self.extra_length(frame.cc);
                 }
 
                 OP_TYPEEXACT => {
-                    branchlength += imm2(units, cc + 1) as i32;
-                    let item = at(units, cc + 1 + U::IMM2_SIZE);
-                    cc += 2 + U::IMM2_SIZE;
+                    frame.branchlength += imm2(units, frame.cc + 1) as i32;
+                    let item = at(units, frame.cc + 1 + U::IMM2_SIZE);
+                    frame.cc += 2 + U::IMM2_SIZE;
                     if item == OP_PROP || item == OP_NOTPROP {
-                        cc += 2;
+                        frame.cc += 2;
                     }
                 }
 
                 // The items that match one character.
                 OP_PROP | OP_NOTPROP => {
-                    branchlength += 1;
-                    cc += 3;
+                    frame.branchlength += 1;
+                    frame.cc += 3;
                 }
 
                 // A newline sequence can be two characters and can be one.
                 OP_NOT_DIGIT | OP_DIGIT | OP_NOT_WHITESPACE | OP_WHITESPACE | OP_NOT_WORDCHAR
                 | OP_WORDCHAR | OP_ANY | OP_ALLANY | OP_EXTUNI | OP_HSPACE | OP_NOT_HSPACE
                 | OP_VSPACE | OP_NOT_VSPACE | OP_ANYNL => {
-                    branchlength += 1;
-                    cc += 1;
+                    frame.branchlength += 1;
+                    frame.cc += 1;
                 }
 
                 // A single code unit is a part of a character in UTF mode,
@@ -383,48 +566,48 @@ impl<U: CodeUnit> MinLength<'_, U> {
                     if self.utf {
                         return Err(NoLength::Unknown);
                     }
-                    branchlength += 1;
-                    cc += 1;
+                    frame.branchlength += 1;
+                    frame.cc += 1;
                 }
 
                 // A repeat of a character type that may match nothing. A
                 // property has two more code units.
                 OP_TYPESTAR | OP_TYPEMINSTAR | OP_TYPEQUERY | OP_TYPEMINQUERY | OP_TYPEPOSSTAR
                 | OP_TYPEPOSQUERY => {
-                    let item = at(units, cc + 1);
+                    let item = at(units, frame.cc + 1);
                     if item == OP_PROP || item == OP_NOTPROP {
-                        cc += 2;
+                        frame.cc += 2;
                     }
-                    cc += U::OP_LENGTHS[usize::from(op)];
+                    frame.cc += U::OP_LENGTHS[usize::from(op)];
                 }
 
                 OP_TYPEUPTO | OP_TYPEMINUPTO | OP_TYPEPOSUPTO => {
-                    let item = at(units, cc + 1 + U::IMM2_SIZE);
+                    let item = at(units, frame.cc + 1 + U::IMM2_SIZE);
                     if item == OP_PROP || item == OP_NOTPROP {
-                        cc += 2;
+                        frame.cc += 2;
                     }
-                    cc += U::OP_LENGTHS[usize::from(op)];
+                    frame.cc += U::OP_LENGTHS[usize::from(op)];
                 }
 
                 // A class with the repeat that may follow it.
                 OP_CLASS | OP_NCLASS | OP_XCLASS | OP_ECLASS => {
-                    cc += if op == OP_XCLASS || op == OP_ECLASS {
-                        link(units, cc + 1)
+                    frame.cc += if op == OP_XCLASS || op == OP_ECLASS {
+                        link(units, frame.cc + 1)
                     } else {
                         U::OP_LENGTHS[usize::from(OP_CLASS)]
                     };
-                    match at(units, cc) {
+                    match at(units, frame.cc) {
                         OP_CRPLUS | OP_CRMINPLUS | OP_CRPOSPLUS => {
-                            branchlength += 1;
-                            cc += 1;
+                            frame.branchlength += 1;
+                            frame.cc += 1;
                         }
                         OP_CRSTAR | OP_CRMINSTAR | OP_CRQUERY | OP_CRMINQUERY | OP_CRPOSSTAR
-                        | OP_CRPOSQUERY => cc += 1,
+                        | OP_CRPOSQUERY => frame.cc += 1,
                         OP_CRRANGE | OP_CRMINRANGE | OP_CRPOSRANGE => {
-                            branchlength += imm2(units, cc + 1) as i32;
-                            cc += 1 + 2 * U::IMM2_SIZE;
+                            frame.branchlength += imm2(units, frame.cc + 1) as i32;
+                            frame.cc += 1 + 2 * U::IMM2_SIZE;
                         }
-                        _ => branchlength += 1,
+                        _ => frame.branchlength += 1,
                     }
                 }
 
@@ -432,54 +615,49 @@ impl<U: CodeUnit> MinLength<'_, U> {
                 // shortest of the groups counts. With (?| or with
                 // references that match unset groups the length is zero.
                 OP_DNREF | OP_DNREFI => {
-                    let mut d = 0;
-                    if !dupcapused && re.overall_options & PCRE2_MATCH_UNSET_BACKREF == 0 {
-                        let first = imm2(units, cc + 1) as usize;
-                        let count = imm2(units, cc + 1 + U::IMM2_SIZE) as usize;
-                        d = i32::MAX;
-                        for recno in NameTable::of(re).numbers(first, count) {
-                            let recno = recno as usize;
-                            let dd =
-                                self.reference_length(cc, recno, recurses, &mut had_recurse)?;
-                            d = d.min(dd);
-                            if d <= 0 {
-                                break;
-                            }
-                        }
+                    if dupcapused || re.overall_options & PCRE2_MATCH_UNSET_BACKREF != 0 {
+                        self.after_reference(frame, 0);
+                    } else if let Some(step) = self.named_reference(frame, callers, 0, i32::MAX)? {
+                        return Ok(step);
                     }
-                    cc += U::OP_LENGTHS[usize::from(op)];
-                    (cc, branchlength) = repeated_reference(units, cc, d, branchlength);
                 }
 
                 // A back reference by number.
                 OP_REF | OP_REFI => {
-                    let recno = imm2(units, cc + 1) as usize;
-                    let d = self.reference_length(cc, recno, recurses, &mut had_recurse)?;
-                    cc += U::OP_LENGTHS[usize::from(op)];
-                    (cc, branchlength) = repeated_reference(units, cc, d, branchlength);
+                    let recno = imm2(units, frame.cc + 1) as usize;
+                    match self.reference_length(recno, frame, callers)? {
+                        Lookup::Length(d) => self.after_reference(frame, d),
+                        Lookup::Group(code) => {
+                            frame.wait = Wait::Reference { recno };
+                            return Ok(Step::Call {
+                                code,
+                                referred: true,
+                            });
+                        }
+                    }
                 }
 
                 // A call of a group refers to the first group with the
                 // number, so the length of the last call is good for the
                 // next one of the same group.
                 OP_RECURSE => {
-                    let cs = link(units, cc + 1);
+                    let cs = link(units, frame.cc + 1);
                     let recno = imm2(units, cs + 1 + U::LINK_SIZE) as usize;
-                    if recno == prev_recurse_recno {
-                        branchlength += prev_recurse_d;
+                    if recno == frame.prev_recurse_recno {
+                        frame.branchlength += frame.prev_recurse_d;
                     } else {
                         let ce = group_end(units, cs)?;
-                        match self.group_length(cs, ce, cc, recurses)? {
-                            Some(d) => {
-                                prev_recurse_d = d;
-                                prev_recurse_recno = recno;
-                                branchlength += d;
-                            }
-                            None => had_recurse = true,
+                        if !Self::is_recursion(cs, ce, frame.cc, frame, callers) {
+                            frame.wait = Wait::Recurse;
+                            return Ok(Step::Call {
+                                code: cs,
+                                referred: true,
+                            });
                         }
+                        frame.had_recurse = true;
                     }
-                    cc += 1 + U::LINK_SIZE + once_fudge;
-                    once_fudge = 0;
+                    frame.cc += 1 + U::LINK_SIZE + frame.once_fudge;
+                    frame.once_fudge = 0;
                 }
 
                 // A repeat of a character that may match nothing.
@@ -490,17 +668,18 @@ impl<U: CodeUnit> MinLength<'_, U> {
                 | OP_NOTPOSSTAR | OP_NOTPOSSTARI | OP_QUERY | OP_QUERYI | OP_NOTQUERY
                 | OP_NOTQUERYI | OP_MINQUERY | OP_MINQUERYI | OP_NOTMINQUERY | OP_NOTMINQUERYI
                 | OP_POSQUERY | OP_POSQUERYI | OP_NOTPOSQUERY | OP_NOTPOSQUERYI => {
-                    cc += U::OP_LENGTHS[usize::from(op)];
-                    cc += self.extra_length(cc);
+                    frame.cc += U::OP_LENGTHS[usize::from(op)];
+                    frame.cc += self.extra_length(frame.cc);
                 }
 
                 // A verb with a name has the length of the name.
                 OP_MARK | OP_COMMIT_ARG | OP_PRUNE_ARG | OP_SKIP_ARG | OP_THEN_ARG => {
-                    cc += U::OP_LENGTHS[usize::from(op)] + reader::unit(units, cc + 1) as usize;
+                    frame.cc +=
+                        U::OP_LENGTHS[usize::from(op)] + reader::unit(units, frame.cc + 1) as usize;
                 }
 
                 OP_CLOSE | OP_COMMIT | OP_FAIL | OP_PRUNE | OP_SET_SOM | OP_SKIP | OP_THEN => {
-                    cc += U::OP_LENGTHS[usize::from(op)];
+                    frame.cc += U::OP_LENGTHS[usize::from(op)];
                 }
 
                 // Every opcode is listed above, so that a new one is
@@ -513,7 +692,9 @@ impl<U: CodeUnit> MinLength<'_, U> {
 
 /// Studies a compiled pattern and records the least length of a match.
 /// An error is the internal code of the original for a pattern whose code
-/// is broken. `_pcre2_study()` of the original.
+/// is broken, or 4 when a scan has no memory for its list of the groups it
+/// is inside. The original keeps them on its stack. `_pcre2_study()` of the
+/// original.
 pub(crate) fn study<U: CodeUnit>(re: &mut RealCode<U>) -> Result<(), i32> {
     let utf = re.overall_options & PCRE2_UTF != 0;
     let ucp = re.overall_options & PCRE2_UCP != 0;
@@ -534,6 +715,7 @@ pub(crate) fn study<U: CodeUnit>(re: &mut RealCode<U>) -> Result<(), i32> {
         re.start_bitmap = scan.map;
         match found {
             start_bits::Found::Unknown => return Err(1),
+            start_bits::Found::NoMemory => return Err(4),
             start_bits::Found::Done => use_start_bits(re, utf, ucp),
             _ => {}
         }
@@ -551,12 +733,13 @@ pub(crate) fn study<U: CodeUnit>(re: &mut RealCode<U>) -> Result<(), i32> {
             count: 0,
             backref_cache: [0; MAX_CACHE_BACKREF + 1],
         };
-        match scan.find_minlength(0, None) {
+        match scan.find_minlength(0) {
             Ok(min) => re.minlength = min.min(MAX_LENGTH) as u16,
             // The length stays zero.
             Err(NoLength::Unknown) => {}
             Err(NoLength::MissingGroup) => return Err(2),
             Err(NoLength::UnknownOpcode) => return Err(3),
+            Err(NoLength::NoMemory) => return Err(4),
         }
     }
     Ok(())

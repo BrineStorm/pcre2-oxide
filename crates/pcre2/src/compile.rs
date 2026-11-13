@@ -29,12 +29,11 @@ use crate::consts::*;
 use crate::context::CompileContext;
 use crate::find_bracket::{find_bracket, find_recurse};
 use crate::internal::{
-    CBITS_OFFSET, CTYPES_OFFSET, FCC_OFFSET, MAX_UTF_CODE_POINT, OP_ASSERT, OP_BRA, OP_END, OP_KET,
-    OP_KETRPOS, OP_SCOND, PCRE2_BSR_SET, PCRE2_DEREF_TABLES, PCRE2_FIRSTCASELESS,
-    PCRE2_FIRSTMAPSET, PCRE2_FIRSTSET, PCRE2_HASACCEPT, PCRE2_LASTCASELESS, PCRE2_LASTSET,
-    PCRE2_MATCH_EMPTY, PCRE2_NE_ATST_SET, PCRE2_NL_SET, PCRE2_NOJIT, PCRE2_NOTEMPTY_SET,
-    PCRE2_OPTIM_AUTO_POSSESS, PCRE2_OPTIM_DOTSTAR_ANCHOR, PCRE2_OPTIM_START_OPTIMIZE,
-    PCRE2_STARTLINE,
+    CBITS_OFFSET, CTYPES_OFFSET, FCC_OFFSET, MAX_UTF_CODE_POINT, OP_BRA, OP_END, PCRE2_BSR_SET,
+    PCRE2_DEREF_TABLES, PCRE2_FIRSTCASELESS, PCRE2_FIRSTMAPSET, PCRE2_FIRSTSET, PCRE2_HASACCEPT,
+    PCRE2_LASTCASELESS, PCRE2_LASTSET, PCRE2_MATCH_EMPTY, PCRE2_NE_ATST_SET, PCRE2_NL_SET,
+    PCRE2_NOJIT, PCRE2_NOTEMPTY_SET, PCRE2_OPTIM_AUTO_POSSESS, PCRE2_OPTIM_DOTSTAR_ANCHOR,
+    PCRE2_OPTIM_START_OPTIMIZE, PCRE2_STARTLINE,
 };
 use crate::newline::Newline;
 use crate::reader;
@@ -729,73 +728,9 @@ pub fn compile<U: CodeUnit>(
     // and so does the stack guard of the caller.
     let generated = generate_code(&mut cb, &start, ccontext)?;
 
-    // The scans of the code for the anchoring and the first code unit call
-    // themselves for every nested group. They get a stack for the depth
-    // of the pattern. The generator accepts no pattern that nests deeper
-    // than its workspace has room for the starts of nested groups.
-    let nesting =
-        usize::from(cb.max_nest_depth).min(compile_work_size(U::LINK_SIZE) / (1 + U::LINK_SIZE));
-    with_stack(nesting, || {
-        finish_compile(&mut cb, &start, ccontext, generated)
-    })
-    .unwrap_or(Err(CompileError::new(ERR21, 0)))
-}
-
-/// The stack that one level of nesting may take in the scans of the code
-/// that call themselves, with room to spare.
-const STACK_PER_LEVEL: usize = 8 * 1024;
-
-/// The depth of nesting up to which those scans run on the stack of the
-/// caller.
-const INLINE_NESTING: usize = 32;
-
-/// The deepest that the study can go. Its scans stop after 1000 calls or
-/// levels, and the groups inside each level add the nesting of the
-/// pattern.
-const STUDY_DEPTH_LIMIT: usize = 4096;
-
-/// Runs a piece of work that calls itself up to `depth` times inside
-/// itself. A shallow one runs in place. A deep one runs in a thread of its
-/// own with a stack for its depth, so that the stack of the caller is no
-/// limit. The original leaves that to the caller and to its stack guard.
-/// Returns nothing when the thread cannot be started. A panic in the work
-/// goes on in the caller.
-fn with_stack<T: Send>(depth: usize, work: impl FnOnce() -> T + Send) -> Option<T> {
-    if depth <= INLINE_NESTING {
-        return Some(work());
-    }
-    let size = (depth + INLINE_NESTING) * STACK_PER_LEVEL;
-    std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .stack_size(size)
-            .spawn_scoped(scope, work)
-            .ok()
-            .map(|thread| match thread.join() {
-                Ok(result) => result,
-                Err(payload) => std::panic::resume_unwind(payload),
-            })
-    })
-}
-
-/// The deepest nesting of groups in compiled code. A repeat of a group
-/// with a limit nests copies of it, so the code can nest deeper than the
-/// pattern.
-fn code_nesting<U: CodeUnit>(code: &[U], utf: bool) -> usize {
-    let (mut depth, mut deepest, mut at) = (0usize, 0, 0);
-    while at < code.len() {
-        match reader::op(code, at) {
-            OP_END => break,
-            OP_ASSERT..=OP_SCOND => {
-                depth += 1;
-                deepest = deepest.max(depth);
-            }
-            OP_KET..=OP_KETRPOS => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-        // Damaged code must not stop the walk.
-        at = reader::next_item(code, at, utf).max(at + 1);
-    }
-    deepest
+    // The scans of the code for the anchoring, the first code unit and the
+    // study take no stack for the depth of the pattern either.
+    finish_compile(&mut cb, &start, ccontext, generated)
 }
 
 /// What the two runs of the code generator give.
@@ -1103,27 +1038,13 @@ fn finish_compile<U: CodeUnit>(
     };
 
     if start.optim_flags & PCRE2_OPTIM_START_OPTIMIZE != 0 {
-        // The study finds the least length of a match. It fails only on
-        // code that is broken. It calls itself for each group that it
-        // enters, which the nesting of the code limits, and for each
-        // call of a group or back reference that it follows. A chain of
-        // those enters each group once at most, and each group in it adds
-        // the nesting of the code again. A level of nesting takes two
-        // levels of the study, which runs the scan of the least length and
-        // the one of the start map. Most patterns stay on the stack of the
-        // caller.
-        let utf = re.overall_options & PCRE2_UTF != 0;
-        let nesting = 2 * (code_nesting(&re.code, utf) + 2);
-        let depth = if cb.had_recurse || cb.top_backref > 0 {
-            nesting.saturating_mul(cb.bracount as usize + 2)
-        } else {
-            nesting
-        };
-        let depth = depth.min(STUDY_DEPTH_LIMIT);
-        match with_stack(depth, || crate::study::study(&mut re)) {
-            Some(Ok(())) => {}
-            Some(Err(_)) => return Err(CompileError::new(ERR31, 0)),
-            None => return Err(CompileError::new(ERR21, 0)),
+        // The study finds the least length of a match and the code units
+        // that can start one. It fails on code that is broken, and when
+        // its scans have no memory for the lists of the groups that they
+        // are inside. The original, which has them on its stack, gives
+        // this error for every failure of the study.
+        if crate::study::study(&mut re).is_err() {
+            return Err(CompileError::new(ERR31, 0));
         }
         // A map of starting code units implies a length of one or more.
         if re.flags & PCRE2_FIRSTMAPSET != 0 && minminlength == 0 {
@@ -1140,7 +1061,7 @@ fn finish_compile<U: CodeUnit>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::internal::{OP_CHAR, PCRE2_OPTIMIZATION_ALL};
+    use crate::internal::{OP_CHAR, OP_KET, PCRE2_OPTIMIZATION_ALL};
     use std::sync::{Arc, Mutex};
 
     fn start(pattern: &[u8], options: u32) -> Result<Start, CompileError> {
@@ -1478,7 +1399,7 @@ mod tests {
     }
 
     #[test]
-    fn deep_nesting_is_compiled_on_a_stack_of_its_own() {
+    fn deep_nesting_has_the_limits_of_the_original() {
         let mut context = CompileContext::new();
         context.set_parens_nest_limit(100_000);
         let nested = |open: &[u8], close: &[u8], count: usize| {
@@ -1610,9 +1531,8 @@ mod tests {
             assert!(run(b"(", close, 900).is_ok(), "{close:?}");
             assert_eq!(run(b"(?>", close, 2000), Err(ERR86), "{close:?}");
         }
-        // Copies of a group double the code with each level. The study
-        // of the code still calls itself for a nested group. It gets a
-        // stack of its own when the code nests deeper than 32 groups.
+        // Copies of a group double the code with each level, and the code
+        // nests deeper than the pattern.
         let copies = |open: &[u8], close: &[u8], count| {
             let inside = nested(open, close, count);
             on_small_stack::<U>([b"(?>".repeat(40), inside, b")".repeat(40)].concat())
@@ -1631,28 +1551,115 @@ mod tests {
         deep_repeats_take_no_stack::<u32>();
     }
 
-    #[test]
-    fn deep_study_fits_a_small_stack() {
-        // A chain of calls and nested copies of a repeated group take the
-        // study deeper than the nesting of the pattern.
-        let run = |pattern: Vec<u8>| {
-            std::thread::Builder::new()
-                .stack_size(256 << 10)
-                .spawn(move || compile(&pattern, 0, None).map(|code| code.re.minlength))
-                .unwrap()
-                .join()
-                .unwrap()
-                .map_err(|e| e.code)
-        };
-        let mut chain = b"(?1)".to_vec();
-        for i in 2..=600 {
-            chain.extend_from_slice(format!("(a(?{i}))").as_bytes());
+    /// What the study finds for a pattern of ASCII characters in one width,
+    /// compiled in a thread with a stack of 64 KiB. It is the least length
+    /// of a match and whether the pattern has a map of its start.
+    fn study_on_small_stack<U: CodeUnit>(pattern: Vec<u8>) -> Result<(u16, bool), i32> {
+        std::thread::Builder::new()
+            .stack_size(64 << 10)
+            .spawn(move || {
+                let units: Vec<U> = pattern.iter().map(|&c| U::from_u32(c.into())).collect();
+                let mut context = CompileContext::new();
+                context.set_parens_nest_limit(100_000);
+                compile(&units, 0, Some(&context))
+                    .map(|code| (code.re.minlength, code.re.flags & PCRE2_FIRSTMAPSET != 0))
+                    .map_err(|e| e.code)
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    /// `count` groups in a row. Each has `a` and what `link` gives for the
+    /// number of the group after it. The last one has `a` alone.
+    fn chain(start: &[u8], count: usize, link: impl Fn(usize) -> String) -> Vec<u8> {
+        let mut pattern = start.to_vec();
+        for group in 1..count {
+            pattern.extend(format!("(a{})", link(group + 1)).bytes());
         }
-        chain.extend_from_slice(b"(a)");
-        let wrapped = [b"(?:".repeat(40), chain.clone(), b")".repeat(40)].concat();
-        assert!(run(chain).is_ok());
-        assert!(run(wrapped).is_ok());
-        assert_eq!(run(b"(?:a?){0,999}b".to_vec()), Ok(1));
+        pattern.extend(b"(a)");
+        pattern
+    }
+
+    /// The results are the ones of the original, read from its libraries.
+    fn deep_study_takes_no_stack<U: CodeUnit>() {
+        let run = study_on_small_stack::<U>;
+
+        // Each group calls the next one, so the scan of the least length
+        // follows the calls to the last group. After a thousand scans of
+        // groups it gives up, and the required code unit gives the length.
+        let call = |next: usize| format!("(?{next})");
+        assert_eq!(run(chain(b"(?1)", 10, call)), Ok((65, false)));
+        assert_eq!(run(chain(b"", 10, call)), Ok((55, false)));
+        assert_eq!(run(chain(b"(?1)", 1000, call)), Ok((1, false)));
+        assert_eq!(run(chain(b"", 3000, call)), Ok((2, false)));
+        let wrapped = nested(b"(?>", b")", 40);
+        let wrapped = [&wrapped[..120], &chain(b"(?1)", 600, call), &wrapped[121..]].concat();
+        assert_eq!(run(wrapped), Ok((1, false)));
+        assert_eq!(run(b"(?1)(a(?2)|b)(c(?1)|d)x".to_vec()), Ok((4, false)));
+
+        // A back reference has the length of its group. The group may
+        // come after it and have a reference to the group after itself.
+        let back = |next: usize| format!("\\{next}");
+        assert_eq!(run(chain(b"", 10, back)), Ok((55, false)));
+        assert_eq!(run(chain(b"", 128, back)), Ok((520, false)));
+        let both = |next: usize| format!("\\{next}(?{next})");
+        assert_eq!(run(chain(b"(?1)", 10, both)), Ok((3059, false)));
+        assert_eq!(run(chain(b"(?1)", 128, both)), Ok((1, false)));
+        // References by a name of two groups, each to the next name.
+        let named = |count: usize| {
+            let mut pattern = b"(?J)".to_vec();
+            for n in 1..count {
+                let next = n + 1;
+                let pair = format!("(?<n{n}>a\\k<n{next}>)(?<n{n}>bb\\k<n{next}>)");
+                pattern.extend(pair.bytes());
+            }
+            pattern.extend(format!("(?<n{count}>a)(?<n{count}>bb)").bytes());
+            pattern
+        };
+        assert_eq!(run(named(2)), Ok((8, false)));
+        assert_eq!(run(named(64)), Ok((2, false)));
+
+        // Groups inside one another. The scan for the map of the start
+        // gives up at the thousandth group and the one for the least
+        // length after it.
+        assert_eq!(run(nested(b"(?>b|", b")", 999)), Ok((1, true)));
+        assert_eq!(run(nested(b"(?>b|", b")", 1000)), Ok((1, false)));
+        assert_eq!(run(nested(b"(?>b|", b")", 1001)), Ok((0, false)));
+        assert_eq!(run(nested(b"(?>b|", b")", 1400)), Ok((0, false)));
+        assert_eq!(run(nested(b"(?(?=a)", b"|b)", 1000)), Ok((1, false)));
+        assert_eq!(run(nested(b"(?(?=a)", b"|b)", 1001)), Ok((0, false)));
+        assert_eq!(run(nested(b"(b|", b")", 900)), Ok((1, true)));
+        assert_eq!(run(nested(b"(", b")", 900)), Ok((1, false)));
+        // Groups that may be skipped, with what follows them.
+        let optional = |close: &[u8], count| [nested(b"(?>", close, count), b"z".to_vec()].concat();
+        assert_eq!(run(optional(b")?", 999)), Ok((1, true)));
+        assert_eq!(run(optional(b")?", 1000)), Ok((1, false)));
+        assert_eq!(run(optional(b")??", 999)), Ok((1, true)));
+        assert_eq!(run(optional(b")*", 1400)), Ok((1, false)));
+        // Many groups in a row count like groups inside one another.
+        assert_eq!(
+            run([b"(?:a|b)?".repeat(999), b"c".to_vec()].concat()),
+            Ok((1, true))
+        );
+        assert_eq!(
+            run([b"(?:a|b)?".repeat(1000), b"c".to_vec()].concat()),
+            Ok((1, false))
+        );
+        assert_eq!(run(b"(a)".repeat(1100)), Ok((2, false)));
+
+        // Nested copies of a repeated group take the scans deeper than
+        // the nesting of the pattern.
+        assert_eq!(run(nested(b"(?:", b"){2}", 8)), Ok((256, false)));
+        assert_eq!(run(nested(b"(?:", b"){2}", 10)), Ok((2, false)));
+        assert_eq!(run(b"(?:a?){0,999}b".to_vec()), Ok((1, false)));
+    }
+
+    #[test]
+    fn deep_study_takes_no_stack_of_the_caller() {
+        deep_study_takes_no_stack::<u8>();
+        deep_study_takes_no_stack::<u16>();
+        deep_study_takes_no_stack::<u32>();
     }
 
     #[test]
@@ -1716,9 +1723,8 @@ mod tests {
 
     #[test]
     fn guard_runs_in_the_thread_of_the_caller() {
-        // The pattern nests so deeply that the scans of the code that call
-        // themselves run in a thread of their own. The code generator and
-        // the guard stay in the thread of the caller.
+        // The whole compilation runs in the thread of the caller, however
+        // deep the pattern nests, and the guard with it.
         let pattern = nested(b"(", b")", 200);
         let guarded = |limit: u32| {
             let caller = std::thread::current().id();

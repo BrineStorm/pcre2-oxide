@@ -177,6 +177,11 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   `maint/grep_test.sh` runs the RunGrepTest script of the original with it and with the
   test driver, and every part of the script passes.
 
+- The compiler takes no stack for the depth of a pattern. The lengths of lookbehinds, the
+  code generator, the checks of the anchoring and of the first code unit, the least length
+  and the start map run in loops with lists of their own, in the thread of the caller. The
+  compile recursion guard is called there, with the depths of the original.
+
 The driver prints a `** Not implemented` line only for the `memory` modifier on a subject
 line, which shows the memory that a match takes in the original. Among the test files only
 `testinputheap` uses it, and the RunTest script runs that file on request.
@@ -204,17 +209,10 @@ way.
 
 The queue closes the known gaps below, in this order.
 
-1. Test driver. The command line of the original with all its options, the version banner,
-   the standard error stream of Windows, colour, timing, the interactive mode, `-LP`, `-LS`
-   and the helpers of the Windows test scripts. A corpus of answers of the test program of
-   the original, and the RunTest scripts of the original passing with the driver.
-2. Compiler without recursion. The lookbehind lengths, the code generator, the anchoring,
-   the least length and the start map run in loops with stacks of their own, and the
-   thread for deep patterns goes away.
-3. Deserialized code is checked before it is trusted, with a fuzzer for all three widths.
-4. `pcre2grep` on Windows behaves like the original built there, reads `.gz` and `.bz2`
+1. Deserialized code is checked before it is trusted, with a fuzzer for all three widths.
+2. `pcre2grep` on Windows behaves like the original built there, reads `.gz` and `.bz2`
    files and passes `RunGrepTest.bat`.
-5. Memory. The library asks the memory functions of the caller for the same blocks as the
+3. Memory. The library asks the memory functions of the caller for the same blocks as the
    original, with the frames of a match in one buffer of the size of the original. The
    driver gets `\=memory`, `-malloc` and `-unittest`.
 
@@ -229,14 +227,6 @@ The queue closes the known gaps below, in this order.
   restart. The original accepts the count and reads past the workspace.
 - A DFA match takes no stack for nested assertions and calls of groups. Their memory is
   on the heap, within the heap limit, where the original also uses its stack.
-- A pattern that nests more than 32 groups, or whose calls of groups can take the study
-  deeper than that, has its code scanned for the anchoring, the first code unit and the
-  study in a thread of its own, with a stack for its depth. The original uses the stack
-  of the caller and leaves the check to an optional stack guard. The lengths of
-  lookbehinds are measured and the code is generated in loops on the stack of the
-  caller, which take no stack for the depth of the pattern. The compile recursion guard
-  is called there, with the depths of the original.
-
 - `testinput3`, the test of a French locale, passes 26 of its 28 tests on Windows. The
   universal C runtime counts the superscript digits as alphanumeric, unlike the systems of
   the expected outputs. The test program of the original, built with MinGW, gives the same
@@ -256,8 +246,7 @@ The queue closes the known gaps below, in this order.
   original leaves them as the memory had them.
 - When a memory function of the caller has no memory for the work of the library, the
   call goes on with memory from the system and then reports the error of the original.
-  Callouts of that call have run by then. A pattern that is compiled in a thread of its
-  own takes the memory of that thread from the system.
+  Callouts of that call have run by then.
 - `pcre2_maketables()` of the C interface reads the locale of the universal C runtime on
   Windows, which programs of current compilers use. A program on the older `msvcrt.dll`
   gets the tables of the locale that the universal C runtime has.

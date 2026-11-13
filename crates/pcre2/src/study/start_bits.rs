@@ -26,6 +26,31 @@ pub(super) enum Found {
     Unknown,
     /// Too many groups inside one another.
     TooDeep,
+    /// No memory for the list of the scans that wait for another one.
+    NoMemory,
+}
+
+/// The scan of one group, with the local variables of `set_start_bits()`
+/// of the original. The scans that wait for the scan of a group inside
+/// are in a list, where the original has them on its stack.
+struct Frame {
+    /// The start of the branch that is scanned.
+    code: usize,
+    /// The place of the scan in the branch. It is the group inside while
+    /// the scan waits for it.
+    tcode: usize,
+    yield_: Found,
+    /// The group inside may be skipped, so the scan goes on after it even
+    /// when every match of it starts with a code unit of the map.
+    optional: bool,
+}
+
+/// How a scan goes on.
+enum Step {
+    /// The group at this index is scanned first.
+    Call(usize),
+    /// The scan is complete.
+    Return(Found),
 }
 
 /// The scan of the code for the map.
@@ -342,22 +367,104 @@ impl<U: CodeUnit> StartBits<'_, U> {
 
     /// Scans the branches of the group at `code` and sets the bits of the
     /// code units that can start them, `set_start_bits()`.
-    pub fn set_start_bits(&mut self, mut code: usize) -> Found {
-        // In UTF-8 the bytes from 128 on start characters of their own.
-        let table_limit = if U::WIDTH == 8 && self.utf { 16 } else { 32 };
-        let mut yield_ = Found::Done;
+    ///
+    /// The original calls itself for a group in a branch. Here the scan of
+    /// a group runs until it reaches a group inside. It waits in a list
+    /// then, and goes on when the scan of that group is complete. The
+    /// order of the scans is the one of the calls in the original.
+    pub fn set_start_bits(&mut self, code: usize) -> Found {
+        let Some(mut frame) = self.open(code) else {
+            return Found::TooDeep;
+        };
+        let mut callers: Vec<Frame> = Vec::new();
+        // What the scan of the group inside found.
+        let mut returned = None;
+        loop {
+            match self.scan(&mut frame, returned.take()) {
+                Step::Call(group) => {
+                    let Some(inside) = self.open(group) else {
+                        return Found::TooDeep;
+                    };
+                    if callers.try_reserve(1).is_err() {
+                        return Found::NoMemory;
+                    }
+                    callers.push(std::mem::replace(&mut frame, inside));
+                }
+                Step::Return(found @ (Found::Done | Found::Continue)) => match callers.pop() {
+                    Some(caller) => {
+                        frame = caller;
+                        returned = Some(found);
+                    }
+                    None => return found,
+                },
+                // Every scan that waits passes these on, so they end the
+                // whole scan.
+                Step::Return(found) => return found,
+            }
+        }
+    }
+
+    /// The first item of the branch that starts at `code`.
+    fn branch_start(&self, code: usize) -> usize {
+        let mut tcode = code + 1 + U::LINK_SIZE;
+        if matches!(self.op(code), OP_CBRA | OP_SCBRA | OP_CBRAPOS | OP_SCBRAPOS) {
+            tcode += U::IMM2_SIZE;
+        }
+        tcode
+    }
+
+    /// Starts the scan of the group at `code`. Gives nothing when the
+    /// groups scanned so far are too many. The original counts its calls,
+    /// it does not measure their depth, and the count also limits the
+    /// scans that wait for another one.
+    fn open(&mut self, code: usize) -> Option<Frame> {
         self.calls += 1;
         if self.calls > 1000 {
-            return Found::TooDeep;
+            return None;
         }
+        Some(Frame {
+            code,
+            tcode: self.branch_start(code),
+            yield_: Found::Done,
+            optional: false,
+        })
+    }
+
+    /// Scans the group of `frame` until it is complete or reaches a group
+    /// inside. `returned` is what the scan of the group that it waited for
+    /// found, which is a map or a group that may match nothing. At the
+    /// start it is nothing. The loops of `set_start_bits()` of the
+    /// original.
+    fn scan(&mut self, frame: &mut Frame, returned: Option<Found>) -> Step {
+        // In UTF-8 the bytes from 128 on start characters of their own.
+        let table_limit = if U::WIDTH == 8 && self.utf { 16 } else { 32 };
+        let mut code = frame.code;
+        let mut tcode = frame.tcode;
+        let mut yield_ = frame.yield_;
+        let mut try_next = true;
+
+        // The scan goes on after the group for which it waited. A group
+        // that must be there and has a map ends the branch.
+        if let Some(found) = returned {
+            if found == Found::Done && !frame.optional {
+                try_next = false;
+            } else {
+                tcode = self.after_group(tcode);
+            }
+        }
+        // Keeps the place of the scan and asks for the scan of the group
+        // at it.
+        let mut call = |code, tcode, yield_, optional| {
+            *frame = Frame {
+                code,
+                tcode,
+                yield_,
+                optional,
+            };
+            Step::Call(tcode)
+        };
 
         loop {
-            let mut tcode = code + 1 + U::LINK_SIZE;
-            if matches!(self.op(code), OP_CBRA | OP_SCBRA | OP_CBRAPOS | OP_SCBRAPOS) {
-                tcode += U::IMM2_SIZE;
-            }
-
-            let mut try_next = true;
             while try_next {
                 let op = self.op(tcode);
                 match op {
@@ -375,7 +482,7 @@ impl<U: CodeUnit> StartBits<'_, U> {
                     | OP_PRUNE | OP_PRUNE_ARG | OP_RECURSE | OP_REF | OP_REFI | OP_REVERSE
                     | OP_VREVERSE | OP_RREF | OP_SCOND | OP_SET_SOM | OP_SKIP | OP_SKIP_ARG
                     | OP_SOD | OP_SOM | OP_THEN | OP_THEN_ARG | OP_ECLASS => {
-                        return Found::Fail;
+                        return Step::Return(Found::Fail);
                     }
 
                     // ^ without multiline stands only at the start of an
@@ -386,7 +493,7 @@ impl<U: CodeUnit> StartBits<'_, U> {
                     // cases of a character does.
                     OP_PROP => {
                         if self.op(tcode + 1) != PT_CLIST {
-                            return Found::Fail;
+                            return Step::Return(Found::Fail);
                         }
                         let set = usize::from(self.op(tcode + 2));
                         for &c in UCD_CASELESS_SETS[set..]
@@ -421,23 +528,16 @@ impl<U: CodeUnit> StartBits<'_, U> {
                             | OP_NOT_WORDCHAR | OP_WHITESPACE | OP_NOT_WHITESPACE => true,
                             _ => false,
                         };
-                        if sets_start {
-                            tcode = ncode;
-                        } else {
-                            match self.group(tcode) {
-                                Ok(Some(next)) => tcode = next,
-                                Ok(None) => try_next = false,
-                                Err(found) => return found,
-                            }
+                        if !sets_start {
+                            return call(code, tcode, yield_, false);
                         }
+                        tcode = ncode;
                     }
 
                     OP_BRA | OP_SBRA | OP_CBRA | OP_SCBRA | OP_BRAPOS | OP_SBRAPOS | OP_CBRAPOS
-                    | OP_SCBRAPOS | OP_ONCE | OP_SCRIPT_RUN => match self.group(tcode) {
-                        Ok(Some(next)) => tcode = next,
-                        Ok(None) => try_next = false,
-                        Err(found) => return found,
-                    },
+                    | OP_SCBRAPOS | OP_ONCE | OP_SCRIPT_RUN => {
+                        return call(code, tcode, yield_, false);
+                    }
 
                     // The end of a branch without a code unit that a match
                     // must start with.
@@ -445,7 +545,9 @@ impl<U: CodeUnit> StartBits<'_, U> {
                         yield_ = Found::Continue;
                         try_next = false;
                     }
-                    OP_KET | OP_KETRMAX | OP_KETRMIN | OP_KETRPOS => return Found::Continue,
+                    OP_KET | OP_KETRMAX | OP_KETRMIN | OP_KETRPOS => {
+                        return Step::Return(Found::Continue);
+                    }
 
                     OP_CALLOUT => tcode += U::OP_LENGTHS[usize::from(OP_CALLOUT)],
                     OP_CALLOUT_STR => tcode += self.link(tcode + 1 + 2 * U::LINK_SIZE),
@@ -458,12 +560,7 @@ impl<U: CodeUnit> StartBits<'_, U> {
                     // A group that may be skipped adds its bits and the scan
                     // goes on after it.
                     OP_BRAZERO | OP_BRAMINZERO | OP_BRAPOSZERO => {
-                        tcode += 1;
-                        let found = self.set_start_bits(tcode);
-                        if matches!(found, Found::Fail | Found::Unknown | Found::TooDeep) {
-                            return found;
-                        }
-                        tcode = self.after_group(tcode);
+                        return call(code, tcode + 1, yield_, true);
                     }
                     OP_SKIPZERO => tcode = self.after_group(tcode + 1),
 
@@ -522,7 +619,7 @@ impl<U: CodeUnit> StartBits<'_, U> {
                             tcode += U::IMM2_SIZE;
                         }
                         if !self.set_char_type_bits(self.op(tcode + 1), table_limit) {
-                            return Found::Fail;
+                            return Step::Return(Found::Fail);
                         }
                         tcode += 2;
                     }
@@ -532,7 +629,7 @@ impl<U: CodeUnit> StartBits<'_, U> {
                         if op == OP_XCLASS {
                             let flags = self.op(tcode + 1 + U::LINK_SIZE);
                             if flags & XCL_HASPROP != 0 || flags & (XCL_MAP | XCL_NOT) == XCL_NOT {
-                                return Found::Fail;
+                                return Step::Return(Found::Fail);
                             }
                             if flags & XCL_MAP != 0 {
                                 classmap = Some(tcode + 1 + U::LINK_SIZE + 1);
@@ -552,7 +649,7 @@ impl<U: CodeUnit> StartBits<'_, U> {
                                     self.add_xclass_list(list)
                                 };
                                 if !known {
-                                    return Found::Unknown;
+                                    return Step::Return(Found::Unknown);
                                 }
                                 if let Some(map) = classmap {
                                     self.add_class_map(map);
@@ -589,25 +686,16 @@ impl<U: CodeUnit> StartBits<'_, U> {
                         }
                     }
 
-                    _ => return Found::Unknown,
+                    _ => return Step::Return(Found::Unknown),
                 }
             }
 
             code += self.link(code + 1);
             if self.op(code) != OP_ALT {
-                return yield_;
+                return Step::Return(yield_);
             }
-        }
-    }
-
-    /// Scans a group in a branch. Gives the position after it when the
-    /// scan goes on there, nothing when the group ends the branch, or the
-    /// result that ends the scan.
-    fn group(&mut self, tcode: usize) -> Result<Option<usize>, Found> {
-        match self.set_start_bits(tcode) {
-            Found::Done => Ok(None),
-            Found::Continue => Ok(Some(self.after_group(tcode))),
-            found => Err(found),
+            tcode = self.branch_start(code);
+            try_next = true;
         }
     }
 
