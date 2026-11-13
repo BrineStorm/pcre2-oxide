@@ -416,20 +416,17 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
     }
 
     /// Passes an error through the functions that wait for a call, from
-    /// the innermost one, as their returns do in the original. A capture
-    /// group is marked as one without a length. A lookbehind gives its
-    /// place to an error that has no offset yet. A lookbehind further
-    /// inside or the error itself may have set one.
+    /// the innermost one, as their returns do in the original. A lookbehind
+    /// gives its place to an error that has no offset yet. A lookbehind
+    /// further inside or the error itself may have set one. The marks that
+    /// the original sets on the groups on the way are not kept, because
+    /// the error ends the compilation.
     fn fail_callers(&mut self) {
         while let Some(frame) = self.frames.pop() {
-            match frame {
-                Frame::Group(group) if group.group > 0 => {
-                    self.groupinfo[2 * group.group as usize] |= GI_NOT_FIXED_LENGTH;
-                }
-                Frame::Lookbehind(lookbehind) if self.cb.erroroffset == PCRE2_UNSET => {
+            if let Frame::Lookbehind(lookbehind) = frame {
+                if self.cb.erroroffset == PCRE2_UNSET {
                     self.cb.erroroffset = lookbehind.offset;
                 }
-                _ => {}
             }
         }
     }

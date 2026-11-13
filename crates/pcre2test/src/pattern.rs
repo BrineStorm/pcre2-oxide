@@ -260,7 +260,8 @@ impl<U: CodeUnit> Session<'_, U> {
                 // The original stops when it cannot get the memory.
                 Err(ExpandError::Memory(size)) => {
                     let message = format!("pcre2test: malloc({size}) failed\n");
-                    self.err.extend_from_slice(message.as_bytes());
+                    let on = self.colour_errors;
+                    crate::colour::coloured(&mut self.err, on, Clr::TestError, message.as_bytes());
                     return Err(1);
                 }
             };
@@ -494,6 +495,10 @@ impl<U: CodeUnit> Session<'_, U> {
                         Clr::TestError,
                         "** \\P, \\p, and \\X are not allowed after the #forbid_utf command\n",
                     );
+                    // The original has made it the compiled pattern by then,
+                    // so its subject lines are skipped as subject lines.
+                    self.compiled_code = Some(Rc::new(code));
+                    self.active_pattern = true;
                     return Ok(Outcome::Skip);
                 }
 

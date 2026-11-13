@@ -250,10 +250,10 @@ fn run_session_with<U: CodeUnit>(input: &[u8], files: &Path, settings: &Settings
     }
     let exit_code = session.main_loop();
     Run {
-        output: session.out,
-        errors: session.err,
-        echoes: session.echoes,
-        test_starts: session.test_starts,
+        output: std::mem::take(&mut session.out),
+        errors: std::mem::take(&mut session.err),
+        echoes: std::mem::take(&mut session.echoes),
+        test_starts: std::mem::take(&mut session.test_starts),
         exit_code,
     }
 }
@@ -262,10 +262,10 @@ fn run_session<U: CodeUnit>(input: &[u8], files: &Path) -> Run {
     let mut session = Session::<U>::in_dir(input, files);
     let exit_code = session.main_loop();
     Run {
-        output: session.out,
-        errors: session.err,
-        echoes: session.echoes,
-        test_starts: session.test_starts,
+        output: std::mem::take(&mut session.out),
+        errors: std::mem::take(&mut session.err),
+        echoes: std::mem::take(&mut session.echoes),
+        test_starts: std::mem::take(&mut session.test_starts),
         exit_code,
     }
 }
@@ -365,6 +365,14 @@ struct Session<'a, U: CodeUnit = u8> {
 impl<'a> Session<'a> {
     fn new(input: &'a [u8]) -> Self {
         Self::in_dir(input, Path::new("."))
+    }
+}
+
+/// The colour of the output belongs to the session. The functions of the
+/// crate that print without one find it off again.
+impl<U: CodeUnit> Drop for Session<'_, U> {
+    fn drop(&mut self) {
+        colour::set_output_colour(false);
     }
 }
 
@@ -559,6 +567,8 @@ impl<'a, U: CodeUnit> Session<'a, U> {
                 colour::Clr::Input
             };
             self.echo(clr, line);
+            // The original flushes its output after the copy of each line.
+            self.flush();
             if self.preprocess_only && line[0] != b'#' {
                 continue;
             }
@@ -624,8 +634,9 @@ impl<'a, U: CodeUnit> Session<'a, U> {
             self.print("\n");
         }
         if self.timing.show_totals {
-            let totals = self.timing.totals();
-            self.print(&totals);
+            for line in self.timing.totals() {
+                self.cprint(colour::Clr::Profiling, &line);
+            }
         }
         0
     }

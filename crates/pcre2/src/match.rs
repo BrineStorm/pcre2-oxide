@@ -129,7 +129,12 @@ fn run_match<U: CodeUnit>(
             if start_offset > 0 {
                 return PCRE2_ERROR_BADUTFOFFSET;
             }
-            return PCRE2_ERROR_UTF8_ERR20;
+            // An isolated continuation byte, or a low surrogate in 16 bits.
+            return if U::WIDTH == 8 {
+                PCRE2_ERROR_UTF8_ERR20
+            } else {
+                PCRE2_ERROR_UTF16_ERR3
+            };
         }
         check_subject = start_match;
         if !skipped_bad_start {

@@ -268,3 +268,145 @@ mod ansi {
         arg.as_encoded_bytes().to_vec()
     }
 }
+
+/// `isatty()` of the C library for one of the standard streams, 0 to 2,
+/// which the original asks for a terminal. On Windows it is true for a
+/// console and for other devices of characters, and false for the pipes of
+/// terminals such as mintty.
+pub fn c_isatty(fd: i32) -> bool {
+    terminal::isatty(fd)
+}
+
+/// Reads a line of the standard input with `fgets()` of the C library, as
+/// the original reads from a terminal, with its newline. Nothing at the end.
+pub fn c_stdin_line() -> Option<Vec<u8>> {
+    terminal::stdin_line()
+}
+
+/// Writes to the standard output with `fwrite()` of the C library in binary
+/// mode, as the original does, and flushes it. False when the C library is
+/// not at hand.
+pub fn c_write_stdout(bytes: &[u8]) -> bool {
+    terminal::write_stdout(bytes)
+}
+
+#[cfg(all(windows, not(miri)))]
+mod terminal {
+    use std::ffi::{c_char, c_int, c_void};
+    use std::sync::OnceLock;
+
+    use super::function;
+
+    type Isatty = unsafe extern "C" fn(c_int) -> c_int;
+    type Iob = unsafe extern "C" fn(u32) -> *mut c_void;
+    type Fgets = unsafe extern "C" fn(*mut c_char, c_int, *mut c_void) -> *mut c_char;
+    type Fwrite = unsafe extern "C" fn(*const c_void, usize, usize, *mut c_void) -> usize;
+    type Fflush = unsafe extern "C" fn(*mut c_void) -> c_int;
+    type Setmode = unsafe extern "C" fn(c_int, c_int) -> c_int;
+
+    /// The functions of the runtime for the standard streams.
+    struct Crt {
+        isatty: Isatty,
+        iob: Iob,
+        fgets: Fgets,
+        fwrite: Fwrite,
+        fflush: Fflush,
+    }
+
+    fn crt() -> Option<&'static Crt> {
+        static CRT: OnceLock<Option<Crt>> = OnceLock::new();
+        CRT.get_or_init(|| {
+            let (isatty, iob, fgets, fwrite, fflush, setmode) = (
+                function(c"_isatty")?,
+                function(c"__acrt_iob_func")?,
+                function(c"fgets")?,
+                function(c"fwrite")?,
+                function(c"fflush")?,
+                function(c"_setmode")?,
+            );
+            // SAFETY: the functions have these types. The standard output
+            // goes into binary mode once, as in main() of the original.
+            unsafe {
+                let setmode = std::mem::transmute::<*mut c_void, Setmode>(setmode);
+                const O_BINARY: c_int = 0x8000;
+                setmode(1, O_BINARY);
+                Some(Crt {
+                    isatty: std::mem::transmute::<*mut c_void, Isatty>(isatty),
+                    iob: std::mem::transmute::<*mut c_void, Iob>(iob),
+                    fgets: std::mem::transmute::<*mut c_void, Fgets>(fgets),
+                    fwrite: std::mem::transmute::<*mut c_void, Fwrite>(fwrite),
+                    fflush: std::mem::transmute::<*mut c_void, Fflush>(fflush),
+                })
+            }
+        })
+        .as_ref()
+    }
+
+    pub fn isatty(fd: i32) -> bool {
+        // SAFETY: isatty() takes any number and answers 0 for a bad one.
+        crt().is_some_and(|crt| unsafe { (crt.isatty)(fd) } != 0)
+    }
+
+    pub fn stdin_line() -> Option<Vec<u8>> {
+        let crt = crt()?;
+        let mut line = Vec::new();
+        let mut buffer = [0u8; 1024];
+        loop {
+            // SAFETY: the stream is the standard input of the runtime, and
+            // fgets() writes at most the size of the buffer, ending with a
+            // zero.
+            let read = unsafe {
+                let stdin = (crt.iob)(0);
+                (crt.fgets)(buffer.as_mut_ptr().cast(), buffer.len() as c_int, stdin)
+            };
+            if read.is_null() {
+                return (!line.is_empty()).then_some(line);
+            }
+            let length = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+            line.extend_from_slice(&buffer[..length]);
+            if line.ends_with(b"\n") || length < buffer.len() - 1 {
+                return Some(line);
+            }
+        }
+    }
+
+    pub fn write_stdout(bytes: &[u8]) -> bool {
+        let Some(crt) = crt() else {
+            return false;
+        };
+        // SAFETY: the stream is the standard output of the runtime, and
+        // fwrite() reads the given number of bytes.
+        unsafe {
+            let stdout = (crt.iob)(1);
+            (crt.fwrite)(bytes.as_ptr().cast(), 1, bytes.len(), stdout);
+            (crt.fflush)(stdout);
+        }
+        true
+    }
+}
+
+#[cfg(any(not(windows), miri))]
+mod terminal {
+    use std::io::{BufRead, IsTerminal};
+
+    pub fn isatty(fd: i32) -> bool {
+        match fd {
+            0 => std::io::stdin().is_terminal(),
+            1 => std::io::stdout().is_terminal(),
+            2 => std::io::stderr().is_terminal(),
+            _ => false,
+        }
+    }
+
+    pub fn stdin_line() -> Option<Vec<u8>> {
+        let mut line = Vec::new();
+        match std::io::stdin().lock().read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => None,
+            Ok(_) => Some(line),
+        }
+    }
+
+    pub fn write_stdout(_bytes: &[u8]) -> bool {
+        false
+    }
+}

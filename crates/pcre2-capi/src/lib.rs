@@ -32,7 +32,7 @@ mod substitute;
 mod substring;
 
 pub use allocator::Allocator;
-pub use libc::{ansi_argument, fopen_error};
+pub use libc::{ansi_argument, c_isatty, c_stdin_line, c_write_stdout, fopen_error};
 pub use locale::tables_for_locale;
 
 #[cfg(test)]

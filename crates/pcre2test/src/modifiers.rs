@@ -1601,7 +1601,7 @@ mod tests {
         assert!(!session.decode_modifiers(b"info", Ctx::Pat));
         assert!(!session.decode_modifiers(b"I", Ctx::Pat));
         assert_eq!(
-            String::from_utf8(session.out).unwrap(),
+            String::from_utf8(session.out.clone()).unwrap(),
             "** \"info\" is not allowed in a Perl-compatible test\n\
              ** \"info\" is not allowed in a Perl-compatible test\n"
         );

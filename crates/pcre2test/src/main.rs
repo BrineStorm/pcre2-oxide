@@ -2,14 +2,17 @@
 
 #![forbid(unsafe_code)]
 
-use std::io::{IsTerminal, Read, Write};
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
 use pcre2test::cli::{self, Streams};
 
 /// The streams and files of the system. The standard error stream has the
-/// text mode of the C library on Windows, as in the original.
+/// text mode of the C library on Windows, as in the original. A terminal is
+/// one for `isatty()` of the C library, and it is read and written through
+/// the C library, so that its bytes are those of the code page of the
+/// console, as for the original.
 struct System;
 
 impl Streams for System {
@@ -20,17 +23,14 @@ impl Streams for System {
     }
 
     fn stdout(&mut self, bytes: &[u8]) {
-        let stdout = std::io::stdout();
-        // A Windows console rejects bytes outside UTF-8, and test output
-        // contains such bytes. A failed write to a closed pipe is no
-        // reason to complain.
-        let _ = if stdout.is_terminal() {
-            stdout
-                .lock()
-                .write_all(String::from_utf8_lossy(bytes).as_bytes())
-        } else {
-            stdout.lock().write_all(bytes)
-        };
+        // Each piece goes out at once, as the original flushes its output
+        // after each line and writes its prompts to a terminal. A failed
+        // write to a closed pipe is no reason to complain.
+        if pcre2_capi::c_isatty(1) && pcre2_capi::c_write_stdout(bytes) {
+            return;
+        }
+        let mut stdout = std::io::stdout().lock();
+        let _ = stdout.write_all(bytes).and_then(|()| stdout.flush());
     }
 
     fn stderr(&mut self, bytes: &[u8]) {
@@ -50,11 +50,11 @@ impl Streams for System {
     }
 
     fn stdout_is_terminal(&mut self) -> bool {
-        std::io::stdout().is_terminal()
+        pcre2_capi::c_isatty(1)
     }
 
     fn stderr_is_terminal(&mut self) -> bool {
-        std::io::stderr().is_terminal()
+        pcre2_capi::c_isatty(2)
     }
 
     fn arg_text(&mut self, arg: &std::ffi::OsString) -> Vec<u8> {
@@ -66,9 +66,10 @@ impl Streams for System {
     }
 
     fn stdin_lines(&mut self) -> (pcre2test::LineSource<'static>, bool) {
-        let stdin = std::io::stdin();
-        let at_terminal = stdin.is_terminal();
-        (cli::lines_of(stdin.lock()), at_terminal)
+        if pcre2_capi::c_isatty(0) {
+            return (Box::new(pcre2_capi::c_stdin_line), true);
+        }
+        (cli::lines_of(std::io::stdin().lock()), false)
     }
 }
 

@@ -187,7 +187,9 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
                 let name = next.and_then(|name| std::str::from_utf8(name).ok());
                 let config = crate::config::c_option(name, settings.mode);
                 streams.stdout(config.output.as_bytes());
-                test_error(streams, colour, config.error.as_bytes());
+                if !config.error.is_empty() {
+                    test_error(streams, colour, config.error.as_bytes());
+                }
                 return config.exit_code;
             }
             b"-8" => settings.mode = Mode::Bits8,

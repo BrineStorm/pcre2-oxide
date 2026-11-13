@@ -404,9 +404,10 @@ impl<U: CodeUnit> Session<'_, U> {
 
                     other => {
                         if other.is_ascii_alphanumeric() {
-                            self.cprint(Clr::TestError, "** Unrecognized escape sequence \"\\");
-                            self.out.push(other);
-                            self.print("\"\n");
+                            let mut message = b"** Unrecognized escape sequence \"\\".to_vec();
+                            message.push(other);
+                            message.extend_from_slice(b"\"\n");
+                            self.cprint_bytes(Clr::TestError, &message);
                             return Stop::Dropped;
                         }
                     }

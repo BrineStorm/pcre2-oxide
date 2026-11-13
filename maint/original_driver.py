@@ -103,6 +103,11 @@ CASES = [
     (["--color=never", "-q"], b"/a(/\n"),
     (["--color", "-pattern", "bad"], b""),
     (["--colour=always", "-q", "-x"], b""),
+    (["--colour=always", "-C", "linksize"], b""),
+    (["--colour=always", "-q", "-TM", "2"], b"/a/\n    a\\d\n"),
+    (["--colour=always", "-q"], b"#forbid_utf\n/\\p{L}/\n    a\n\\= Expect no match\n    b\n\n/b/\n    b\n"),
+    # A UTF-16 subject that starts with a low surrogate.
+    (["-q", "-16"], b"/X/utf\n    \\x{dfff}\n"),
     # Timing, with the measured times left out.
     (["-t", "0"], b""),
     (["-tm", "4294967296"], b""),

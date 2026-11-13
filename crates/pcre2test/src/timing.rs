@@ -37,19 +37,20 @@ pub(crate) struct Timing {
 }
 
 impl Timing {
-    /// The totals at the end of a run.
-    pub(crate) fn totals(&self) -> String {
-        let mut out = String::from("--------------------------------------\n");
+    /// The lines of the totals at the end of a run, each of which the
+    /// original prints in the colour of measures.
+    pub(crate) fn totals(&self) -> Vec<String> {
+        let mut lines = vec![String::from("--------------------------------------\n")];
         let mut pad = "";
         if self.timeit > 0 {
             let compile = microseconds(self.total_compile_time, self.timeit);
-            out.push_str(&format!("Total compile time {compile:8.2} microseconds\n"));
+            lines.push(format!("Total compile time {compile:8.2} microseconds\n"));
             pad = "  ";
         }
         let matching = microseconds(self.total_match_time, self.timeitm);
-        out.push_str(&format!(
+        lines.push(format!(
             "Total match time {pad}{matching:8.2} microseconds\n"
         ));
-        out
+        lines
     }
 }

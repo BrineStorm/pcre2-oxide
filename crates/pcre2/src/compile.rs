@@ -1663,6 +1663,43 @@ mod tests {
     }
 
     #[test]
+    fn deep_code_of_a_shallow_pattern_takes_no_stack() {
+        // A repeat with a limit nests copies of its group in the code,
+        // which the scans for the anchoring and the first code unit go
+        // through. The pattern itself nests one group deep.
+        for pattern in [
+            &b"^(?:b|c){0,1500}c"[..],
+            b"(?=(?:b){0,1500}c)",
+            b"(?:.*b){0,1500}c",
+            b"(?m)^(?:b|c){0,1500}c",
+        ] {
+            let pattern = pattern.to_vec();
+            let here = compile(&pattern, 0, None).map(|code| code.real_code().clone());
+            let small = std::thread::Builder::new()
+                .stack_size(64 << 10)
+                .spawn(move || compile(&pattern, 0, None).map(|code| code.real_code().clone()))
+                .unwrap()
+                .join()
+                .unwrap();
+            let (here, small) = (here.unwrap(), small.unwrap());
+            assert_eq!(
+                (
+                    here.flags,
+                    here.first_codeunit,
+                    here.overall_options,
+                    here.minlength
+                ),
+                (
+                    small.flags,
+                    small.first_codeunit,
+                    small.overall_options,
+                    small.minlength
+                )
+            );
+        }
+    }
+
+    #[test]
     fn long_chain_of_calls_in_a_lookbehind_is_measured() {
         // Each group calls the next one, inside groups of its own.
         let chain = |count: usize, wrap: usize| {
