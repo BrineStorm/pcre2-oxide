@@ -13,7 +13,7 @@ use crate::code_unit::CodeUnit;
 use crate::code_unit::{back_char, get_char_len};
 use crate::consts::PCRE2_ERROR_INTERNAL;
 use crate::internal::*;
-use crate::ucd::{ucd_graphbreak, UCP_GBTABLE};
+use crate::ucd::{get_ucd, ucd_graphbreak, UCP_GBTABLE, UCP_GENTYPE, UCP_LL, UCP_LT, UCP_LU};
 
 /// The place where a minimizing repeat of a property resumes, with the
 /// number that the original has for the type of the property. A type that
@@ -98,31 +98,63 @@ impl<U: CodeUnit> Matcher<'_, U> {
 
         self.fm().locals.start_eptr = self.fr().eptr;
         // The test of the property is read once, and the position lives in
-        // a local until the run ends.
+        // a local until the run ends. The common types have loops of their
+        // own, as in the original.
         let locals = self.fr().locals;
         let (ptype, value) = (locals.byte1, locals.byte2);
         let negated = locals.c as u8 == OP_NOTPROP;
-        let mut eptr = self.fr().eptr;
-        for _ in min..max {
-            if eptr >= self.mb.end_subject {
-                self.fm().eptr = eptr;
-                self.scheck_partial()?;
-                break;
+        let (start, count) = (self.fr().eptr, max - min);
+        let (eptr, at_end) = match ptype {
+            PT_GC => self.prop_run(start, count, negated, |c| {
+                UCP_GENTYPE[usize::from(get_ucd(c).chartype)] == value
+            }),
+            PT_PC => self.prop_run(start, count, negated, |c| get_ucd(c).chartype == value),
+            PT_SC => self.prop_run(start, count, negated, |c| get_ucd(c).script == value),
+            PT_LAMP => self.prop_run(start, count, negated, |c| {
+                matches!(get_ucd(c).chartype, UCP_LU | UCP_LL | UCP_LT)
+            }),
+            _ => {
+                has_prop(0, ptype, value).ok_or(PCRE2_ERROR_INTERNAL)?;
+                self.prop_run(start, count, negated, |c| {
+                    has_prop(c, ptype, value).unwrap_or(false)
+                })
             }
-            let (fc, length) = get_char_len(self.subject, eptr, self.utf);
-            let has = has_prop(fc, ptype, value).ok_or(PCRE2_ERROR_INTERNAL)?;
-            if has == negated {
-                break;
-            }
-            eptr += length;
-        }
+        };
         self.fm().eptr = eptr;
+        if at_end {
+            self.scheck_partial()?;
+        }
         if reptype == REPTYPE_POS {
             return Ok(Step::Next);
         }
         // The backing off is the one of the other character types, with
         // `RM221`.
         self.type_back()
+    }
+
+    /// Moves past up to `count` characters that pass the test, or fail it
+    /// when `negated`. Gives the position and whether the end of the
+    /// subject stopped the run.
+    #[inline(always)]
+    fn prop_run(
+        &self,
+        mut eptr: usize,
+        count: u32,
+        negated: bool,
+        test: impl Fn(u32) -> bool,
+    ) -> (usize, bool) {
+        let end = self.mb.end_subject;
+        for _ in 0..count {
+            if eptr >= end {
+                return (eptr, true);
+            }
+            let (fc, length) = get_char_len(self.subject, eptr, self.utf);
+            if test(fc) == negated {
+                break;
+            }
+            eptr += length;
+        }
+        (eptr, false)
     }
 
     /// `RM208` to `RM216` and `RM222` to `RM224`, after a try of a
