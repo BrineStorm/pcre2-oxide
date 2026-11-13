@@ -199,6 +199,22 @@ and fuzzing with the answers of the original.
 through the driver in the three widths and compares the outputs. On Windows they are the
 same for every file.
 
+The queue closes the known gaps below, in this order.
+
+1. Test driver. The command line of the original with all its options, the version banner,
+   the standard error stream of Windows, colour, timing, the interactive mode, `-LP`, `-LS`
+   and the helpers of the Windows test scripts. A corpus of answers of the test program of
+   the original, and the RunTest scripts of the original passing with the driver.
+2. Compiler without recursion. The lookbehind lengths, the code generator, the anchoring,
+   the least length and the start map run in loops with stacks of their own, and the
+   thread for deep patterns goes away.
+3. Deserialized code is checked before it is trusted, with a fuzzer for all three widths.
+4. `pcre2grep` on Windows behaves like the original built there, reads `.gz` and `.bz2`
+   files and passes `RunGrepTest.bat`.
+5. Memory. The library asks the memory functions of the caller for the same blocks as the
+   original, with the frames of a match in one buffer of the size of the original. The
+   driver gets `\=memory`, `-malloc` and `-unittest`.
+
 ## Known gaps
 
 - A deserialized pattern is checked for the layout of its block, and its code is trusted
