@@ -320,11 +320,7 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
     /// The element of the parsed pattern at an index. Past the end it is
     /// the code that ends a parsed pattern.
     pub(super) fn at(&self, index: usize) -> u32 {
-        self.cb
-            .parsed_pattern
-            .get(index)
-            .copied()
-            .unwrap_or(META_END)
+        parsed_at(&self.cb.parsed_pattern, index)
     }
 
     /// Writes a code unit. The code grows when the index is past its end.
@@ -1407,7 +1403,7 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
     /// The offset into the pattern that is stored after an element of
     /// the parsed pattern.
     pub(super) fn offset_after(&self, index: usize) -> usize {
-        ((u64::from(self.at(index + 1)) << 32) | u64::from(self.at(index + 2))) as usize
+        parsed_offset_after(&self.cb.parsed_pattern, index)
     }
 
     /// Changes an element of the parsed pattern.

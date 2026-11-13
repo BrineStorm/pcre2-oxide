@@ -183,7 +183,7 @@ fn parse_class(
     max_char: u32,
     case_limit: u32,
 ) -> Vec<(u32, u32)> {
-    let at = |index: usize| parsed.get(index).copied().unwrap_or(META_END);
+    let at = |index: usize| parsed_at(parsed, index);
     let mut buffer = Vec::new();
 
     loop {

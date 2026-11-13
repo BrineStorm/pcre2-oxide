@@ -34,96 +34,6 @@ const GI_FIXED_LENGTH_MASK: u32 = 0x0000_ffff;
 /// since each branch inside another adds a few of them.
 const LOOP_LIMIT: u32 = 2000;
 
-/// The count of extra elements after each code, `meta_extra_lengths` of
-/// the original. For some codes a variable amount comes on top.
-#[rustfmt::skip]
-const META_EXTRA_LENGTHS: [u8; 73] = [
-    0,              // META_END
-    0,              // META_ALT
-    0,              // META_ATOMIC
-    0,              // META_BACKREF - more if group is >= 10
-    1 + SIZEOFFSET as u8, // META_BACKREF_BYNAME
-    1,              // META_BIGVALUE
-    3,              // META_CALLOUT_NUMBER
-    3 + SIZEOFFSET as u8, // META_CALLOUT_STRING
-    0,              // META_CAPTURE
-    0,              // META_CIRCUMFLEX
-    0,              // META_CLASS
-    0,              // META_CLASS_EMPTY
-    0,              // META_CLASS_EMPTY_NOT
-    0,              // META_CLASS_END
-    0,              // META_CLASS_NOT
-    0,              // META_COND_ASSERT
-    SIZEOFFSET as u8, // META_COND_DEFINE
-    1 + SIZEOFFSET as u8, // META_COND_NAME
-    1 + SIZEOFFSET as u8, // META_COND_NUMBER
-    1 + SIZEOFFSET as u8, // META_COND_RNAME
-    1 + SIZEOFFSET as u8, // META_COND_RNUMBER
-    3,              // META_COND_VERSION
-    SIZEOFFSET as u8, // META_OFFSET
-    0,              // META_SCS
-    1,              // META_CAPTURE_NAME
-    1,              // META_CAPTURE_NUMBER
-    0,              // META_DOLLAR
-    0,              // META_DOT
-    0,              // META_ESCAPE - one more for ESC_P and ESC_p
-    0,              // META_KET
-    0,              // META_NOCAPTURE
-    2,              // META_OPTIONS
-    1,              // META_POSIX
-    1,              // META_POSIX_NEG
-    0,              // META_RANGE_ESCAPED
-    0,              // META_RANGE_LITERAL
-    SIZEOFFSET as u8, // META_RECURSE
-    1 + SIZEOFFSET as u8, // META_RECURSE_BYNAME
-    0,              // META_SCRIPT_RUN
-    0,              // META_LOOKAHEAD
-    0,              // META_LOOKAHEADNOT
-    SIZEOFFSET as u8, // META_LOOKBEHIND
-    SIZEOFFSET as u8, // META_LOOKBEHINDNOT
-    0,              // META_LOOKAHEAD_NA
-    SIZEOFFSET as u8, // META_LOOKBEHIND_NA
-    1,              // META_MARK - plus the string length
-    0,              // META_ACCEPT
-    0,              // META_FAIL
-    0,              // META_COMMIT
-    1,              // META_COMMIT_ARG - plus the string length
-    0,              // META_PRUNE
-    1,              // META_PRUNE_ARG - plus the string length
-    0,              // META_SKIP
-    1,              // META_SKIP_ARG - plus the string length
-    0,              // META_THEN
-    1,              // META_THEN_ARG - plus the string length
-    0,              // META_ASTERISK
-    0,              // META_ASTERISK_PLUS
-    0,              // META_ASTERISK_QUERY
-    0,              // META_PLUS
-    0,              // META_PLUS_PLUS
-    0,              // META_PLUS_QUERY
-    0,              // META_QUERY
-    0,              // META_QUERY_PLUS
-    0,              // META_QUERY_QUERY
-    2,              // META_MINMAX
-    2,              // META_MINMAX_PLUS
-    2,              // META_MINMAX_QUERY
-    0,              // META_ECLASS_AND
-    0,              // META_ECLASS_OR
-    0,              // META_ECLASS_SUB
-    0,              // META_ECLASS_XOR
-    0,              // META_ECLASS_NOT
-];
-
-/// Where a skip over a part of a parsed pattern ends.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Skip {
-    /// At the alternation or the closing of the current group.
-    Alt,
-    /// At the end of a class.
-    Class,
-    /// At the closing of the current group.
-    Ket,
-}
-
 /// The lengths of a branch or a group, in characters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Lengths {
@@ -285,92 +195,12 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
     /// The element of the parsed pattern at an index. Past the end it is
     /// the code that ends a parsed pattern.
     fn at(&self, index: usize) -> u32 {
-        self.cb
-            .parsed_pattern
-            .get(index)
-            .copied()
-            .unwrap_or(META_END)
+        parsed_at(&self.cb.parsed_pattern, index)
     }
 
     /// The offset into the pattern that is stored after an element.
     fn offset_after(&self, index: usize) -> usize {
-        ((u64::from(self.at(index + 1)) << 32) | u64::from(self.at(index + 2))) as usize
-    }
-
-    /// Skips a part of the parsed pattern, `parsed_skip()` of the original.
-    /// For the end of a branch or group, `pptr` is the first element
-    /// inside it. Returns the index at which the part ends, or nothing
-    /// when the parsed pattern ends first or has an unknown code.
-    fn parsed_skip(&self, mut pptr: usize, skiptype: Skip) -> Option<usize> {
-        let mut nestlevel: u32 = 0;
-        let mut class_nestlevel: u32 = 0;
-
-        loop {
-            let item = self.at(pptr);
-            let meta = meta_code(item);
-            match meta {
-                META_END => return None,
-
-                // The data of these items has a variable length.
-                META_BACKREF => {
-                    if meta_data(item) >= 10 {
-                        pptr += SIZEOFFSET;
-                    }
-                }
-                META_ESCAPE => {
-                    let escape = meta_data(item) as i32;
-                    if escape == ESC_P || escape == ESC_p {
-                        pptr += 1;
-                    }
-                }
-                META_MARK | META_COMMIT_ARG | META_PRUNE_ARG | META_SKIP_ARG | META_THEN_ARG => {
-                    pptr += self.at(pptr + 1) as usize;
-                }
-
-                META_CLASS | META_CLASS_NOT => {
-                    if skiptype == Skip::Class {
-                        class_nestlevel += 1;
-                    }
-                }
-                META_CLASS_END => {
-                    if skiptype == Skip::Class {
-                        class_nestlevel = class_nestlevel.wrapping_sub(1);
-                        if class_nestlevel == 0 {
-                            return Some(pptr);
-                        }
-                    }
-                }
-
-                META_ATOMIC | META_CAPTURE | META_COND_ASSERT | META_COND_DEFINE
-                | META_COND_NAME | META_COND_NUMBER | META_COND_RNAME | META_COND_RNUMBER
-                | META_COND_VERSION | META_SCS | META_LOOKAHEAD | META_LOOKAHEADNOT
-                | META_LOOKAHEAD_NA | META_LOOKBEHIND | META_LOOKBEHINDNOT | META_LOOKBEHIND_NA
-                | META_NOCAPTURE | META_SCRIPT_RUN => nestlevel += 1,
-
-                META_ALT => {
-                    if nestlevel == 0 && skiptype == Skip::Alt {
-                        return Some(pptr);
-                    }
-                }
-                META_KET => {
-                    if nestlevel == 0 {
-                        return Some(pptr);
-                    }
-                    nestlevel -= 1;
-                }
-
-                _ => {
-                    // A literal.
-                    if meta < META_END {
-                        pptr += 1;
-                        continue;
-                    }
-                }
-            }
-
-            let extra = META_EXTRA_LENGTHS.get(((meta >> 16) & 0x7fff) as usize)?;
-            pptr += usize::from(*extra) + 1;
-        }
+        parsed_offset_after(&self.cb.parsed_pattern, index)
     }
 
     /// Runs `check_lookbehinds()` for the whole parsed pattern. A function
@@ -458,7 +288,7 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
                 if groupinfo & GI_SET_FIXED_LENGTH != 0 {
                     let mut end = group.pptr;
                     if group.isinline {
-                        end = self.parsed_skip(end, Skip::Ket).ok_or(ERR90)?;
+                        end = parsed_skip(&self.cb.parsed_pattern, end, Skip::Ket).ok_or(ERR90)?;
                     }
                     return Ok(Action::Return(Returned {
                         end,
@@ -524,7 +354,7 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
         // The search for the end starts inside the group. A reference from
         // inside the group is a recursion, and so is a group that is being
         // measured already.
-        let gptrend = self.parsed_skip(gptr + 1, Skip::Ket).ok_or(ERR90)?;
+        let gptrend = parsed_skip(&self.cb.parsed_pattern, gptr + 1, Skip::Ket).ok_or(ERR90)?;
         if branch.pptr > gptr && branch.pptr < gptrend {
             return Err(ERR25);
         }
@@ -644,7 +474,8 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
                     // (*ACCEPT) and (*FAIL) end the branch. Its real end is
                     // still to find.
                     META_ACCEPT | META_FAIL => {
-                        b.pptr = self.parsed_skip(b.pptr, Skip::Alt).ok_or(ERR90)?;
+                        b.pptr =
+                            parsed_skip(&self.cb.parsed_pattern, b.pptr, Skip::Alt).ok_or(ERR90)?;
                         break;
                     }
 
@@ -665,7 +496,8 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
                     META_CLASS | META_CLASS_NOT => {
                         itemlength = 1;
                         itemminlength = 1;
-                        b.pptr = self.parsed_skip(b.pptr, Skip::Class).ok_or(ERR90)?;
+                        b.pptr = parsed_skip(&self.cb.parsed_pattern, b.pptr, Skip::Class)
+                            .ok_or(ERR90)?;
                     }
 
                     META_CLASS_EMPTY_NOT | META_DOT => {
@@ -780,7 +612,8 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
                     // A DEFINE group is never run in place, so it adds no
                     // length.
                     META_COND_DEFINE => {
-                        b.pptr = self.parsed_skip(b.pptr + 1, Skip::Ket).ok_or(ERR90)?;
+                        b.pptr = parsed_skip(&self.cb.parsed_pattern, b.pptr + 1, Skip::Ket)
+                            .ok_or(ERR90)?;
                     }
 
                     // The other groups. The index goes past the data of
@@ -1572,90 +1405,6 @@ mod tests {
         assert_eq!(
             on_small_stack(&assertions(182, b"(?<=b)")),
             Err((ERR35, 18 * 181))
-        );
-    }
-
-    #[test]
-    fn skip_finds_the_end_of_a_part() {
-        let mut cb = block(b"a(b|[c\\d]|(?:d|(?<n>e))|f)", LF);
-        parse_regex(0, 0, 0, &mut cb).unwrap();
-        let checker = Checker {
-            groupinfo: Vec::new(),
-            loopcount: 0,
-            frames: Vec::new(),
-            recurses: Vec::new(),
-            cb: &mut cb,
-        };
-        let parsed = &checker.cb.parsed_pattern;
-        let position = |item: u32, nth: usize| {
-            parsed
-                .iter()
-                .enumerate()
-                .filter(|(_, &element)| element == item)
-                .nth(nth)
-                .unwrap()
-                .0
-        };
-        // From inside the first group.
-        let start = position(META_CAPTURE | 1, 0) + 1;
-        assert_eq!(
-            checker.parsed_skip(start, Skip::Alt),
-            Some(position(META_ALT, 0))
-        );
-        assert_eq!(
-            checker.parsed_skip(start, Skip::Ket),
-            Some(position(KET, 2))
-        );
-        // A class ends at its end, not at a closing parenthesis.
-        let class = position(META_CLASS, 0);
-        assert_eq!(
-            checker.parsed_skip(class, Skip::Class),
-            Some(position(META_CLASS_END, 0))
-        );
-        // Groups inside are passed over as a whole.
-        let third = position(META_ALT, 1) + 1;
-        assert_eq!(
-            checker.parsed_skip(third, Skip::Alt),
-            Some(position(META_ALT, 3))
-        );
-        // Without an end the skip fails.
-        assert_eq!(checker.parsed_skip(position(KET, 2) + 1, Skip::Ket), None);
-    }
-
-    #[test]
-    fn table_of_extra_lengths_matches_the_original() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let source = std::fs::read(root.join("upstream/src/pcre2_compile.c"))
-            .expect("upstream/src/pcre2_compile.c is missing, clone the original");
-        let source = String::from_utf8_lossy(&source);
-        let start = source
-            .find("static unsigned char meta_extra_lengths[] = {")
-            .expect("the table");
-        let table = &source[start..];
-        let table = &table[table.find('{').unwrap() + 1..table.find("};").unwrap()];
-        let theirs: Vec<u8> = table
-            .lines()
-            .filter_map(|line| {
-                let value = line.split("/*").next()?.trim().trim_end_matches(',');
-                if value.is_empty() {
-                    return None;
-                }
-                Some(
-                    value
-                        .split('+')
-                        .map(|term| match term.trim() {
-                            "SIZEOFFSET" => SIZEOFFSET as u8,
-                            number => number.parse().expect("a number"),
-                        })
-                        .sum(),
-                )
-            })
-            .collect();
-        assert_eq!(theirs, META_EXTRA_LENGTHS);
-        // The table has an entry for every code up to the last one.
-        assert_eq!(
-            META_EXTRA_LENGTHS.len(),
-            ((META_ECLASS_NOT >> 16) & 0x7fff) as usize + 1
         );
     }
 }
