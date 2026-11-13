@@ -149,6 +149,11 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   `testinput24` and `testinput25` pass in full, and so does every test file of the 8-bit
   library that the RunTest script runs without JIT.
 
+- The library is generic over its code units. Patterns, subjects and compiled code can
+  have 16-bit and 32-bit code units, with UTF-16 and UTF-32 in UTF mode, for compiling,
+  both matchers, substitution, serialization and pattern conversion. `maint/fuzz.py`
+  compares them with the 16-bit and 32-bit libraries of the original.
+
 The driver prints a `** Not implemented` line only for the `memory` modifier on a subject
 line, which shows the memory that a match takes in the original. No test file uses it.
 
@@ -160,9 +165,8 @@ Line numbers are those of the original files.
 Every test file in scope passes in full, with the POSIX interface of `testinput18` and
 `testinput19`. The later stages come in this order.
 
-1. The 16-bit and 32-bit libraries. The readers of compiled code in the matchers, the
-   study, the automatic possessification and the search for groups become one generic
-   reader on this way.
+1. The 16-bit and 32-bit modes of the driver, `-16` and `-32`, so that the test files run
+   in these widths against the expected output of the original.
 2. The C ABI crate, with `unsafe` in it alone.
 3. `pcre2grep`.
 
