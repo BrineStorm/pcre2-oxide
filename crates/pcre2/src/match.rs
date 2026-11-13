@@ -238,6 +238,7 @@ fn run_match<U: CodeUnit>(
         f: 0,
         frame_size,
         heapframes_size: match_data.heapframes_size,
+        frames_ready: 0,
         ovector: &mut match_data.ovector[..2 * usize::from(match_data.oveccount)],
         assert_accept_frame: None,
         branch_end: None,
@@ -587,9 +588,10 @@ impl StartUnits {
                 }
             }
         } else if let Some(bits) = &self.start_bits {
-            while start_match < end && !Self::in_bits(bits, subject[start_match].to_u32()) {
-                start_match += 1;
-            }
+            start_match = subject[start_match..end]
+                .iter()
+                .position(|&c| Self::in_bits(bits, c.to_u32()))
+                .map_or(end, |found| start_match + found);
             if !matcher.partial && start_match >= matcher.end_subject {
                 return None;
             }

@@ -310,6 +310,10 @@ pub(crate) struct Matcher<'a, U: CodeUnit = u8> {
     pub frame_size: usize,
     /// The size of the vector of frames in the original, in bytes.
     pub heapframes_size: usize,
+    /// The frames below this index have room in the heap of the original
+    /// and in the vectors of the port, so that a new frame below it needs
+    /// one test. `make_room()` moves it up.
+    pub frames_ready: usize,
     /// The offsets that a match passes back to the caller.
     pub ovector: &'a mut [usize],
     /// The frame of an (*ACCEPT) in an assertion, with its captures.
@@ -514,30 +518,21 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// Makes a new frame after the current one, `MATCH_RECURSE` of the
     /// original. The current frame resumes at `rm`.
     fn recurse(&mut self, ecode: usize, rm: u8, group: u32) -> Result<(), i32> {
-        self.fm().return_id = rm;
         let n = self.f + 1;
-        if (n + 1).saturating_mul(self.frame_size) >= self.heapframes_size {
-            self.grow(n)?;
-        }
-        if self.frames.len() <= n {
-            self.frames
-                .try_reserve(n + 1 - self.frames.len())
-                .map_err(|_| PCRE2_ERROR_NOMEMORY)?;
-            self.frames.resize(n + 1, Frame::default());
-        }
-        let needed = (n + 1) * self.ovec_len;
-        if self.ovectors.len() < needed {
-            self.ovectors
-                .try_reserve(needed - self.ovectors.len())
-                .map_err(|_| PCRE2_ERROR_NOMEMORY)?;
-            self.ovectors.resize(needed, PCRE2_UNSET);
+        if n >= self.frames_ready {
+            self.make_room(n)?;
         }
 
-        // The parent is the frame before the new one.
+        // The parent is the frame before the new one. The new frame takes
+        // the tail of the parent and its captures, as the copy of the
+        // original does.
         let (before, after) = self.frames.split_at_mut(n);
-        let (parent, frame) = (&before[self.f], &mut after[0]);
+        let (parent, frame) = (&mut before[self.f], &mut after[0]);
+        parent.return_id = rm;
         frame.copy_tail(parent);
         frame.rdepth = parent.rdepth + 1;
+        Self::start_frame(frame, n, ecode, group);
+        let rdepth = frame.rdepth;
         // The vectors are short, and a loop saves the call of memmove().
         let length = self.ovec_len;
         let (before, after) = self.ovectors.split_at_mut(n * length);
@@ -546,15 +541,48 @@ impl<U: CodeUnit> Matcher<'_, U> {
             *to = value;
         }
         self.f = n;
-        self.new_frame(ecode, group)
+        self.count_frame(rdepth)
     }
 
-    /// Sets up the current frame to go on at `ecode`, `NEW_FRAME` of the
-    /// original, and checks the limits on the count and the depth of
-    /// frames.
-    fn new_frame(&mut self, ecode: usize, group: u32) -> Result<(), i32> {
-        let index = self.f;
-        let frame = &mut self.frames[index];
+    /// Makes room for frame `n` and those after it, as far as the frames of
+    /// the original have room. The heap of the original grows when frame
+    /// `n` does not fit into it, and the vectors of the port grow when they
+    /// are short. Afterwards the frames below `frames_ready` need no check.
+    #[cold]
+    #[inline(never)]
+    fn make_room(&mut self, n: usize) -> Result<(), i32> {
+        if (n + 1).saturating_mul(self.frame_size) >= self.heapframes_size {
+            self.grow(n)?;
+        }
+        // The frames below `limit` fit into the heap of the original.
+        let limit = self
+            .heapframes_size
+            .div_ceil(self.frame_size)
+            .saturating_sub(1);
+        if self.frames.len() <= n {
+            let wanted = (n + 1).max(2 * self.frames.len()).min(limit.max(n + 1));
+            self.frames
+                .try_reserve(wanted - self.frames.len())
+                .map_err(|_| PCRE2_ERROR_NOMEMORY)?;
+            self.frames.resize(wanted, Frame::default());
+        }
+        let needed = self.frames.len() * self.ovec_len;
+        if self.ovectors.len() < needed {
+            self.ovectors
+                .try_reserve(needed - self.ovectors.len())
+                .map_err(|_| PCRE2_ERROR_NOMEMORY)?;
+            self.ovectors.resize(needed, PCRE2_UNSET);
+        }
+        // Frame `n` is ready even where the heap of the original has just
+        // the room for it.
+        self.frames_ready = limit.min(self.frames.len()).max(n + 1);
+        Ok(())
+    }
+
+    /// Sets up a frame to go on at `ecode`, `NEW_FRAME` of the original.
+    /// `index` is the place of the frame.
+    #[inline]
+    fn start_frame(frame: &mut Frame, index: usize, ecode: usize, group: u32) {
         frame.group_frame_type = group;
         frame.ecode = ecode;
         frame.back_frame = 1;
@@ -564,8 +592,12 @@ impl<U: CodeUnit> Matcher<'_, U> {
                 frame.current_recurse = group & GF_DATAMASK;
             }
         }
-        let rdepth = frame.rdepth;
+    }
 
+    /// Counts a new frame against the limits on the count and on the depth
+    /// of frames, the rest of `NEW_FRAME` of the original.
+    #[inline]
+    fn count_frame(&mut self, rdepth: u32) -> Result<(), i32> {
         if self.mb.match_call_count >= self.mb.match_limit {
             return Err(PCRE2_ERROR_MATCHLIMIT);
         }
@@ -574,6 +606,15 @@ impl<U: CodeUnit> Matcher<'_, U> {
             return Err(PCRE2_ERROR_DEPTHLIMIT);
         }
         Ok(())
+    }
+
+    /// Sets up the current frame to go on at `ecode` and counts it.
+    fn new_frame(&mut self, ecode: usize, group: u32) -> Result<(), i32> {
+        let index = self.f;
+        let frame = &mut self.frames[index];
+        Self::start_frame(frame, index, ecode, group);
+        let rdepth = frame.rdepth;
+        self.count_frame(rdepth)
     }
 
     /// Doubles the size of the vector of frames as the original counts it,
