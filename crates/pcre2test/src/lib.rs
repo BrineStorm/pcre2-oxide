@@ -32,6 +32,7 @@ mod posix;
 mod printint;
 mod substitute;
 mod tables;
+mod timing;
 
 pub use errors::{error_list, error_list_in_mode};
 pub use info::{show_info, PatternModifiers};
@@ -136,6 +137,11 @@ pub struct Settings {
     /// The text of `-pattern` and of `-subject`.
     pub pattern_modifiers: Option<Vec<u8>>,
     pub subject_modifiers: Option<Vec<u8>>,
+    /// The repeats of compiling and of matching for `-t` and the like,
+    /// and whether the totals are shown at the end.
+    pub timeit: i32,
+    pub timeitm: i32,
+    pub show_total_times: bool,
 }
 
 /// Processes a whole test file with the settings of a command line. Its
@@ -221,6 +227,8 @@ struct Session<'a, U: CodeUnit = u8> {
     out: Vec<u8>,
     /// `-E`: only the lines that start with `#` are acted on.
     preprocess_only: bool,
+    /// The timing of `-t` and the like.
+    timing: timing::Timing,
     /// What goes to the standard error stream.
     err: Vec<u8>,
     echoes: Vec<Echo>,
@@ -302,6 +310,7 @@ impl<'a, U: CodeUnit> Session<'a, U> {
             reader: LineReader::new(input),
             out: Vec::new(),
             preprocess_only: false,
+            timing: timing::Timing::default(),
             err: Vec::new(),
             echoes: Vec::new(),
             test_starts: Vec::new(),
@@ -394,6 +403,9 @@ impl<'a, U: CodeUnit> Session<'a, U> {
     /// `-pattern` and `-subject` texts are the error.
     fn apply(&mut self, settings: &Settings) -> Result<(), Vec<u8>> {
         self.preprocess_only = settings.preprocess_only;
+        self.timing.timeit = settings.timeit;
+        self.timing.timeitm = settings.timeitm;
+        self.timing.show_totals = settings.show_total_times;
         self.def_patctl.shared.options |= settings.pattern_options;
         self.def_patctl.shared.control |= settings.pattern_control;
         if settings.jit {
@@ -504,6 +516,10 @@ impl<'a, U: CodeUnit> Session<'a, U> {
         if skipping_endif {
             self.print("** Expected #endif\n");
             return 1;
+        }
+        if self.timing.show_totals {
+            let totals = self.timing.totals();
+            self.print(&totals);
         }
         0
     }

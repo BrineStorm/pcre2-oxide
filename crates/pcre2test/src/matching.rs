@@ -130,6 +130,48 @@ impl<U: CodeUnit> Session<'_, U> {
             };
 
             self.match_data.fill_ovector(JUNK_OFFSET);
+
+            // With timing the subject is matched many times first, with
+            // the output of callouts suppressed.
+            if self.timing.timeitm > 0 {
+                if control & CTL_DFA != 0 && options & pcre2_rs::PCRE2_DFA_RESTART != 0 {
+                    self.print("** Timing DFA restarts is not supported\n");
+                    return Outcome::Abend;
+                }
+                if control & CTL_DFA != 0 {
+                    self.prepare_dfa();
+                }
+                let context = (control & CTL_NULLCONTEXT == 0).then_some(&self.dat_context);
+                let start = crate::timing::clock();
+                for _ in 0..self.timing.timeitm {
+                    if control & CTL_DFA != 0 {
+                        dfa_match(
+                            &code,
+                            matched_text,
+                            offset,
+                            options | g_notempty,
+                            &mut self.match_data,
+                            context,
+                            &mut self.dfa_workspace,
+                        );
+                    } else {
+                        match_pattern(
+                            &code,
+                            matched_text,
+                            offset,
+                            options | g_notempty,
+                            &mut self.match_data,
+                            context,
+                        );
+                    }
+                }
+                let time_taken = crate::timing::clock() - start;
+                self.callouts().out.clear();
+                self.timing.total_match_time += time_taken;
+                let shown = crate::timing::microseconds(time_taken, self.timing.timeitm);
+                self.print(&format!("Match time {shown:7.4} microseconds\n"));
+            }
+
             let mut capcount;
             if control & (CTL_FINDLIMITS | CTL_FINDLIMITS_NOHEAP) != 0 {
                 // The least limits are found with the options of the line

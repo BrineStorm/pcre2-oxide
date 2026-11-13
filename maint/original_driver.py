@@ -87,6 +87,20 @@ CASES = [
     (["-LP"], b""),
     (["-LS"], b""),
     (["-16", "-LS"], b""),
+    # Numbers in modifiers, which the C library reads into a long.
+    (["-q"], b"/a/\n    a\\=ovector=4294967295\n    a\\=ovector=4294967294\n"
+             b"    a\\=offset=4294967295\n    a\\=offset=-2\n"
+             b"    a\\=callout_data=2147483647\n    a\\=callout_data=-2147483647\n"
+             b"    a\\=callout_data=99999999999\n    a\\=copy=-2147483648\n"
+             b"    \\[a]{2147483647}\\=ovector=1,offset=3\n    \\[a]{-3}\n"),
+    (["-q"], b"/a/parens_nest_limit=-5\n    a\n\n/a\\[b]{4294967295}/expand\n\n"
+             b"/a\\[b]{-4294967290}/expand,info\n"),
+    (["-q", "-error", "2147483647,-2147483648"], b""),
+    # Timing, with the measured times left out.
+    (["-t", "0"], b""),
+    (["-tm", "4294967296"], b""),
+    (["-TM", "-5"], b""),
+    (["-q", "-t", "1", "-dfa"], b"/a/restart\n    a\\=dfa_restart\n"),
     # The helpers of RunGrepTest.bat, in the Windows build alone.
     (["-printf", r"a\\b\n%s\r\n\0\200\x", "arg"], b""),
     (["-printf", r"\400"], b""),

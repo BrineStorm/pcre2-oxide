@@ -72,6 +72,9 @@ impl<U: CodeUnit> Session<'_, U> {
         if self.pat_patctl.stackguard_test != 0 {
             self.ignored(&mut heading, "stackguard");
         }
+        if self.timing.timeit > 0 {
+            self.ignored(&mut heading, "timing");
+        }
         if self.pat_patctl.jit != 0 {
             self.ignored(&mut heading, "JIT");
         }

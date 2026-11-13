@@ -7,8 +7,8 @@ use std::ffi::OsString;
 use std::path::Path;
 
 use crate::modifiers::{
-    strtoul, CTL2_CALLOUT_EXTRA, CTL_DEBUG, CTL_DFA, CTL_FULLBINCODE, CTL_INFO, CTL_JITFAST,
-    CTL_JITVERIFY,
+    strtoul, u32_overflow, CTL2_CALLOUT_EXTRA, CTL_DEBUG, CTL_DFA, CTL_FULLBINCODE, CTL_INFO,
+    CTL_JITFAST, CTL_JITVERIFY,
 };
 use crate::{default_modifier_errors, error_list_in_mode, run_with, Mode, Settings};
 
@@ -178,8 +178,35 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
                 );
             }
             b"-t" | b"-tm" | b"-T" | b"-TM" => {
-                streams.stderr(not_implemented(bytes).as_bytes());
-                return 1;
+                let both = bytes.len() == 2;
+                settings.show_total_times = bytes[1] == b'T';
+                let count = next.and_then(|value| whole_number(value.as_encoded_bytes()));
+                let repeats = match count {
+                    Some(0) => {
+                        let arg = String::from_utf8_lossy(bytes);
+                        streams.stderr(
+                            format!("pcre2test: Argument for {arg} must not be zero\n").as_bytes(),
+                        );
+                        return 1;
+                    }
+                    Some(value) => {
+                        if u32_overflow(value) {
+                            let arg = String::from_utf8_lossy(bytes);
+                            streams.stderr(
+                                format!("pcre2test: Argument for {arg} is too big\n").as_bytes(),
+                            );
+                            return 1;
+                        }
+                        op += 1;
+                        // The original keeps the count in an int.
+                        value as u32 as i32
+                    }
+                    None => crate::timing::LOOPREPEAT,
+                };
+                settings.timeitm = repeats;
+                if both {
+                    settings.timeit = repeats;
+                }
             }
             b"-help" | b"--help" => {
                 streams.stdout(USAGE.as_bytes());

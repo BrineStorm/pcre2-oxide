@@ -17,10 +17,11 @@ use crate::errors::print_error_message;
 use crate::info::{pchars, show_info, PatternModifiers};
 use crate::input::is_space;
 use crate::modifiers::{
-    show_controls, strtoul, Ctx, CONVERT_UNSET, CTL2_BSR_SET, CTL2_FRAMESIZE, CTL2_HEAPFRAMES_SIZE,
-    CTL2_NL_SET, CTL2_NULL_PATTERN, CTL_BINCODE, CTL_CALLOUT_INFO, CTL_EXPAND, CTL_FULLBINCODE,
-    CTL_HEXPAT, CTL_INFO, CTL_JITFAST, CTL_JITVERIFY, CTL_MEMORY, CTL_NULLCONTEXT, CTL_POSIX,
-    CTL_PUSH, CTL_PUSHCOPY, CTL_PUSHTABLESCOPY, CTL_USE_LENGTH, CTL_UTF8_INPUT, JIT_DEFAULT,
+    show_controls, strtoul, u32_overflow, Ctx, CONVERT_UNSET, CTL2_BSR_SET, CTL2_FRAMESIZE,
+    CTL2_HEAPFRAMES_SIZE, CTL2_NL_SET, CTL2_NULL_PATTERN, CTL_BINCODE, CTL_CALLOUT_INFO,
+    CTL_EXPAND, CTL_FULLBINCODE, CTL_HEXPAT, CTL_INFO, CTL_JITFAST, CTL_JITVERIFY, CTL_MEMORY,
+    CTL_NULLCONTEXT, CTL_POSIX, CTL_PUSH, CTL_PUSHCOPY, CTL_PUSHTABLESCOPY, CTL_USE_LENGTH,
+    CTL_UTF8_INPUT, JIT_DEFAULT,
 };
 use crate::printint::{print_code, Listing, FRAME};
 use crate::tables::{TABLES1, TABLES2};
@@ -413,16 +414,36 @@ impl<U: CodeUnit> Session<'_, U> {
         // valid with a length of zero only. A length is passed for a hex
         // pattern and with use_length.
         let context = (control & CTL_NULLCONTEXT == 0).then_some(&self.pat_context);
-        let compiled = if control2 & CTL2_NULL_PATTERN != 0
-            && (control & (CTL_HEXPAT | CTL_USE_LENGTH) == 0 || !self.pattern.is_empty())
-        {
-            Err(CompileError {
-                code: PCRE2_ERROR_NULL_PATTERN,
-                offset: 0,
-            })
-        } else {
-            compile(self.passed_pattern(control), options | forbid_utf, context)
+        let compile_once = || {
+            if control2 & CTL2_NULL_PATTERN != 0
+                && (control & (CTL_HEXPAT | CTL_USE_LENGTH) == 0 || !self.pattern.is_empty())
+            {
+                Err(CompileError {
+                    code: PCRE2_ERROR_NULL_PATTERN,
+                    offset: 0,
+                })
+            } else {
+                compile(self.passed_pattern(control), options | forbid_utf, context)
+            }
         };
+
+        // With timing the pattern is compiled many times first.
+        let mut compile_time = None;
+        if self.timing.timeit > 0 {
+            let mut time_taken = 0;
+            for _ in 0..self.timing.timeit {
+                let start = crate::timing::clock();
+                let _ = compile_once();
+                time_taken += crate::timing::clock() - start;
+            }
+            compile_time = Some(time_taken);
+        }
+        let compiled = compile_once();
+        if let Some(time_taken) = compile_time {
+            self.timing.total_compile_time += time_taken;
+            let shown = crate::timing::microseconds(time_taken, self.timing.timeit);
+            self.print(&format!("Compile time {shown:8.4} microseconds\n"));
+        }
 
         match compiled {
             Err(error) => Ok(self.compile_failed(error, utf)),
@@ -867,9 +888,10 @@ fn expand_pattern(
                     let repeated = pe - pp - 2;
                     pe += 2;
                     let (number, used) = strtoul(line.get(pe..).unwrap_or(&[]));
-                    let Ok(number) = u32::try_from(number) else {
+                    if u32_overflow(number) {
                         return Err(ExpandError::Message("** Pattern repeat count too large\n"));
-                    };
+                    }
+                    let number = number as u32;
                     pe += used;
                     if at(pe) == b'}' {
                         if number == 0 {
@@ -1240,7 +1262,7 @@ mod tests {
     fn expansion_that_does_not_fit_is_refused() {
         let mut text = b"\\[".to_vec();
         text.extend([b'a'; 4096]);
-        text.extend_from_slice(b"]{4294967295}");
+        text.extend_from_slice(b"]{4294967294}");
         assert!(matches!(expand(&text), Err(ExpandError::Memory(_))));
     }
 }

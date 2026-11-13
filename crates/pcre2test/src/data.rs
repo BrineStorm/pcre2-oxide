@@ -208,7 +208,7 @@ impl<U: CodeUnit> Session<'_, U> {
                 }
                 p += 1;
                 let (count, used) = strtol(&line[p.min(end)..]);
-                if count > i64::from(i32::MAX) || count < i64::from(i32::MIN) {
+                if crate::modifiers::s32_overflow(count) {
                     self.print("** Repeat count too large\n");
                     return Stop::Dropped;
                 }

@@ -4,7 +4,7 @@
 use pcre2_rs::{get_error_message, CodeUnit, PCRE2_ERROR_BADDATA};
 
 use crate::info::pchars;
-use crate::modifiers::strtol;
+use crate::modifiers::{s32_overflow, strtol};
 use crate::Mode;
 
 /// Appends the message of a library error between `before` and `after`.
@@ -74,8 +74,8 @@ fn error_list_of<U: CodeUnit>(list: &str) -> (Vec<u8>, Option<String>) {
     loop {
         let (number, used) = strtol(rest);
         let after = rest.get(used).copied();
-        let errorcode = match i32::try_from(number) {
-            Ok(errorcode) if matches!(after, None | Some(b',')) => errorcode,
+        let errorcode = match number {
+            number if !s32_overflow(number) && matches!(after, None | Some(b',')) => number as i32,
             _ => {
                 let rest = String::from_utf8_lossy(rest);
                 let complaint = format!("pcre2test: \"{rest}\" is not a valid error number list\n");

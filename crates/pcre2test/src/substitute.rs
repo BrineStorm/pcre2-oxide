@@ -223,6 +223,9 @@ impl<U: CodeUnit> Session<'_, U> {
 
         // The offsets start as junk, to show the ones that are not set.
         self.match_data.fill_ovector(JUNK_OFFSET);
+        if self.timing.timeitm > 0 {
+            self.print("** Timing is not supported with replace: ignored\n");
+        }
         if control & CTL_ALTGLOBAL != 0 {
             self.print("** Altglobal is not supported with replace: ignored\n");
         }

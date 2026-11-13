@@ -539,8 +539,41 @@ fn scan_modifiers(name: &[u8]) -> Option<&'static Modifier> {
         .map(|index| &MODLIST[index])
 }
 
-/// `strtoul()` with base 10 for a 64-bit `unsigned long`. Returns the value
-/// and the number of bytes used, which is 0 when there is no number.
+/// The bits of `long` in the C library of the target. It has 32 bits on
+/// Windows and 64 on the systems where the expected outputs of the original
+/// were made.
+const LONG_BITS: u32 = if cfg!(windows) { 32 } else { 64 };
+
+/// `ULONG_MAX` of the target.
+pub(crate) const ULONG_MAX: u64 = u64::MAX >> (64 - LONG_BITS);
+
+/// `LONG_MAX` and `LONG_MIN` of the target.
+const LONG_MAX: i64 = i64::MAX >> (64 - LONG_BITS);
+const LONG_MIN: i64 = -LONG_MAX - 1;
+
+/// `U32OVERFLOW()` of pcre2test.c. With a `long` of 32 bits the original
+/// can only tell the greatest value, which is also the value of overflow.
+pub(crate) fn u32_overflow(value: u64) -> bool {
+    if LONG_BITS > 32 {
+        value > u64::from(u32::MAX)
+    } else {
+        value == u64::from(u32::MAX)
+    }
+}
+
+/// `S32OVERFLOW()` of pcre2test.c.
+pub(crate) fn s32_overflow(value: i64) -> bool {
+    if LONG_BITS > 32 {
+        value > i64::from(i32::MAX) || value < i64::from(i32::MIN)
+    } else {
+        value == i64::from(i32::MAX) || value == i64::from(i32::MIN)
+    }
+}
+
+/// `strtoul()` with base 10 for the `unsigned long` of the target. Returns
+/// the value and the number of bytes used, which is 0 when there is no
+/// number. A value that does not fit is `ULONG_MAX`, and a negative one is
+/// negated in the width of the type.
 pub(crate) fn strtoul(text: &[u8]) -> (u64, usize) {
     let (negative, digits_start) = sign_and_start(text);
     let mut value: u64 = 0;
@@ -549,8 +582,8 @@ pub(crate) fn strtoul(text: &[u8]) -> (u64, usize) {
     while let Some(digit) = text.get(end).filter(|c| c.is_ascii_digit()) {
         let digit = u64::from(digit - b'0');
         match value.checked_mul(10).and_then(|v| v.checked_add(digit)) {
-            Some(next) => value = next,
-            None => overflow = true,
+            Some(next) if next <= ULONG_MAX => value = next,
+            _ => overflow = true,
         }
         end += 1;
     }
@@ -558,22 +591,22 @@ pub(crate) fn strtoul(text: &[u8]) -> (u64, usize) {
         return (0, 0);
     }
     if overflow {
-        (u64::MAX, end)
+        (ULONG_MAX, end)
     } else if negative {
-        (value.wrapping_neg(), end)
+        (value.wrapping_neg() & ULONG_MAX, end)
     } else {
         (value, end)
     }
 }
 
-/// `strtol()` with base 10 for a 64-bit `long`.
+/// `strtol()` with base 10 for the `long` of the target.
 pub(crate) fn strtol(text: &[u8]) -> (i64, usize) {
     let (negative, digits_start) = sign_and_start(text);
-    // The magnitude of the most negative value is one more than i64::MAX.
+    // The magnitude of the most negative value is one more than LONG_MAX.
     let limit = if negative {
-        i64::MAX as u64 + 1
+        LONG_MAX as u64 + 1
     } else {
-        i64::MAX as u64
+        LONG_MAX as u64
     };
     let mut value: u64 = 0;
     let mut overflow = false;
@@ -589,7 +622,9 @@ pub(crate) fn strtol(text: &[u8]) -> (i64, usize) {
     if end == digits_start {
         return (0, 0);
     }
-    let value = if overflow { limit } else { value };
+    if overflow {
+        return (if negative { LONG_MIN } else { LONG_MAX }, end);
+    }
     if negative {
         (0i64.wrapping_sub_unsigned(value), end)
     } else {
@@ -1019,7 +1054,10 @@ impl<U: CodeUnit> Session<'_, U> {
                     return Err(SetError::InvalidValue);
                 }
                 let (first, used) = strtoul(rest);
-                let first = u32::try_from(first).map_err(|_| SetError::InvalidValue)?;
+                if u32_overflow(first) {
+                    return Err(SetError::InvalidValue);
+                }
+                let first = first as u32;
                 // The first number is stored before the second is checked.
                 let Some(pair) = self.pair_mut(ctx, m.field) else {
                     return Err(self.internal_error(m));
@@ -1030,7 +1068,10 @@ impl<U: CodeUnit> Session<'_, U> {
                 if list.at(end) == b':' {
                     let (number, used) =
                         strtoul(list.bytes.get(end + 1..list.end).unwrap_or_default());
-                    second = u32::try_from(number).map_err(|_| SetError::InvalidValue)?;
+                    if u32_overflow(number) {
+                        return Err(SetError::InvalidValue);
+                    }
+                    second = number as u32;
                     end += 1 + used;
                 }
                 if let Some(pair) = self.pair_mut(ctx, m.field) {
@@ -1044,7 +1085,7 @@ impl<U: CodeUnit> Session<'_, U> {
                     return Err(SetError::InvalidValue);
                 }
                 let (number, used) = strtoul(rest);
-                if number == u64::MAX {
+                if number == ULONG_MAX {
                     return Err(SetError::InvalidValue);
                 }
                 let size = usize::try_from(number).map_err(|_| SetError::InvalidValue)?;
@@ -1075,7 +1116,10 @@ impl<U: CodeUnit> Session<'_, U> {
                     return Err(SetError::InvalidValue);
                 }
                 let (number, used) = strtoul(rest);
-                let number = u32::try_from(number).map_err(|_| SetError::InvalidValue)?;
+                if u32_overflow(number) {
+                    return Err(SetError::InvalidValue);
+                }
+                let number = number as u32;
                 self.update_u32(ctx, target, m.field, |_| number);
                 Ok(pp + used)
             }
@@ -1085,7 +1129,10 @@ impl<U: CodeUnit> Session<'_, U> {
                     return Err(SetError::InvalidValue);
                 }
                 let (number, used) = strtol(rest);
-                let number = i32::try_from(number).map_err(|_| SetError::InvalidValue)?;
+                if s32_overflow(number) {
+                    return Err(SetError::InvalidValue);
+                }
+                let number = number as i32;
                 match m.field {
                     Field::CalloutData => self.datctl_mut(ctx).callout_data = number,
                     Field::RegerrorBuffsize => self.patctl_mut(ctx).regerror_buffsize = number,
@@ -1113,7 +1160,10 @@ impl<U: CodeUnit> Session<'_, U> {
 
             Kind::Nn if starts_with_digit || list.at(pp) == b'-' => {
                 let (number, used) = strtol(rest);
-                let number = i32::try_from(number).map_err(|_| SetError::InvalidValue)?;
+                if s32_overflow(number) {
+                    return Err(SetError::InvalidValue);
+                }
+                let number = number as i32;
                 let numbers = match m.field {
                     Field::CopyNames => &mut self.datctl_mut(ctx).copy_numbers,
                     Field::GetNames => &mut self.datctl_mut(ctx).get_numbers,
@@ -1517,12 +1567,12 @@ mod tests {
     #[test]
     fn numbers_are_stored_and_range_checked() {
         let (session, ok, _) = decode(
-            b"jitstack=4294967295,parens_nest_limit=10,max_pattern_length=7,stackguard=3,\
+            b"jitstack=4294967294,parens_nest_limit=10,max_pattern_length=7,stackguard=3,\
               regerror_buffsize=-5,jit",
             Ctx::Pat,
         );
         assert!(ok);
-        assert_eq!(session.pat_patctl.shared.jitstack, u32::MAX);
+        assert_eq!(session.pat_patctl.shared.jitstack, u32::MAX - 1);
         assert_eq!(session.pat_context.parens_nest_limit(), 10);
         assert_eq!(session.pat_context.max_pattern_length(), 7);
         assert_eq!(session.pat_patctl.stackguard_test, 3);
@@ -1978,10 +2028,15 @@ mod tests {
         assert_eq!(strtoul(b"abc"), (0, 0));
         assert_eq!(strtoul(b"-"), (0, 0));
         assert_eq!(strtoul(b""), (0, 0));
-        assert_eq!(strtoul(b"-1"), (u64::MAX, 2));
-        assert_eq!(strtoul(b"18446744073709551615"), (u64::MAX, 20));
-        assert_eq!(strtoul(b"18446744073709551616"), (u64::MAX, 20));
-        assert_eq!(strtoul(b"99999999999999999999999"), (u64::MAX, 23));
+        // The limits are those of the unsigned long of the target.
+        assert_eq!(strtoul(b"-1"), (ULONG_MAX, 2));
+        assert_eq!(strtoul(b"-2"), (ULONG_MAX - 1, 2));
+        assert_eq!(strtoul(b"4294967295"), (u64::from(u32::MAX), 10));
+        assert_eq!(strtoul(b"18446744073709551615"), (ULONG_MAX, 20));
+        assert_eq!(strtoul(b"18446744073709551616"), (ULONG_MAX, 20));
+        assert_eq!(strtoul(b"99999999999999999999999"), (ULONG_MAX, 23));
+        assert!(u32_overflow(strtoul(b"4294967296").0));
+        assert!(!u32_overflow(4_294_967_294));
     }
 
     #[test]
@@ -1989,9 +2044,13 @@ mod tests {
         assert_eq!(strtol(b"123,"), (123, 3));
         assert_eq!(strtol(b"-45:"), (-45, 3));
         assert_eq!(strtol(b"-x"), (0, 0));
-        assert_eq!(strtol(b"9223372036854775807"), (i64::MAX, 19));
-        assert_eq!(strtol(b"9223372036854775808"), (i64::MAX, 19));
-        assert_eq!(strtol(b"-9223372036854775808"), (i64::MIN, 20));
-        assert_eq!(strtol(b"-9223372036854775809"), (i64::MIN, 20));
+        // The limits are those of the long of the target.
+        assert_eq!(strtol(b"9223372036854775807"), (LONG_MAX, 19));
+        assert_eq!(strtol(b"9223372036854775808"), (LONG_MAX, 19));
+        assert_eq!(strtol(b"-9223372036854775808"), (LONG_MIN, 20));
+        assert_eq!(strtol(b"-9223372036854775809"), (LONG_MIN, 20));
+        assert!(s32_overflow(strtol(b"2147483648").0));
+        assert!(s32_overflow(strtol(b"-2147483649").0));
+        assert!(!s32_overflow(-2_147_483_647));
     }
 }
