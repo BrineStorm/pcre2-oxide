@@ -19,6 +19,7 @@ type CtypeFn = unsafe extern "C" fn(c_int) -> c_int;
 struct Ctype {
     isalnum: CtypeFn,
     isalpha: CtypeFn,
+    isdigit: CtypeFn,
     iscntrl: CtypeFn,
     isgraph: CtypeFn,
     islower: CtypeFn,
@@ -38,6 +39,7 @@ macro_rules! ctype_from {
         Some(Ctype {
             isalnum: $lookup(c"isalnum")?,
             isalpha: $lookup(c"isalpha")?,
+            isdigit: $lookup(c"isdigit")?,
             iscntrl: $lookup(c"iscntrl")?,
             isgraph: $lookup(c"isgraph")?,
             islower: $lookup(c"islower")?,
@@ -93,6 +95,7 @@ mod crt {
         fn setlocale(category: c_int, locale: *const c_char) -> *mut c_char;
         fn isalnum(c: c_int) -> c_int;
         fn isalpha(c: c_int) -> c_int;
+        fn isdigit(c: c_int) -> c_int;
         fn iscntrl(c: c_int) -> c_int;
         fn isgraph(c: c_int) -> c_int;
         fn islower(c: c_int) -> c_int;
@@ -110,6 +113,7 @@ mod crt {
             Some(match name.to_bytes() {
                 b"isalnum" => isalnum,
                 b"isalpha" => isalpha,
+                b"isdigit" => isdigit,
                 b"iscntrl" => iscntrl,
                 b"isgraph" => isgraph,
                 b"islower" => islower,
@@ -180,10 +184,16 @@ pub fn locale_tables() -> [u8; TABLES_LENGTH] {
         // A character may be alphanumeric without being a lower or an
         // upper case letter, so each class has its own test.
         let word = is(ctype.isalnum, c) || byte == b'_';
-        // The decimal digits are 0 to 9 in every locale, as C requires.
-        // The function of the universal C runtime also counts superscript
-        // digits, the headers that the original is built with do not.
-        let digit = byte.is_ascii_digit();
+        // The original asks isdigit() of the C library it is built with.
+        // The headers of MinGW have their own version, which takes the
+        // digits 0 to 9 in every locale. The function of the universal C
+        // runtime, which a build with MSVC calls, also counts superscript
+        // digits in some locales.
+        let digit = if cfg!(target_env = "gnu") && cfg!(windows) {
+            byte.is_ascii_digit()
+        } else {
+            is(ctype.isdigit, c)
+        };
         let classes = [
             (CBIT_DIGIT, digit),
             (CBIT_UPPER, is(ctype.isupper, c)),

@@ -82,6 +82,9 @@ fn main() -> ExitCode {
         eprintln!("** Failed to read the input: {error}");
         return ExitCode::FAILURE;
     }
+    if cfg!(windows) {
+        input = text_mode(&input);
+    }
 
     let run = pcre2test::run_in_mode(&input, Path::new("."), mode);
     let _ = std::io::stderr().write_all(&run.errors);
@@ -105,5 +108,33 @@ fn main() -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+/// The input as the C library of Windows reads a file in text mode, which
+/// the original uses for its input there (`INPUT_MODE` in pcre2test.c). A
+/// carriage return before a line feed is dropped, and Ctrl-Z ends the file.
+fn text_mode(input: &[u8]) -> Vec<u8> {
+    let end = input.iter().position(|&c| c == 0x1a).unwrap_or(input.len());
+    let input = &input[..end];
+    let mut text = Vec::with_capacity(input.len());
+    for (i, &c) in input.iter().enumerate() {
+        if c == b'\r' && input.get(i + 1) == Some(&b'\n') {
+            continue;
+        }
+        text.push(c);
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::text_mode;
+
+    #[test]
+    fn text_mode_drops_the_return_of_a_line_end_and_stops_at_ctrl_z() {
+        assert_eq!(text_mode(b"a\r\nb\rc\r\r\nd"), b"a\nb\rc\r\nd");
+        assert_eq!(text_mode(b"ab\x1acd\r\n"), b"ab");
+        assert_eq!(text_mode(b"\r"), b"\r");
     }
 }

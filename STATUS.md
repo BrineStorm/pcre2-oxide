@@ -195,6 +195,10 @@ for any allocator with headers in Rust, so its test runs without Miri.
 `tests/regressions.txt`, written by `maint/regressions.py`, collects the cases of reviews
 and fuzzing with the answers of the original.
 
+`maint/driver_check.sh` runs every test file through the test program of the original and
+through the driver in the three widths and compares the outputs. On Windows they are the
+same for every file.
+
 ## Known gaps
 
 - A deserialized pattern is checked for the layout of its block, and its code is trusted
@@ -213,7 +217,8 @@ and fuzzing with the answers of the original.
 
 - `testinput3`, the test of a French locale, passes 26 of its 28 tests on Windows. The
   universal C runtime counts the superscript digits as alphanumeric, unlike the systems of
-  the expected outputs, and the original on that runtime has the same tables as the port.
+  the expected outputs. The test program of the original, built with MinGW, gives the same
+  output as the driver on Windows for this file and for `wintestinput3`.
 - A repeat in an expanded pattern that does not fit into memory gives the message of the
   original with the size that the driver could not get, which depends on the memory of
   the system.
