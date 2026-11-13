@@ -123,3 +123,58 @@ fn recursion_guard_stops_compilation() {
         bits8::compile_context_free(context);
     }
 }
+
+#[test]
+fn match_gives_offsets_mark_and_strings() {
+    let (mut error, mut offset) = (0, 0);
+    let pattern = b"(?<x>b)(*MARK:m)c";
+    // SAFETY: the pattern, the subject and the blocks live through the test.
+    unsafe {
+        let code = bits8::compile(
+            pattern.as_ptr(),
+            pattern.len(),
+            0,
+            &mut error,
+            &mut offset,
+            ptr::null(),
+        );
+        let data = bits8::match_data_create_from_pattern(code, ptr::null());
+        let subject = b"abcbc";
+        assert_eq!(
+            bits8::match_(code, subject.as_ptr(), 5, 0, 0, data, ptr::null()),
+            2
+        );
+        assert_eq!(
+            std::slice::from_raw_parts(bits8::get_ovector_pointer(data), 4),
+            [1, 3, 1, 2]
+        );
+        assert_eq!(*bits8::get_mark(data), b'm');
+        assert_eq!(*bits8::get_mark(data).add(1), 0);
+
+        let (mut list, mut lengths) = (ptr::null_mut(), ptr::null_mut());
+        assert_eq!(bits8::substring_list_get(data, &mut list, &mut lengths), 0);
+        assert_eq!(std::slice::from_raw_parts(*list, 3), b"bc\0");
+        assert_eq!(std::slice::from_raw_parts(*list.add(1), 2), b"b\0");
+        assert!((*list.add(2)).is_null());
+        assert_eq!(std::slice::from_raw_parts(lengths, 2), [2, 1]);
+        bits8::substring_list_free(list);
+
+        let (mut start, mut options) = (0, 0);
+        assert_eq!(bits8::next_match(data, &mut start, &mut options), 1);
+        assert_eq!((start, options), (3, 0));
+        let mut buffer = [0u8; 4];
+        let mut size = buffer.len();
+        assert_eq!(
+            bits8::substring_copy_byname(
+                data,
+                c"x".as_ptr().cast(),
+                buffer.as_mut_ptr(),
+                &mut size
+            ),
+            0
+        );
+        assert_eq!((size, buffer[0]), (1, b'b'));
+        bits8::match_data_free(data);
+        bits8::code_free(code);
+    }
+}

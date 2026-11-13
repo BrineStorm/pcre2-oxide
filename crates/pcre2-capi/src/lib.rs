@@ -12,8 +12,11 @@
 mod compile;
 mod context;
 pub mod exports;
+mod match_data;
+mod matcher;
 mod memctl;
 mod misc;
+mod substring;
 
 #[cfg(test)]
 mod tests;

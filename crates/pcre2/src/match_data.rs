@@ -152,9 +152,28 @@ impl<U: CodeUnit> MatchData<U> {
         self.ovector[..count].fill(value);
     }
 
+    /// The offsets for a caller that may change them, such as a C program
+    /// with the pointer of `pcre2_get_ovector_pointer()`.
+    pub fn ovector_mut(&mut self) -> &mut [usize] {
+        &mut self.ovector[..2 * usize::from(self.oveccount)]
+    }
+
     /// The return code of the last match.
     pub fn rc(&self) -> i32 {
         self.rc
+    }
+
+    /// Records an error in the arguments of a match that the C interface
+    /// finds before the match, which the original keeps as the result.
+    #[doc(hidden)]
+    pub fn set_rc(&mut self, rc: i32) {
+        self.rc = rc;
+    }
+
+    /// The copy of the subject that `PCRE2_COPY_MATCHED_SUBJECT` asked the
+    /// last match to keep.
+    pub fn copied_subject(&self) -> Option<&[U]> {
+        self.copied_subject.as_deref()
     }
 
     /// The last mark of the match, `pcre2_get_mark()`.

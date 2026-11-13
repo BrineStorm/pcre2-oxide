@@ -1,0 +1,199 @@
+//! Matching and callouts. After the checks of the arguments at the start
+//! of `pcre2_match()` in pcre2_match.c and of `pcre2_dfa_match()` in
+//! pcre2_dfa_match.c, and `pcre2_callout_block` of pcre2.h.
+
+use std::ffi::{c_int, c_void};
+use std::ptr;
+use std::sync::Arc;
+
+use pcre2_rs::{
+    dfa_match, match_pattern, Callout, CalloutBlock, Code, CodeUnit, PCRE2_ERROR_JIT_BADOPTION,
+    PCRE2_ERROR_NULL,
+};
+
+use crate::compile::{code_ref, units, CodeBlock};
+use crate::context::{set, Data, MatchContext};
+use crate::match_data::MatchDataBlock;
+
+/// The pattern, the subject and the match data of a match.
+type Arguments<'a, U> = (&'a Code<U>, &'a [U], &'a mut MatchDataBlock<U>);
+
+/// The arguments of a match after the checks of the original, which keeps
+/// an error in them as the result of the match.
+///
+/// # Safety
+///
+/// The pointers are null or valid, the subject as for `units`.
+unsafe fn arguments<'a, U: CodeUnit>(
+    code: *const CodeBlock<U>,
+    subject: *const U,
+    length: usize,
+    match_data: *mut MatchDataBlock<U>,
+) -> Result<Arguments<'a, U>, c_int> {
+    // SAFETY: the caller promises a live block.
+    let block = unsafe { match_data.as_mut() }.ok_or(PCRE2_ERROR_NULL)?;
+    let code = if subject.is_null() && length != 0 {
+        Err(PCRE2_ERROR_NULL)
+    } else {
+        // SAFETY: the caller promises a live pattern.
+        unsafe { code_ref(code) }
+    };
+    match code {
+        // SAFETY: the caller promises the subject.
+        Ok(code) => Ok((code, unsafe { units(subject, length) }, block)),
+        Err(error) => {
+            block.data.set_rc(error);
+            Err(error)
+        }
+    }
+}
+
+/// `pcre2_match()`.
+///
+/// # Safety
+///
+/// The pointers are null or valid, and the pattern and the subject stay
+/// alive while the match data is read.
+pub unsafe fn match_<U: CodeUnit>(
+    code: *const CodeBlock<U>,
+    subject: *const U,
+    length: usize,
+    start_offset: usize,
+    options: u32,
+    match_data: *mut MatchDataBlock<U>,
+    mcontext: *const MatchContext<U>,
+) -> c_int {
+    // SAFETY: the caller promises valid pointers.
+    let (code, subject, block) = match unsafe { arguments(code, subject, length, match_data) } {
+        Ok(arguments) => arguments,
+        Err(error) => return error,
+    };
+    // SAFETY: as above.
+    let context = unsafe { mcontext.as_ref() }.map(|context| &context.inner);
+    let rc = match_pattern(
+        code,
+        subject,
+        start_offset,
+        options,
+        &mut block.data,
+        context,
+    );
+    block.record(code, subject);
+    rc
+}
+
+/// `pcre2_dfa_match()`.
+///
+/// # Safety
+///
+/// As for `match_`, and `workspace` has `wscount` integers.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn dfa_match_<U: CodeUnit>(
+    code: *const CodeBlock<U>,
+    subject: *const U,
+    length: usize,
+    start_offset: usize,
+    options: u32,
+    match_data: *mut MatchDataBlock<U>,
+    mcontext: *const MatchContext<U>,
+    workspace: *mut c_int,
+    wscount: usize,
+) -> c_int {
+    let code = if workspace.is_null() {
+        ptr::null()
+    } else {
+        code
+    };
+    // SAFETY: the caller promises valid pointers.
+    let (code, subject, block) = match unsafe { arguments(code, subject, length, match_data) } {
+        Ok(arguments) => arguments,
+        Err(error) => return error,
+    };
+    // SAFETY: as above.
+    let context = unsafe { mcontext.as_ref() }.map(|context| &context.inner);
+    // SAFETY: the caller promises the workspace.
+    let workspace = unsafe { std::slice::from_raw_parts_mut(workspace, wscount) };
+    let rc = dfa_match(
+        code,
+        subject,
+        start_offset,
+        options,
+        &mut block.data,
+        context,
+        workspace,
+    );
+    block.record(code, subject);
+    rc
+}
+
+/// `pcre2_jit_match()` of a build without JIT.
+pub fn jit_match<U: CodeUnit>(match_data: &mut MatchDataBlock<U>) -> c_int {
+    match_data.data.set_rc(PCRE2_ERROR_JIT_BADOPTION);
+    PCRE2_ERROR_JIT_BADOPTION
+}
+
+/// `pcre2_callout_block`.
+#[repr(C)]
+pub struct CalloutBlockC<U> {
+    pub version: u32,
+    pub callout_number: u32,
+    pub capture_top: u32,
+    pub capture_last: u32,
+    pub offset_vector: *mut usize,
+    pub mark: *const U,
+    pub subject: *const U,
+    pub subject_length: usize,
+    pub start_match: usize,
+    pub current_position: usize,
+    pub pattern_position: usize,
+    pub next_item_length: usize,
+    pub callout_string_offset: usize,
+    pub callout_string_length: usize,
+    pub callout_string: *const U,
+    pub callout_flags: u32,
+}
+
+/// A callout function of the caller, `int (*)(pcre2_callout_block *, void *)`.
+pub type CalloutFnC<U> = unsafe extern "C" fn(*mut CalloutBlockC<U>, *mut c_void) -> c_int;
+
+/// `pcre2_set_callout()`. The mark and the string of a callout are
+/// followed by a zero in the code, as in the original.
+///
+/// # Safety
+///
+/// `mcontext` is null or a live context, and the function can be called
+/// with `data` during each match with the context.
+pub unsafe fn set_callout<U: CodeUnit>(
+    mcontext: *mut MatchContext<U>,
+    callout: Option<CalloutFnC<U>>,
+    data: *mut c_void,
+) -> c_int {
+    let data = Data(data);
+    let callout = callout.map(|callout| -> Callout<U> {
+        Arc::new(move |block: &CalloutBlock<U>| {
+            let data = data;
+            let mut block = CalloutBlockC {
+                version: block.version,
+                callout_number: block.callout_number,
+                capture_top: block.capture_top,
+                capture_last: block.capture_last,
+                offset_vector: block.offset_vector.as_ptr().cast_mut(),
+                mark: block.mark.map_or(ptr::null(), <[U]>::as_ptr),
+                subject: block.subject.as_ptr(),
+                subject_length: block.subject.len(),
+                start_match: block.start_match,
+                current_position: block.current_position,
+                pattern_position: block.pattern_position,
+                next_item_length: block.next_item_length,
+                callout_string_offset: block.callout_string_offset,
+                callout_string_length: block.callout_string.map_or(0, <[U]>::len),
+                callout_string: block.callout_string.map_or(ptr::null(), <[U]>::as_ptr),
+                callout_flags: block.callout_flags,
+            };
+            // SAFETY: the caller of the setter promises the function.
+            unsafe { callout(&mut block, data.0) }
+        })
+    });
+    // SAFETY: the caller promises a live context.
+    unsafe { set(mcontext, |context| context.inner.set_callout(callout)) }
+}

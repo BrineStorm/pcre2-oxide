@@ -156,7 +156,6 @@ pub unsafe fn free_object<T>(object: *mut T) {
 
 /// Copies code units into a new block with a zero after them, for the
 /// strings that the caller frees.
-#[allow(dead_code)]
 pub fn new_string<U: Copy + Default>(memctl: &Memctl, units: &[U]) -> *mut U {
     let Some(size) = (units.len() + 1).checked_mul(size_of::<U>()) else {
         return ptr::null_mut();

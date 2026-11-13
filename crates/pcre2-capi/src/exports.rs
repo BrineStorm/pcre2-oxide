@@ -12,8 +12,11 @@ macro_rules! exports {
         use crate::context::{
             self, set, CompileContext, ConvertContext, GeneralContext, GuardFn, MatchContext,
         };
-        use crate::memctl::{free_object, FreeFn, MallocFn};
-        use crate::{compile, misc};
+        use crate::match_data::{self, MatchDataBlock};
+        use crate::matcher::{self, CalloutFnC};
+        use crate::memctl::{self, free_object, FreeFn, MallocFn};
+        use crate::{compile, misc, substring};
+        use pcre2_rs::PCRE2_ERROR_NULL;
 
         type U = $U;
 
@@ -303,6 +306,259 @@ macro_rules! exports {
             data: *mut c_void,
         ) -> c_int {
             unsafe { compile::enumerate(code, callback, data) }
+        }
+
+        // Matching.
+
+        #[export_name = concat!("pcre2_set_callout_", $w)]
+        pub unsafe extern "C" fn set_callout(
+            mcontext: *mut MatchContext<U>,
+            callout: Option<CalloutFnC<U>>,
+            data: *mut c_void,
+        ) -> c_int {
+            unsafe { matcher::set_callout(mcontext, callout, data) }
+        }
+
+        #[export_name = concat!("pcre2_match_data_create_", $w)]
+        pub unsafe extern "C" fn match_data_create(
+            oveccount: u32,
+            gcontext: *const GeneralContext,
+        ) -> *mut MatchDataBlock<U> {
+            unsafe { match_data::create(oveccount, gcontext) }
+        }
+
+        #[export_name = concat!("pcre2_match_data_create_from_pattern_", $w)]
+        pub unsafe extern "C" fn match_data_create_from_pattern(
+            code: *const CodeBlock<U>,
+            gcontext: *const GeneralContext,
+        ) -> *mut MatchDataBlock<U> {
+            unsafe { match_data::create_from_pattern(code, gcontext) }
+        }
+
+        #[export_name = concat!("pcre2_match_data_free_", $w)]
+        pub unsafe extern "C" fn match_data_free(match_data: *mut MatchDataBlock<U>) {
+            unsafe { free_object(match_data) }
+        }
+
+        #[export_name = concat!("pcre2_match_", $w)]
+        pub unsafe extern "C" fn match_(
+            code: *const CodeBlock<U>,
+            subject: *const U,
+            length: usize,
+            start_offset: usize,
+            options: u32,
+            match_data: *mut MatchDataBlock<U>,
+            mcontext: *const MatchContext<U>,
+        ) -> c_int {
+            unsafe {
+                matcher::match_(
+                    code,
+                    subject,
+                    length,
+                    start_offset,
+                    options,
+                    match_data,
+                    mcontext,
+                )
+            }
+        }
+
+        #[export_name = concat!("pcre2_dfa_match_", $w)]
+        pub unsafe extern "C" fn dfa_match(
+            code: *const CodeBlock<U>,
+            subject: *const U,
+            length: usize,
+            start_offset: usize,
+            options: u32,
+            match_data: *mut MatchDataBlock<U>,
+            mcontext: *const MatchContext<U>,
+            workspace: *mut c_int,
+            wscount: usize,
+        ) -> c_int {
+            unsafe {
+                matcher::dfa_match_(
+                    code,
+                    subject,
+                    length,
+                    start_offset,
+                    options,
+                    match_data,
+                    mcontext,
+                    workspace,
+                    wscount,
+                )
+            }
+        }
+
+        #[export_name = concat!("pcre2_jit_match_", $w)]
+        pub unsafe extern "C" fn jit_match(
+            _code: *const CodeBlock<U>,
+            _subject: *const U,
+            _length: usize,
+            _start_offset: usize,
+            _options: u32,
+            match_data: *mut MatchDataBlock<U>,
+            _mcontext: *const MatchContext<U>,
+        ) -> c_int {
+            match unsafe { match_data.as_mut() } {
+                Some(match_data) => matcher::jit_match(match_data),
+                None => PCRE2_ERROR_NULL,
+            }
+        }
+
+        #[export_name = concat!("pcre2_get_mark_", $w)]
+        pub unsafe extern "C" fn get_mark(match_data: *const MatchDataBlock<U>) -> *const U {
+            unsafe { match_data.as_ref() }.map_or(std::ptr::null(), match_data::mark)
+        }
+
+        #[export_name = concat!("pcre2_get_match_data_size_", $w)]
+        pub unsafe extern "C" fn get_match_data_size(
+            match_data: *const MatchDataBlock<U>,
+        ) -> usize {
+            unsafe { match_data.as_ref() }.map_or(0, match_data::size)
+        }
+
+        #[export_name = concat!("pcre2_get_match_data_heapframes_size_", $w)]
+        pub unsafe extern "C" fn get_match_data_heapframes_size(
+            match_data: *const MatchDataBlock<U>,
+        ) -> usize {
+            unsafe { match_data.as_ref() }.map_or(0, |block| block.data.heapframes_size())
+        }
+
+        #[export_name = concat!("pcre2_get_ovector_count_", $w)]
+        pub unsafe extern "C" fn get_ovector_count(match_data: *const MatchDataBlock<U>) -> u32 {
+            unsafe { match_data.as_ref() }.map_or(0, |block| block.data.ovector_count())
+        }
+
+        #[export_name = concat!("pcre2_get_ovector_pointer_", $w)]
+        pub unsafe extern "C" fn get_ovector_pointer(
+            match_data: *mut MatchDataBlock<U>,
+        ) -> *mut usize {
+            unsafe { match_data.as_mut() }.map_or(std::ptr::null_mut(), |block| {
+                block.data.ovector_mut().as_mut_ptr()
+            })
+        }
+
+        #[export_name = concat!("pcre2_get_startchar_", $w)]
+        pub unsafe extern "C" fn get_startchar(match_data: *const MatchDataBlock<U>) -> usize {
+            unsafe { match_data.as_ref() }.map_or(0, |block| block.data.startchar())
+        }
+
+        #[export_name = concat!("pcre2_next_match_", $w)]
+        pub unsafe extern "C" fn next_match(
+            match_data: *const MatchDataBlock<U>,
+            start_offset: *mut usize,
+            options: *mut u32,
+        ) -> c_int {
+            match unsafe { match_data.as_ref() } {
+                Some(block) => unsafe { match_data::next(block, start_offset, options) },
+                None => 0,
+            }
+        }
+
+        // Captured strings.
+
+        #[export_name = concat!("pcre2_substring_copy_byname_", $w)]
+        pub unsafe extern "C" fn substring_copy_byname(
+            match_data: *const MatchDataBlock<U>,
+            name: *const U,
+            buffer: *mut U,
+            sizeptr: *mut usize,
+        ) -> c_int {
+            unsafe { substring::copy(match_data, None, name, buffer, sizeptr) }
+        }
+
+        #[export_name = concat!("pcre2_substring_copy_bynumber_", $w)]
+        pub unsafe extern "C" fn substring_copy_bynumber(
+            match_data: *const MatchDataBlock<U>,
+            number: u32,
+            buffer: *mut U,
+            sizeptr: *mut usize,
+        ) -> c_int {
+            unsafe { substring::copy(match_data, Some(number), std::ptr::null(), buffer, sizeptr) }
+        }
+
+        #[export_name = concat!("pcre2_substring_free_", $w)]
+        pub unsafe extern "C" fn substring_free(string: *mut U) {
+            unsafe { memctl::free(string.cast()) }
+        }
+
+        #[export_name = concat!("pcre2_substring_get_byname_", $w)]
+        pub unsafe extern "C" fn substring_get_byname(
+            match_data: *const MatchDataBlock<U>,
+            name: *const U,
+            stringptr: *mut *mut U,
+            sizeptr: *mut usize,
+        ) -> c_int {
+            unsafe { substring::get(match_data, None, name, stringptr, sizeptr) }
+        }
+
+        #[export_name = concat!("pcre2_substring_get_bynumber_", $w)]
+        pub unsafe extern "C" fn substring_get_bynumber(
+            match_data: *const MatchDataBlock<U>,
+            number: u32,
+            stringptr: *mut *mut U,
+            sizeptr: *mut usize,
+        ) -> c_int {
+            unsafe {
+                substring::get(
+                    match_data,
+                    Some(number),
+                    std::ptr::null(),
+                    stringptr,
+                    sizeptr,
+                )
+            }
+        }
+
+        #[export_name = concat!("pcre2_substring_length_byname_", $w)]
+        pub unsafe extern "C" fn substring_length_byname(
+            match_data: *const MatchDataBlock<U>,
+            name: *const U,
+            sizeptr: *mut usize,
+        ) -> c_int {
+            unsafe { substring::length(match_data, None, name, sizeptr) }
+        }
+
+        #[export_name = concat!("pcre2_substring_length_bynumber_", $w)]
+        pub unsafe extern "C" fn substring_length_bynumber(
+            match_data: *const MatchDataBlock<U>,
+            number: u32,
+            sizeptr: *mut usize,
+        ) -> c_int {
+            unsafe { substring::length(match_data, Some(number), std::ptr::null(), sizeptr) }
+        }
+
+        #[export_name = concat!("pcre2_substring_nametable_scan_", $w)]
+        pub unsafe extern "C" fn substring_nametable_scan(
+            code: *const CodeBlock<U>,
+            name: *const U,
+            firstptr: *mut *const U,
+            lastptr: *mut *const U,
+        ) -> c_int {
+            unsafe { substring::nametable_scan(code, name, firstptr, lastptr) }
+        }
+
+        #[export_name = concat!("pcre2_substring_number_from_name_", $w)]
+        pub unsafe extern "C" fn substring_number_from_name(
+            code: *const CodeBlock<U>,
+            name: *const U,
+        ) -> c_int {
+            unsafe { substring::number_from_name(code, name) }
+        }
+
+        #[export_name = concat!("pcre2_substring_list_free_", $w)]
+        pub unsafe extern "C" fn substring_list_free(list: *mut *mut U) {
+            unsafe { memctl::free(list.cast()) }
+        }
+
+        #[export_name = concat!("pcre2_substring_list_get_", $w)]
+        pub unsafe extern "C" fn substring_list_get(
+            match_data: *const MatchDataBlock<U>,
+            listptr: *mut *mut *mut U,
+            lengthsptr: *mut *mut usize,
+        ) -> c_int {
+            unsafe { substring::list_get(match_data, listptr, lengthsptr) }
         }
 
         // Error messages and character tables.
