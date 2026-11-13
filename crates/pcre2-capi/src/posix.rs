@@ -54,7 +54,7 @@ pub unsafe fn comp(preg: *mut RegexT, pattern: *const c_char, cflags: c_int) -> 
             preg.re_nsub = regex.re_nsub;
             // The offset has no meaning after a success.
             preg.re_erroffset = usize::MAX;
-            preg.re_pcre2_code = memctl::new_object(&Memctl::DEFAULT, regex);
+            preg.re_pcre2_code = memctl::new_object(&Memctl::DEFAULT, || regex);
             if preg.re_pcre2_code.is_null() {
                 return pcre2_rs::posix::REG_ESPACE;
             }

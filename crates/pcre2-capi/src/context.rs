@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, Weak};
 use pcre2_rs::internal::TABLES_LENGTH;
 use pcre2_rs::{CodeUnit, Tables, PCRE2_ERROR_NULL};
 
+use crate::libc;
 use crate::memctl::{self, FreeFn, MallocFn, Memctl};
 
 /// `pcre2_general_context`, the memory functions of the caller.
@@ -117,9 +118,9 @@ pub unsafe fn copy<T: Clone>(context: *const T) -> *mut T {
     match unsafe { context.as_ref() } {
         // SAFETY: as above. The header lies before the context, out of
         // the reach of a reference to it.
-        Some(value) => {
-            memctl::new_object(&unsafe { memctl::memctl_of(context.cast()) }, value.clone())
-        }
+        Some(value) => memctl::new_object(&unsafe { memctl::memctl_of(context.cast()) }, || {
+            value.clone()
+        }),
         None => std::ptr::null_mut(),
     }
 }
@@ -141,17 +142,20 @@ pub fn general_context_create(
     data: *mut c_void,
 ) -> *mut GeneralContext {
     // A function of the caller to get memory without one to free it, or
-    // the other way round, works with the default of the other part in
-    // the original. The allocator of Rust cannot be mixed with them, so
-    // the default stands for both in that case.
+    // the other way round, works with the function of the C library for
+    // the other part, as in the original.
     let memctl = match (malloc, free) {
-        (Some(_), Some(_)) => Memctl { malloc, free, data },
-        _ => Memctl {
+        (None, None) => Memctl {
             data,
             ..Memctl::DEFAULT
         },
+        _ => Memctl {
+            malloc: Some(malloc.unwrap_or(libc::malloc)),
+            free: Some(free.unwrap_or(libc::free)),
+            data,
+        },
     };
-    memctl::new_object(&memctl, GeneralContext { memctl })
+    memctl::new_object(&memctl, || GeneralContext { memctl })
 }
 
 /// `pcre2_compile_context_create()`.
@@ -165,7 +169,7 @@ pub unsafe fn compile_context_create(gcontext: *const GeneralContext) -> *mut Co
         tables: std::ptr::null(),
     };
     // SAFETY: the caller promises a live context.
-    memctl::new_object(&unsafe { memctl_from(gcontext) }, context)
+    memctl::new_object(&unsafe { memctl_from(gcontext) }, || context)
 }
 
 /// `pcre2_match_context_create()`.
@@ -180,7 +184,7 @@ pub unsafe fn match_context_create<U: CodeUnit>(
         inner: pcre2_rs::MatchContext::default(),
     };
     // SAFETY: the caller promises a live context.
-    memctl::new_object(&unsafe { memctl_from(gcontext) }, context)
+    memctl::new_object(&unsafe { memctl_from(gcontext) }, || context)
 }
 
 /// `pcre2_convert_context_create()`.
@@ -193,7 +197,7 @@ pub unsafe fn convert_context_create(gcontext: *const GeneralContext) -> *mut Co
         inner: pcre2_rs::ConvertContext::new(),
     };
     // SAFETY: the caller promises a live context.
-    memctl::new_object(&unsafe { memctl_from(gcontext) }, context)
+    memctl::new_object(&unsafe { memctl_from(gcontext) }, || context)
 }
 
 /// `pcre2_general_context_copy()`. The copy has the same functions.
@@ -204,12 +208,9 @@ pub unsafe fn convert_context_create(gcontext: *const GeneralContext) -> *mut Co
 pub unsafe fn general_context_copy(gcontext: *const GeneralContext) -> *mut GeneralContext {
     // SAFETY: the caller promises a live context.
     match unsafe { gcontext.as_ref() } {
-        Some(gcontext) => memctl::new_object(
-            &gcontext.memctl,
-            GeneralContext {
-                memctl: gcontext.memctl,
-            },
-        ),
+        Some(gcontext) => memctl::new_object(&gcontext.memctl, || GeneralContext {
+            memctl: gcontext.memctl,
+        }),
         None => std::ptr::null_mut(),
     }
 }

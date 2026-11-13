@@ -803,7 +803,7 @@ impl Grep {
             },
         };
         if let Some(locale) = locale {
-            let Some(tables) = pcre2::tables_for_locale(&locale) else {
+            let Some(tables) = pcre2_capi::tables_for_locale(&locale) else {
                 eprintln!(
                     "pcre2grep: Failed to set locale {} (obtained from {from})",
                     String::from_utf8_lossy(&locale)

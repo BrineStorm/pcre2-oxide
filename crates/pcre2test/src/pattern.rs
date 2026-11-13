@@ -270,7 +270,7 @@ impl<U: CodeUnit> Session<'_, U> {
             }
             let tables = match &self.locale_tables {
                 Some((name, tables)) if *name == locale => Some(tables.clone()),
-                _ => pcre2::tables_for_locale(&locale).map(Arc::new),
+                _ => pcre2_capi::tables_for_locale(&locale).map(Arc::new),
             };
             let Some(tables) = tables else {
                 let mut message = b"** Failed to set locale \"".to_vec();

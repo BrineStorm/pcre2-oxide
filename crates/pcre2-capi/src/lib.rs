@@ -14,10 +14,12 @@
 #[cfg(not(all(target_pointer_width = "64", target_endian = "little")))]
 compile_error!("the C interface follows the 64-bit little-endian build of the original");
 
+mod allocator;
 mod compile;
 mod context;
 mod convert;
 pub mod exports;
+mod libc;
 mod locale;
 mod match_data;
 mod matcher;
@@ -28,6 +30,7 @@ mod serialize;
 mod substitute;
 mod substring;
 
+pub use allocator::Allocator;
 pub use locale::tables_for_locale;
 
 #[cfg(test)]

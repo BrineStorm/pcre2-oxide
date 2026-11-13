@@ -1,0 +1,17 @@
+[package]
+name = "pcre2-dll"
+version = "0.0.0"
+description = "The PCRE2 port as a library for C programs"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The library builds as pcre2.dll or libpcre2.so with the functions of the
+# 8-bit, the 16-bit and the 32-bit library of the original.
+[lib]
+name = "pcre2"
+crate-type = ["cdylib"]
+doctest = false
+
+[dependencies]
+pcre2-capi = { path = "../pcre2-capi" }

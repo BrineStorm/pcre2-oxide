@@ -11,9 +11,11 @@ use pcre2_rs::{
     PCRE2_PARTIAL_HARD, PCRE2_PARTIAL_SOFT, PCRE2_SUBSTITUTE_REPLACEMENT_ONLY, PCRE2_UNSET,
 };
 
+use crate::allocator::with_memctl;
 use crate::compile::{code_ref, units, CodeBlock};
 use crate::context::{set, Data, MatchContext};
 use crate::match_data::{run_on, MatchDataBlock};
+use crate::memctl;
 
 /// `pcre2_substitute()`. `blength` has the room of the buffer and gets the
 /// length of the result, or an offset or a length that an error needs.
@@ -51,6 +53,7 @@ pub unsafe fn substitute_<U: CodeUnit>(
     if (replacement.is_null() && rlength != 0) || (subject.is_null() && length != 0) {
         return PCRE2_ERROR_NULL;
     }
+    let code_block = code;
     // SAFETY: the caller promises a live pattern.
     let code = match unsafe { code_ref(code) } {
         Ok(code) => code,
@@ -61,8 +64,21 @@ pub unsafe fn substitute_<U: CodeUnit>(
         }
         Err(error) => return error,
     };
+    // The memory of the substitution comes from the memory functions of
+    // the match data, or else of the context, or else of the pattern, as
+    // the original makes its own match data from them.
+    // SAFETY: the caller promises live blocks or null.
+    let memctl = unsafe {
+        if !match_data.is_null() {
+            memctl::memctl_of(match_data.cast())
+        } else if !mcontext.is_null() {
+            memctl::memctl_of(mcontext.cast())
+        } else {
+            memctl::memctl_of(code_block.cast())
+        }
+    };
     // SAFETY: the caller promises the strings, the blocks and the room.
-    unsafe {
+    with_memctl(memctl, || unsafe {
         let subject = units(subject, length);
         let replacement = units(replacement, rlength);
         let buffer: &mut [U] = if buffer.is_null() || room == 0 {
@@ -99,7 +115,7 @@ pub unsafe fn substitute_<U: CodeUnit>(
         let rc = run_on(match_data, callouts, |data| call(Some(data)));
         (*match_data).record(before, code, subject);
         rc
-    }
+    })
 }
 
 /// `pcre2_substitute_callout_block`.

@@ -10,6 +10,7 @@ use pcre2_rs::{
     PCRE2_ERROR_BADDATA, PCRE2_ERROR_NOMEMORY, PCRE2_ERROR_NULL,
 };
 
+use crate::allocator::with_memctl;
 use crate::compile::{code_ref, CodeBlock};
 use crate::context::{memctl_from, GeneralContext};
 use crate::memctl;
@@ -128,17 +129,24 @@ pub unsafe fn decode<U: CodeUnit>(
     if number_of_codes <= 0 {
         return PCRE2_ERROR_BADDATA;
     }
-    // SAFETY: the caller promises the data.
-    let data = unsafe { serialized_data::<U>(bytes, number_of_codes as usize) };
-    let patterns = match serialize_decode::<U>(data, number_of_codes as usize) {
+    // SAFETY: the caller promises the data and a live context.
+    let (data, memctl) = unsafe {
+        (
+            serialized_data::<U>(bytes, number_of_codes as usize),
+            memctl_from(gcontext),
+        )
+    };
+    // The patterns are made with the memory functions of the context.
+    let decoded = with_memctl(memctl, || {
+        serialize_decode::<U>(data, number_of_codes as usize)
+    });
+    let patterns = match decoded {
         Ok(patterns) => patterns,
         Err(error) => return error,
     };
-    // SAFETY: the caller promises a live context.
-    let memctl = unsafe { memctl_from(gcontext) };
     let count = patterns.len();
     for (i, pattern) in patterns.into_iter().enumerate() {
-        let block = memctl::new_object(&memctl, CodeBlock::new(pattern));
+        let block = memctl::new_object(&memctl, || CodeBlock::new(pattern));
         if block.is_null() {
             for j in 0..i {
                 // SAFETY: the patterns before were made here.

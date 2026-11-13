@@ -32,6 +32,7 @@ struct Ctype {
 }
 
 /// Looks up the functions of the C library by name.
+#[cfg_attr(miri, allow(unused_macros))]
 macro_rules! ctype_from {
     ($lookup:expr) => {
         Some(Ctype {
@@ -56,25 +57,7 @@ mod crt {
     use std::ffi::{c_char, c_int, c_void, CStr};
 
     use super::{Ctype, CtypeFn};
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn LoadLibraryA(name: *const c_char) -> *mut c_void;
-        fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
-    }
-
-    /// A function of the universal C runtime. The library stays loaded.
-    pub fn function(name: &CStr) -> Option<*mut c_void> {
-        // SAFETY: the names end with a zero.
-        let address = unsafe {
-            let module = LoadLibraryA(c"ucrtbase.dll".as_ptr());
-            if module.is_null() {
-                return None;
-            }
-            GetProcAddress(module, name.as_ptr())
-        };
-        (!address.is_null()).then_some(address)
-    }
+    use crate::libc::function;
 
     pub fn ctype() -> Option<Ctype> {
         let lookup = |name: &CStr| {

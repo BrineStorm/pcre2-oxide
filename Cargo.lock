@@ -10,6 +10,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pcre2-dll"
+version = "0.0.0"
+dependencies = [
+ "pcre2-capi",
+]
+
+[[package]]
 name = "pcre2-rs"
 version = "0.0.0"
 

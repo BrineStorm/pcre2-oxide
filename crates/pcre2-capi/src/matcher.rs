@@ -13,9 +13,11 @@ use pcre2_rs::{
     PCRE2_ERROR_JIT_BADOPTION, PCRE2_ERROR_NULL,
 };
 
+use crate::allocator::with_memctl;
 use crate::compile::{code_ref, units, within, CodeBlock};
 use crate::context::{set, Data, MatchContext};
 use crate::match_data::{run_on, MatchDataBlock};
+use crate::memctl::{self, Memctl};
 
 /// The pattern and the subject of a match.
 type Arguments<'a, U> = (&'a Code<U>, &'a [U]);
@@ -71,7 +73,8 @@ unsafe fn arguments<'a, U: CodeUnit>(
     })
 }
 
-/// Runs a match on a block and notes the pattern and the subject in it.
+/// Runs a match on a block, with the memory functions of the original for
+/// the match, and notes the pattern and the subject in the block.
 ///
 /// # Safety
 ///
@@ -80,6 +83,7 @@ unsafe fn run_match<U: CodeUnit>(
     (code, subject): Arguments<'_, U>,
     match_data: *mut MatchDataBlock<U>,
     mcontext: *const MatchContext<U>,
+    memctl: Memctl,
     run: impl FnOnce(&mut MatchData<U>, Option<&pcre2_rs::MatchContext<U>>) -> c_int,
 ) -> c_int {
     // The match works with a copy of the context, as the original copies
@@ -93,7 +97,9 @@ unsafe fn run_match<U: CodeUnit>(
     // within its statement.
     unsafe {
         let before = (*match_data).last();
-        let rc = run_on(match_data, callouts, |data| run(data, context.as_ref()));
+        let rc = with_memctl(memctl, || {
+            run_on(match_data, callouts, |data| run(data, context.as_ref()))
+        });
         (*match_data).record(before, code, subject);
         rc
     }
@@ -125,11 +131,17 @@ pub unsafe fn match_<U: CodeUnit>(
         Ok(arguments) => arguments,
         Err(error) => return error,
     };
+    // The frames of the match come from the memory functions of the block.
     // SAFETY: as above.
     unsafe {
-        run_match((code, subject), match_data, mcontext, |data, context| {
-            match_pattern(code, subject, start_offset, options, data, context)
-        })
+        let memctl = memctl::memctl_of(match_data.cast());
+        run_match(
+            (code, subject),
+            match_data,
+            mcontext,
+            memctl,
+            |data, context| match_pattern(code, subject, start_offset, options, data, context),
+        )
     }
 }
 
@@ -150,6 +162,7 @@ pub unsafe fn dfa_match_<U: CodeUnit>(
     workspace: *mut c_int,
     wscount: usize,
 ) -> c_int {
+    let code_block = code;
     let code = if workspace.is_null() {
         ptr::null()
     } else {
@@ -166,20 +179,33 @@ pub unsafe fn dfa_match_<U: CodeUnit>(
         Ok(arguments) => arguments,
         Err(error) => return error,
     };
+    // The memory of the match comes from the memory functions of the
+    // context, or of the pattern without one.
     // SAFETY: as above, and the caller promises the workspace.
     unsafe {
         let workspace = std::slice::from_raw_parts_mut(workspace, wscount);
-        run_match((code, subject), match_data, mcontext, |data, context| {
-            dfa_match(
-                code,
-                subject,
-                start_offset,
-                options,
-                data,
-                context,
-                workspace,
-            )
-        })
+        let memctl = if mcontext.is_null() {
+            memctl::memctl_of(code_block.cast())
+        } else {
+            memctl::memctl_of(mcontext.cast())
+        };
+        run_match(
+            (code, subject),
+            match_data,
+            mcontext,
+            memctl,
+            |data, context| {
+                dfa_match(
+                    code,
+                    subject,
+                    start_offset,
+                    options,
+                    data,
+                    context,
+                    workspace,
+                )
+            },
+        )
     }
 }
 

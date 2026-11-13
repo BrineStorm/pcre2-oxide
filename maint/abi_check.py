@@ -13,7 +13,7 @@ are compared in a few locales of the universal C runtime.
 Usage: abi_check.py [port library] [directory of the original libraries]
 
 The port library defaults to target/debug/pcre2.dll, built by
-`cargo build -p pcre2-capi`. The original libraries default to oracle-dll,
+`cargo build -p pcre2-dll`. The original libraries default to oracle-dll,
 with libpcre2-8-0.dll, libpcre2-16-0.dll and libpcre2-32-0.dll.
 """
 

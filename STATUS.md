@@ -159,9 +159,11 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   `testinput12` and `testinput13` of the wide libraries alone. `tests/PASSING.txt` records
   these runs under names such as `testinput1-16`.
 
-- The C interface. The crate `pcre2-capi` builds `pcre2.dll` with the functions of
+- The C interface. The crate `pcre2-capi` has the functions of
   `pcre2.h` for all three widths and the POSIX functions of `pcre2posix.h`, so that one
-  library can stand in for `libpcre2-8`, `-16`, `-32` and `libpcre2-posix`. It has the
+  library can stand in for `libpcre2-8`, `-16`, `-32` and `libpcre2-posix`. The crate
+  `pcre2-dll` builds them as `pcre2.dll`, with an allocator that takes the memory of the
+  library from the memory functions of each call, as the original does. It has the
   contexts with the memory functions of the caller, compiling, the copies
   of a pattern, the information about it and its callouts, both matchers with callouts,
   the match data, the captured strings, substitution with its callouts, serialization,
@@ -185,7 +187,9 @@ Every test file in scope passes in full, with the POSIX interface of `testinput1
 author.
 
 The tests of the C interface pass under Miri with both borrow models, with
-`cargo +nightly miri test -p pcre2-capi` and `MIRIFLAGS=-Zmiri-tree-borrows`.
+`cargo +nightly miri test -p pcre2-capi` and `MIRIFLAGS=-Zmiri-tree-borrows`. The
+allocator of `pcre2-dll` frees a block with its header, which the models of Miri refuse
+for any allocator with headers in Rust, so its test runs without Miri.
 
 `tests/regressions.txt`, written by `maint/regressions.py`, collects the cases of reviews
 and fuzzing with the answers of the original.
@@ -219,11 +223,9 @@ and fuzzing with the answers of the original.
   without them.
 - The bytes of padding between the names and the lists of characters are zero. The
   original leaves them as the memory had them.
-- The memory functions of a general context get the blocks that the C interface hands
-  out. The library takes the memory inside them, such as the code of a pattern and the
-  frames of a match, from the allocator of Rust, and a lack of it there ends the process.
-  A general context with only one of the two functions uses the allocator of Rust for
-  both.
+- When a memory function of the caller has no memory for the work of the library, the
+  process ends, where the original reports `PCRE2_ERROR_NOMEMORY`. A pattern that is
+  compiled in a thread of its own takes the memory of that thread from the system.
 - `pcre2_maketables()` of the C interface reads the locale of the universal C runtime on
   Windows, which programs of current compilers use. A program on the older `msvcrt.dll`
   gets the tables of the locale that the universal C runtime has.

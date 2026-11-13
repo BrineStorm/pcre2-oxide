@@ -157,7 +157,7 @@ pub unsafe fn create<U: CodeUnit>(
 ) -> *mut MatchDataBlock<U> {
     // SAFETY: the caller promises a live context.
     let memctl = unsafe { memctl_from(gcontext) };
-    memctl::new_object(&memctl, MatchDataBlock::new(MatchData::new(oveccount)))
+    memctl::new_object(&memctl, || MatchDataBlock::new(MatchData::new(oveccount)))
 }
 
 /// `pcre2_match_data_create_from_pattern()`. Without a general context the
@@ -181,10 +181,9 @@ pub unsafe fn create_from_pattern<U: CodeUnit>(
         // SAFETY: the caller promises a live context.
         unsafe { memctl_from(gcontext) }
     };
-    memctl::new_object(
-        &memctl,
-        MatchDataBlock::new(MatchData::from_pattern(pattern)),
-    )
+    memctl::new_object(&memctl, || {
+        MatchDataBlock::new(MatchData::from_pattern(pattern))
+    })
 }
 
 /// `pcre2_get_match_data_size()`, the size of the block in the original.

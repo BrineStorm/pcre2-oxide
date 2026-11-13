@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/pcre2", "crates/pcre2-capi", "crates/pcre2grep", "crates/pcre2test"]
+members = ["crates/pcre2", "crates/pcre2-capi", "crates/pcre2-dll", "crates/pcre2grep", "crates/pcre2test"]
 
 [workspace.package]
 edition = "2021"

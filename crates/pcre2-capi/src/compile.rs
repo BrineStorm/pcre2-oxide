@@ -13,8 +13,9 @@ use pcre2_rs::{
     PCRE2_INFO_JITSIZE, PCRE2_INFO_NAMETABLE, PCRE2_INFO_SIZE, PCRE2_ZERO_TERMINATED,
 };
 
+use crate::allocator::with_memctl;
 use crate::context::CompileContext;
-use crate::memctl::{self, Memctl};
+use crate::memctl;
 
 /// `pcre2_code`. The magic number and the bit of the width of its code
 /// units come first in every width, as in `pcre2_real_code`, so that a
@@ -126,33 +127,30 @@ pub unsafe fn compile_pattern<U: CodeUnit>(
     }
     // SAFETY: the caller promises the pattern.
     let pattern = unsafe { units(pattern, length) };
-    // SAFETY: the caller promises a live context.
-    let context = unsafe { ccontext.as_ref() };
-    // The compiler works with a copy of the context, so that its guard
-    // may change the context, and with the tables that the context points
-    // to now.
-    // SAFETY: the caller promises the tables of the context.
-    let inner = context.map(|context| unsafe { context.for_compile() });
-    match compile(pattern, options, inner.as_ref()) {
-        Ok(code) => {
-            let memctl = match context {
-                // SAFETY: the context is a block of the interface. The
-                // header lies before it, out of the reach of a reference.
-                Some(_) => unsafe { memctl::memctl_of(ccontext.cast()) },
-                None => Memctl::DEFAULT,
-            };
-            let block = memctl::new_object(&memctl, CodeBlock::new(code));
-            if block.is_null() {
-                *errorcode = COMPILE_ERROR_BASE + 21;
+    // SAFETY: the caller promises a live context or null. The header of
+    // the context lies before it, out of the reach of a reference.
+    let (context, memctl) = unsafe { (ccontext.as_ref(), memctl::memctl_or_default(ccontext)) };
+    with_memctl(memctl, || {
+        // The compiler works with a copy of the context, so that its guard
+        // may change the context, and with the tables that the context
+        // points to now.
+        // SAFETY: the caller promises the tables of the context.
+        let inner = context.map(|context| unsafe { context.for_compile() });
+        match compile(pattern, options, inner.as_ref()) {
+            Ok(code) => {
+                let block = memctl::new_object(&memctl, || CodeBlock::new(code));
+                if block.is_null() {
+                    *errorcode = COMPILE_ERROR_BASE + 21;
+                }
+                block
             }
-            block
+            Err(error) => {
+                *errorcode = error.code;
+                *erroroffset = error.offset;
+                ptr::null_mut()
+            }
         }
-        Err(error) => {
-            *errorcode = error.code;
-            *erroroffset = error.offset;
-            ptr::null_mut()
-        }
-    }
+    })
 }
 
 /// A copy of a pattern with the memory functions of the pattern, for
@@ -170,16 +168,16 @@ pub unsafe fn code_copy<U: CodeUnit>(
     let Ok(source) = (unsafe { code_ref(code) }) else {
         return ptr::null_mut();
     };
-    let copy = if with_tables {
-        source.copy_with_tables()
-    } else {
-        source.clone()
-    };
     // SAFETY: the pattern is a block of the interface.
-    memctl::new_object(
-        &unsafe { memctl::memctl_of(code.cast()) },
-        CodeBlock::new(copy),
-    )
+    let memctl = unsafe { memctl::memctl_of(code.cast()) };
+    with_memctl(memctl, || {
+        let copy = if with_tables {
+            source.copy_with_tables()
+        } else {
+            source.clone()
+        };
+        memctl::new_object(&memctl, || CodeBlock::new(copy))
+    })
 }
 
 /// The size of the field that `pcre2_pattern_info()` fills in for a

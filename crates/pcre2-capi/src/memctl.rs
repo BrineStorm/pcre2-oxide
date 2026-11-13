@@ -6,10 +6,12 @@
 //! nothing but its address, as `pcre2_substring_free()` does. The caller
 //! sees the address after the header.
 
-use std::alloc::{alloc, dealloc, Layout};
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::ffi::c_void;
 use std::mem::{align_of, size_of};
 use std::ptr;
+
+use crate::allocator::with_memctl;
 
 /// A function that gets memory, `void *(*)(size_t, void *)`.
 pub type MallocFn = unsafe extern "C" fn(usize, *mut c_void) -> *mut c_void;
@@ -18,7 +20,8 @@ pub type MallocFn = unsafe extern "C" fn(usize, *mut c_void) -> *mut c_void;
 pub type FreeFn = unsafe extern "C" fn(*mut c_void, *mut c_void);
 
 /// The memory functions of a general context with their data. Without
-/// functions of the caller the memory comes from the allocator of Rust.
+/// functions of the caller the memory comes from the system allocator,
+/// which the allocator of the library also uses.
 #[derive(Debug, Clone, Copy)]
 pub struct Memctl {
     pub malloc: Option<MallocFn>,
@@ -43,7 +46,7 @@ struct Header {
 /// The room of the header. It keeps the block after it aligned for any
 /// object of the interface.
 const HEADER_SIZE: usize = 32;
-const ALIGN: usize = 16;
+pub const ALIGN: usize = 16;
 const _: () = assert!(size_of::<Header>() <= HEADER_SIZE && align_of::<Header>() <= ALIGN);
 
 /// Gets a block of `size` bytes with the functions of `memctl`. Returns
@@ -59,7 +62,7 @@ pub fn malloc(memctl: &Memctl, size: usize) -> *mut u8 {
         Some(malloc) => unsafe { malloc(total, memctl.data) }.cast::<u8>(),
         None => match Layout::from_size_align(total, ALIGN) {
             // SAFETY: the layout has a size above zero.
-            Ok(layout) => unsafe { alloc(layout) },
+            Ok(layout) => unsafe { System.alloc(layout) },
             Err(_) => ptr::null_mut(),
         },
     };
@@ -71,6 +74,9 @@ pub fn malloc(memctl: &Memctl, size: usize) -> *mut u8 {
         unsafe { release(memctl, base, total) };
         return ptr::null_mut();
     }
+    // The header is found again by the address of the block alone, see
+    // `base_of`.
+    let _ = base.expose_provenance();
     // SAFETY: the block has room for the header and is aligned for it.
     unsafe {
         base.cast::<Header>().write(Header {
@@ -79,6 +85,14 @@ pub fn malloc(memctl: &Memctl, size: usize) -> *mut u8 {
         });
         base.add(HEADER_SIZE)
     }
+}
+
+/// The start of a block with its header. The address of the block is
+/// enough. A pointer that comes back to the library, such as one that Rust
+/// made into a reference and passes to the allocator, may have lost the
+/// right to the header, which the start of the block has.
+fn base_of(block: *const u8) -> *mut u8 {
+    ptr::with_exposed_provenance_mut(block.addr() - HEADER_SIZE)
 }
 
 /// Gives a whole block back to the function it came from.
@@ -91,8 +105,9 @@ unsafe fn release(memctl: &Memctl, base: *mut u8, total: usize) {
         // SAFETY: the caller of the function promises the block.
         Some(free) => unsafe { free(base.cast(), memctl.data) },
         None if memctl.malloc.is_none() => {
-            // SAFETY: the block came from alloc() with this layout.
-            unsafe { dealloc(base, Layout::from_size_align_unchecked(total, ALIGN)) }
+            // SAFETY: the block came from the system allocator with this
+            // layout.
+            unsafe { System.dealloc(base, Layout::from_size_align_unchecked(total, ALIGN)) }
         }
         // A general context has both functions of the caller or none.
         None => unreachable!("memory of the caller without a function to free it"),
@@ -110,7 +125,7 @@ pub unsafe fn free(block: *mut u8) {
     }
     // SAFETY: the header lies in front of the block.
     unsafe {
-        let base = block.sub(HEADER_SIZE);
+        let base = base_of(block);
         let Header { memctl, size } = base.cast::<Header>().read();
         release(&memctl, base, size);
     }
@@ -123,15 +138,33 @@ pub unsafe fn free(block: *mut u8) {
 /// `block` came from `malloc` and was not freed.
 pub unsafe fn memctl_of(block: *const u8) -> Memctl {
     // SAFETY: the header lies in front of the block.
-    unsafe { block.sub(HEADER_SIZE).cast::<Header>().read().memctl }
+    unsafe { base_of(block).cast::<Header>().read().memctl }
 }
 
-/// Moves a value into a new block. Returns null when there is no memory.
-pub fn new_object<T>(memctl: &Memctl, value: T) -> *mut T {
+/// The memory functions of a block of the interface, such as a context,
+/// or the default ones for null.
+///
+/// # Safety
+///
+/// `block` is null or came from `malloc` and was not freed.
+pub unsafe fn memctl_or_default<T>(block: *const T) -> Memctl {
+    if block.is_null() {
+        Memctl::DEFAULT
+    } else {
+        // SAFETY: the caller promises a block.
+        unsafe { memctl_of(block.cast()) }
+    }
+}
+
+/// Makes a value in a new block. The memory of the parts of the value
+/// comes from the same functions as the block. Returns null when there is
+/// no memory.
+pub fn new_object<T>(memctl: &Memctl, make: impl FnOnce() -> T) -> *mut T {
     // Memory of the caller is checked for the alignment of the header.
     const { assert!(align_of::<T>() <= align_of::<Header>()) };
     let block = malloc(memctl, size_of::<T>()).cast::<T>();
     if !block.is_null() {
+        let value = with_memctl(*memctl, make);
         // SAFETY: the block has room for a T and is aligned for it.
         unsafe { block.write(value) };
     }
@@ -174,6 +207,7 @@ pub fn new_string<U: Copy + Default>(memctl: &Memctl, units: &[U]) -> *mut U {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::alloc::{alloc, dealloc};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -207,7 +241,7 @@ mod tests {
             free: Some(counting_free),
             data: ptr::without_provenance_mut(7),
         };
-        let object = new_object(&memctl, vec![1u8, 2, 3]);
+        let object = new_object(&memctl, || vec![1u8, 2, 3]);
         assert!(!object.is_null());
         // SAFETY: the object is live.
         unsafe {
