@@ -254,6 +254,20 @@ pub struct RealCode<U: CodeUnit = u8> {
     pub code: Vec<U>,
 }
 
+/// The size of `pcre2_real_code`, the header of a compiled pattern in the
+/// 64-bit build of the original.
+pub(crate) const REAL_CODE_SIZE: usize = 152;
+
+impl<U: CodeUnit> RealCode<U> {
+    /// The size of the compiled pattern in the original, with its header,
+    /// the table of names, the lists of characters and the code, in bytes.
+    /// `blocksize` of `pcre2_real_code`.
+    pub fn block_size(&self) -> usize {
+        let unit = U::WIDTH as usize / 8;
+        REAL_CODE_SIZE + (self.name_table.len() + self.code.len()) * unit + self.char_lists.len()
+    }
+}
+
 /// The data that the passes over a pattern share, `compile_block` of the
 /// original.
 pub(crate) struct CompileBlock<'a, U: CodeUnit = u8> {

@@ -35,3 +35,6 @@ pub const PARENS_NEST_LIMIT: u32 = 250;
 
 /// What `\R` matches by default.
 pub const BSR_DEFAULT: u32 = PCRE2_BSR_UNICODE;
+
+/// The version of Unicode that the property tables follow.
+pub use crate::ucd::UNICODE_VERSION;

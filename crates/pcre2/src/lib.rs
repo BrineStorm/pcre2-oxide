@@ -46,7 +46,7 @@ pub use dfa_match::dfa_match;
 pub use error::{error_message, get_error_message};
 pub use match_data::MatchData;
 pub use match_next::next_match;
-pub use pattern_info::{callout_enumerate, CalloutEnumerateBlock};
+pub use pattern_info::{callout_enumerate, pattern_info, CalloutEnumerateBlock, PatternInfo};
 pub use r#match::callout::{Callout, CalloutBlock};
 pub use r#match::match_pattern;
 pub use serialize::{serialize_decode, serialize_encode, serialize_get_number_of_codes};
@@ -65,3 +65,6 @@ pub const PCRE2_MAJOR: u32 = 10;
 
 /// Minor version of the PCRE2 release that the port follows.
 pub const PCRE2_MINOR: u32 = 49;
+
+/// The date of the PCRE2 release that the port follows.
+pub const PCRE2_DATE: &str = "2026-09-28";

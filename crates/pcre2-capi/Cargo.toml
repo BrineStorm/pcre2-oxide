@@ -1,0 +1,17 @@
+[package]
+name = "pcre2-capi"
+version = "0.0.0"
+description = "The C interface of PCRE2 for the pure Rust port"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The library builds as pcre2.dll or libpcre2.so with the functions of the
+# 8-bit, the 16-bit and the 32-bit library of the original.
+[lib]
+name = "pcre2"
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+pcre2-rs = { path = "../pcre2" }

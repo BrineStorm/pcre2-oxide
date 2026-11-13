@@ -159,6 +159,13 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   `testinput12` and `testinput13` of the wide libraries alone. `tests/PASSING.txt` records
   these runs under names such as `testinput1-16`.
 
+- The C interface, first part. The crate `pcre2-capi` builds `pcre2.dll` with the
+  functions of `pcre2.h` for all three widths, so far the contexts, compiling, the copies
+  of a pattern, the information about it and its callouts, the build settings, the error
+  messages and the functions of JIT, which behave like a build without JIT.
+  `maint/abi_check.py` compares the library through ctypes with the libraries of the
+  original.
+
 The driver prints a `** Not implemented` line only for the `memory` modifier on a subject
 line, which shows the memory that a match takes in the original. No test file uses it.
 

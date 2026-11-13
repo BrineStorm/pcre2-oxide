@@ -1,6 +1,5 @@
-//! The callouts of a compiled pattern. After `pcre2_callout_enumerate()` in
-//! pcre2_pattern_info.c. The other information about a pattern is in the
-//! fields of its compiled code.
+//! Information about a compiled pattern and its callouts. After
+//! pcre2_pattern_info.c.
 
 use crate::code_unit::CodeUnit;
 use crate::compile::Code;
@@ -8,7 +7,82 @@ use crate::compile::Code;
 use crate::consts::*;
 use crate::internal::*;
 
+use crate::r#match::engine::FRAME_HEADER_SIZE;
 use crate::reader::{link, next_item, op};
+
+/// A piece of information about a pattern, from `pattern_info`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatternInfo<'a, U: CodeUnit = u8> {
+    /// A number, a `uint32_t` in the original.
+    Number(u32),
+    /// A size in bytes, a `size_t` in the original.
+    Size(usize),
+    /// The map of the code units below 256 that can start a match, if the
+    /// pattern has one.
+    Bitmap(Option<&'a [u8; 32]>),
+    /// The table of names.
+    NameTable(&'a [U]),
+    /// A limit that the pattern does not set. The original stores
+    /// `UINT32_MAX` and returns `PCRE2_ERROR_UNSET`.
+    Unset,
+}
+
+/// One piece of information about a compiled pattern, selected by one of
+/// the `PCRE2_INFO_` values, `pcre2_pattern_info()`. An unknown value gives
+/// `PCRE2_ERROR_BADOPTION`.
+pub fn pattern_info<U: CodeUnit>(code: &Code<U>, what: u32) -> Result<PatternInfo<'_, U>, i32> {
+    use PatternInfo::{Number, Size};
+    let re = code.real_code();
+    let flag = |bit: u32| u32::from(re.flags & bit != 0);
+    let limit = |value: u32| {
+        if value == u32::MAX {
+            PatternInfo::Unset
+        } else {
+            Number(value)
+        }
+    };
+    Ok(match what {
+        PCRE2_INFO_ALLOPTIONS => Number(re.overall_options),
+        PCRE2_INFO_ARGOPTIONS => Number(re.compile_options),
+        PCRE2_INFO_BACKREFMAX => Number(re.top_backref.into()),
+        PCRE2_INFO_BSR => Number(re.bsr_convention.into()),
+        PCRE2_INFO_CAPTURECOUNT => Number(re.top_bracket.into()),
+        PCRE2_INFO_DEPTHLIMIT => limit(re.limit_depth),
+        PCRE2_INFO_EXTRAOPTIONS => Number(re.extra_options),
+        PCRE2_INFO_FIRSTCODETYPE => Number(if re.flags & PCRE2_FIRSTSET != 0 {
+            1
+        } else if re.flags & PCRE2_STARTLINE != 0 {
+            2
+        } else {
+            0
+        }),
+        PCRE2_INFO_FIRSTCODEUNIT => Number(re.first_codeunit * flag(PCRE2_FIRSTSET)),
+        PCRE2_INFO_FIRSTBITMAP => {
+            PatternInfo::Bitmap((re.flags & PCRE2_FIRSTMAPSET != 0).then_some(&re.start_bitmap))
+        }
+        PCRE2_INFO_FRAMESIZE => {
+            Size(FRAME_HEADER_SIZE + usize::from(re.top_bracket) * 2 * size_of::<usize>())
+        }
+        PCRE2_INFO_HASBACKSLASHC => Number(flag(PCRE2_HASBKC)),
+        PCRE2_INFO_HASCRORLF => Number(flag(PCRE2_HASCRORLF)),
+        PCRE2_INFO_HEAPLIMIT => limit(re.limit_heap),
+        PCRE2_INFO_JCHANGED => Number(flag(PCRE2_JCHANGED)),
+        // There is no JIT compiler, as in a build of the original without it.
+        PCRE2_INFO_JITSIZE => Size(0),
+        PCRE2_INFO_LASTCODETYPE => Number(flag(PCRE2_LASTSET)),
+        PCRE2_INFO_LASTCODEUNIT => Number(re.last_codeunit * flag(PCRE2_LASTSET)),
+        PCRE2_INFO_MATCHEMPTY => Number(flag(PCRE2_MATCH_EMPTY)),
+        PCRE2_INFO_MATCHLIMIT => limit(re.limit_match),
+        PCRE2_INFO_MAXLOOKBEHIND => Number(re.max_lookbehind.into()),
+        PCRE2_INFO_MINLENGTH => Number(re.minlength.into()),
+        PCRE2_INFO_NAMEENTRYSIZE => Number(re.name_entry_size.into()),
+        PCRE2_INFO_NAMECOUNT => Number(re.name_count.into()),
+        PCRE2_INFO_NAMETABLE => PatternInfo::NameTable(&re.name_table),
+        PCRE2_INFO_NEWLINE => Number(re.newline_convention.into()),
+        PCRE2_INFO_SIZE => Size(re.block_size()),
+        _ => return Err(PCRE2_ERROR_BADOPTION),
+    })
+}
 
 /// A callout of a compiled pattern. `pcre2_callout_enumerate_block` of the
 /// original.

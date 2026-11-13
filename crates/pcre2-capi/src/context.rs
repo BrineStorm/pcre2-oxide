@@ -1,0 +1,224 @@
+//! The contexts of the interface. After pcre2_context.c.
+//!
+//! A context of the interface keeps the context of the library. Its block
+//! records the memory functions of the general context it was made with,
+//! and copies of it use them too.
+
+use std::ffi::{c_int, c_void};
+use std::sync::Arc;
+
+use pcre2_rs::internal::TABLES_LENGTH;
+use pcre2_rs::{CodeUnit, Tables, PCRE2_ERROR_NULL};
+
+use crate::memctl::{self, FreeFn, MallocFn, Memctl};
+
+/// `pcre2_general_context`, the memory functions of the caller.
+pub struct GeneralContext {
+    pub memctl: Memctl,
+}
+
+/// `pcre2_compile_context`.
+#[derive(Clone)]
+pub struct CompileContext {
+    pub inner: pcre2_rs::CompileContext,
+}
+
+/// `pcre2_match_context`.
+pub struct MatchContext<U: CodeUnit> {
+    pub inner: pcre2_rs::MatchContext<U>,
+}
+
+/// `pcre2_convert_context`.
+#[derive(Clone)]
+pub struct ConvertContext {
+    pub inner: pcre2_rs::ConvertContext,
+}
+
+/// Data of the caller that goes with a function of the caller. The caller
+/// is responsible for its use from other threads, as in the original.
+#[derive(Clone, Copy)]
+pub struct Data(pub *mut c_void);
+
+// SAFETY: the pointer is only handed back to the functions of the caller.
+unsafe impl Send for Data {}
+// SAFETY: as above.
+unsafe impl Sync for Data {}
+
+/// The memory functions of a general context, or the default ones for
+/// null.
+///
+/// # Safety
+///
+/// `gcontext` is null or a live general context.
+pub unsafe fn memctl_from(gcontext: *const GeneralContext) -> Memctl {
+    // SAFETY: the caller promises a live context.
+    unsafe { gcontext.as_ref() }.map_or(Memctl::DEFAULT, |gcontext| gcontext.memctl)
+}
+
+/// A copy of a context in a block with the memory functions of the
+/// original. Null gives null.
+///
+/// # Safety
+///
+/// `context` is null or a live context of `new_object`.
+pub unsafe fn copy<T: Clone>(context: *const T) -> *mut T {
+    // SAFETY: the caller promises a live context.
+    match unsafe { context.as_ref() } {
+        // SAFETY: as above.
+        Some(context) => memctl::new_object(
+            &unsafe { memctl::memctl_of(context as *const T as *const u8) },
+            context.clone(),
+        ),
+        None => std::ptr::null_mut(),
+    }
+}
+
+/// Runs a setter on a context, or gives `PCRE2_ERROR_NULL` for null.
+///
+/// # Safety
+///
+/// `context` is null or a live context.
+pub unsafe fn set<T>(context: *mut T, setter: impl FnOnce(&mut T) -> i32) -> c_int {
+    // SAFETY: the caller promises a live context.
+    unsafe { context.as_mut() }.map_or(PCRE2_ERROR_NULL, setter)
+}
+
+impl<U: CodeUnit> Clone for MatchContext<U> {
+    fn clone(&self) -> Self {
+        MatchContext {
+            inner: self.inner.clone(),
+        }
+    }
+}
+
+/// `pcre2_general_context_create()`.
+pub fn general_context_create(
+    malloc: Option<MallocFn>,
+    free: Option<FreeFn>,
+    data: *mut c_void,
+) -> *mut GeneralContext {
+    // A function of the caller to get memory without one to free it, or
+    // the other way round, works with the default of the other part in
+    // the original. The allocator of Rust cannot be mixed with them, so
+    // the default stands for both in that case.
+    let memctl = match (malloc, free) {
+        (Some(_), Some(_)) => Memctl { malloc, free, data },
+        _ => Memctl {
+            data,
+            ..Memctl::DEFAULT
+        },
+    };
+    memctl::new_object(&memctl, GeneralContext { memctl })
+}
+
+/// `pcre2_compile_context_create()`.
+///
+/// # Safety
+///
+/// `gcontext` is null or a live general context.
+pub unsafe fn compile_context_create(gcontext: *const GeneralContext) -> *mut CompileContext {
+    let context = CompileContext {
+        inner: pcre2_rs::CompileContext::new(),
+    };
+    // SAFETY: the caller promises a live context.
+    memctl::new_object(&unsafe { memctl_from(gcontext) }, context)
+}
+
+/// `pcre2_match_context_create()`.
+///
+/// # Safety
+///
+/// `gcontext` is null or a live general context.
+pub unsafe fn match_context_create<U: CodeUnit>(
+    gcontext: *const GeneralContext,
+) -> *mut MatchContext<U> {
+    let context = MatchContext {
+        inner: pcre2_rs::MatchContext::default(),
+    };
+    // SAFETY: the caller promises a live context.
+    memctl::new_object(&unsafe { memctl_from(gcontext) }, context)
+}
+
+/// `pcre2_convert_context_create()`.
+///
+/// # Safety
+///
+/// `gcontext` is null or a live general context.
+pub unsafe fn convert_context_create(gcontext: *const GeneralContext) -> *mut ConvertContext {
+    let context = ConvertContext {
+        inner: pcre2_rs::ConvertContext::new(),
+    };
+    // SAFETY: the caller promises a live context.
+    memctl::new_object(&unsafe { memctl_from(gcontext) }, context)
+}
+
+/// `pcre2_general_context_copy()`. The copy has the same functions.
+///
+/// # Safety
+///
+/// `gcontext` is null or a live general context.
+pub unsafe fn general_context_copy(gcontext: *const GeneralContext) -> *mut GeneralContext {
+    // SAFETY: the caller promises a live context.
+    match unsafe { gcontext.as_ref() } {
+        Some(gcontext) => memctl::new_object(
+            &gcontext.memctl,
+            GeneralContext {
+                memctl: gcontext.memctl,
+            },
+        ),
+        None => std::ptr::null_mut(),
+    }
+}
+
+/// `pcre2_set_character_tables()`. The tables are copied, so that they
+/// need not live as long as the patterns. Null selects the default tables.
+///
+/// # Safety
+///
+/// `ccontext` is null or a live context, and `tables` is null or points to
+/// tables of `PCRE2_CONFIG_TABLES_LENGTH` bytes.
+pub unsafe fn set_character_tables(ccontext: *mut CompileContext, tables: *const u8) -> c_int {
+    let tables = (!tables.is_null()).then(|| {
+        // SAFETY: the caller promises tables of this length.
+        let tables = unsafe { tables.cast::<[u8; TABLES_LENGTH]>().read_unaligned() };
+        Tables::Shared(Arc::new(tables))
+    });
+    // SAFETY: the caller promises a live context.
+    unsafe {
+        set(ccontext, |context| {
+            context.inner.set_character_tables(tables)
+        })
+    }
+}
+
+/// The function of the caller that `pcre2_set_compile_recursion_guard()`
+/// sets, `int (*)(uint32_t, void *)`.
+pub type GuardFn = unsafe extern "C" fn(u32, *mut c_void) -> c_int;
+
+/// `pcre2_set_compile_recursion_guard()`. A result other than zero from
+/// the function stops the compilation.
+///
+/// # Safety
+///
+/// `ccontext` is null or a live context. The function can be called with
+/// `data` during each compilation with the context.
+pub unsafe fn set_compile_recursion_guard(
+    ccontext: *mut CompileContext,
+    guard: Option<GuardFn>,
+    data: *mut c_void,
+) -> c_int {
+    let data = Data(data);
+    let guard = guard.map(|guard| -> pcre2_rs::StackGuard {
+        Arc::new(move |depth| {
+            let data = data;
+            // SAFETY: the caller of the setter promises the function.
+            unsafe { guard(depth, data.0) != 0 }
+        })
+    });
+    // SAFETY: the caller promises a live context.
+    unsafe {
+        set(ccontext, |context| {
+            context.inner.set_compile_recursion_guard(guard)
+        })
+    }
+}

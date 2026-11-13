@@ -17,7 +17,7 @@
 use std::sync::Arc;
 
 use crate::code_unit::CodeUnit;
-use crate::compile::{Code, RealCode};
+use crate::compile::{Code, RealCode, REAL_CODE_SIZE};
 use crate::config::{MAX_NAME_COUNT, MAX_NAME_SIZE};
 use crate::consts::*;
 use crate::internal::{MAGIC_NUMBER, PCRE2_DEREF_TABLES, TABLES_LENGTH};
@@ -64,7 +64,7 @@ const DATA_HEADER_SIZE: usize = 16;
 /// The size of `pcre2_real_code` and the offsets of its fields. The
 /// memory control, the tables and the JIT code, which are pointers, come
 /// first and are written as zeros.
-const CODE_HEADER_SIZE: usize = 152;
+const CODE_HEADER_SIZE: usize = REAL_CODE_SIZE;
 const START_BITMAP: usize = 40;
 const BLOCKSIZE: usize = 72;
 const CODE_START: usize = 80;
@@ -110,7 +110,7 @@ pub fn serialize_encode<U: CodeUnit>(codes: &[&Code<U>]) -> Result<Vec<u8>, i32>
 fn encode_code<U: CodeUnit>(re: &RealCode<U>, data: &mut Vec<u8>) {
     let unit = unit_bytes::<U>();
     let code_start = CODE_HEADER_SIZE + re.name_table.len() * unit + re.char_lists.len();
-    let blocksize = code_start + re.code.len() * unit;
+    let blocksize = re.block_size();
     let start = data.len();
     data.resize(start + CODE_HEADER_SIZE, 0);
     let header = &mut data[start..];

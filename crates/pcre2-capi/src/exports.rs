@@ -1,0 +1,377 @@
+//! The exported functions. The original builds one library for each width
+//! of code units and adds the width to each name, as in `pcre2_compile_8`.
+//! This library has all three sets. Each function here passes its
+//! arguments on to the implementation for its width.
+
+/// Defines the functions of one width in the module that calls it.
+macro_rules! exports {
+    ($U:ty, $w:literal) => {
+        use std::ffi::{c_int, c_void};
+
+        use crate::compile::{CodeBlock, EnumerateFn};
+        use crate::context::{
+            self, set, CompileContext, ConvertContext, GeneralContext, GuardFn, MatchContext,
+        };
+        use crate::memctl::{free_object, FreeFn, MallocFn};
+        use crate::{compile, misc};
+
+        type U = $U;
+
+        #[export_name = concat!("pcre2_config_", $w)]
+        pub unsafe extern "C" fn config(what: u32, field: *mut c_void) -> c_int {
+            unsafe { misc::config::<U>(what, field) }
+        }
+
+        // General contexts.
+
+        #[export_name = concat!("pcre2_general_context_create_", $w)]
+        pub extern "C" fn general_context_create(
+            malloc: Option<MallocFn>,
+            free: Option<FreeFn>,
+            data: *mut c_void,
+        ) -> *mut GeneralContext {
+            context::general_context_create(malloc, free, data)
+        }
+
+        #[export_name = concat!("pcre2_general_context_copy_", $w)]
+        pub unsafe extern "C" fn general_context_copy(
+            gcontext: *const GeneralContext,
+        ) -> *mut GeneralContext {
+            unsafe { context::general_context_copy(gcontext) }
+        }
+
+        #[export_name = concat!("pcre2_general_context_free_", $w)]
+        pub unsafe extern "C" fn general_context_free(gcontext: *mut GeneralContext) {
+            unsafe { free_object(gcontext) }
+        }
+
+        // Compile contexts.
+
+        #[export_name = concat!("pcre2_compile_context_create_", $w)]
+        pub unsafe extern "C" fn compile_context_create(
+            gcontext: *const GeneralContext,
+        ) -> *mut CompileContext {
+            unsafe { context::compile_context_create(gcontext) }
+        }
+
+        #[export_name = concat!("pcre2_compile_context_copy_", $w)]
+        pub unsafe extern "C" fn compile_context_copy(
+            ccontext: *const CompileContext,
+        ) -> *mut CompileContext {
+            unsafe { context::copy(ccontext) }
+        }
+
+        #[export_name = concat!("pcre2_compile_context_free_", $w)]
+        pub unsafe extern "C" fn compile_context_free(ccontext: *mut CompileContext) {
+            unsafe { free_object(ccontext) }
+        }
+
+        #[export_name = concat!("pcre2_set_bsr_", $w)]
+        pub unsafe extern "C" fn set_bsr(ccontext: *mut CompileContext, value: u32) -> c_int {
+            unsafe { set(ccontext, |c| c.inner.set_bsr(value)) }
+        }
+
+        #[export_name = concat!("pcre2_set_character_tables_", $w)]
+        pub unsafe extern "C" fn set_character_tables(
+            ccontext: *mut CompileContext,
+            tables: *const u8,
+        ) -> c_int {
+            unsafe { context::set_character_tables(ccontext, tables) }
+        }
+
+        #[export_name = concat!("pcre2_set_compile_extra_options_", $w)]
+        pub unsafe extern "C" fn set_compile_extra_options(
+            ccontext: *mut CompileContext,
+            options: u32,
+        ) -> c_int {
+            unsafe { set(ccontext, |c| c.inner.set_compile_extra_options(options)) }
+        }
+
+        #[export_name = concat!("pcre2_set_max_pattern_length_", $w)]
+        pub unsafe extern "C" fn set_max_pattern_length(
+            ccontext: *mut CompileContext,
+            length: usize,
+        ) -> c_int {
+            unsafe { set(ccontext, |c| c.inner.set_max_pattern_length(length)) }
+        }
+
+        #[export_name = concat!("pcre2_set_max_pattern_compiled_length_", $w)]
+        pub unsafe extern "C" fn set_max_pattern_compiled_length(
+            ccontext: *mut CompileContext,
+            length: usize,
+        ) -> c_int {
+            unsafe {
+                set(ccontext, |c| {
+                    c.inner.set_max_pattern_compiled_length(length)
+                })
+            }
+        }
+
+        #[export_name = concat!("pcre2_set_max_varlookbehind_", $w)]
+        pub unsafe extern "C" fn set_max_varlookbehind(
+            ccontext: *mut CompileContext,
+            limit: u32,
+        ) -> c_int {
+            unsafe { set(ccontext, |c| c.inner.set_max_varlookbehind(limit)) }
+        }
+
+        #[export_name = concat!("pcre2_set_newline_", $w)]
+        pub unsafe extern "C" fn set_newline(ccontext: *mut CompileContext, newline: u32) -> c_int {
+            unsafe { set(ccontext, |c| c.inner.set_newline(newline)) }
+        }
+
+        #[export_name = concat!("pcre2_set_parens_nest_limit_", $w)]
+        pub unsafe extern "C" fn set_parens_nest_limit(
+            ccontext: *mut CompileContext,
+            limit: u32,
+        ) -> c_int {
+            unsafe { set(ccontext, |c| c.inner.set_parens_nest_limit(limit)) }
+        }
+
+        #[export_name = concat!("pcre2_set_compile_recursion_guard_", $w)]
+        pub unsafe extern "C" fn set_compile_recursion_guard(
+            ccontext: *mut CompileContext,
+            guard: Option<GuardFn>,
+            data: *mut c_void,
+        ) -> c_int {
+            unsafe { context::set_compile_recursion_guard(ccontext, guard, data) }
+        }
+
+        #[export_name = concat!("pcre2_set_optimize_", $w)]
+        pub unsafe extern "C" fn set_optimize(
+            ccontext: *mut CompileContext,
+            directive: u32,
+        ) -> c_int {
+            unsafe { set(ccontext, |c| c.inner.set_optimize(directive)) }
+        }
+
+        // Match contexts.
+
+        #[export_name = concat!("pcre2_match_context_create_", $w)]
+        pub unsafe extern "C" fn match_context_create(
+            gcontext: *const GeneralContext,
+        ) -> *mut MatchContext<U> {
+            unsafe { context::match_context_create(gcontext) }
+        }
+
+        #[export_name = concat!("pcre2_match_context_copy_", $w)]
+        pub unsafe extern "C" fn match_context_copy(
+            mcontext: *const MatchContext<U>,
+        ) -> *mut MatchContext<U> {
+            unsafe { context::copy(mcontext) }
+        }
+
+        #[export_name = concat!("pcre2_match_context_free_", $w)]
+        pub unsafe extern "C" fn match_context_free(mcontext: *mut MatchContext<U>) {
+            unsafe { free_object(mcontext) }
+        }
+
+        #[export_name = concat!("pcre2_set_depth_limit_", $w)]
+        pub unsafe extern "C" fn set_depth_limit(
+            mcontext: *mut MatchContext<U>,
+            limit: u32,
+        ) -> c_int {
+            unsafe { set(mcontext, |c| c.inner.set_depth_limit(limit)) }
+        }
+
+        #[export_name = concat!("pcre2_set_heap_limit_", $w)]
+        pub unsafe extern "C" fn set_heap_limit(
+            mcontext: *mut MatchContext<U>,
+            limit: u32,
+        ) -> c_int {
+            unsafe { set(mcontext, |c| c.inner.set_heap_limit(limit)) }
+        }
+
+        #[export_name = concat!("pcre2_set_match_limit_", $w)]
+        pub unsafe extern "C" fn set_match_limit(
+            mcontext: *mut MatchContext<U>,
+            limit: u32,
+        ) -> c_int {
+            unsafe { set(mcontext, |c| c.inner.set_match_limit(limit)) }
+        }
+
+        #[export_name = concat!("pcre2_set_offset_limit_", $w)]
+        pub unsafe extern "C" fn set_offset_limit(
+            mcontext: *mut MatchContext<U>,
+            limit: usize,
+        ) -> c_int {
+            unsafe { set(mcontext, |c| c.inner.set_offset_limit(limit)) }
+        }
+
+        #[export_name = concat!("pcre2_set_recursion_limit_", $w)]
+        pub unsafe extern "C" fn set_recursion_limit(
+            mcontext: *mut MatchContext<U>,
+            limit: u32,
+        ) -> c_int {
+            unsafe { set(mcontext, |c| c.inner.set_recursion_limit(limit)) }
+        }
+
+        /// Obsolete in the original, which ignores it.
+        #[export_name = concat!("pcre2_set_recursion_memory_management_", $w)]
+        pub extern "C" fn set_recursion_memory_management(
+            _mcontext: *mut MatchContext<U>,
+            _malloc: Option<MallocFn>,
+            _free: Option<FreeFn>,
+            _data: *mut c_void,
+        ) -> c_int {
+            0
+        }
+
+        // Convert contexts.
+
+        #[export_name = concat!("pcre2_convert_context_create_", $w)]
+        pub unsafe extern "C" fn convert_context_create(
+            gcontext: *const GeneralContext,
+        ) -> *mut ConvertContext {
+            unsafe { context::convert_context_create(gcontext) }
+        }
+
+        #[export_name = concat!("pcre2_convert_context_copy_", $w)]
+        pub unsafe extern "C" fn convert_context_copy(
+            cvcontext: *const ConvertContext,
+        ) -> *mut ConvertContext {
+            unsafe { context::copy(cvcontext) }
+        }
+
+        #[export_name = concat!("pcre2_convert_context_free_", $w)]
+        pub unsafe extern "C" fn convert_context_free(cvcontext: *mut ConvertContext) {
+            unsafe { free_object(cvcontext) }
+        }
+
+        #[export_name = concat!("pcre2_set_glob_escape_", $w)]
+        pub unsafe extern "C" fn set_glob_escape(
+            cvcontext: *mut ConvertContext,
+            escape: u32,
+        ) -> c_int {
+            unsafe { set(cvcontext, |c| c.inner.set_glob_escape(escape)) }
+        }
+
+        #[export_name = concat!("pcre2_set_glob_separator_", $w)]
+        pub unsafe extern "C" fn set_glob_separator(
+            cvcontext: *mut ConvertContext,
+            separator: u32,
+        ) -> c_int {
+            unsafe { set(cvcontext, |c| c.inner.set_glob_separator(separator)) }
+        }
+
+        // Compiled patterns.
+
+        #[export_name = concat!("pcre2_compile_", $w)]
+        pub unsafe extern "C" fn compile(
+            pattern: *const U,
+            length: usize,
+            options: u32,
+            errorcode: *mut c_int,
+            erroroffset: *mut usize,
+            ccontext: *const CompileContext,
+        ) -> *mut CodeBlock<U> {
+            unsafe {
+                compile::compile_pattern(pattern, length, options, errorcode, erroroffset, ccontext)
+            }
+        }
+
+        #[export_name = concat!("pcre2_code_free_", $w)]
+        pub unsafe extern "C" fn code_free(code: *mut CodeBlock<U>) {
+            unsafe { free_object(code) }
+        }
+
+        #[export_name = concat!("pcre2_code_copy_", $w)]
+        pub unsafe extern "C" fn code_copy(code: *const CodeBlock<U>) -> *mut CodeBlock<U> {
+            unsafe { compile::code_copy(code, false) }
+        }
+
+        #[export_name = concat!("pcre2_code_copy_with_tables_", $w)]
+        pub unsafe extern "C" fn code_copy_with_tables(
+            code: *const CodeBlock<U>,
+        ) -> *mut CodeBlock<U> {
+            unsafe { compile::code_copy(code, true) }
+        }
+
+        #[export_name = concat!("pcre2_pattern_info_", $w)]
+        pub unsafe extern "C" fn pattern_info(
+            code: *const CodeBlock<U>,
+            what: u32,
+            field: *mut c_void,
+        ) -> c_int {
+            unsafe { compile::info(code, what, field) }
+        }
+
+        #[export_name = concat!("pcre2_callout_enumerate_", $w)]
+        pub unsafe extern "C" fn callout_enumerate(
+            code: *const CodeBlock<U>,
+            callback: Option<EnumerateFn<U>>,
+            data: *mut c_void,
+        ) -> c_int {
+            unsafe { compile::enumerate(code, callback, data) }
+        }
+
+        // Error messages and character tables.
+
+        #[export_name = concat!("pcre2_get_error_message_", $w)]
+        pub unsafe extern "C" fn get_error_message(
+            enumber: c_int,
+            buffer: *mut U,
+            size: usize,
+        ) -> c_int {
+            unsafe { misc::error_message(enumber, buffer, size) }
+        }
+
+        #[export_name = concat!("pcre2_maketables_", $w)]
+        pub unsafe extern "C" fn maketables(gcontext: *const GeneralContext) -> *const u8 {
+            unsafe { misc::make_tables(gcontext) }
+        }
+
+        #[export_name = concat!("pcre2_maketables_free_", $w)]
+        pub unsafe extern "C" fn maketables_free(
+            _gcontext: *const GeneralContext,
+            tables: *const u8,
+        ) {
+            unsafe { misc::free_tables(tables) }
+        }
+
+        // The JIT compiler, absent as in a build of the original without it.
+
+        #[export_name = concat!("pcre2_jit_compile_", $w)]
+        pub extern "C" fn jit_compile(_code: *mut CodeBlock<U>, _options: u32) -> c_int {
+            misc::jit_compile()
+        }
+
+        #[export_name = concat!("pcre2_jit_free_unused_memory_", $w)]
+        pub extern "C" fn jit_free_unused_memory(_gcontext: *mut GeneralContext) {}
+
+        #[export_name = concat!("pcre2_jit_stack_create_", $w)]
+        pub extern "C" fn jit_stack_create(
+            _startsize: usize,
+            _maxsize: usize,
+            _gcontext: *mut GeneralContext,
+        ) -> *mut c_void {
+            std::ptr::null_mut()
+        }
+
+        #[export_name = concat!("pcre2_jit_stack_assign_", $w)]
+        pub extern "C" fn jit_stack_assign(
+            _mcontext: *mut MatchContext<U>,
+            _callback: *mut c_void,
+            _data: *mut c_void,
+        ) {
+        }
+
+        #[export_name = concat!("pcre2_jit_stack_free_", $w)]
+        pub extern "C" fn jit_stack_free(_stack: *mut c_void) {}
+    };
+}
+
+/// The functions of the 8-bit library.
+pub mod bits8 {
+    exports!(u8, "8");
+}
+
+/// The functions of the 16-bit library.
+pub mod bits16 {
+    exports!(u16, "16");
+}
+
+/// The functions of the 32-bit library.
+pub mod bits32 {
+    exports!(u32, "32");
+}

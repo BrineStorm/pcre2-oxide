@@ -1,0 +1,112 @@
+//! The build settings, error messages, character tables and the functions
+//! of the JIT compiler. After pcre2_config.c, pcre2_error.c,
+//! pcre2_maketables.c and the build of pcre2_jit_compile.c without JIT.
+
+use std::ffi::{c_int, c_void};
+use std::ptr;
+
+use pcre2_rs::config::{
+    BSR_DEFAULT, HEAP_LIMIT, LINK_SIZE, MATCH_LIMIT, MATCH_LIMIT_DEPTH, NEWLINE_DEFAULT,
+    PARENS_NEST_LIMIT, UNICODE_VERSION,
+};
+use pcre2_rs::internal::TABLES_LENGTH;
+use pcre2_rs::*;
+
+use crate::context::{memctl_from, GeneralContext};
+use crate::memctl;
+
+/// `pcre2_config()`. A string is written in code units of the width, and
+/// its length with the zero is returned.
+///
+/// # Safety
+///
+/// `field` is null or has room for the value.
+pub unsafe fn config<U: CodeUnit>(what: u32, field: *mut c_void) -> c_int {
+    let version;
+    let value = match what {
+        PCRE2_CONFIG_BSR => BSR_DEFAULT,
+        PCRE2_CONFIG_COMPILED_WIDTHS => 0b111,
+        PCRE2_CONFIG_DEPTHLIMIT => MATCH_LIMIT_DEPTH,
+        PCRE2_CONFIG_EFFECTIVE_LINKSIZE => (U::LINK_SIZE * U::WIDTH as usize / 8) as u32,
+        PCRE2_CONFIG_HEAPLIMIT => HEAP_LIMIT,
+        PCRE2_CONFIG_JIT | PCRE2_CONFIG_NEVER_BACKSLASH_C | PCRE2_CONFIG_STACKRECURSE => 0,
+        PCRE2_CONFIG_LINKSIZE => LINK_SIZE as u32,
+        PCRE2_CONFIG_MATCHLIMIT => MATCH_LIMIT,
+        PCRE2_CONFIG_NEWLINE => NEWLINE_DEFAULT,
+        PCRE2_CONFIG_PARENSLIMIT => PARENS_NEST_LIMIT,
+        PCRE2_CONFIG_TABLES_LENGTH => TABLES_LENGTH as u32,
+        PCRE2_CONFIG_UNICODE => 1,
+        PCRE2_CONFIG_UNICODE_VERSION | PCRE2_CONFIG_VERSION => {
+            version = format!("{PCRE2_MAJOR}.{PCRE2_MINOR} {PCRE2_DATE}");
+            let text = if what == PCRE2_CONFIG_VERSION {
+                version.as_bytes()
+            } else {
+                UNICODE_VERSION.as_bytes()
+            };
+            if !field.is_null() {
+                let field = field.cast::<U>();
+                for (i, &byte) in text.iter().chain(&[0]).enumerate() {
+                    // SAFETY: the caller promises room for the string.
+                    unsafe { field.add(i).write_unaligned(U::from_u32(byte.into())) };
+                }
+            }
+            return text.len() as c_int + 1;
+        }
+        // The target of the JIT compiler, which is absent.
+        _ => return PCRE2_ERROR_BADOPTION,
+    };
+    if field.is_null() {
+        return size_of::<u32>() as c_int;
+    }
+    // SAFETY: the caller promises room for the value.
+    unsafe { field.cast::<u32>().write_unaligned(value) };
+    0
+}
+
+/// `pcre2_get_error_message()`.
+///
+/// # Safety
+///
+/// `buffer` is null or has room for `size` units.
+pub unsafe fn error_message<U: CodeUnit>(enumber: c_int, buffer: *mut U, size: usize) -> c_int {
+    let buffer: &mut [U] = if buffer.is_null() || size == 0 {
+        &mut []
+    } else {
+        // SAFETY: the caller promises the room.
+        unsafe { std::slice::from_raw_parts_mut(buffer, size) }
+    };
+    get_error_message(enumber, buffer)
+}
+
+/// `pcre2_maketables()`. The tables are those of the C locale, the only
+/// locale of the port. The caller frees them with `pcre2_maketables_free()`.
+///
+/// # Safety
+///
+/// `gcontext` is null or a live general context.
+pub unsafe fn make_tables(gcontext: *const GeneralContext) -> *const u8 {
+    // SAFETY: the caller promises a live context.
+    let block = memctl::malloc(&unsafe { memctl_from(gcontext) }, TABLES_LENGTH);
+    if !block.is_null() {
+        let tables = maketables();
+        // SAFETY: the block has room for the tables.
+        unsafe { ptr::copy_nonoverlapping(tables.as_ptr(), block, TABLES_LENGTH) };
+    }
+    block
+}
+
+/// `pcre2_maketables_free()`. The tables go back to the memory functions
+/// they came from.
+///
+/// # Safety
+///
+/// `tables` is null or came from `pcre2_maketables()` and was not freed.
+pub unsafe fn free_tables(tables: *const u8) {
+    // SAFETY: the caller promises tables of `make_tables`.
+    unsafe { memctl::free(tables.cast_mut()) }
+}
+
+/// `pcre2_jit_compile()` of a build without JIT.
+pub fn jit_compile() -> c_int {
+    PCRE2_ERROR_JIT_BADOPTION
+}
