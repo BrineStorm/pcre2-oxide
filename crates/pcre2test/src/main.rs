@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::io::{IsTerminal, Read, Write};
+use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -47,6 +47,19 @@ impl Streams for System {
 
     fn write_file(&mut self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         std::fs::write(path, bytes)
+    }
+
+    fn terminal_lines(&mut self) -> Option<pcre2test::LineSource<'static>> {
+        if !std::io::stdin().is_terminal() {
+            return None;
+        }
+        Some(Box::new(|| {
+            let mut line = Vec::new();
+            match std::io::stdin().lock().read_until(b'\n', &mut line) {
+                Ok(0) | Err(_) => None,
+                Ok(_) => Some(cli::read_mode(line)),
+            }
+        }))
     }
 }
 

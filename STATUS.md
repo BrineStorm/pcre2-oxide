@@ -238,8 +238,8 @@ The queue closes the known gaps below, in this order.
 - A repeat in an expanded pattern that does not fit into memory gives the message of the
   original with the size that the driver could not get, which depends on the memory of
   the system.
-- The driver lacks the options `-unittest`, `-malloc` and `--colour` of the original, and
-  its interactive mode. Test 0 of the RunTest
+- The driver lacks the options `-unittest`, `-malloc` and `--colour` of the original. At a
+  terminal it reads lines like the original built without readline. Test 0 of the RunTest
   script calls some of them. `tests/original_driver.txt`, written by
   `maint/original_driver.py`, checks the other options against the test program of the
   original.

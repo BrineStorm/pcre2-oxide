@@ -10,7 +10,12 @@ use crate::modifiers::{
     strtoul, u32_overflow, CTL2_CALLOUT_EXTRA, CTL_DEBUG, CTL_DFA, CTL_FULLBINCODE, CTL_INFO,
     CTL_JITFAST, CTL_JITVERIFY,
 };
-use crate::{default_modifier_errors, error_list_in_mode, run_with, Mode, Settings};
+use std::cell::RefCell;
+
+use crate::{
+    default_modifier_errors, error_list_in_mode, run_interactive, run_with, Interactive,
+    LineSource, Mode, Settings,
+};
 
 /// Where the input comes from and where the output goes.
 pub trait Streams {
@@ -27,6 +32,11 @@ pub trait Streams {
     fn read_file(&mut self, path: &Path) -> std::io::Result<Vec<u8>>;
     /// Writes an output file.
     fn write_file(&mut self, path: &Path, bytes: &[u8]) -> std::io::Result<()>;
+    /// The lines of the standard input one by one when it is a terminal,
+    /// read as the C library reads them in text mode.
+    fn terminal_lines(&mut self) -> Option<LineSource<'static>> {
+        None
+    }
 }
 
 /// The text of `usage()` for a build without JIT and without readline.
@@ -279,6 +289,10 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
     // The input and the output default to the standard streams.
     let files = &args[op..];
     let input_name = files.first().filter(|name| name.as_encoded_bytes() != b"-");
+    let terminal = match input_name {
+        Some(_) => None,
+        None => streams.terminal_lines(),
+    };
     let input = match input_name {
         Some(name) => {
             let path = Path::new(name);
@@ -288,6 +302,7 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
             }
             streams.read_file(path).map(read_mode)
         }
+        None if terminal.is_some() => Ok(Vec::new()),
         None => streams.read_stdin().map(read_mode),
     };
     let output_name = files.get(1);
@@ -304,6 +319,9 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
             return 1;
         }
     };
+    if let Some(lines) = terminal {
+        return on_terminal(lines, output_name, &settings, streams);
+    }
 
     let run = run_with(&input, Path::new("."), &settings);
     match output_name {
@@ -318,6 +336,36 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
     }
     streams.stderr(&run.errors);
     u8::from(run.exit_code != 0)
+}
+
+/// Runs on the lines of a terminal, with prompts and with the output of
+/// each line shown before the next prompt.
+fn on_terminal(
+    lines: LineSource<'static>,
+    output_name: Option<&OsString>,
+    settings: &Settings,
+    streams: &mut dyn Streams,
+) -> u8 {
+    let streams = RefCell::new(streams);
+    let to_file = RefCell::new(Vec::new());
+    let interactive = Interactive {
+        output: Box::new(|bytes| match output_name {
+            Some(_) => to_file.borrow_mut().extend_from_slice(bytes),
+            None => streams.borrow_mut().stdout(bytes),
+        }),
+        errors: Box::new(|bytes| streams.borrow_mut().stderr(bytes)),
+        prompt: Box::new(|bytes| streams.borrow_mut().stdout(bytes)),
+    };
+    let exit_code = run_interactive(lines, interactive, settings);
+    if let Some(name) = output_name {
+        let output = to_file.take();
+        if let Err(error) = streams.borrow_mut().write_file(Path::new(name), &output) {
+            let message = format!("pcre2test: Failed to write the output: {error}\n");
+            streams.borrow_mut().stderr(message.as_bytes());
+            return 1;
+        }
+    }
+    u8::from(exit_code != 0)
 }
 
 /// The text of `print_version()` without the mode.

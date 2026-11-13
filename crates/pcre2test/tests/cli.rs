@@ -14,6 +14,8 @@ struct Recorded {
     stdout: Vec<u8>,
     stderr: Vec<u8>,
     testdata: PathBuf,
+    /// The lines of a terminal, when the standard input is one.
+    terminal: Option<Vec<&'static [u8]>>,
 }
 
 impl Streams for Recorded {
@@ -40,6 +42,11 @@ impl Streams for Recorded {
 
     fn write_file(&mut self, _path: &Path, _bytes: &[u8]) -> std::io::Result<()> {
         Ok(())
+    }
+
+    fn terminal_lines(&mut self) -> Option<pcre2test::LineSource<'static>> {
+        let mut lines = self.terminal.take()?.into_iter();
+        Some(Box::new(move || lines.next().map(<[u8]>::to_vec)))
     }
 }
 
@@ -73,6 +80,7 @@ fn command_line_gives_the_answers_of_the_original() {
             stdout: Vec::new(),
             stderr: Vec::new(),
             testdata: root.join("upstream/testdata"),
+            terminal: None,
         };
         let exit_code = cli::main_with(&args, &mut streams);
         let expected = (
@@ -94,4 +102,31 @@ fn command_line_gives_the_answers_of_the_original() {
     }
     assert!(cases > 40, "only {cases} cases");
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
+fn terminal_gets_prompts_and_no_echo() {
+    // From main() and extend_inputline() of pcre2test.c built without
+    // readline: a prompt before each line, no copy of the line, no skip of
+    // the lines after an error and an empty line at the end.
+    let mut streams = Recorded {
+        stdin: Vec::new(),
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+        testdata: PathBuf::new(),
+        // A pattern over two lines, and a subject with an escaped newline.
+        terminal: Some(vec![b"/a(/\n", b"  a\n", b"/b\n", b"c/\n", b"  b\\nc\n"]),
+    };
+    let exit_code = cli::main_with(&[OsString::from("-q")], &mut streams);
+    assert_eq!(exit_code, 0);
+    assert_eq!(
+        String::from_utf8(streams.stdout).unwrap(),
+        concat!(
+            "  re>Failed: error 114 at offset 2: missing closing parenthesis\n",
+            "        here: a( |<--|\n",
+            "  re>** Invalid pattern delimiter ' ' (x20).\n",
+            "  re>    > data> 0: b\\x0ac\n",
+            "data>\n",
+        )
+    );
 }

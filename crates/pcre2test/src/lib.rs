@@ -36,6 +36,7 @@ mod timing;
 
 pub use errors::{error_list, error_list_in_mode};
 pub use info::{show_info, PatternModifiers};
+pub use input::LineSource;
 use input::{is_space, skip_space, BinaryZero, LineReader};
 use modifiers::{DatCtl, PatCtl, DEFAULT_OVECCOUNT};
 use pcre2_rs::internal::TABLES_LENGTH;
@@ -144,6 +145,57 @@ pub struct Settings {
     pub show_total_times: bool,
 }
 
+/// The streams of a run whose input comes from a terminal, `INTERACTIVE()`
+/// of the original: the output, the standard error stream and the prompts,
+/// which go to the standard output.
+pub struct Interactive<'a> {
+    pub output: Sink<'a>,
+    pub errors: Sink<'a>,
+    pub prompt: Sink<'a>,
+}
+
+/// Where bytes of the output go.
+pub type Sink<'a> = Box<dyn FnMut(&[u8]) + 'a>;
+
+/// Runs the test program on lines that a terminal gives one by one. The
+/// output goes out after each line. Returns the exit code.
+pub fn run_interactive<'a>(
+    lines: input::LineSource<'a>,
+    interactive: Interactive<'a>,
+    settings: &Settings,
+) -> i32 {
+    match settings.mode {
+        Mode::Bits8 => interactive_session::<u8>(lines, interactive, settings),
+        Mode::Bits16 => interactive_session::<u16>(lines, interactive, settings),
+        Mode::Bits32 => interactive_session::<u32>(lines, interactive, settings),
+    }
+}
+
+fn interactive_session<'a, U: CodeUnit>(
+    lines: input::LineSource<'a>,
+    interactive: Interactive<'a>,
+    settings: &Settings,
+) -> i32 {
+    let mut session = Session::<U>::in_dir(b"", Path::new("."));
+    session.reader = LineReader::from_source(lines);
+    session.interactive = Some(interactive);
+    if session.apply(settings).is_err() {
+        return 1;
+    }
+    if !settings.quiet {
+        session.print(&format!(
+            "PCRE2 version {}.{} {} ({}-bit)\n",
+            pcre2_rs::PCRE2_MAJOR,
+            pcre2_rs::PCRE2_MINOR,
+            pcre2_rs::PCRE2_DATE,
+            U::WIDTH
+        ));
+    }
+    let exit_code = session.main_loop();
+    session.flush();
+    exit_code
+}
+
 /// Processes a whole test file with the settings of a command line. Its
 /// banner, when not quiet, starts the output.
 pub fn run_with(input: &[u8], files: &Path, settings: &Settings) -> Run {
@@ -227,6 +279,8 @@ struct Session<'a, U: CodeUnit = u8> {
     out: Vec<u8>,
     /// `-E`: only the lines that start with `#` are acted on.
     preprocess_only: bool,
+    /// The input comes from a terminal.
+    interactive: Option<Interactive<'a>>,
     /// The timing of `-t` and the like.
     timing: timing::Timing,
     /// What goes to the standard error stream.
@@ -310,6 +364,7 @@ impl<'a, U: CodeUnit> Session<'a, U> {
             reader: LineReader::new(input),
             out: Vec::new(),
             preprocess_only: false,
+            interactive: None,
             timing: timing::Timing::default(),
             err: Vec::new(),
             echoes: Vec::new(),
@@ -356,10 +411,13 @@ impl<'a, U: CodeUnit> Session<'a, U> {
 
     /// Reads the next input line into the buffer from `start` on. `Err` is
     /// the exit code after input that the original refuses to read.
-    fn read_line(&mut self, start: usize) -> Result<Option<&'a [u8]>, i32> {
+    fn read_line(&mut self, start: usize, prompt: &str) -> Result<Option<Vec<u8>>, i32> {
+        if let Some(interactive) = &mut self.interactive {
+            (interactive.prompt)(prompt.as_bytes());
+        }
         match self.reader.next_line() {
             Ok(line) => {
-                if let Some(line) = line {
+                if let Some(line) = &line {
                     self.grow_for_line(start, line.len());
                 }
                 Ok(line)
@@ -390,8 +448,12 @@ impl<'a, U: CodeUnit> Session<'a, U> {
         }
     }
 
-    /// Copies an input line to the output and records where it went.
+    /// Copies an input line to the output and records where it went. Lines
+    /// typed at a terminal are not copied.
     fn echo(&mut self, line: &[u8]) {
+        if self.interactive.is_some() {
+            return;
+        }
         self.echoes.push(Echo {
             line: self.reader.line_number(),
             offset: self.out.len(),
@@ -434,12 +496,15 @@ impl<'a, U: CodeUnit> Session<'a, U> {
         let mut skipping_endif = false;
 
         loop {
+            self.flush();
             let expectdata = self.active_pattern;
-            let line = match self.read_line(0) {
+            let prompt = if expectdata { "data>" } else { "  re>" };
+            let line = match self.read_line(0, prompt) {
                 Ok(Some(line)) => line,
                 Ok(None) => break,
                 Err(exit_code) => return exit_code,
             };
+            let line = &line[..];
 
             // Lines inside a false #if are dropped without an echo.
             if skipping_endif {
@@ -504,6 +569,9 @@ impl<'a, U: CodeUnit> Session<'a, U> {
 
             match outcome {
                 Outcome::Ok => {}
+                // After an error at a terminal the next line is taken as
+                // it comes.
+                Outcome::Skip if self.interactive.is_some() => {}
                 Outcome::Skip => skipping = true,
                 Outcome::Endif => skipping_endif = true,
                 Outcome::Abend => {
@@ -517,10 +585,24 @@ impl<'a, U: CodeUnit> Session<'a, U> {
             self.print("** Expected #endif\n");
             return 1;
         }
+        if self.interactive.is_some() {
+            self.print("\n");
+        }
         if self.timing.show_totals {
             let totals = self.timing.totals();
             self.print(&totals);
         }
         0
+    }
+
+    /// Gives the output so far to the terminal session, which shows it
+    /// line by line.
+    fn flush(&mut self) {
+        if let Some(interactive) = &mut self.interactive {
+            (interactive.output)(&self.out);
+            self.out.clear();
+            (interactive.errors)(&self.err);
+            self.err.clear();
+        }
     }
 }

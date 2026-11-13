@@ -163,12 +163,12 @@ impl<U: CodeUnit> Session<'_, U> {
             if end < self.buffer.len() {
                 break;
             }
-            let Some(line) = self.read_line(self.buffer.len())? else {
+            let Some(line) = self.read_line(self.buffer.len(), "    > ")? else {
                 self.print("** Unexpected EOF\n");
                 return Ok(Outcome::Abend);
             };
-            self.echo(line);
-            self.buffer.extend_from_slice(line);
+            self.echo(&line);
+            self.buffer.extend_from_slice(&line);
         }
 
         // A backslash right after the closing delimiter belongs to the
