@@ -159,8 +159,10 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   `testinput12` and `testinput13` of the wide libraries alone. `tests/PASSING.txt` records
   these runs under names such as `testinput1-16`.
 
-- The C interface, first part. The crate `pcre2-capi` builds `pcre2.dll` with the
-  functions of `pcre2.h` for all three widths, so far the contexts, compiling, the copies
+- The C interface. The crate `pcre2-capi` builds `pcre2.dll` with the functions of
+  `pcre2.h` for all three widths and the POSIX functions of `pcre2posix.h`, so that one
+  library can stand in for `libpcre2-8`, `-16`, `-32` and `libpcre2-posix`. It has the
+  contexts with the memory functions of the caller, compiling, the copies
   of a pattern, the information about it and its callouts, both matchers with callouts,
   the match data, the captured strings, substitution with its callouts, serialization,
   pattern conversion, the build settings, the error messages and the functions of JIT,
@@ -179,8 +181,7 @@ Line numbers are those of the original files.
 Every test file in scope passes in full, with the POSIX interface of `testinput18` and
 `testinput19`. The later stages come in this order.
 
-1. The C ABI crate, with `unsafe` in it alone.
-2. `pcre2grep`.
+1. `pcre2grep`.
 
 `tests/regressions.txt`, written by `maint/regressions.py`, collects the cases of reviews
 and fuzzing with the answers of the original.
