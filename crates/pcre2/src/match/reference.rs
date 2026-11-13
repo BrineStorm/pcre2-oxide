@@ -157,7 +157,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         let caseopts;
         if op == OP_DNREF || op == OP_DNREFI {
             caseopts = if caseless {
-                self.op_at(ecode + 1 + 2 * U::IMM2_SIZE)
+                self.op(ecode + 1 + 2 * U::IMM2_SIZE)
             } else {
                 0
             };
@@ -176,7 +176,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             offset = found;
         } else {
             caseopts = if caseless {
-                self.op_at(ecode + 1 + U::IMM2_SIZE)
+                self.op(ecode + 1 + U::IMM2_SIZE)
             } else {
                 0
             };
@@ -188,7 +188,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         locals.byte2 = caseopts;
         locals.ptr = offset;
 
-        let repeat = self.op_at(ecode);
+        let repeat = self.op(ecode);
         let (min, max, reptype) = match repeat {
             OP_CRRANGE | OP_CRMINRANGE | OP_CRPOSRANGE => {
                 let min = self.imm2(ecode + 1);

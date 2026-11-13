@@ -125,7 +125,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                         f.drop_active();
                     }
                     let count = count.saturating_add(1);
-                    if count >= self.get2(code + 1) {
+                    if count >= self.imm2(code + 1) {
                         add_new(f, ws, limited, 0)?;
                     } else {
                         add_new(f, ws, state_offset, count)?;
@@ -201,7 +201,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
             OP_PROP | OP_NOTPROP => {
                 item = 3;
                 if at_character {
-                    let has = prop_ok(c, self.cu(arg + 1), self.cu(arg + 2));
+                    let has = prop_ok(c, self.op(arg + 1), self.op(arg + 2));
                     hit = yes(has.unwrap_or(true) == (d == OP_PROP));
                 }
             }
@@ -278,7 +278,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
         // The end of the class, where a repeat is if it has one, and
         // whether the character is in the class.
         let (data_start, ecode) = if op == OP_XCLASS || op == OP_ECLASS {
-            (code + 1 + U::LINK_SIZE, code + self.get(code + 1))
+            (code + 1 + U::LINK_SIZE, code + self.link(code + 1))
         } else {
             (code + 1, code + 1 + U::CLASS_MAP_SIZE)
         };
@@ -286,7 +286,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
         let isinclass = clen > 0 && class_matches(op, c, data, &self.re.char_lists, self.utf);
         let next_state_offset = ecode as i32;
 
-        let repeat = self.cu(ecode);
+        let repeat = self.op(ecode);
         match repeat {
             OP_CRSTAR | OP_CRMINSTAR | OP_CRPOSSTAR => {
                 f.add_active(ws, next_state_offset + 1, 0)?;
@@ -319,13 +319,13 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
             }
             OP_CRRANGE | OP_CRMINRANGE | OP_CRPOSRANGE => {
                 let after = next_state_offset + 1 + 2 * U::IMM2_SIZE as i32;
-                let min = self.get2(ecode + 1);
+                let min = self.imm2(ecode + 1);
                 if count >= min {
                     f.add_active(ws, after, 0)?;
                 }
                 if isinclass {
                     // A maximum of zero is no limit.
-                    let max = self.get2(ecode + 1 + U::IMM2_SIZE);
+                    let max = self.imm2(ecode + 1 + U::IMM2_SIZE);
                     if repeat == OP_CRPOSRANGE && count >= min {
                         f.drop_active();
                     }

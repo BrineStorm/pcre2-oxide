@@ -48,7 +48,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         current.locals.ptr = bracode;
         current.locals.frame_type = GF_RECURSE | number;
         Ok(Step::Recurse {
-            ecode: bracode + U::OP_LENGTHS[usize::from(self.op_at(bracode))],
+            ecode: bracode + U::OP_LENGTHS[usize::from(self.op(bracode))],
             rm: RM11,
             group: GF_RECURSE | number,
         })
@@ -67,7 +67,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         {
             if rrc == MATCH_THEN
                 && self.mb.verb_ecode_ptr < next
-                && (self.op_at(start_branch) == OP_ALT || self.op_at(next) == OP_ALT)
+                && (self.op(start_branch) == OP_ALT || self.op(next) == OP_ALT)
             {
                 rrc = MATCH_NOMATCH;
             } else {
@@ -79,7 +79,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             return Step::Return(rrc);
         }
         self.fm().locals.ptr = next;
-        if self.op_at(next) != OP_ALT {
+        if self.op(next) != OP_ALT {
             return Step::Return(MATCH_NOMATCH);
         }
         Step::Recurse {
@@ -118,7 +118,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         let previous = self.frames[p];
         let after = previous.ecode + 1 + U::LINK_SIZE;
         self.fm().ecode = after;
-        if self.op_at(after) == OP_CREF {
+        if self.op(after) == OP_CREF {
             self.recurse_update_offsets(p);
         } else {
             let offset_top = self.fr().offset_top;
@@ -159,14 +159,14 @@ impl<U: CodeUnit> Matcher<'_, U> {
             // A group after the highest capture of the call is not set, and
             // neither are the groups after it in the list.
             if group >= offset_top || group < offset {
-                while self.op_at(ecode) == OP_CREF {
+                while self.op(ecode) == OP_CREF {
                     ecode += 1 + U::IMM2_SIZE;
                 }
                 break;
             }
             self.copy_offsets(p, offset - 2, group - offset);
             offset = group + 2;
-            if self.op_at(ecode) != OP_CREF {
+            if self.op(ecode) != OP_CREF {
                 break;
             }
         }

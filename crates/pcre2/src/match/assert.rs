@@ -30,7 +30,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// the assertion or at an alternation.
     fn assertion_branch(&self, start: usize, rm: u8, group: u32) -> Step {
         Step::Recurse {
-            ecode: start + U::OP_LENGTHS[usize::from(self.op_at(start))],
+            ecode: start + U::OP_LENGTHS[usize::from(self.op(start))],
             rm,
             group,
         }
@@ -56,7 +56,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         }
         let next = self.fr().ecode + self.link(self.fr().ecode + 1);
         self.fm().ecode = next;
-        if self.op_at(next) != OP_ALT {
+        if self.op(next) != OP_ALT {
             return Ok(Step::Return(MATCH_NOMATCH));
         }
         Ok(self.assertion_branch(next, RM3, GF_NOCAPTURE))
@@ -76,7 +76,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             MATCH_ACCEPT | MATCH_MATCH => Step::Return(MATCH_NOMATCH),
             MATCH_NOMATCH | MATCH_THEN => {
                 let next = ecode + self.link(ecode + 1);
-                if self.op_at(next) == OP_ALT {
+                if self.op(next) == OP_ALT {
                     self.fm().ecode = next;
                     return self.assertion_branch(next, RM4, GF_NOCAPTURE);
                 }
@@ -102,15 +102,15 @@ impl<U: CodeUnit> Matcher<'_, U> {
         let mut found = None;
         loop {
             if found.is_none() {
-                found = match self.op_at(ecode) {
+                found = match self.op(ecode) {
                     OP_CREF => Some(self.imm2(ecode + 1)).filter(|&n| self.is_set(n)),
                     OP_DNCREF => self.named_numbers(ecode).find(|&n| self.is_set(n)),
                     _ => break,
                 };
-            } else if !matches!(self.op_at(ecode), OP_CREF | OP_DNCREF) {
+            } else if !matches!(self.op(ecode), OP_CREF | OP_DNCREF) {
                 break;
             }
-            ecode += if self.op_at(ecode) == OP_CREF {
+            ecode += if self.op(ecode) == OP_CREF {
                 1 + U::IMM2_SIZE
             } else {
                 1 + 2 * U::IMM2_SIZE
@@ -173,7 +173,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         }
         let next = self.fr().ecode + self.link(self.fr().ecode + 1);
         self.fm().ecode = next;
-        if self.op_at(next) != OP_ALT {
+        if self.op(next) != OP_ALT {
             self.leave_scs();
             return Ok(Step::Return(MATCH_NOMATCH));
         }
@@ -216,7 +216,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         let start = self.fr().ecode;
         // The way to the second branch, from the condition.
         let mut length = self.link(start + 1);
-        if self.op_at(start + length) != OP_ALT {
+        if self.op(start + length) != OP_ALT {
             length -= 1 + U::LINK_SIZE;
         }
         let mut ecode = start + 1 + U::LINK_SIZE;
@@ -224,7 +224,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
 
         // An automatic or a written callout can stand before the condition.
         // The way to the second branch stays the same.
-        if matches!(self.op_at(ecode), OP_CALLOUT | OP_CALLOUT_STR) {
+        if matches!(self.op(ecode), OP_CALLOUT | OP_CALLOUT_STR) {
             let (rc, callout_length) = self.do_callout();
             if rc > 0 {
                 return Ok(Step::Return(MATCH_NOMATCH));
@@ -238,7 +238,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         }
 
         let current_recurse = self.fr().current_recurse;
-        let condition = match self.op_at(ecode) {
+        let condition = match self.op(ecode) {
             OP_RREF => {
                 let number = self.imm2(ecode + 1);
                 current_recurse != RECURSE_UNSET
@@ -269,7 +269,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
     fn choose_branch(&mut self, condition: bool, length: usize) -> Step {
         let ecode = self.fr().ecode;
         let next = if condition {
-            ecode + U::OP_LENGTHS[usize::from(self.op_at(ecode))]
+            ecode + U::OP_LENGTHS[usize::from(self.op(ecode))]
         } else {
             ecode + length
         };
@@ -296,7 +296,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             MATCH_NOMATCH | MATCH_THEN => {
                 let branch = self.fr().locals.ptr;
                 let next = branch + self.link(branch + 1);
-                if self.op_at(next) == OP_ALT {
+                if self.op(next) == OP_ALT {
                     self.fm().locals.ptr = next;
                     return Ok(self.assertion_branch(next, RM5, GF_CONDASSERT));
                 }

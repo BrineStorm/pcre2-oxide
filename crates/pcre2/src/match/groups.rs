@@ -146,7 +146,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
     fn bra_branches(&mut self) -> Step {
         let current = self.fr().ecode;
         let next = current + self.link(current + 1);
-        if self.op_at(next) != OP_ALT {
+        if self.op(next) != OP_ALT {
             self.fm().ecode = current + 1 + U::LINK_SIZE;
             return Step::Next;
         }
@@ -172,7 +172,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         self.fm().locals.frame_type = frame_type;
         let ecode = self.fr().ecode;
         Step::Recurse {
-            ecode: ecode + U::OP_LENGTHS[usize::from(self.op_at(ecode))],
+            ecode: ecode + U::OP_LENGTHS[usize::from(self.op(ecode))],
             rm: RM2,
             group: frame_type,
         }
@@ -185,7 +185,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         let next = ecode + self.link(ecode + 1);
         if rrc == MATCH_THEN
             && self.mb.verb_ecode_ptr < next
-            && (self.op_at(ecode) == OP_ALT || self.op_at(next) == OP_ALT)
+            && (self.op(ecode) == OP_ALT || self.op(next) == OP_ALT)
         {
             rrc = MATCH_NOMATCH;
         }
@@ -193,7 +193,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             return Step::Return(rrc);
         }
         self.fm().ecode = next;
-        if self.op_at(next) != OP_ALT {
+        if self.op(next) != OP_ALT {
             return Step::Return(MATCH_NOMATCH);
         }
         Step::Recurse {
@@ -271,7 +271,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             self.fm().ecode += 1;
         }
         let ecode = self.fr().ecode;
-        let frame_type = match self.op_at(ecode) {
+        let frame_type = match self.op(ecode) {
             OP_CBRAPOS | OP_SCBRAPOS => GF_CAPTURE | self.imm2(ecode + 1 + U::LINK_SIZE),
             _ => GF_NOCAPTURE,
         };
@@ -290,7 +290,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         let ecode = frame.ecode;
         let group = frame.locals.frame_type;
         Step::Recurse {
-            ecode: ecode + U::OP_LENGTHS[usize::from(self.op_at(ecode))],
+            ecode: ecode + U::OP_LENGTHS[usize::from(self.op(ecode))],
             rm: RM8,
             group,
         }
@@ -315,7 +315,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         let next = ecode + self.link(ecode + 1);
         if rrc == MATCH_THEN
             && self.mb.verb_ecode_ptr < next
-            && (self.op_at(ecode) == OP_ALT || self.op_at(next) == OP_ALT)
+            && (self.op(ecode) == OP_ALT || self.op(next) == OP_ALT)
         {
             rrc = MATCH_NOMATCH;
         }
@@ -323,7 +323,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             return Step::Return(rrc);
         }
         self.fm().ecode = next;
-        if self.op_at(next) != OP_ALT {
+        if self.op(next) != OP_ALT {
             return self.brapos_end();
         }
         self.brapos_branch()
@@ -347,7 +347,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         self.branch_end = Some(ecode);
         loop {
             ecode += self.link(ecode + 1);
-            if self.op_at(ecode) != OP_ALT {
+            if self.op(ecode) != OP_ALT {
                 break;
             }
         }
@@ -362,7 +362,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         let ecode = self.fr().ecode;
         let eptr = self.fr().eptr;
         let bracode = ecode - self.link(ecode + 1);
-        let bra = self.op_at(bracode);
+        let bra = self.op(bracode);
 
         // The start of the branch that ends here.
         let branch_end = self.branch_end.take().unwrap_or(ecode);
@@ -377,7 +377,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             }
             branch_start = next;
         }
-        let variable_lookbehind = self.op_at(branch_start + 1 + U::LINK_SIZE) == OP_VREVERSE;
+        let variable_lookbehind = self.op(branch_start + 1 + U::LINK_SIZE) == OP_VREVERSE;
 
         let mut p = None;
         if bra != OP_BRA && bra != OP_COND {
@@ -415,8 +415,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             // `OP_BRA`, which has no frame of its own. Its call ends at the
             // closing before `OP_END`.
             OP_BRA => {
-                if self.fr().current_recurse == 0 && self.op_at(ecode + 1 + U::LINK_SIZE) == OP_END
-                {
+                if self.fr().current_recurse == 0 && self.op(ecode + 1 + U::LINK_SIZE) == OP_END {
                     let start = Self::group_start(self.fr().last_group_offset)?;
                     self.fm().last_group_offset = self.frames[start].last_group_offset;
                     self.recursion_end(start);
@@ -446,7 +445,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
                     loop {
                         let pecode = self.frames[start].ecode;
                         let y = self.link(pecode + 1);
-                        if self.op_at(pecode + y) != OP_ALT {
+                        if self.op(pecode + y) != OP_ALT {
                             break;
                         }
                         self.frames[start].ecode = pecode + y;

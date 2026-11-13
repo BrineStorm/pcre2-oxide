@@ -12,10 +12,11 @@ use pcre2_rs::{
 };
 
 use crate::allocator::with_memctl;
-use crate::compile::{code_ref, units, CodeBlock};
+use crate::compile::{code_ref, CodeBlock};
 use crate::context::{set, Data, MatchContext};
 use crate::match_data::{run_on, MatchDataBlock};
 use crate::memctl;
+use crate::strings::units;
 
 /// `pcre2_substitute()`. `blength` has the room of the buffer and gets the
 /// length of the result, or an offset or a length that an error needs.

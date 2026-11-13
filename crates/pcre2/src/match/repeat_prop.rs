@@ -69,8 +69,8 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// the property.
     pub(super) fn prop_repeat(&mut self, reptype: u8) -> Outcome {
         let ecode = self.fr().ecode;
-        let ptype = self.op_at(ecode);
-        let value = self.op_at(ecode + 1);
+        let ptype = self.op(ecode);
+        let value = self.op(ecode + 1);
         let frame = self.fm();
         frame.ecode = ecode + 2;
         frame.locals.byte1 = ptype;

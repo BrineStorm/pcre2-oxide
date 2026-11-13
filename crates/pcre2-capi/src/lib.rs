@@ -27,6 +27,7 @@ mod memctl;
 mod misc;
 mod posix;
 mod serialize;
+mod strings;
 mod substitute;
 mod substring;
 

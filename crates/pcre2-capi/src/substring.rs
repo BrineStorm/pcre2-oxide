@@ -5,9 +5,10 @@ use std::ptr;
 
 use pcre2_rs::*;
 
-use crate::compile::{code_ref, units, CodeBlock};
+use crate::compile::{code_ref, CodeBlock};
 use crate::match_data::MatchDataBlock;
 use crate::memctl::{self, new_string};
+use crate::strings::units;
 
 /// A function of the captured strings, run on the pattern and the subject
 /// of the last match. Before a match there is nothing to read.

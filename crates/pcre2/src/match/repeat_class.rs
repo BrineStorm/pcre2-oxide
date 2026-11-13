@@ -55,13 +55,13 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// repeat that may follow.
     pub(super) fn class(&mut self) -> Outcome {
         let start = self.fr().ecode;
-        let (data, end) = match self.op_at(start) {
+        let (data, end) = match self.op(start) {
             // The item has its length after the opcode.
             OP_XCLASS | OP_ECLASS => (start + 1 + U::LINK_SIZE, start + self.link(start + 1)),
             _ => (start + 1, start + 1 + U::CLASS_MAP_SIZE),
         };
         let mut ecode = end;
-        let repeat = self.op_at(ecode);
+        let repeat = self.op(ecode);
         let (min, max, reptype) = match repeat {
             OP_CRRANGE | OP_CRMINRANGE | OP_CRPOSRANGE => {
                 let min = self.imm2(ecode + 1);

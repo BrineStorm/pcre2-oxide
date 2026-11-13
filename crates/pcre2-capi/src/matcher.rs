@@ -14,10 +14,11 @@ use pcre2_rs::{
 };
 
 use crate::allocator::with_memctl;
-use crate::compile::{code_ref, units, within, CodeBlock};
+use crate::compile::{code_ref, CodeBlock};
 use crate::context::{set, Data, MatchContext};
 use crate::match_data::{run_on, MatchDataBlock};
 use crate::memctl::{self, Memctl};
+use crate::strings::{units, within};
 
 /// The pattern and the subject of a match.
 type Arguments<'a, U> = (&'a Code<U>, &'a [U]);

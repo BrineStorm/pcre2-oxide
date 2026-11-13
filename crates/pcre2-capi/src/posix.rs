@@ -9,8 +9,8 @@ use pcre2_rs::posix::{
 };
 use pcre2_rs::PCRE2_ZERO_TERMINATED;
 
-use crate::compile::units;
 use crate::memctl::{self, Memctl};
+use crate::strings::units;
 
 /// `regex_t`. The pattern is a compiled pattern of the POSIX functions of
 /// the library, which the caller only passes on.

@@ -155,7 +155,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
 
             OP_PROP | OP_NOTPROP => {
                 if clen > 0 {
-                    let has = prop_ok(c, self.cu(code + 1), self.cu(code + 2));
+                    let has = prop_ok(c, self.op(code + 1), self.op(code + 2));
                     if has == Some(op == OP_PROP) {
                         f.add_new(ws, state_offset + 3, 0)?;
                     }

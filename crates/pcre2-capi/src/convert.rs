@@ -7,9 +7,9 @@ use pcre2_rs::{
     pattern_convert, pattern_convert_into, CodeUnit, PCRE2_ERROR_NOMEMORY, PCRE2_ERROR_NULL,
 };
 
-use crate::compile::units;
 use crate::context::ConvertContext;
 use crate::memctl::{self, Memctl};
+use crate::strings::units;
 
 /// `pcre2_pattern_convert()`. Without `buffptr` it gives the length of the
 /// result. With a null in `*buffptr` the result comes in new memory of the

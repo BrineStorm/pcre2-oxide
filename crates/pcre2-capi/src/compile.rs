@@ -10,12 +10,13 @@ use pcre2_rs::{
     callout_enumerate, compile, pattern_info, Code, CodeUnit, PatternInfo, PCRE2_ERROR_BADMAGIC,
     PCRE2_ERROR_BADMODE, PCRE2_ERROR_BADOPTION, PCRE2_ERROR_NULL, PCRE2_ERROR_UNSET,
     PCRE2_INFO_ALLOPTIONS, PCRE2_INFO_EXTRAOPTIONS, PCRE2_INFO_FIRSTBITMAP, PCRE2_INFO_FRAMESIZE,
-    PCRE2_INFO_JITSIZE, PCRE2_INFO_NAMETABLE, PCRE2_INFO_SIZE, PCRE2_ZERO_TERMINATED,
+    PCRE2_INFO_JITSIZE, PCRE2_INFO_NAMETABLE, PCRE2_INFO_SIZE,
 };
 
 use crate::allocator::with_memctl;
 use crate::context::CompileContext;
 use crate::memctl;
+use crate::strings::{units, within};
 
 /// `pcre2_code`. The magic number and the bit of the width of its code
 /// units come first in every width, as in `pcre2_real_code`, so that a
@@ -58,37 +59,6 @@ pub unsafe fn code_ref<'a, U: CodeUnit>(code: *const CodeBlock<U>) -> Result<&'a
     }
     // SAFETY: the pattern has this width.
     Ok(unsafe { &(*code).code })
-}
-
-/// A pointer to a part of the code of a pattern, such as the name of a mark
-/// or the string of a callout, that may reach the whole code. C reads the
-/// length or the delimiter before such a part and the zero after it.
-pub fn within<U>(code: &[U], part: &[U]) -> *const U {
-    let at = (part.as_ptr().addr() - code.as_ptr().addr()) / size_of::<U>();
-    code.as_ptr().wrapping_add(at)
-}
-
-/// The units of a string of the caller. `PCRE2_ZERO_TERMINATED` measures
-/// the string up to its zero. Null is an empty string.
-///
-/// # Safety
-///
-/// `string` is null or has `length` units, or a zero when the length is
-/// `PCRE2_ZERO_TERMINATED`.
-pub unsafe fn units<'a, U: CodeUnit>(string: *const U, length: usize) -> &'a [U] {
-    if string.is_null() {
-        return &[];
-    }
-    let length = if length == PCRE2_ZERO_TERMINATED {
-        // SAFETY: the caller promises a zero.
-        (0..)
-            .take_while(|&i| unsafe { string.add(i).read() }.to_u32() != 0)
-            .count()
-    } else {
-        length
-    };
-    // SAFETY: the caller promises the units.
-    unsafe { std::slice::from_raw_parts(string, length) }
 }
 
 /// `pcre2_compile()`.
@@ -287,4 +257,33 @@ pub unsafe fn enumerate<U: CodeUnit>(
         // SAFETY: the caller promises the function.
         unsafe { callback(&mut block, data) }
     })
+}
+
+/// The size of the field that `info()` writes for a piece of information.
+#[cfg(test)]
+fn field_size<U: CodeUnit>(info: &PatternInfo<'_, U>) -> usize {
+    match info {
+        PatternInfo::Number(_) | PatternInfo::Unset => size_of::<u32>(),
+        PatternInfo::Size(_) => size_of::<usize>(),
+        PatternInfo::Bitmap(_) | PatternInfo::NameTable(_) => size_of::<*const U>(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The sizes that `info()` gives without a field are those of the
+    /// fields that it writes, for every piece of information.
+    #[test]
+    fn sizes_without_a_field_match_the_written_fields() {
+        let code = compile::<u8>(b"(*LIMIT_HEAP=10)(?<n>a)b", 0, None).unwrap();
+        // The values go past the last piece of information.
+        for what in 0..64 {
+            match pattern_info(&code, what) {
+                Ok(info) => assert_eq!(info_size(what), Some(field_size(&info)), "{what}"),
+                Err(_) => assert_eq!(info_size(what), None, "{what}"),
+            }
+        }
+    }
 }

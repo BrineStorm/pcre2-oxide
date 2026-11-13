@@ -83,7 +83,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// The repeats of a character type, `OP_TYPESTAR` to `OP_TYPEPOSUPTO`.
     pub(super) fn type_repeat(&mut self, op: u8) -> Outcome {
         let (min, max, reptype, ecode) = self.single_repeat(op, OP_TYPESTAR);
-        let ctype = self.op_at(ecode);
+        let ctype = self.op(ecode);
         let frame = self.fm();
         frame.ecode = ecode + 1;
         frame.locals.min = min;

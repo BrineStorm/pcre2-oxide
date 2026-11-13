@@ -332,7 +332,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
     }
 
     /// The code unit at a position of the code.
-    pub fn op_at(&self, pos: usize) -> u8 {
+    pub fn op(&self, pos: usize) -> u8 {
         reader::op(self.code, pos)
     }
 
@@ -588,7 +588,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
 
     /// Runs the opcode at the code position of the current frame.
     fn execute(&mut self) -> Outcome {
-        let op = self.op_at(self.fr().ecode);
+        let op = self.op(self.fr().ecode);
         self.fm().op = op;
         match op {
             OP_CLOSE => self.close(),

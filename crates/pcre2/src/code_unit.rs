@@ -34,11 +34,19 @@ pub trait CodeUnit:
     const LINK_SIZE: usize;
     /// The code units of a 16-bit value in compiled code, `IMM2_SIZE`.
     const IMM2_SIZE: usize;
-    /// The most code units of one character in UTF mode.
-    const MAX_UTF_UNITS: usize;
     /// The highest value of a code unit, the highest character outside UTF
     /// mode, `MAX_UCHAR_VALUE`.
     const MAX_CHAR: u32;
+    /// Whether a code unit above 127 has its other case from Unicode
+    /// instead of the tables. That is so in UCP mode, and in 16 and 32 bits
+    /// also in UTF mode, where such a unit is a character.
+    fn unicode_case(utf: bool, ucp: bool) -> bool {
+        if Self::WIDTH == 8 {
+            ucp && !utf
+        } else {
+            utf || ucp
+        }
+    }
     /// The code units of the bitmap of a class, 32 bytes.
     const CLASS_MAP_SIZE: usize = 32 / (Self::WIDTH as usize / 8);
     /// The first value of the item of a class that refers to its lists of
@@ -68,7 +76,8 @@ pub trait CodeUnit:
     /// character, `BACKCHAR`. The start of the text stops the move.
     fn back_char(text: &[Self], ptr: usize) -> usize;
     /// Writes a character in UTF form, `PRIV(ord2utf)`, and returns the
-    /// number of code units. The buffer has room for `MAX_UTF_UNITS`.
+    /// number of code units. The buffer has room for six code units, the
+    /// most that a character takes in any width.
     fn ord2utf(c: u32, buffer: &mut [Self]) -> usize;
     /// A byte of code units in the order of memory, as the original reads
     /// the bitmap of a class through a pointer to bytes.
@@ -128,7 +137,6 @@ impl CodeUnit for u8 {
     const WIDTH: u32 = 8;
     const LINK_SIZE: usize = 2;
     const IMM2_SIZE: usize = 2;
-    const MAX_UTF_UNITS: usize = 6;
     const MAX_CHAR: u32 = 0xff;
 
     fn to_u32(self) -> u32 {
@@ -193,7 +201,6 @@ impl CodeUnit for u16 {
     const WIDTH: u32 = 16;
     const LINK_SIZE: usize = 1;
     const IMM2_SIZE: usize = 1;
-    const MAX_UTF_UNITS: usize = 2;
     const MAX_CHAR: u32 = 0xffff;
 
     fn to_u32(self) -> u32 {
@@ -295,7 +302,6 @@ impl CodeUnit for u32 {
     const WIDTH: u32 = 32;
     const LINK_SIZE: usize = 1;
     const IMM2_SIZE: usize = 1;
-    const MAX_UTF_UNITS: usize = 1;
     const MAX_CHAR: u32 = u32::MAX;
 
     fn to_u32(self) -> u32 {

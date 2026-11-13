@@ -482,11 +482,7 @@ impl StartUnits {
     /// 16 and 32 bits also in UTF mode, where such a unit is a character.
     pub(crate) fn of<U: CodeUnit>(re: &RealCode<U>, utf: bool, ucp: bool) -> Self {
         let unit_of = |value: u32| U::from_u32(value).to_u32();
-        let unicode_case = if U::WIDTH == 8 {
-            ucp && !utf
-        } else {
-            utf || ucp
-        };
+        let unicode_case = U::unicode_case(utf, ucp);
         let other_case = |unit: u32, caseless: bool| {
             if !caseless {
                 unit

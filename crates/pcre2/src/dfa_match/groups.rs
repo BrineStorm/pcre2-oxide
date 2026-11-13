@@ -169,14 +169,14 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
         code: usize,
     ) -> Res<Flow> {
         let state_offset = code as i32;
-        let codelink = self.get(code + 1) as i32;
+        let codelink = self.link(code + 1) as i32;
         let no_branch = state_offset + codelink + U::LINK_SIZE as i32 + 1;
         let mut code = code;
 
         // An automatic callout is between OP_COND and a condition that is
         // an assertion.
         if matches!(
-            self.cu(code + U::LINK_SIZE + 1),
+            self.op(code + U::LINK_SIZE + 1),
             OP_CALLOUT | OP_CALLOUT_STR
         ) {
             let (rrc, length) = self.do_callout(f, ov, code, 1 + U::LINK_SIZE);
@@ -189,7 +189,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
             code += length;
         }
 
-        let condcode = self.cu(code + U::LINK_SIZE + 1);
+        let condcode = self.op(code + U::LINK_SIZE + 1);
         match condcode {
             OP_CREF | OP_DNCREF | OP_DNRREF => return Err(PCRE2_ERROR_DFA_UCOND),
 
@@ -201,7 +201,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
 
             // Only the test for any call of a group is supported.
             OP_RREF => {
-                if self.get2(code + U::LINK_SIZE + 2) != RREF_ANY as i32 {
+                if self.imm2(code + U::LINK_SIZE + 2) != RREF_ANY as i32 {
                     return Err(PCRE2_ERROR_DFA_UCOND);
                 }
                 if self.recursive.is_empty() {
@@ -233,13 +233,13 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
     /// `OP_RECURSE`, a call of a group or of the whole pattern. A call
     /// with a list of groups to give back is not supported.
     pub(super) fn recurse(&mut self, f: &mut Frame, code: usize) -> Res<Flow> {
-        let callpat = self.get(code + 1);
+        let callpat = self.link(code + 1);
         let recno = if callpat == 0 {
             0
         } else {
-            self.get2(callpat + 1 + U::LINK_SIZE) as u32
+            self.imm2(callpat + 1 + U::LINK_SIZE) as u32
         };
-        if self.cu(code + 1 + U::LINK_SIZE) == OP_CREF {
+        if self.op(code + 1 + U::LINK_SIZE) == OP_CREF {
             return Err(PCRE2_ERROR_DFA_UITEM);
         }
 
@@ -411,9 +411,9 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                 let next_state_offset = (end_subpattern + U::LINK_SIZE + 1) as i32;
 
                 // A group that repeats gets the state of its start too.
-                let repeats = matches!(self.cu(end_subpattern), OP_KETRMAX | OP_KETRMIN);
+                let repeats = matches!(self.op(end_subpattern), OP_KETRMAX | OP_KETRMIN);
                 let repeat_state_offset =
-                    repeats.then(|| (end_subpattern - self.get(end_subpattern + 1)) as i32);
+                    repeats.then(|| (end_subpattern - self.link(end_subpattern + 1)) as i32);
 
                 if end == start {
                     // After an empty match the next state is at the same
@@ -456,26 +456,26 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
         extracode: usize,
     ) -> (i32, usize) {
         let at = code + extracode;
-        let numbered = self.cu(at) == OP_CALLOUT;
+        let numbered = self.op(at) == OP_CALLOUT;
         let length = if numbered {
             U::OP_LENGTHS[usize::from(OP_CALLOUT)]
         } else {
-            self.get(at + 1 + 2 * U::LINK_SIZE)
+            self.link(at + 1 + 2 * U::LINK_SIZE)
         };
         let Some(callout) = self.callout else {
             return (0, length);
         };
 
         let (callout_number, string_offset, string, delimiter) = if numbered {
-            (u32::from(self.cu(at + 1 + 2 * U::LINK_SIZE)), 0, None, 0)
+            (u32::from(self.op(at + 1 + 2 * U::LINK_SIZE)), 0, None, 0)
         } else {
             let start = at + 1 + 4 * U::LINK_SIZE;
             let string_length = length.saturating_sub(1 + 4 * U::LINK_SIZE + 2);
             (
                 0,
-                self.get(at + 1 + 3 * U::LINK_SIZE),
+                self.link(at + 1 + 3 * U::LINK_SIZE),
                 self.code.get(start + 1..start + 1 + string_length),
-                self.cu(start),
+                self.op(start),
             )
         };
         // This matcher has no captures and no marks.
@@ -489,8 +489,8 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
             subject: &self.subject[..self.end_subject],
             start_match: f.current_subject,
             current_position: f.ptr,
-            pattern_position: self.get(at + 1),
-            next_item_length: self.get(at + 1 + U::LINK_SIZE),
+            pattern_position: self.link(at + 1),
+            next_item_length: self.link(at + 1 + U::LINK_SIZE),
             callout_string_offset: string_offset,
             callout_string: string,
             callout_string_delimiter: delimiter,

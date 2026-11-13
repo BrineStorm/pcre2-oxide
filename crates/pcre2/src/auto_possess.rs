@@ -280,11 +280,11 @@ impl<U: CodeUnit> Scan<'_, U> {
         reader::op(self.code, index)
     }
 
-    fn get(&self, index: usize) -> usize {
+    fn link(&self, index: usize) -> usize {
         reader::link(self.code, index)
     }
 
-    fn get2(&self, index: usize) -> usize {
+    fn imm2(&self, index: usize) -> usize {
         reader::imm2(self.code, index) as usize
     }
 
@@ -390,7 +390,7 @@ impl<U: CodeUnit> Scan<'_, U> {
 
             OP_NCLASS | OP_CLASS | OP_XCLASS | OP_ECLASS => {
                 let mut end = if c == OP_XCLASS || c == OP_ECLASS {
-                    (code + self.get(code))
+                    (code + self.link(code))
                         .checked_sub(1)
                         .filter(|&end| end > code)?
                 } else {
@@ -406,7 +406,7 @@ impl<U: CodeUnit> Scan<'_, U> {
                     }
                     OP_CRPLUS | OP_CRMINPLUS | OP_CRPOSPLUS => end += 1,
                     OP_CRRANGE | OP_CRMINRANGE | OP_CRPOSRANGE => {
-                        item.flag = self.get2(end + 1) == 0;
+                        item.flag = self.imm2(end + 1) == 0;
                         end += 1 + 2 * U::IMM2_SIZE;
                     }
                     _ => {}
@@ -581,7 +581,7 @@ impl<U: CodeUnit> Scan<'_, U> {
             return Step::Next;
         }
         if c == OP_CALLOUT_STR {
-            let length = self.get(*code + 1 + 2 * U::LINK_SIZE);
+            let length = self.link(*code + 1 + 2 * U::LINK_SIZE);
             if length == 0 {
                 return Step::Fail;
             }
@@ -610,7 +610,7 @@ impl<U: CodeUnit> Scan<'_, U> {
                 if !base.flag {
                     return Step::Fail;
                 }
-                let Some(mut bracode) = code.checked_sub(self.get(*code + 1)) else {
+                let Some(mut bracode) = code.checked_sub(self.link(*code + 1)) else {
                     return Step::Fail;
                 };
                 match self.op(bracode) {
@@ -641,7 +641,7 @@ impl<U: CodeUnit> Scan<'_, U> {
                         if self.op(bracode + 1 + U::LINK_SIZE) == OP_VREVERSE {
                             return Step::Fail;
                         }
-                        let link = self.get(bracode + 1);
+                        let link = self.link(bracode + 1);
                         if link == 0 {
                             return Step::Fail;
                         }
@@ -660,7 +660,7 @@ impl<U: CodeUnit> Scan<'_, U> {
 
             // The next item is a group.
             OP_ONCE | OP_BRA | OP_CBRA => {
-                let end = *code + self.get(*code + 1);
+                let end = *code + self.link(*code + 1);
                 *code += U::OP_LENGTHS[usize::from(c)];
                 return Step::Branches(end);
             }
@@ -856,7 +856,7 @@ impl<U: CodeUnit> Scan<'_, U> {
                 Step::Pass => match pending.pop() {
                     None => return true,
                     Some(Resume::Branch { end }) => {
-                        let link = self.get(end + 1);
+                        let link = self.link(end + 1);
                         if link == 0 {
                             return false;
                         }
@@ -919,7 +919,7 @@ pub(crate) fn auto_possessify<U: CodeUnit>(code: &mut [U], cb: &AutoPossess) -> 
             c = code[pos].to_u32() as u8;
         } else if matches!(c, OP_CLASS | OP_NCLASS | OP_XCLASS | OP_ECLASS) {
             let repeat_at = if c == OP_XCLASS || c == OP_ECLASS {
-                pos + scan.get(pos + 1)
+                pos + scan.link(pos + 1)
             } else {
                 pos + 1 + U::CLASS_MAP_SIZE
             };

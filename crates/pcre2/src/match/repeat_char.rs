@@ -235,12 +235,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// above 127 is a character with the cases of Unicode in UTF mode too.
     fn caseless_char_repeat(&mut self, reptype: u8) -> Outcome {
         let c = self.fr().locals.c;
-        let unicode_case = if U::WIDTH == 8 {
-            self.ucp && !self.utf
-        } else {
-            self.utf || self.ucp
-        };
-        let oc = if unicode_case && c > 127 {
+        let oc = if U::unicode_case(self.utf, self.ucp) && c > 127 {
             ucd_othercase(c)
         } else {
             self.fcc(c)

@@ -42,7 +42,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         }
         let c = self.next_char();
         let ecode = self.fr().ecode;
-        let (ptype, value) = (self.op_at(ecode + 1), self.op_at(ecode + 2));
+        let (ptype, value) = (self.op(ecode + 1), self.op(ecode + 2));
         let Some(has) = has_prop(c, ptype, value) else {
             return Err(PCRE2_ERROR_INTERNAL);
         };

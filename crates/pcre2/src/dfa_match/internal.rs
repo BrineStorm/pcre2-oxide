@@ -52,17 +52,17 @@ fn poptable(op: u8) -> bool {
 impl<U: CodeUnit> MatchBlock<'_, U> {
     /// A code unit of the pattern. A place after its end, which only a
     /// damaged workspace of a restart can lead to, reads as `OP_END`.
-    pub(super) fn cu(&self, pos: usize) -> u8 {
+    pub(super) fn op(&self, pos: usize) -> u8 {
         reader::op(self.code, pos)
     }
 
     /// A link in the code, `GET`.
-    pub(super) fn get(&self, pos: usize) -> usize {
+    pub(super) fn link(&self, pos: usize) -> usize {
         reader::link(self.code, pos)
     }
 
     /// A number of `IMM2_SIZE` code units in the code, `GET2`.
-    pub(super) fn get2(&self, pos: usize) -> i32 {
+    pub(super) fn imm2(&self, pos: usize) -> i32 {
         reader::imm2(self.code, pos) as i32
     }
 
@@ -70,7 +70,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
     /// to. A link of zero, which valid code never has, is an error, so
     /// that no loop over the branches can hang.
     pub(super) fn next_branch(&self, pos: usize) -> Res<usize> {
-        match self.get(pos + 1) {
+        match self.link(pos + 1) {
             0 => Err(PCRE2_ERROR_INTERNAL),
             link => Ok(pos + link),
         }
@@ -247,7 +247,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
         f.rlevel += 1;
 
         let start = f.this_start_code;
-        let op = self.cu(start);
+        let op = self.op(start);
         if op == OP_ASSERTBACK || op == OP_ASSERTBACK_NOT {
             // A lookbehind moves back by the length of its longest branch,
             // or as far as it can, and each branch waits for the
@@ -255,9 +255,9 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
             let mut max_back = 0;
             let mut end_code = start;
             loop {
-                max_back = max_back.max(self.get2(end_code + 2 + U::LINK_SIZE) as usize);
+                max_back = max_back.max(self.imm2(end_code + 2 + U::LINK_SIZE) as usize);
                 end_code = self.next_branch(end_code)?;
-                if self.cu(end_code) != OP_ALT {
+                if self.op(end_code) != OP_ALT {
                     break;
                 }
             }
@@ -280,11 +280,11 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
             // A branch starts with OP_REVERSE, unless its length is zero.
             let mut end_code = start;
             loop {
-                let reverse = self.cu(end_code + 1 + U::LINK_SIZE) == OP_REVERSE;
+                let reverse = self.op(end_code + 1 + U::LINK_SIZE) == OP_REVERSE;
                 let (revlen, back) = if reverse {
                     (
                         1 + U::IMM2_SIZE,
-                        self.get2(end_code + 2 + U::LINK_SIZE) as usize,
+                        self.imm2(end_code + 2 + U::LINK_SIZE) as usize,
                     )
                 } else {
                     (0, 0)
@@ -294,7 +294,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                     f.add_new_data(ws, -bstate, 0, (gone_back - back) as i32)?;
                 }
                 end_code = self.next_branch(end_code)?;
-                if self.cu(end_code) != OP_ALT {
+                if self.op(end_code) != OP_ALT {
                     break;
                 }
             }
@@ -317,7 +317,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                 f.add_new(ws, (end_code + length) as i32, 0)?;
                 end_code = self.next_branch(end_code)?;
                 length = 1 + U::LINK_SIZE;
-                if self.cu(end_code) != OP_ALT {
+                if self.op(end_code) != OP_ALT {
                     break;
                 }
             }
@@ -400,7 +400,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
         if code >= self.code.len() {
             return Err(PCRE2_ERROR_DFA_BADRESTART);
         }
-        let op = self.cu(code);
+        let op = self.op(code);
         let (clen, ptr) = (f.clen, f.ptr);
         let end_subject = self.end_subject;
 
@@ -429,7 +429,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                 if code != f.end_code {
                     f.add_active(ws, state_offset + 1 + U::LINK_SIZE as i32, 0)?;
                     if op != OP_KET {
-                        f.add_active(ws, state_offset - self.get(code + 1) as i32, 0)?;
+                        f.add_active(ws, state_offset - self.link(code + 1) as i32, 0)?;
                     }
                 } else if ptr > f.current_subject
                     || (self.moptions & PCRE2_NOTEMPTY == 0
@@ -477,7 +477,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                     f.add_active(ws, (branch + length) as i32, 0)?;
                     branch = self.next_branch(branch)?;
                     length = 1 + U::LINK_SIZE;
-                    if self.cu(branch) != OP_ALT {
+                    if self.op(branch) != OP_ALT {
                         break;
                     }
                 }
