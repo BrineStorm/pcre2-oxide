@@ -73,6 +73,8 @@ pub trait CodeUnit:
     /// A byte of code units in the order of memory, as the original reads
     /// the bitmap of a class through a pointer to bytes.
     fn byte_of(units: &[Self], index: usize) -> Option<u8>;
+    /// The units as bytes, for 8-bit units alone.
+    fn as_bytes(units: &[Self]) -> Option<&[u8]>;
     /// The code unit with an index in bytes that lie in the order of
     /// memory, as the original writes the bitmap of a class.
     fn unit_of(bytes: &[u8], index: usize) -> Self;
@@ -155,6 +157,10 @@ impl CodeUnit for u8 {
 
     fn back_char(text: &[Self], ptr: usize) -> usize {
         utf::back_char(text, ptr)
+    }
+
+    fn as_bytes(units: &[Self]) -> Option<&[u8]> {
+        Some(units)
     }
 
     fn byte_of(units: &[Self], index: usize) -> Option<u8> {
@@ -270,6 +276,10 @@ impl CodeUnit for u16 {
         2
     }
 
+    fn as_bytes(_units: &[Self]) -> Option<&[u8]> {
+        None
+    }
+
     fn byte_of(units: &[Self], index: usize) -> Option<u8> {
         units
             .get(index / 2)
@@ -331,6 +341,10 @@ impl CodeUnit for u32 {
     fn ord2utf(c: u32, buffer: &mut [Self]) -> usize {
         buffer[0] = c;
         1
+    }
+
+    fn as_bytes(_units: &[Self]) -> Option<&[u8]> {
+        None
     }
 
     fn byte_of(units: &[Self], index: usize) -> Option<u8> {

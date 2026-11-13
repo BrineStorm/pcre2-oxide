@@ -189,16 +189,37 @@ def encode_wide(text, width, utf):
     return [ord(c) for c in text]
 
 
+# Code units at the edges of what the wide libraries and their tables
+# handle: the values that the compiler uses for itself, the ends of Unicode
+# and of the surrogates, and characters with special cases.
+WIDE_EDGES = [0xffffffff, 0xfffffffe, 0x80000000, 0x7fffffff, 0x110000, 0x10ffff, 0xd800,
+              0xdfff, 0xffff, 0x10000, 0x100, 0xff, 0x80, 0x85, 0x2028, 0x130, 0x131,
+              0x212a, 0x17f, 0x3c2]
+
+# Characters outside the Basic Multilingual Plane, two code units in UTF-16.
+ASTRAL = ["\U0001F600", "\U0001F1E6", "\U00010000", "\U0010FFFF", "\U0001D11E"]
+
+
 def random_wide(rng, width):
     copts, pattern, mopts, subject = random_match(rng)
     utf = copts & UTF != 0
-    pattern = encode_wide(pattern.decode("utf-8"), width, utf)
-    subject = encode_wide(subject.decode("utf-8", "replace"), width, utf)
+    text, subject_text = pattern.decode("utf-8"), subject.decode("utf-8", "replace")
+    if utf and rng.random() < 0.4:
+        # A character of two UTF-16 code units, often under a repeat that
+        # may match nothing.
+        c = rng.choice(ASTRAL)
+        piece = c + rng.choice(["", "?", "*", "+", "{0,2}", "??", "*+"])
+        text = piece + text if rng.random() < 0.5 else text + piece
+        at = rng.randrange(len(subject_text) + 1)
+        subject_text = subject_text[:at] + c + subject_text[at:]
+    pattern = encode_wide(text, width, utf)
+    subject = encode_wide(subject_text, width, utf)
     if not utf and rng.random() < 0.4:
         # A code unit above 255, which only these widths have. In 32 bits
         # it can also reach the values that the compiler uses for itself.
         top = 0xffff if width == 16 else rng.choice([0x10ffff, 0xffffffff])
-        unit = rng.randrange(256, top + 1)
+        edges = [unit for unit in WIDE_EDGES if 256 <= unit <= top]
+        unit = rng.choice(edges) if rng.random() < 0.5 else rng.randrange(256, top + 1)
         subject.insert(rng.randrange(len(subject) + 1), unit)
         if rng.random() < 0.5:
             pattern.insert(rng.randrange(len(pattern) + 1), unit)

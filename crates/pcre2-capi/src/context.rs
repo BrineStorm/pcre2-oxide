@@ -74,6 +74,7 @@ unsafe fn shared_tables(tables: *const u8) -> Tables {
 }
 
 /// `pcre2_match_context`.
+#[derive(Clone)]
 pub struct MatchContext<U: CodeUnit> {
     pub inner: pcre2_rs::MatchContext<U>,
 }
@@ -131,14 +132,6 @@ pub unsafe fn copy<T: Clone>(context: *const T) -> *mut T {
 pub unsafe fn set<T>(context: *mut T, setter: impl FnOnce(&mut T) -> i32) -> c_int {
     // SAFETY: the caller promises a live context.
     unsafe { context.as_mut() }.map_or(PCRE2_ERROR_NULL, setter)
-}
-
-impl<U: CodeUnit> Clone for MatchContext<U> {
-    fn clone(&self) -> Self {
-        MatchContext {
-            inner: self.inner.clone(),
-        }
-    }
 }
 
 /// `pcre2_general_context_create()`.
