@@ -197,7 +197,10 @@ and fuzzing with the answers of the original.
 
 `maint/driver_check.sh` runs every test file through the test program of the original and
 through the driver in the three widths and compares the outputs, also with options such as
-`--colour=always`. On Windows they are the same for every file.
+`--colour=always`. On Windows they are the same for every file. `maint/run_test_bat.sh` runs
+RunTest.bat, the test script of the original for Windows, with the driver. Every test passes
+but test 3, which fails for the test program of the original built with MinGW in the same
+way.
 
 The queue closes the known gaps below, in this order.
 
