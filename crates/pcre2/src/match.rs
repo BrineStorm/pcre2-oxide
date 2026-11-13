@@ -405,6 +405,7 @@ fn run_match<U: CodeUnit>(
 
     if rc == MATCH_MATCH {
         match_data.mark = mark_name(mb.mark);
+        match_data.mark_at = mb.mark;
         match_data.startchar = start_match;
         match_data.leftchar = mb.start_used_ptr;
         match_data.rightchar = mb.last_used_ptr.max(mb.end_match_ptr);
@@ -417,6 +418,7 @@ fn run_match<U: CodeUnit>(
 
     // A failed match passes back the mark of the failure.
     match_data.mark = mark_name(mb.nomatch_mark);
+    match_data.mark_at = mb.nomatch_mark;
     if rc != MATCH_NOMATCH && rc != PCRE2_ERROR_PARTIAL {
         return rc;
     }

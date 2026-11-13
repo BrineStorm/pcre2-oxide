@@ -182,7 +182,8 @@ impl<U: CodeUnit> Code<U> {
     /// The address of the code, which tells a compiled pattern from every
     /// other one, also from a copy of it. The original compares the
     /// pointers to two patterns.
-    pub(crate) fn id(&self) -> usize {
+    #[doc(hidden)]
+    pub fn id(&self) -> usize {
         self.re.code.as_ptr().addr()
     }
 

@@ -238,3 +238,73 @@ fn substitution_and_serialization_round_trip() {
         bits32::code_free(code);
     }
 }
+
+#[test]
+fn mark_points_into_the_pattern() {
+    let (mut error, mut offset) = (0, 0);
+    let pattern = b"(*MARK:first)a";
+    // SAFETY: the pattern, the subject and the blocks live through the test.
+    unsafe {
+        let code = bits8::compile(
+            pattern.as_ptr(),
+            pattern.len(),
+            0,
+            &mut error,
+            &mut offset,
+            ptr::null(),
+        );
+        let data = bits8::match_data_create(4, ptr::null());
+        assert_eq!(
+            bits8::match_(code, b"a".as_ptr(), 1, 0, 0, data, ptr::null()),
+            1
+        );
+        let mark = bits8::get_mark(data);
+        // The length of the name is in the code unit before it.
+        assert_eq!(*mark.sub(1), 5);
+        bits8::match_data_free(data);
+        // The mark lives as long as the pattern.
+        assert_eq!(std::slice::from_raw_parts(mark, 6), b"first\0");
+        bits8::code_free(code);
+    }
+}
+
+#[test]
+fn callout_may_change_its_own_context() {
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static CALLS: AtomicU32 = AtomicU32::new(0);
+    unsafe extern "C" fn callout(
+        _: *mut crate::matcher::CalloutBlockC<u8>,
+        data: *mut c_void,
+    ) -> c_int {
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        // SAFETY: the data is the match context of the test.
+        unsafe { bits8::set_callout(data.cast(), None, ptr::null_mut()) };
+        0
+    }
+    let (mut error, mut offset) = (0, 0);
+    let pattern = b"(?C1)a(?C2)b(?C3)";
+    // SAFETY: the pattern, the subject and the blocks live through the test.
+    unsafe {
+        let code = bits8::compile(
+            pattern.as_ptr(),
+            pattern.len(),
+            0,
+            &mut error,
+            &mut offset,
+            ptr::null(),
+        );
+        let context = bits8::match_context_create(ptr::null());
+        bits8::set_callout(context, Some(callout), context.cast());
+        let data = bits8::match_data_create(4, ptr::null());
+        assert_eq!(
+            bits8::match_(code, b"ab".as_ptr(), 2, 0, 0, data, context),
+            1
+        );
+        // The match goes on with the callout it started with.
+        assert_eq!(CALLS.load(Ordering::SeqCst), 3);
+        bits8::match_data_free(data);
+        bits8::match_context_free(context);
+        bits8::code_free(code);
+    }
+}

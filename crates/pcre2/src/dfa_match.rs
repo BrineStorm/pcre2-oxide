@@ -213,6 +213,7 @@ fn run_dfa_match<U: CodeUnit>(
 
     let units = StartUnits::of(re, utf, ucp);
     match_data.mark = None;
+    match_data.mark_at = None;
     match_data.matched_by_dfa = true;
     match_data.options = original_options;
 

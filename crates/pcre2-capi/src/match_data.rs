@@ -14,18 +14,23 @@ use crate::memctl;
 /// 64-bit build of the original.
 const MATCH_DATA_HEADER_SIZE: usize = 120;
 
-/// `pcre2_match_data`. Besides the results of the library it keeps what
-/// the original keeps for the functions that read a match later.
+/// `pcre2_match_data`. Besides the results of the library it keeps the
+/// pointers of the original for the functions that read a match later.
 pub struct MatchDataBlock<U: CodeUnit> {
     pub data: MatchData<U>,
     /// The pattern of the last match, `match_data->code`.
     code: *const Code<U>,
-    /// The subject of the last match and its length.
+    /// The subject of the last match and its length, `match_data->subject`.
     subject: *const U,
     subject_length: usize,
-    /// The mark of the last match with a zero after it, as the original
-    /// points to the mark in the code. Empty without a mark.
-    mark: Vec<U>,
+}
+
+/// The pattern and the subject that a block points to.
+#[derive(Clone, Copy)]
+pub struct LastMatch<U: CodeUnit> {
+    code: *const Code<U>,
+    subject: *const U,
+    subject_length: usize,
 }
 
 impl<U: CodeUnit> MatchDataBlock<U> {
@@ -35,20 +40,56 @@ impl<U: CodeUnit> MatchDataBlock<U> {
             code: ptr::null(),
             subject: ptr::null(),
             subject_length: 0,
-            mark: Vec::new(),
         }
     }
 
-    /// Notes the pattern, the subject and the mark of a match that just
-    /// ended.
-    pub fn record(&mut self, code: &Code<U>, subject: &[U]) {
+    /// The pattern and the subject that the block points to now.
+    pub fn last(&self) -> LastMatch<U> {
+        LastMatch {
+            code: self.code,
+            subject: self.subject,
+            subject_length: self.subject_length,
+        }
+    }
+
+    /// Points the block to a pattern and a subject before a substitution,
+    /// which matches with the block, so that its callouts read them as in
+    /// the original. `record()` afterwards takes back what the substitution
+    /// left alone.
+    pub fn point_to(&mut self, code: &Code<U>, subject: &[U]) -> LastMatch<U> {
+        let before = self.last();
         self.code = code;
         self.subject = subject.as_ptr();
         self.subject_length = subject.len();
-        self.mark.clear();
-        if let Some(mark) = self.data.mark() {
-            self.mark.extend_from_slice(mark);
-            self.mark.push(U::default());
+        before
+    }
+
+    /// Follows the library after a call with a pattern and a subject. The
+    /// library notes them for a match and a failure to match. After any
+    /// other error, the original forgets the subject. A call that left the
+    /// block alone, such as a refused substitution of a match made before,
+    /// leaves the pointers as they were before it.
+    pub fn record(&mut self, before: LastMatch<U>, code: &Code<U>, subject: &[U]) {
+        let LastMatch {
+            code: old_code,
+            subject: old_subject,
+            subject_length,
+        } = before;
+        (self.code, self.subject, self.subject_length) = (old_code, old_subject, subject_length);
+        if self.data.code_id() != code.id() {
+            return;
+        }
+        self.code = code;
+        match self.data.subject_id() {
+            Some(id) if id == subject.as_ptr().addr() => {
+                self.subject = subject.as_ptr();
+                self.subject_length = subject.len();
+            }
+            Some(_) => {}
+            None => {
+                self.subject = ptr::null();
+                self.subject_length = 0;
+            }
         }
     }
 
@@ -119,12 +160,18 @@ pub fn size<U: CodeUnit>(block: &MatchDataBlock<U>) -> usize {
     MATCH_DATA_HEADER_SIZE + size_of_val(block.data.ovector())
 }
 
-/// `pcre2_get_mark()`. The mark ends with a zero.
-pub fn mark<U: CodeUnit>(block: &MatchDataBlock<U>) -> *const U {
-    if block.mark.is_empty() {
-        ptr::null()
-    } else {
-        block.mark.as_ptr()
+/// `pcre2_get_mark()`. The mark is a name in the code of the pattern of
+/// the last match, with its length in the code unit before it and a zero
+/// after it, so the pointer stays good as long as the pattern.
+///
+/// # Safety
+///
+/// The pattern of the last match is still alive.
+pub unsafe fn mark<U: CodeUnit>(block: &MatchDataBlock<U>) -> *const U {
+    // SAFETY: the caller promises the pattern.
+    match (unsafe { block.code.as_ref() }, block.data.mark_offset()) {
+        (Some(code), Some(at)) => code.real_code().code[at..].as_ptr(),
+        _ => ptr::null(),
     }
 }
 

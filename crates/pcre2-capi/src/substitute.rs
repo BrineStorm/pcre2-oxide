@@ -59,20 +59,22 @@ pub unsafe fn substitute_<U: CodeUnit>(
             std::slice::from_raw_parts_mut(buffer, room)
         };
         let mut block = match_data.as_mut();
-        let context = mcontext.as_ref().map(|context| &context.inner);
+        // A copy of the context, as for a match.
+        let context = mcontext.as_ref().map(|context| context.inner.clone());
+        let before = block.as_mut().map(|block| block.point_to(code, subject));
         let rc = substitute(
             code,
             subject,
             start_offset,
             options,
             block.as_mut().map(|block| &mut block.data),
-            context,
+            context.as_ref(),
             replacement,
             buffer,
             blength,
         );
-        if let Some(block) = block {
-            block.record(code, subject);
+        if let (Some(block), Some(before)) = (block, before) {
+            block.record(before, code, subject);
         }
         rc
     }

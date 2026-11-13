@@ -23,6 +23,10 @@ pub struct MatchData<U: CodeUnit = u8> {
     /// The mark that the last match passed back, as the name without its
     /// length.
     pub(crate) mark: Option<Vec<U>>,
+    /// Where the name of the mark starts in the code of the pattern. The
+    /// original passes a pointer to it, with the length of the name in the
+    /// code unit before it and a zero after it.
+    pub(crate) mark_at: Option<usize>,
     pub(crate) subject_length: usize,
     pub(crate) start_offset: usize,
     /// The offsets of the leftmost and of the rightmost code unit that the
@@ -83,6 +87,7 @@ impl<U: CodeUnit> MatchData<U> {
             ovector: vec![0; 2 * usize::from(oveccount)],
             rc: 0,
             mark: None,
+            mark_at: None,
             subject_length: 0,
             start_offset: 0,
             leftchar: 0,
@@ -174,6 +179,27 @@ impl<U: CodeUnit> MatchData<U> {
     /// last match to keep.
     pub fn copied_subject(&self) -> Option<&[U]> {
         self.copied_subject.as_deref()
+    }
+
+    /// Where the last mark of the match starts in the code of the pattern,
+    /// for the pointer of `pcre2_get_mark()`.
+    #[doc(hidden)]
+    pub fn mark_offset(&self) -> Option<usize> {
+        self.mark_at
+    }
+
+    /// The address of the code of the pattern of the last match, which
+    /// `Code::id()` gives for the same pattern, or zero before a match.
+    #[doc(hidden)]
+    pub fn code_id(&self) -> usize {
+        self.code_id
+    }
+
+    /// The address of the subject of the last match or failure to match,
+    /// unless the match kept a copy or ended with another error.
+    #[doc(hidden)]
+    pub fn subject_id(&self) -> Option<usize> {
+        self.subject_id
     }
 
     /// The last mark of the match, `pcre2_get_mark()`.

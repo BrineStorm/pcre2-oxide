@@ -68,17 +68,20 @@ pub unsafe fn match_<U: CodeUnit>(
         Ok(arguments) => arguments,
         Err(error) => return error,
     };
+    // The match works with a copy of the context, as the original copies
+    // what it needs at the start. A callout may change or free the context.
     // SAFETY: as above.
-    let context = unsafe { mcontext.as_ref() }.map(|context| &context.inner);
+    let context = unsafe { mcontext.as_ref() }.map(|context| context.inner.clone());
+    let before = block.last();
     let rc = match_pattern(
         code,
         subject,
         start_offset,
         options,
         &mut block.data,
-        context,
+        context.as_ref(),
     );
-    block.record(code, subject);
+    block.record(before, code, subject);
     rc
 }
 
@@ -109,8 +112,11 @@ pub unsafe fn dfa_match_<U: CodeUnit>(
         Ok(arguments) => arguments,
         Err(error) => return error,
     };
+    // The match works with a copy of the context, as the original copies
+    // what it needs at the start. A callout may change or free the context.
     // SAFETY: as above.
-    let context = unsafe { mcontext.as_ref() }.map(|context| &context.inner);
+    let context = unsafe { mcontext.as_ref() }.map(|context| context.inner.clone());
+    let before = block.last();
     // SAFETY: the caller promises the workspace.
     let workspace = unsafe { std::slice::from_raw_parts_mut(workspace, wscount) };
     let rc = dfa_match(
@@ -119,10 +125,10 @@ pub unsafe fn dfa_match_<U: CodeUnit>(
         start_offset,
         options,
         &mut block.data,
-        context,
+        context.as_ref(),
         workspace,
     );
-    block.record(code, subject);
+    block.record(before, code, subject);
     rc
 }
 

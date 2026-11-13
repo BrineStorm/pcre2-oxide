@@ -409,7 +409,10 @@ macro_rules! exports {
 
         #[export_name = concat!("pcre2_get_mark_", $w)]
         pub unsafe extern "C" fn get_mark(match_data: *const MatchDataBlock<U>) -> *const U {
-            unsafe { match_data.as_ref() }.map_or(std::ptr::null(), match_data::mark)
+            match unsafe { match_data.as_ref() } {
+                Some(block) => unsafe { match_data::mark(block) },
+                None => std::ptr::null(),
+            }
         }
 
         #[export_name = concat!("pcre2_get_match_data_size_", $w)]

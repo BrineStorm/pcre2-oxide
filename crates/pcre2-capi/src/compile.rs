@@ -120,7 +120,10 @@ pub unsafe fn compile_pattern<U: CodeUnit>(
     let pattern = unsafe { units(pattern, length) };
     // SAFETY: the caller promises a live context.
     let context = unsafe { ccontext.as_ref() };
-    match compile(pattern, options, context.map(|context| &context.inner)) {
+    // The compiler works with a copy of the context, so that its guard
+    // may change the context.
+    let inner = context.map(|context| context.inner.clone());
+    match compile(pattern, options, inner.as_ref()) {
         Ok(code) => {
             let memctl = match context {
                 // SAFETY: the context is a block of the interface.
