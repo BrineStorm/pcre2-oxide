@@ -133,22 +133,29 @@ pub(crate) fn has_property(c: u32, prop: &UcdRecord, ptype: u8, value: u8) -> Op
     })
 }
 
+/// The size in bytes of the lists of characters of a pattern, which are
+/// code units of its block. The places in the lists count in bytes.
+pub fn lists_size<U: CodeUnit>(lists: &[U]) -> usize {
+    lists.len() * (U::WIDTH as usize / 8)
+}
+
 /// An item of a list of characters. A list has items of 16 or of 32 bits
 /// in the byte order of the machine, like the original writes them.
-pub(crate) fn item(lists: &[u8], start: usize, index: u32, width: usize) -> Option<u32> {
+/// `start` is the place of the list in bytes.
+pub fn item<U: CodeUnit>(lists: &[U], start: usize, index: u32, width: usize) -> Option<u32> {
     let pos = start.checked_add((index as usize).checked_mul(width)?)?;
-    let bytes = lists.get(pos..pos.checked_add(width)?)?;
-    Some(match *bytes {
-        [a, b] => u32::from(u16::from_ne_bytes([a, b])),
-        [a, b, c, d] => u32::from_ne_bytes([a, b, c, d]),
-        _ => return None,
-    })
+    U::list_item(lists, pos, width)
 }
 
 /// The number of items of a list and the position of its first item. The
 /// descriptor of the list has a count of up to two. Its largest value
 /// tells that the count is the first item of the list.
-fn item_count(lists: &[u8], start: usize, kind: u32, width: usize) -> Option<(u32, usize)> {
+fn item_count<U: CodeUnit>(
+    lists: &[U],
+    start: usize,
+    kind: u32,
+    width: usize,
+) -> Option<(u32, usize)> {
     let count = kind & XCL_ITEM_COUNT_MASK;
     if count == XCL_ITEM_COUNT_MASK {
         Some((item(lists, start, 0, width)?, start.checked_add(width)?))
@@ -158,7 +165,7 @@ fn item_count(lists: &[u8], start: usize, kind: u32, width: usize) -> Option<(u3
 }
 
 /// The position after a list.
-fn skip_list(lists: &[u8], start: usize, kind: u32, width: usize) -> Option<usize> {
+fn skip_list<U: CodeUnit>(lists: &[U], start: usize, kind: u32, width: usize) -> Option<usize> {
     let (count, first) = item_count(lists, start, kind, width)?;
     first.checked_add((count as usize).checked_mul(width)?)
 }
@@ -169,7 +176,13 @@ fn skip_list(lists: &[u8], start: usize, kind: u32, width: usize) -> Option<usiz
 /// character is in the list when the highest item that is not above it is
 /// the character itself or starts a range. The character comes here in the
 /// form of an item that starts no range.
-fn in_list(lists: &[u8], start: usize, kind: u32, width: usize, c: u32) -> Option<bool> {
+fn in_list<U: CodeUnit>(
+    lists: &[U],
+    start: usize,
+    kind: u32,
+    width: usize,
+    c: u32,
+) -> Option<bool> {
     let (mut max_index, first) = item_count(lists, start, kind, width)?;
     let at = |index: u32| item(lists, first, index, width);
     let inside = |value: u32| value == c || value & XCL_CHAR_END == 0;
@@ -207,7 +220,7 @@ fn in_list(lists: &[u8], start: usize, kind: u32, width: usize, c: u32) -> Optio
 
 /// The match of a character against the data of an extended class, before
 /// the negation of the class is applied. `None` stands for damaged data.
-fn xclass_positive<U: CodeUnit>(c: u32, data: &[U], char_lists: &[u8], utf: bool) -> Option<bool> {
+fn xclass_positive<U: CodeUnit>(c: u32, data: &[U], char_lists: &[U], utf: bool) -> Option<bool> {
     let mut pos = 1;
 
     // Match against the list of Unicode properties.
@@ -264,7 +277,7 @@ fn xclass_positive<U: CodeUnit>(c: u32, data: &[U], char_lists: &[u8], utf: bool
     };
     let mut kind = descriptor & XCL_TYPE_MASK;
     let offset = get(data, after)?;
-    let mut next_char = char_lists.len().checked_sub(offset.checked_mul(2)?)?;
+    let mut next_char = lists_size(char_lists).checked_sub(offset.checked_mul(2)?)?;
 
     if c >= XCL_CHAR_LIST_HIGH_16_START {
         next_char = skip_list(char_lists, next_char, kind, 2)?;
@@ -301,7 +314,7 @@ pub(crate) fn class_matches<U: CodeUnit>(
     op: u8,
     c: u32,
     data: &[U],
-    char_lists: &[u8],
+    char_lists: &[U],
     utf: bool,
 ) -> bool {
     match op {
@@ -316,10 +329,10 @@ pub(crate) fn class_matches<U: CodeUnit>(
 /// points above 255 and Unicode properties.
 ///
 /// `data` starts at the flags of the `OP_XCLASS` data. `char_lists` is the
-/// part of the compiled pattern with the lists of characters. It ends
-/// where the lists end, which is the place that the offsets of the classes
-/// count from.
-pub fn xclass<U: CodeUnit>(c: u32, data: &[U], char_lists: &[u8], utf: bool) -> bool {
+/// part of the block of the compiled pattern with the lists of characters.
+/// It ends where the lists end, which is the place that the offsets of the
+/// classes count from.
+pub fn xclass<U: CodeUnit>(c: u32, data: &[U], char_lists: &[U], utf: bool) -> bool {
     let Some(flags) = small(data, 0) else {
         return false;
     };
@@ -351,7 +364,7 @@ pub fn xclass<U: CodeUnit>(c: u32, data: &[U], char_lists: &[u8], utf: bool) -> 
 /// `data` is the whole `OP_ECLASS` data from its flags to its end. After
 /// the flags and an optional bitmap it is a list of operands and operators
 /// in reverse Polish notation that work on a stack of bits.
-pub fn eclass<U: CodeUnit>(c: u32, data: &[U], char_lists: &[u8], utf: bool) -> bool {
+pub fn eclass<U: CodeUnit>(c: u32, data: &[U], char_lists: &[U], utf: bool) -> bool {
     let Some(flags) = small(data, 0) else {
         return false;
     };

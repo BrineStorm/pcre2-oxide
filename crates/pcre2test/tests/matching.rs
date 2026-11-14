@@ -66,9 +66,9 @@ pub(crate) fn code_of(line: &str) -> Code {
     Code::from_parts(
         header,
         Tables::Static(&DEFAULT_TABLES),
-        names_and_lists[..names].to_vec(),
-        names_and_lists[names..].to_vec(),
-        bytes(fields[20]),
+        &names_and_lists[..names],
+        &names_and_lists[names..],
+        &bytes(fields[20]),
     )
 }
 

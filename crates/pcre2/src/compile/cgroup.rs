@@ -74,9 +74,10 @@ pub(crate) fn find_named_group<'g, U: CodeUnit>(
 /// of the original.
 pub(crate) fn find_dupname_details<U: CodeUnit>(
     cb: &mut CompileBlock<'_, U>,
+    name_table: &[U],
     name: &[U],
 ) -> Option<(usize, usize)> {
-    let table = NameTable::new(&cb.name_table, usize::from(cb.name_entry_size));
+    let table = NameTable::new(name_table, usize::from(cb.name_entry_size));
     let index = (0..table.len()).find(|&index| table.name(index) == name)?;
     let mut count = 0;
     for entry in index..table.len() {

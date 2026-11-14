@@ -124,7 +124,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                         break 'end_repeat;
                     }
                     let op_type = CHARTYPEOFFSET[usize::from(op_previous - OP_CHAR)];
-                    let last = self.code[b.code.saturating_sub(1)];
+                    let last = self.unit(b.code.saturating_sub(1));
 
                     // A character has at most four code units, and the
                     // buffer keeps it off the heap.
@@ -133,10 +133,10 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                     if utf && U::not_first_cu(last) {
                         // A character of more than one code unit.
                         let mut lastchar = b.code - 1;
-                        while lastchar > previous && U::not_first_cu(self.code[lastchar]) {
+                        while lastchar > previous && U::not_first_cu(self.unit(lastchar)) {
                             lastchar -= 1;
                         }
-                        let units = &self.code[lastchar..b.code];
+                        let units = self.code.get(lastchar..b.code).unwrap_or_default();
                         length = units.len().min(character.len());
                         character[..length].copy_from_slice(&units[..length]);
                     } else {
@@ -325,7 +325,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                     | OP_NOTEXACTI => {
                         tempcode += U::OP_LENGTHS[usize::from(first)];
                         if utf {
-                            tempcode += U::extra_units(self.code[tempcode - 1]);
+                            tempcode += U::extra_units(self.unit(tempcode - 1));
                         }
                     }
 

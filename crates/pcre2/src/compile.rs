@@ -35,6 +35,7 @@ use crate::internal::{
     PCRE2_NL_SET, PCRE2_NOJIT, PCRE2_NOTEMPTY_SET, PCRE2_OPTIM_AUTO_POSSESS,
     PCRE2_OPTIM_DOTSTAR_ANCHOR, PCRE2_OPTIM_START_OPTIMIZE, PCRE2_STARTLINE, TABLES_LENGTH,
 };
+use crate::memory::{Block, Heap, Memory};
 use crate::newline::Newline;
 use crate::reader;
 use crate::tables::Tables;
@@ -172,35 +173,107 @@ impl CompileError {
     }
 }
 
-/// A compiled pattern, of 8-bit code units unless `U` says otherwise. It
-/// has the parts of the block of the original, which `RealCode` shows to
-/// the code that reads a pattern.
-#[derive(Debug, Clone)]
-pub struct Code<U: CodeUnit = u8> {
+/// A compiled pattern, of 8-bit code units unless `U` says otherwise, in
+/// one block of the memory functions `M`. The block is the one of the
+/// original. It has room for `pcre2_real_code` and then the table of names,
+/// the lists of characters and the code, which `RealCode` shows to the code
+/// that reads a pattern.
+///
+/// The fields of `pcre2_real_code` stand beside the block. A block of code
+/// units has no place for values of other types without unsafe code. Its
+/// first 152 bytes stay zero and are the place of the header for a caller
+/// that keeps one there, as the C interface does.
+pub struct Code<U: CodeUnit = u8, M: Memory = Heap> {
     pub(crate) header: Header,
     pub(crate) tables: Tables,
-    pub(crate) name_table: Vec<U>,
-    pub(crate) char_lists: Vec<u8>,
-    pub(crate) code: Vec<U>,
+    block: M::Block<U>,
+    /// The memory functions of the block, which a copy takes its own from.
+    memory: M,
+    layout: Layout,
 }
 
-impl<U: CodeUnit> Code<U> {
-    /// The address of the code, which tells a compiled pattern from every
+/// Where the parts of the block of a pattern end, in code units. The table
+/// of names starts after the room for `pcre2_real_code`, the lists of
+/// characters with their padding follow it, and the code follows them.
+#[derive(Debug, Clone, Copy)]
+struct Layout {
+    names_end: usize,
+    code_start: usize,
+    code_end: usize,
+}
+
+impl Layout {
+    /// The layout that a header describes, when it is one of a block of
+    /// `units` code units.
+    fn of<U: CodeUnit>(header: &Header, units: usize) -> Option<Layout> {
+        let unit = unit_bytes::<U>();
+        let code_start = usize::try_from(header.code_start).ok()?;
+        let blocksize = usize::try_from(header.blocksize).ok()?;
+        if code_start % unit != 0 || blocksize % unit != 0 {
+            return None;
+        }
+        let names = usize::from(header.name_count) * usize::from(header.name_entry_size);
+        let layout = Layout {
+            names_end: REAL_CODE_SIZE / unit + names,
+            code_start: code_start / unit,
+            code_end: blocksize / unit,
+        };
+        (layout.names_end <= layout.code_start
+            && layout.code_start <= layout.code_end
+            && layout.code_end <= units)
+            .then_some(layout)
+    }
+}
+
+/// The count of bytes in a code unit.
+pub(crate) const fn unit_bytes<U: CodeUnit>() -> usize {
+    U::WIDTH as usize / 8
+}
+
+impl<U: CodeUnit, M: Memory> Code<U, M> {
+    /// A pattern in a block whose parts are in place, when the header
+    /// describes parts that the block has.
+    pub(crate) fn in_block(
+        header: Header,
+        tables: Tables,
+        block: M::Block<U>,
+        memory: &M,
+    ) -> Option<Self> {
+        let layout = Layout::of::<U>(&header, block.ready().len())?;
+        Some(Code {
+            header,
+            tables,
+            block,
+            memory: memory.clone(),
+            layout,
+        })
+    }
+
+    /// The address of the block, which tells a compiled pattern from every
     /// other one, also from a copy of it. The original compares the
     /// pointers to two patterns.
     #[doc(hidden)]
     pub fn id(&self) -> usize {
-        self.code.as_ptr().addr()
+        self.block.ready().as_ptr().addr()
     }
 
-    /// `pcre2_code_copy_with_tables()`. A copy of the pattern with a copy of
-    /// its character tables, which it has to itself. `clone()` is
-    /// `pcre2_code_copy()`, which shares the tables.
-    pub fn copy_with_tables(&self) -> Code<U> {
-        let mut copy = self.clone();
-        copy.tables = Tables::Shared(std::sync::Arc::new(*copy.tables));
-        copy.header.flags |= PCRE2_DEREF_TABLES;
-        copy
+    /// `pcre2_code_copy()`. A copy of the pattern in a block of its size
+    /// from the memory functions of the pattern, which shares the character
+    /// tables. Nothing comes back without memory.
+    pub fn copy(&self) -> Option<Self> {
+        let source = self.block.ready().get(..self.layout.code_end)?;
+        let mut block = self.memory.block::<U>(source.len() * unit_bytes::<U>())?;
+        block
+            .extend(source.len())
+            .get_mut(..source.len())?
+            .copy_from_slice(source);
+        Some(Code {
+            header: self.header,
+            tables: self.tables.clone(),
+            block,
+            memory: self.memory.clone(),
+            layout: self.layout,
+        })
     }
 
     /// Lets the pattern match in subjects with invalid UTF, as
@@ -215,12 +288,22 @@ impl<U: CodeUnit> Code<U> {
     #[doc(hidden)]
     #[inline]
     pub fn real_code(&self) -> RealCode<'_, U> {
+        // The block is cut at the end of each part, from the last part on.
+        // That is one comparison for a part, which every call of a matcher
+        // pays.
+        let units = self.block.ready();
+        let layout = self.layout;
+        let (rest, _) = units.split_at_checked(layout.code_end).unwrap_or_default();
+        let (rest, code) = rest.split_at_checked(layout.code_start).unwrap_or_default();
+        let (rest, char_lists) = rest.split_at_checked(layout.names_end).unwrap_or_default();
         RealCode {
             header: &self.header,
             tables: &self.tables,
-            name_table: &self.name_table,
-            char_lists: &self.char_lists,
-            code: &self.code,
+            name_table: rest
+                .get(REAL_CODE_SIZE / unit_bytes::<U>()..)
+                .unwrap_or_default(),
+            char_lists,
+            code,
         }
     }
 
@@ -231,6 +314,32 @@ impl<U: CodeUnit> Code<U> {
         &mut self.header
     }
 
+    /// The header and the block of the pattern, for a caller that keeps
+    /// the header in the block.
+    #[doc(hidden)]
+    pub fn into_parts(self) -> (Header, M::Block<U>) {
+        (self.header, self.block)
+    }
+}
+
+/// Ends the program when `Heap` has no memory for a block of a pattern
+/// that cannot fail, as a vector does.
+fn no_heap<U: CodeUnit>(units: usize) -> ! {
+    let layout = std::alloc::Layout::array::<U>(units);
+    std::alloc::handle_alloc_error(layout.unwrap_or(std::alloc::Layout::new::<U>()))
+}
+
+impl<U: CodeUnit> Code<U> {
+    /// `pcre2_code_copy_with_tables()`. A copy of the pattern with a copy of
+    /// its character tables, which it has to itself. `clone()` is
+    /// `pcre2_code_copy()`, which shares the tables.
+    pub fn copy_with_tables(&self) -> Code<U> {
+        let mut copy = self.clone();
+        copy.tables = Tables::Shared(std::sync::Arc::new(*copy.tables));
+        copy.header.flags |= PCRE2_DEREF_TABLES;
+        copy
+    }
+
     /// A compiled pattern made of its parts, also for the tests that run
     /// the code of the original. The lists of characters have their padding
     /// in front. The sizes and the magic number of the header are set here.
@@ -238,22 +347,50 @@ impl<U: CodeUnit> Code<U> {
     pub fn from_parts(
         mut header: Header,
         tables: Tables,
-        name_table: Vec<U>,
-        char_lists: Vec<u8>,
-        code: Vec<U>,
+        name_table: &[U],
+        char_lists: &[U],
+        code: &[U],
     ) -> Self {
-        let unit = U::WIDTH as usize / 8;
-        let code_start = REAL_CODE_SIZE + name_table.len() * unit + char_lists.len();
+        let unit = unit_bytes::<U>();
+        let names_end = REAL_CODE_SIZE / unit + name_table.len();
+        let code_start = names_end + char_lists.len();
+        let layout = Layout {
+            names_end,
+            code_start,
+            code_end: code_start + code.len(),
+        };
         header.magic_number = MAGIC_NUMBER;
-        header.code_start = code_start as u64;
-        header.blocksize = (code_start + code.len() * unit) as u64;
+        header.code_start = (code_start * unit) as u64;
+        header.blocksize = (layout.code_end * unit) as u64;
+        let Some(mut block) = Heap.block::<U>(layout.code_end * unit) else {
+            no_heap::<U>(layout.code_end)
+        };
+        let parts = name_table.iter().chain(char_lists).chain(code);
+        let places = block.extend(layout.code_end).iter_mut();
+        for (place, part) in places.skip(REAL_CODE_SIZE / unit).zip(parts) {
+            *place = *part;
+        }
         Code {
             header,
             tables,
-            name_table,
-            char_lists,
-            code,
+            block,
+            memory: Heap,
+            layout,
         }
+    }
+}
+
+impl<U: CodeUnit> Clone for Code<U> {
+    /// `pcre2_code_copy()`.
+    fn clone(&self) -> Self {
+        self.copy()
+            .unwrap_or_else(|| no_heap::<U>(self.layout.code_end))
+    }
+}
+
+impl<U: CodeUnit, M: Memory> std::fmt::Debug for Code<U, M> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.real_code().fmt(f)
     }
 }
 
@@ -352,8 +489,10 @@ pub struct RealCode<'a, U: CodeUnit = u8> {
     /// The lists of characters of the extended classes, which follow the
     /// table of names in the original. They start at a multiple of four
     /// bytes after padding and end where the code starts. The code refers
-    /// to them by their distance from that end.
-    pub char_lists: &'a [u8],
+    /// to them by their distance from that end. The lists are code units
+    /// of the block and have values of 16 and of 32 bits in the byte order
+    /// of the machine, which `xclass::item` reads.
+    pub char_lists: &'a [U],
     pub code: &'a [U],
 }
 
@@ -415,9 +554,6 @@ pub(crate) struct CompileBlock<'a, U: CodeUnit = u8> {
     /// A bit for each group below 32 that a back reference refers to. The
     /// lowest bit stands for the higher groups as well.
     pub backref_map: u32,
-    /// The table of names, which is made between the two runs of the code
-    /// generator.
-    pub name_table: Vec<U>,
     /// `REQ_VARY` after an item of variable length, for the flags of a
     /// required code unit.
     pub req_varyopt: u32,
@@ -452,8 +588,6 @@ pub(crate) struct CompileBlock<'a, U: CodeUnit = u8> {
     /// The size in bytes of the lists of characters of the classes so
     /// far, a multiple of four.
     pub char_lists_size: usize,
-    /// The lists of characters, which are filled from the end.
-    pub char_lists: Vec<u8>,
 }
 
 /// What the start of `pcre2_compile()` finds out before the pattern itself
@@ -764,6 +898,20 @@ pub fn compile<U: CodeUnit>(
     options: u32,
     ccontext: Option<&CompileContext>,
 ) -> Result<Code<U>, CompileError> {
+    compile_in(upattern, options, ccontext, &Heap)
+}
+
+/// `pcre2_compile()` with the memory functions of a caller. The compiled
+/// pattern is one block of them with the size that the original asks for,
+/// which is requested when the first run of the code generator has found
+/// the length of the code. A failed request gives the error of the original
+/// for no memory.
+pub fn compile_in<U: CodeUnit, M: Memory>(
+    upattern: &[U],
+    options: u32,
+    ccontext: Option<&CompileContext>,
+    memory: &M,
+) -> Result<Code<U, M>, CompileError> {
     let default_context = CompileContext::new();
     let ccontext = ccontext.unwrap_or(&default_context);
 
@@ -795,7 +943,6 @@ pub fn compile<U: CodeUnit>(
         max_varlookbehind: ccontext.max_varlookbehind(),
         top_backref: 0,
         backref_map: 0,
-        name_table: Vec::new(),
         req_varyopt: 0,
         assert_depth: 0,
         parens_depth: 0,
@@ -810,7 +957,6 @@ pub fn compile<U: CodeUnit>(
         recurse_args: Default::default(),
         class_ranges: std::collections::VecDeque::new(),
         char_lists_size: 0,
-        char_lists: Vec::new(),
     };
 
     // The first pass turns the pattern into its parsed form, with escapes
@@ -827,34 +973,51 @@ pub fn compile<U: CodeUnit>(
     // The check of the lookbehinds and the code generator take no stack
     // for the depth of the pattern. They run on the stack of the caller,
     // and so does the stack guard of the caller.
-    let generated = generate_code(&mut cb, &start, ccontext)?;
+    let sizes = measure_code(&mut cb, &start, ccontext)?;
 
-    // The scans of the code for the anchoring, the first code unit and the
-    // study take no stack for the depth of the pattern either.
-    finish_compile(&mut cb, &start, ccontext, generated)
+    // The block of the pattern, the one request that stays after the call.
+    // An error from here on gives it back.
+    let units = sizes.blocksize::<U>() / unit_bytes::<U>();
+    let no_memory = CompileError::new(ERR21, 0);
+    let mut block = memory.block::<U>(sizes.blocksize::<U>()).ok_or(no_memory)?;
+    let parts = block.extend(units).get_mut(..units).ok_or(no_memory)?;
+
+    // The second run of the code generator writes the code into the block.
+    // The scans of the code after it for the anchoring, the first code
+    // unit and the study work in the block and take no stack for the depth
+    // of the pattern either.
+    let header = write_code(&mut cb, &start, ccontext, &sizes, parts)?;
+    Code::in_block(header, tables, block, memory).ok_or(CompileError::new(ERR23, 0))
 }
 
-/// What the two runs of the code generator give.
-struct Generated<U: CodeUnit> {
-    code: Vec<U>,
-    /// The lists of characters of the classes, after their padding.
-    char_lists: Vec<u8>,
-    /// Every match has at least one character.
-    nonempty: bool,
-    /// The first and the required code unit.
-    units: generate::CodeUnits,
+/// The sizes of the parts of the block of a pattern, which the first run
+/// of the code generator finds.
+struct Sizes {
+    /// The length of the code in code units, with the opcode that ends it.
+    length: usize,
+    /// The size of the table of names in code units.
+    names: usize,
+    /// The size in bytes of what stands between `pcre2_real_code` and the
+    /// code. That is the table of names and, when there are lists of
+    /// characters, the padding to a multiple of four bytes and the lists.
+    before_code: usize,
 }
 
-/// The part of `pcre2_compile()` after the first pass that makes the code.
-/// It sets the lengths of the lookbehinds and runs the code generator
-/// twice.
-fn generate_code<U: CodeUnit>(
+impl Sizes {
+    /// The size in bytes of the block, `re_blocksize` of the original.
+    fn blocksize<U: CodeUnit>(&self) -> usize {
+        REAL_CODE_SIZE + self.before_code + self.length * unit_bytes::<U>()
+    }
+}
+
+/// The part of `pcre2_compile()` after the first pass that finds the size
+/// of the compiled pattern. It sets the lengths of the lookbehinds and
+/// runs the code generator for the first time, in a workspace.
+fn measure_code<U: CodeUnit>(
     cb: &mut CompileBlock<U>,
     start: &Start,
     ccontext: &CompileContext,
-) -> Result<Generated<U>, CompileError> {
-    let pattern = cb.upattern;
-
+) -> Result<Sizes, CompileError> {
     // The branches of the lookbehinds get their lengths. A reference or a
     // call inside one is measured by the group it refers to.
     if cb.has_lookbehind {
@@ -865,17 +1028,23 @@ fn generate_code<U: CodeUnit>(
 
     // The first run of the code generator finds the length of the code.
     // An error that sets no offset of its own is at the end of the pattern.
-    cb.erroroffset = pattern.len();
-    let mut generator = Generator::new(&mut *cb, compile_work_size(U::LINK_SIZE));
+    cb.erroroffset = cb.upattern.len();
+    let mut workspace = vec![U::default(); compile_work_size(U::LINK_SIZE)];
+    let mut generator = Generator::new(&mut *cb, &mut workspace, true);
     generator.put(0, OP_BRA);
     // The length starts with the opcode that ends the code.
     let length = match generator.compile_regex(start.external_options, start.xoptions, 1) {
         Ok(compiled) => compiled.length,
         Err(code) => return Err(CompileError::new(code, generator.cb.erroroffset)),
     };
+    // An item that the checks between the items let write past the
+    // workspace was not counted right.
+    if generator.overflow {
+        return Err(CompileError::new(ERR52, 0));
+    }
     // The lists of characters are counted in bytes, the code in code units.
-    let unit_bytes = U::WIDTH as usize / 8;
-    let lists_size = generator.cb.char_lists_size;
+    let unit_bytes = unit_bytes::<U>();
+    let lists_size = cb.char_lists_size;
     let lists_units = lists_size / unit_bytes;
     let most = max_pattern_size::<U>();
     if length > most || lists_units > most || most - length < lists_units {
@@ -886,88 +1055,126 @@ fn generate_code<U: CodeUnit>(
     // lists of characters of the classes, which start at a multiple of
     // four bytes. All count in bytes for the limit on the size of a
     // compiled pattern.
-    let entry_size = usize::from(generator.cb.name_entry_size);
-    let names = generator.cb.named_groups.len();
-    let mut before_code = names * entry_size * unit_bytes;
+    let names = cb.named_groups.len() * usize::from(cb.name_entry_size);
+    let mut before_code = names * unit_bytes;
     if lists_size != 0 {
         before_code = before_code.next_multiple_of(4) + lists_size;
     }
     if before_code + length * unit_bytes > ccontext.max_pattern_compiled_length() {
         return Err(CompileError::new(ERR101, 0));
     }
-    let mut name_table = vec![U::default(); names * entry_size];
+    Ok(Sizes {
+        length,
+        names,
+        before_code,
+    })
+}
+
+/// The part of `pcre2_compile()` that fills the block of the pattern. The
+/// table of names and the lists of characters are written in their places
+/// after the room for `pcre2_real_code`, and the second run of the code
+/// generator writes the code after them. Gives the header of the pattern.
+fn write_code<U: CodeUnit>(
+    cb: &mut CompileBlock<U>,
+    start: &Start,
+    ccontext: &CompileContext,
+    sizes: &Sizes,
+    block: &mut [U],
+) -> Result<Header, CompileError> {
+    let unit_bytes = unit_bytes::<U>();
+    let internal = CompileError::new(ERR23, 0);
+    let code_start = REAL_CODE_SIZE + sizes.before_code;
+    let (before, code) = block
+        .split_at_mut_checked(code_start / unit_bytes)
+        .ok_or(internal)?;
+    let (name_table, char_lists) = before
+        .get_mut(REAL_CODE_SIZE / unit_bytes..)
+        .and_then(|before| before.split_at_mut_checked(sizes.names))
+        .ok_or(internal)?;
+
+    let entry_size = usize::from(cb.name_entry_size);
     let mut tablecount = 0;
-    for index in 0..names {
+    for index in 0..cb.named_groups.len() {
         // A later entry of a name was added with the first one.
-        if generator.cb.named_groups[index].length > 0 {
+        if cb.named_groups[index].length > 0 {
             tablecount = cgroup::add_name_to_table(
-                pattern,
-                &generator.cb.named_groups,
+                cb.upattern,
+                &cb.named_groups,
                 index,
-                &mut name_table,
+                name_table,
                 entry_size,
                 tablecount,
             );
         }
     }
+    let name_table = &*name_table;
 
-    generator.cb.name_table = name_table;
-
-    // The second run writes the code.
-    generator.cb.assert_depth = 0;
-    generator.cb.req_varyopt = 0;
-    generator.cb.had_accept = false;
-    generator.cb.had_pruneorskip = false;
-    generator.cb.char_lists_size = 0;
-    generator.cb.char_lists = vec![0; lists_size];
-    generator.open_caps.clear();
-    generator.code = vec![U::default(); length];
-    generator.lengthrun = false;
+    // The second run writes the code. The original leaves the bytes of
+    // the padding before the lists of characters as they are, here they
+    // are zero.
+    cb.assert_depth = 0;
+    cb.req_varyopt = 0;
+    cb.had_accept = false;
+    cb.had_pruneorskip = false;
+    cb.char_lists_size = 0;
+    let mut generator = Generator::new(&mut *cb, &mut *code, false);
+    generator.name_table = name_table;
+    generator.char_lists = &mut *char_lists;
     generator.put(0, OP_BRA);
-    let (nonempty, units, code) =
+    let (nonempty, units, end) =
         match generator.compile_regex(start.external_options, start.xoptions, 0) {
             Ok(compiled) => (compiled.nonempty, compiled.cu, compiled.code_end),
             Err(code) => return Err(CompileError::new(code, generator.cb.erroroffset)),
         };
-    generator.put(code, OP_END);
-    let usedlength = code + 1;
-    if usedlength > length || generator.overflow {
-        return Err(CompileError::new(ERR23, 0));
-    }
-    generator.code.truncate(usedlength);
-    let code = std::mem::take(&mut generator.code);
-
-    // The lists of characters follow the table of names, after padding.
-    // The original leaves the bytes of the padding as they are.
-    let mut char_lists = Vec::new();
-    if lists_size != 0 {
-        char_lists.resize(
-            before_code - lists_size - cb.name_table.len() * unit_bytes,
-            0,
-        );
-        char_lists.append(&mut cb.char_lists);
+    generator.put(end, OP_END);
+    let usedlength = end + 1;
+    if usedlength > sizes.length || generator.overflow {
+        return Err(internal);
     }
 
-    Ok(Generated {
-        code,
+    // The block ends with the code that was written, which can be shorter
+    // than the first run counted.
+    let generated = Generated {
+        name_table,
         char_lists,
+        code: code.get_mut(..usedlength).ok_or(internal)?,
         nonempty,
         units,
-    })
+    };
+    let mut header = finish_compile(cb, start, ccontext, generated)?;
+    header.magic_number = MAGIC_NUMBER;
+    header.code_start = code_start as u64;
+    header.blocksize = (code_start + usedlength * unit_bytes) as u64;
+    Ok(header)
+}
+
+/// What the two runs of the code generator leave in the block of a
+/// pattern.
+struct Generated<'a, U: CodeUnit> {
+    name_table: &'a [U],
+    /// The lists of characters of the classes, with their padding in
+    /// front.
+    char_lists: &'a [U],
+    code: &'a mut [U],
+    /// Every match has at least one character.
+    nonempty: bool,
+    /// The first and the required code unit.
+    units: generate::CodeUnits,
 }
 
 /// The part of `pcre2_compile()` after the code generator. It finishes
 /// the code, finds what the optimizations of a match need and makes the
-/// compiled pattern.
+/// header of the compiled pattern, which lacks its sizes.
 fn finish_compile<U: CodeUnit>(
-    cb: &mut CompileBlock<U>,
+    cb: &CompileBlock<U>,
     start: &Start,
     ccontext: &CompileContext,
     generated: Generated<U>,
-) -> Result<Code<U>, CompileError> {
+) -> Result<Header, CompileError> {
     let Generated {
-        mut code,
+        name_table,
         char_lists,
+        code,
         nonempty,
         units,
     } = generated;
@@ -976,7 +1183,7 @@ fn finish_compile<U: CodeUnit>(
     // The calls of groups have the numbers of their groups. Now that the
     // code is in place they get the offsets of the groups instead.
     if cb.had_recurse {
-        if let Err(code) = set_recursion_offsets(&mut code, start.utf) {
+        if let Err(code) = set_recursion_offsets(code, start.utf) {
             return Err(CompileError::new(code, cb.erroroffset));
         }
     }
@@ -999,15 +1206,16 @@ fn finish_compile<U: CodeUnit>(
             fcc: cb.fcc,
             cbits: cb.cbits,
             ctypes: cb.ctypes,
-            char_lists: &char_lists,
+            char_lists,
         };
-        if crate::auto_possess::auto_possessify(&mut code, &possess) != 0 {
+        if crate::auto_possess::auto_possessify(code, &possess) != 0 {
             return Err(CompileError::new(ERR80, 0));
         }
     }
 
+    let code = &*code;
     let info = anchor::AnchorInfo {
-        code: &code,
+        code,
         backref_map: cb.backref_map,
         had_pruneorskip: cb.had_pruneorskip,
         dotstar_anchor: start.optim_flags & PCRE2_OPTIM_DOTSTAR_ANCHOR != 0,
@@ -1112,11 +1320,9 @@ fn finish_compile<U: CodeUnit>(
         name_entry_size: cb.name_entry_size,
         name_count: names as u16,
         optimization_flags: start.optim_flags,
-        // The sizes and the magic number are set with the parts.
+        // The caller sets the sizes and the magic number.
         ..Header::default()
     };
-    let tables = ccontext.character_tables();
-    let name_table = std::mem::take(&mut cb.name_table);
 
     if start.optim_flags & PCRE2_OPTIM_START_OPTIMIZE != 0 {
         // The study finds the least length of a match and the code units
@@ -1125,10 +1331,10 @@ fn finish_compile<U: CodeUnit>(
         // are inside gives the error of the other lists of the compiler.
         let re = RealCode {
             header: &header,
-            tables: &tables,
-            name_table: &name_table,
-            char_lists: &char_lists,
-            code: &code,
+            tables: &ccontext.character_tables(),
+            name_table,
+            char_lists,
+            code,
         };
         header = match crate::study::study(re) {
             Ok(studied) => studied,
@@ -1144,9 +1350,7 @@ fn finish_compile<U: CodeUnit>(
         header.minlength = header.minlength.max(minminlength);
     }
 
-    Ok(Code::from_parts(
-        header, tables, name_table, char_lists, code,
-    ))
+    Ok(header)
 }
 
 #[cfg(test)]
@@ -1154,6 +1358,7 @@ mod tests {
     use super::test_support::with_small_stack;
     use super::*;
     use crate::internal::{OP_CHAR, OP_KET, OP_POSPLUS, PCRE2_OPTIMIZATION_ALL};
+    use crate::memory::tests::Recorder;
     use std::sync::{Arc, Mutex};
 
     fn start(pattern: &[u8], options: u32) -> Result<Start, CompileError> {
@@ -1820,7 +2025,7 @@ mod tests {
             // optional ones can start with its character.
             let code = re(format!("a+{}c", "(?:b)?".repeat(depth)));
             assert_eq!(
-                code.code[1 + <u8 as CodeUnit>::LINK_SIZE],
+                code.real_code().code[1 + <u8 as CodeUnit>::LINK_SIZE],
                 OP_POSPLUS,
                 "{depth}"
             );
@@ -1976,5 +2181,117 @@ mod tests {
             error("(?<n>a)\\k<n\u{416}>"),
             Some(CompileError::new(ERR42, 11))
         );
+    }
+
+    /// Compiles a pattern of 8-bit text in a width with the memory
+    /// functions of a test.
+    fn recorded<U: CodeUnit>(
+        pattern: &str,
+        options: u32,
+        memory: &Recorder,
+    ) -> Result<Code<U, Recorder>, CompileError> {
+        let pattern: Vec<U> = pattern.bytes().map(|c| U::from_u32(c.into())).collect();
+        compile_in(&pattern, options, None, memory)
+    }
+
+    // The workspaces of the compiler are still memory of Rust, so the
+    // memory functions see the block of the pattern alone. Its sizes are
+    // the ones of the original in tests/original_memory.txt.
+    #[test]
+    fn pattern_is_one_block_of_the_size_of_the_original() {
+        let memory = Recorder::default();
+        let code = recorded::<u8>("(a)(b)c|d+", 0, &memory).expect("a pattern");
+        assert_eq!(memory.take(), "+186");
+        let plain = compile(b"(a)(b)c|d+", 0, None).expect("a pattern");
+        let (re, expected) = (code.real_code(), plain.real_code());
+        assert_eq!((re.blocksize, re.code_start), (186, 152));
+        assert_eq!(*re.header, *expected.header);
+        assert_eq!(re.code, expected.code);
+
+        // A copy asks for the size of the block.
+        let copy = code.copy().expect("a copy");
+        assert_eq!(memory.take(), "+186");
+        assert_eq!(copy.real_code().code, re.code);
+        assert_ne!(copy.id(), code.id());
+        drop(copy);
+        drop(code);
+        assert_eq!(memory.take(), "-186 -186");
+
+        drop(recorded::<u16>("(a)(b)c|d+", 0, &memory));
+        drop(recorded::<u32>("(a)(b)c|d+", 0, &memory));
+        assert_eq!(memory.take(), "+202 -202 +252 -252");
+
+        let names =
+            |count: usize| -> String { (0..count).map(|i| format!("(?<n{i}>a)")).collect() };
+        let utf = PCRE2_UTF;
+        let cases = [
+            (names(20), 0, 479),
+            (names(21), 0, 495),
+            ("a".repeat(1023), 0, 2205),
+            ("(a)".repeat(128) + "(?<=b)", 0, 1450),
+            ("[a-z\\d]+[^x]".to_string(), 0, 195),
+            ("[a-z]".to_string(), utf, 192),
+            ("[a-c\\x{100}-\\x{200}x]".to_string(), utf, 201),
+            ("[a-c][\\x{100}-\\x{200}x-z\\x{400}]".to_string(), utf, 237),
+            (
+                "[a-f\\x{400}-\\x{410}k]".to_string(),
+                utf | PCRE2_CASELESS,
+                213,
+            ),
+            ("[^a]".to_string(), utf, 161),
+        ];
+        for (pattern, options, size) in cases {
+            let code = recorded::<u8>(&pattern, options, &memory).expect("a pattern");
+            assert_eq!(memory.take(), format!("+{size}"), "{pattern}");
+            // The block ends with the code, which may be shorter than the
+            // first run of the code generator counted.
+            let re = code.real_code();
+            assert!(re.blocksize <= size, "{pattern}");
+            let parts = re.name_table.len() + re.char_lists.len() + re.code.len();
+            assert_eq!(re.blocksize as usize, REAL_CODE_SIZE + parts, "{pattern}");
+            drop(code);
+            assert_eq!(memory.take(), format!("-{size}"), "{pattern}");
+        }
+    }
+
+    #[test]
+    fn failed_request_of_the_block_is_the_error_of_the_original() {
+        let memory = Recorder {
+            budget: Some(0),
+            ..Recorder::default()
+        };
+        assert_eq!(
+            recorded::<u8>("(a)(b)c|d+", 0, &memory).err(),
+            Some(CompileError::new(ERR21, 0))
+        );
+        assert_eq!(memory.take(), "+186!");
+
+        // A copy without memory is no copy.
+        let memory = Recorder {
+            budget: Some(1),
+            ..Recorder::default()
+        };
+        let code = recorded::<u8>("(a)(b)c|d+", 0, &memory).expect("a pattern");
+        assert!(code.copy().is_none());
+        assert_eq!(memory.take(), "+186 +186!");
+    }
+
+    /// A run of the code generator that writes past its room stops at the
+    /// next item with the error of its run.
+    #[test]
+    fn code_generator_stops_when_its_room_is_too_small() {
+        let run = |room: usize, lengthrun: bool| {
+            let mut cb = test_support::block(b"abc(d|e)+f", test_support::LF);
+            parse::parse_regex(0, 0, 0, &mut cb).expect("a parsed pattern");
+            let mut room = vec![0u8; room];
+            let mut generator = Generator::new(&mut cb, &mut room, lengthrun);
+            generator.put(0, OP_BRA);
+            let result = generator.compile_regex(0, 0, 1);
+            (result.err(), generator.overflow)
+        };
+        assert_eq!(run(100, true), (None, false));
+        assert_eq!(run(100, false), (None, false));
+        assert_eq!(run(4, true), (Some(ERR52), true));
+        assert_eq!(run(4, false), (Some(ERR23), true));
     }
 }

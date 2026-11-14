@@ -64,9 +64,9 @@ fn code_of_code_line(result: &str) -> Option<Code> {
     Some(Code::from_parts(
         header,
         Tables::Static(&DEFAULT_TABLES),
-        names_and_lists[..names].to_vec(),
-        names_and_lists[names..].to_vec(),
-        bytes(fields[9]),
+        &names_and_lists[..names],
+        &names_and_lists[names..],
+        &bytes(fields[9]),
     ))
 }
 

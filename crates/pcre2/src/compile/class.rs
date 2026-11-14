@@ -331,14 +331,24 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
         // an internal error.
         let total = self.cb.char_lists_size + size;
         let aligned = total.next_multiple_of(4);
-        let lists = &mut self.cb.char_lists;
-        let Some(start) = lists.len().checked_sub(aligned) else {
+        let unit = U::WIDTH as usize / 8;
+        let Some(start) = (self.char_lists.len() * unit).checked_sub(aligned) else {
             return Err(ERR23);
         };
-        // The two bytes of padding get a value, like in the original.
-        let data = start + (aligned - total);
-        lists[start..data].copy_from_slice(&0xdead_u16.to_ne_bytes()[..data - start]);
-        lists[data..data + size].copy_from_slice(&cranges.char_lists);
+        // The two bytes of padding get a value, like in the original. The
+        // lists are bytes in the order of memory, and their place has the
+        // code units of the block.
+        let padding = 0xdead_u16.to_ne_bytes();
+        let bytes = padding[..aligned - total].iter().chain(&cranges.char_lists);
+        let mut word = [0; 4];
+        for (at, &byte) in bytes.enumerate() {
+            word[at % unit] = byte;
+            if at % unit == unit - 1 {
+                if let Some(place) = self.char_lists.get_mut((start + at) / unit) {
+                    *place = U::unit_of(&word, 0);
+                }
+            }
+        }
         self.cb.char_lists_size = aligned;
 
         self.put_link(code, (total >> 1) as u32);
@@ -831,7 +841,8 @@ mod tests {
     fn class_in_utf_mode_is_a_map_an_extended_class_or_any_character() {
         let code_of = |pattern: &str| {
             let code = crate::compile(pattern.as_bytes(), PCRE2_UTF, None).expect("a pattern");
-            code.code[1 + LINK_SIZE..code.code.len() - 2 - LINK_SIZE].to_vec()
+            let code = code.real_code().code;
+            code[1 + LINK_SIZE..code.len() - 2 - LINK_SIZE].to_vec()
         };
 
         // Characters from 256 on are items after the map.

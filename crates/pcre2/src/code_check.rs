@@ -16,7 +16,7 @@ use crate::compile::RealCode;
 use crate::consts::{PCRE2_BSR_ANYCRLF, PCRE2_NEWLINE_NUL, PCRE2_UTF};
 use crate::internal::*;
 use crate::reader::{imm2, link};
-use crate::xclass::item as list_item;
+use crate::xclass::{item as list_item, lists_size};
 
 /// Why a pattern is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -653,7 +653,7 @@ impl<'a, U: CodeUnit> Walk<'a, U> {
         let bad = || damaged("lists of characters", pos);
         let Some(mut start) = offset
             .checked_mul(2)
-            .and_then(|bytes| lists.len().checked_sub(bytes))
+            .and_then(|bytes| lists_size(lists).checked_sub(bytes))
         else {
             return bad();
         };
@@ -671,7 +671,7 @@ impl<'a, U: CodeUnit> Walk<'a, U> {
             let after = (count as usize)
                 .checked_mul(width)
                 .and_then(|bytes| start.checked_add(bytes))
-                .filter(|&after| after <= lists.len());
+                .filter(|&after| after <= lists_size(lists));
             let Some(after) = after else {
                 return bad();
             };
@@ -734,17 +734,47 @@ impl<'a, U: CodeUnit> Walk<'a, U> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compile::Code;
+    use crate::compile::{Code, Header};
     use crate::consts::{PCRE2_CASELESS, PCRE2_UCP};
+    use crate::tables::Tables;
 
     fn compiled(pattern: &str, options: u32) -> Code {
         crate::compile(pattern.as_bytes(), options, None).expect("a valid pattern")
     }
 
+    /// The parts of a compiled pattern, which a test changes.
+    struct Parts {
+        header: Header,
+        tables: Tables,
+        name_table: Vec<u8>,
+        char_lists: Vec<u8>,
+        code: Vec<u8>,
+    }
+
+    impl Parts {
+        fn real_code(&self) -> RealCode<'_> {
+            RealCode {
+                header: &self.header,
+                tables: &self.tables,
+                name_table: &self.name_table,
+                char_lists: &self.char_lists,
+                code: &self.code,
+            }
+        }
+    }
+
     /// The rule that refuses a pattern after a change.
-    fn refusal(pattern: &str, options: u32, change: impl FnOnce(&mut Code)) -> &'static str {
-        let mut re = compiled(pattern, options);
-        assert_eq!(check(re.real_code()), Ok(()), "{pattern}");
+    fn refusal(pattern: &str, options: u32, change: impl FnOnce(&mut Parts)) -> &'static str {
+        let code = compiled(pattern, options);
+        let re = code.real_code();
+        assert_eq!(check(re), Ok(()), "{pattern}");
+        let mut re = Parts {
+            header: *re.header,
+            tables: code.tables.clone(),
+            name_table: re.name_table.to_vec(),
+            char_lists: re.char_lists.to_vec(),
+            code: re.code.to_vec(),
+        };
         change(&mut re);
         match check(re.real_code()) {
             Err(CodeError::Damaged(what, _)) => what,
@@ -753,7 +783,7 @@ mod tests {
     }
 
     /// The index of the first item with an opcode.
-    fn find(re: &Code, op: u8) -> usize {
+    fn find(re: &Parts, op: u8) -> usize {
         let utf = re.header.overall_options & PCRE2_UTF != 0;
         let mut pos = 0;
         while crate::reader::op(&re.code, pos) != op {
@@ -939,7 +969,7 @@ mod tests {
     #[test]
     fn damaged_classes_are_refused() {
         let class = "[\\x{100}-\\x{200}\\p{Lu}]";
-        let at = |re: &Code| find(re, OP_XCLASS);
+        let at = |re: &Parts| find(re, OP_XCLASS);
         assert_eq!(
             refusal(class, PCRE2_UTF, |re| {
                 let pos = at(re);

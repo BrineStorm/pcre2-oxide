@@ -87,6 +87,25 @@ pub trait CodeUnit:
     /// The code unit with an index in bytes that lie in the order of
     /// memory, as the original writes the bitmap of a class.
     fn unit_of(bytes: &[u8], index: usize) -> Self;
+    /// A value of two or of four bytes in the order of memory at an offset
+    /// in bytes, as the original reads an item of a list of characters
+    /// through a pointer to values of 16 or of 32 bits. Nothing for a
+    /// value that is not whole inside the units.
+    fn list_item(units: &[Self], pos: usize, width: usize) -> Option<u32>;
+}
+
+/// `CodeUnit::list_item` for a value that lies across the code units,
+/// which only damaged lists have.
+fn list_item_by_bytes<U: CodeUnit>(units: &[U], pos: usize, width: usize) -> Option<u32> {
+    let mut bytes = [0; 4];
+    for (k, byte) in bytes.get_mut(..width)?.iter_mut().enumerate() {
+        *byte = U::byte_of(units, pos.checked_add(k)?)?;
+    }
+    match width {
+        2 => Some(u32::from(u16::from_ne_bytes([bytes[0], bytes[1]]))),
+        4 => Some(u32::from_ne_bytes(bytes)),
+        _ => None,
+    }
 }
 
 /// Reads the character at a position, `GETCHARINC`.
@@ -180,6 +199,15 @@ impl CodeUnit for u8 {
 
     fn unit_of(bytes: &[u8], index: usize) -> Self {
         bytes[index]
+    }
+
+    fn list_item(units: &[Self], pos: usize, width: usize) -> Option<u32> {
+        let bytes = units.get(pos..pos.checked_add(width)?)?;
+        Some(match *bytes {
+            [a, b] => u32::from(u16::from_ne_bytes([a, b])),
+            [a, b, c, d] => u32::from_ne_bytes([a, b, c, d]),
+            _ => return None,
+        })
     }
 
     fn ord2utf(c: u32, buffer: &mut [Self]) -> usize {
@@ -300,6 +328,18 @@ impl CodeUnit for u16 {
     fn unit_of(bytes: &[u8], index: usize) -> Self {
         u16::from_ne_bytes([bytes[2 * index], bytes[2 * index + 1]])
     }
+
+    fn list_item(units: &[Self], pos: usize, width: usize) -> Option<u32> {
+        match (width, pos % 2) {
+            (2, 0) => units.get(pos / 2).map(|&unit| u32::from(unit)),
+            (4, 0) => {
+                let [a, b] = units.get(pos / 2)?.to_ne_bytes();
+                let [c, d] = units.get(pos / 2 + 1)?.to_ne_bytes();
+                Some(u32::from_ne_bytes([a, b, c, d]))
+            }
+            _ => list_item_by_bytes(units, pos, width),
+        }
+    }
 }
 
 impl CodeUnit for u32 {
@@ -368,6 +408,20 @@ impl CodeUnit for u32 {
         let at = 4 * index;
         u32::from_ne_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
     }
+
+    fn list_item(units: &[Self], pos: usize, width: usize) -> Option<u32> {
+        match (width, pos % 4) {
+            (4, 0) => units.get(pos / 4).copied(),
+            (2, half @ (0 | 2)) => {
+                let bytes = units.get(pos / 4)?.to_ne_bytes();
+                Some(u32::from(u16::from_ne_bytes([
+                    bytes[half],
+                    bytes[half + 1],
+                ])))
+            }
+            _ => list_item_by_bytes(units, pos, width),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -387,6 +441,34 @@ mod tests {
         assert_eq!(ptr, 2);
         assert_eq!(u8::extra_units(0xe2), 2);
         assert!(u8::not_first_cu(0x80));
+    }
+
+    /// The items of a list of characters are the same values in the code
+    /// units of every width, at every place in bytes.
+    #[test]
+    fn list_items_are_read_alike_in_every_width() {
+        let bytes: Vec<u8> = (1..=24).collect();
+        let wide: Vec<u16> = (0..12).map(|i| u16::unit_of(&bytes, i)).collect();
+        let wider: Vec<u32> = (0..6).map(|i| u32::unit_of(&bytes, i)).collect();
+        for width in [2, 4] {
+            for pos in 0..=24 {
+                let expected = u8::list_item(&bytes, pos, width);
+                assert_eq!(expected.is_some(), pos + width <= 24, "{pos} {width}");
+                assert_eq!(u16::list_item(&wide, pos, width), expected, "{pos} {width}");
+                assert_eq!(
+                    u32::list_item(&wider, pos, width),
+                    expected,
+                    "{pos} {width}"
+                );
+            }
+        }
+        assert_eq!(
+            u8::list_item(&bytes, 0, 2),
+            Some(u16::from_ne_bytes([1, 2]).into())
+        );
+        assert_eq!(u8::list_item(&bytes, 0, 3), None);
+        assert_eq!(u16::list_item(&wide, 0, 3), None);
+        assert_eq!(u32::list_item(&wider, usize::MAX, 4), None);
     }
 
     #[test]

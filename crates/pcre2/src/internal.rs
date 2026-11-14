@@ -140,7 +140,7 @@ pub use crate::ucd::*;
 pub use crate::utf::{
     ord2utf, valid_utf, UtfError, UTF8_TABLE1, UTF8_TABLE2, UTF8_TABLE3, UTF8_TABLE4,
 };
-pub use crate::xclass::{eclass, xclass};
+pub use crate::xclass::{eclass, item as list_item, lists_size, xclass};
 
 /// A value that is no character. It ends the lists of characters.
 pub const NOTACHAR: u32 = 0xffff_ffff;

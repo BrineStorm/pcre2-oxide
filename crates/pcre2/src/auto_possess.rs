@@ -114,7 +114,7 @@ static POSSPROPSTAB: [[u8; 4]; 3] = [
 
 /// What the pass needs to know about a pattern, from `compile_block` of
 /// the original.
-pub(crate) struct AutoPossess<'a> {
+pub(crate) struct AutoPossess<'a, U: CodeUnit> {
     pub utf: bool,
     pub ucp: bool,
     /// The pattern calls a group as a subroutine.
@@ -125,9 +125,9 @@ pub(crate) struct AutoPossess<'a> {
     pub cbits: &'a [u8],
     /// The table of character types.
     pub ctypes: &'a [u8],
-    /// The lists of characters of the classes. They end where the code
-    /// starts in the original.
-    pub char_lists: &'a [u8],
+    /// The lists of characters of the classes, which end where the code
+    /// starts.
+    pub char_lists: &'a [U],
 }
 
 /// An item that can take part in the check, `list` of the original.
@@ -271,7 +271,7 @@ fn check_char_prop(c: u32, ptype: u32, pdata: u32, negated: bool) -> bool {
 /// The code of a pattern with what the pass knows about the pattern.
 struct Scan<'a, U: CodeUnit> {
     code: &'a [U],
-    cb: &'a AutoPossess<'a>,
+    cb: &'a AutoPossess<'a, U>,
 }
 
 impl<U: CodeUnit> Scan<'_, U> {
@@ -890,7 +890,7 @@ impl<U: CodeUnit> Scan<'_, U> {
 /// pattern matches. `_pcre2_auto_possessify()` of the original.
 ///
 /// The result is 0, or -1 for code with an opcode that does not exist.
-pub(crate) fn auto_possessify<U: CodeUnit>(code: &mut [U], cb: &AutoPossess) -> i32 {
+pub(crate) fn auto_possessify<U: CodeUnit>(code: &mut [U], cb: &AutoPossess<U>) -> i32 {
     let mut pos = 0;
     let mut rec_limit = REC_LIMIT;
 

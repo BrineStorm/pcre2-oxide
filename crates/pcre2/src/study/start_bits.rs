@@ -12,7 +12,7 @@ use crate::internal::*;
 use crate::reader;
 use crate::stack::Stack;
 use crate::utf::{not_first_cu, ord2utf};
-use crate::xclass::item as list_item;
+use crate::xclass::{item as list_item, lists_size};
 
 /// What the scan of a group finds, the `SSB_` values of the original.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,7 +58,7 @@ pub(super) struct StartBits<'a, U: CodeUnit> {
     pub code: &'a [U],
     /// The data before the code, which ends with the lists of characters
     /// of the extended classes.
-    pub char_lists: &'a [u8],
+    pub char_lists: &'a [U],
     pub tables: &'a [u8],
     pub utf: bool,
     pub ucp: bool,
@@ -298,7 +298,7 @@ impl<U: CodeUnit> StartBits<'_, U> {
     fn add_char_lists(&mut self, p: usize) -> bool {
         let mut kind = ((u32::from(self.op(p)) << 8) | u32::from(self.op(p + 1))) & XCL_TYPE_MASK;
         let offset = self.link(p + 2) << 1;
-        let Some(mut next_char) = self.char_lists.len().checked_sub(offset) else {
+        let Some(mut next_char) = lists_size(self.char_lists).checked_sub(offset) else {
             return false;
         };
         let lists = self.char_lists;

@@ -670,7 +670,7 @@ impl<U: CodeUnit> Session<'_, U> {
         if control & CTL_MEMORY != 0 {
             // The lists of characters count as code, as in the original.
             let unit_bytes = U::WIDTH as usize / 8;
-            let code_size = re.code.len() * unit_bytes + re.char_lists.len();
+            let code_size = (re.code.len() + re.char_lists.len()) * unit_bytes;
             self.cprint(
                 Clr::Profiling,
                 &format!("Memory allocation - code size : {code_size}\n"),

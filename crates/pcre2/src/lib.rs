@@ -47,7 +47,7 @@ mod utf;
 mod xclass;
 
 pub use code_unit::CodeUnit;
-pub use compile::{compile, Code, CompileError};
+pub use compile::{compile, compile_in, Code, CompileError};
 pub use consts::*;
 pub use context::{CompileContext, ConvertContext, MatchContext, StackGuard};
 pub use convert::{pattern_convert, pattern_convert_into, ConvertError};
@@ -58,7 +58,9 @@ pub use match_next::next_match;
 pub use pattern_info::{callout_enumerate, pattern_info, CalloutEnumerateBlock, PatternInfo};
 pub use r#match::callout::{Callout, CalloutBlock};
 pub use r#match::match_pattern;
-pub use serialize::{serialize_decode, serialize_encode, serialize_get_number_of_codes};
+pub use serialize::{
+    serialize_decode, serialize_decode_in, serialize_encode, serialize_get_number_of_codes,
+};
 pub use substitute::{
     substitute, substitute_live, SubstituteCallout, SubstituteCalloutBlock, SubstituteCaseCallout,
 };

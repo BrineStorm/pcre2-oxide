@@ -39,7 +39,6 @@ pub(super) fn block(pattern: &[u8], newline: Newline) -> CompileBlock<'_> {
         max_varlookbehind: 255,
         top_backref: 0,
         backref_map: 0,
-        name_table: Vec::new(),
         req_varyopt: 0,
         assert_depth: 0,
         parens_depth: 0,
@@ -54,7 +53,6 @@ pub(super) fn block(pattern: &[u8], newline: Newline) -> CompileBlock<'_> {
         recurse_args: Default::default(),
         class_ranges: std::collections::VecDeque::new(),
         char_lists_size: 0,
-        char_lists: Vec::new(),
     }
 }
 

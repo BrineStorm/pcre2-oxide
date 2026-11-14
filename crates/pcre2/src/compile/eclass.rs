@@ -557,7 +557,7 @@ mod tests {
     /// The code of a pattern, from the item after the opening bracket.
     fn item(pattern: &[u8], options: u32) -> Vec<u8> {
         let code = crate::compile(pattern, options, None).expect("a valid pattern");
-        code.code[3..].to_vec()
+        code.real_code().code[3..].to_vec()
     }
 
     #[test]

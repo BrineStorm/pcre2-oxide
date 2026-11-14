@@ -955,7 +955,7 @@ mod tests {
         top_backref: u16,
         code: &str,
     ) -> Code {
-        let code = (0..code.len())
+        let code: Vec<u8> = (0..code.len())
             .step_by(2)
             .map(|i| u8::from_str_radix(&code[i..i + 2], 16).unwrap())
             .collect();
@@ -972,7 +972,7 @@ mod tests {
             ..Header::default()
         };
         let tables = crate::tables::Tables::Static(&DEFAULT_TABLES);
-        Code::from_parts(header, tables, Vec::new(), Vec::new(), code)
+        Code::from_parts(header, tables, &[], &[], &code)
     }
 
     fn found_in(code: &Code, subject: &[u8]) -> Found {

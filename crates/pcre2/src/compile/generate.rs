@@ -199,8 +199,15 @@ pub(super) struct Branch {
 
 pub(super) struct Generator<'a, 'b, U: CodeUnit = u8> {
     pub cb: &'b mut CompileBlock<'a, U>,
-    /// The code. In the first run it is the workspace.
-    pub code: Vec<U>,
+    /// The code. In the first run it is the workspace, in the second one
+    /// the place of the code in the block of the pattern.
+    pub code: &'b mut [U],
+    /// The table of names in the block of the pattern, which the second
+    /// run reads.
+    pub name_table: &'b [U],
+    /// The place of the lists of characters in the block of the pattern,
+    /// with the padding before them. The second run fills it from the end.
+    pub char_lists: &'b mut [U],
     /// The first run, which finds the length of the code.
     pub lengthrun: bool,
     /// The capture groups that are open, each with its number and the
@@ -210,8 +217,9 @@ pub(super) struct Generator<'a, 'b, U: CodeUnit = u8> {
     /// The map of the characters below 256 of the class that is being
     /// compiled.
     pub classbits: [u8; 32],
-    /// The second run wrote past the length that the first run found. The
-    /// original would write past its block, and the port gives ERR23.
+    /// A run wrote past its room, where the original would write past its
+    /// workspace or its block. Such a write is left out. The first run ends
+    /// with ERR52 then and the second one with ERR23.
     pub overflow: bool,
 }
 
@@ -242,13 +250,15 @@ fn is_quantifier(meta: u32) -> bool {
 }
 
 impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
-    /// A generator for the first run, with a workspace of `work_size`
-    /// code units.
-    pub(super) fn new(cb: &'b mut CompileBlock<'a, U>, work_size: usize) -> Self {
+    /// A generator for a run that writes its code to `code`. The first
+    /// run has no table of names and no place for lists of characters.
+    pub(super) fn new(cb: &'b mut CompileBlock<'a, U>, code: &'b mut [U], lengthrun: bool) -> Self {
         Generator {
             cb,
-            code: vec![U::default(); work_size],
-            lengthrun: true,
+            code,
+            name_table: &[],
+            char_lists: &mut [],
+            lengthrun,
             open_caps: Vec::new(),
             classbits: [0; 32],
             overflow: false,
@@ -260,21 +270,26 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
         parsed_at(&self.cb.parsed_pattern, index)
     }
 
-    /// Writes a code unit. The code grows when the index is past its end.
-    /// The first run keeps inside its workspace by checks between the
-    /// items. In the second run that is an error, which ends as ERR23.
+    /// Writes a code unit. The first run keeps inside its workspace by
+    /// checks between the items, and the second run has the room that the
+    /// first one counted. A write past the room is an error of the
+    /// compiler itself, which `overflow` notes.
     pub(super) fn put(&mut self, index: usize, value: impl Into<u32>) {
-        if index >= self.code.len() {
-            self.overflow |= !self.lengthrun;
-            self.code.resize(index + 1, U::default());
+        match self.code.get_mut(index) {
+            Some(unit) => *unit = U::from_u32(value.into()),
+            None => self.overflow = true,
         }
-        self.code[index] = U::from_u32(value.into());
+    }
+
+    /// Reads a code unit. Past the end it is zero.
+    pub(super) fn unit(&self, index: usize) -> U {
+        self.code.get(index).copied().unwrap_or_default()
     }
 
     /// Reads an opcode or another value below 256 in the code. Past the end
     /// it is zero.
     pub(super) fn get(&self, index: usize) -> u8 {
-        reader::op(&self.code, index)
+        reader::op(self.code, index)
     }
 
     /// Writes a number of `count` code units, the high part first. In 16 and
@@ -302,12 +317,12 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
 
     /// Reads a link, `GET`.
     pub(super) fn get_link(&self, index: usize) -> u32 {
-        reader::link(&self.code, index) as u32
+        reader::link(self.code, index) as u32
     }
 
     /// Reads a value of `IMM2_SIZE` code units, `GET2`.
     pub(super) fn get_imm2(&self, index: usize) -> u32 {
-        reader::imm2(&self.code, index)
+        reader::imm2(self.code, index)
     }
 
     /// Compiles a group of branches, `compile_regex()` of the original.
@@ -672,6 +687,13 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
             let item = self.at(b.pptr);
             let meta = meta_code(item);
             let meta_arg = meta_data(item);
+
+            // A write past the room of the code leaves code that makes no
+            // sense, so the run stops here.
+            if self.overflow {
+                self.cb.erroroffset = 0;
+                return Err(if self.lengthrun { ERR52 } else { ERR23 });
+            }
 
             // In the first run the length of the item before is counted
             // here, unless a quantifier follows it.
@@ -1141,7 +1163,7 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
         let pattern = self.cb.upattern;
         let ng = self.cb.named_groups.get(group)?;
         let name = pattern.get(ng.name..ng.name + usize::from(ng.length))?;
-        find_dupname_details(self.cb, name)
+        find_dupname_details(self.cb, self.name_table, name)
     }
 
     /// Notes a group that a back reference refers to.
@@ -1243,7 +1265,7 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
 
         let (mut index, mut count) = (0, 0);
         if !self.lengthrun {
-            let Some(found) = find_dupname_details(self.cb, name) else {
+            let Some(found) = find_dupname_details(self.cb, self.name_table, name) else {
                 self.cb.erroroffset = offset;
                 return Err(ERR53);
             };
@@ -1649,10 +1671,9 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
 
     /// Copies a part of the code to another place, which may overlap it.
     pub(super) fn copy_code(&mut self, from: usize, to: usize, length: usize) {
-        let end = from.max(to) + length;
-        if end > self.code.len() {
-            self.overflow |= !self.lengthrun;
-            self.code.resize(end, U::default());
+        if from.max(to) + length > self.code.len() {
+            self.overflow = true;
+            return;
         }
         self.code.copy_within(from..from + length, to);
     }

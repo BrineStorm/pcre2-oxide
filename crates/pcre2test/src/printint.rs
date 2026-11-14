@@ -26,7 +26,7 @@ pub struct Listing<'a, U: CodeUnit = u8> {
     pub name_entry_size: usize,
     /// The lists of characters of the classes. They end where the code
     /// starts in the original.
-    pub char_lists: &'a [u8],
+    pub char_lists: &'a [U],
     pub utf: bool,
 }
 
@@ -217,13 +217,9 @@ impl<U: CodeUnit> Printer<'_, U> {
     /// nothing.
     fn list_item(&self, pos: &mut usize, wide: bool) -> Option<u32> {
         let width = if wide { 4 } else { 2 };
-        let bytes = self.listing.char_lists.get(*pos..*pos + width)?;
+        let item = list_item(self.listing.char_lists, *pos, 0, width)?;
         *pos += width;
-        Some(match *bytes {
-            [a, b] => u32::from(u16::from_ne_bytes([a, b])),
-            [a, b, c, d] => u32::from_ne_bytes([a, b, c, d]),
-            _ => return None,
-        })
+        Some(item)
     }
 
     /// Prints the characters and the ranges of the lists of characters of
@@ -237,7 +233,7 @@ impl<U: CodeUnit> Printer<'_, U> {
         };
         let mut kind = kind & XCL_TYPE_MASK;
         let offset = self.get(link) << 1;
-        let Some(mut next_char) = self.listing.char_lists.len().checked_sub(offset) else {
+        let Some(mut next_char) = lists_size(self.listing.char_lists).checked_sub(offset) else {
             return;
         };
 

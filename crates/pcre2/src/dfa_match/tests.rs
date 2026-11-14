@@ -350,7 +350,7 @@ fn damaged_workspace_of_a_restart_does_not_panic() {
     };
     for (options, pattern) in patterns {
         let code = compile(pattern, options, None).unwrap();
-        let length = code.code.len() as u32;
+        let length = code.real_code().code.len() as u32;
         let mut data = MatchData::new(4);
         for round in 0..2000 {
             // Room for 33 states in a list and for a 34th one after it.
