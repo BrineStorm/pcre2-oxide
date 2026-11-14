@@ -4,7 +4,7 @@ the caller, call by call.
 
 Usage:
   original_memory.py [oracle directory] [output file]
-  original_memory.py --check <port library> [corpus file] [--failures]
+  original_memory.py --check <port library> [corpus file] [--failures] [--kinds a,b]
 
 The first form runs the libraries libpcre2-8-0.dll, libpcre2-16-0.dll and
 libpcre2-32-0.dll of the oracle directory (oracle-dll by default) and writes
@@ -12,6 +12,9 @@ tests/original_memory.txt. The second runs the library of the port, which
 has the three widths, and compares it with the corpus kind by kind. A
 request that fails ends the process of the port while it has its global
 allocator, so the cases that make a request fail run only with --failures.
+With --kinds the comparison counts only the kinds of calls that are named,
+such as the ones that already take the requests of the original, and the
+exit code tells whether all of their cases are equal.
 
 The calls get a general context with memory functions that note each call.
 A line of the output has the width, the kind of the call, the name of the
@@ -36,6 +39,8 @@ CODE_CORPUS = ROOT / "tests" / "original_code.txt"
 P, S, U, I = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int
 MALLOC = ctypes.CFUNCTYPE(P, S, P)
 FREE = ctypes.CFUNCTYPE(None, P, P)
+CALLOUT = ctypes.CFUNCTYPE(I, P, P)
+GUARD = ctypes.CFUNCTYPE(I, U, P)
 
 UTF, CASELESS, AUTO_CALLOUT = 0x00080000, 0x00000008, 0x00000004
 COPY_SUBJECT = 0x00004000
@@ -76,6 +81,12 @@ class Tracer:
             fn(f"{kind}_context_copy", P, P)
             fn(f"{kind}_context_free", None, P)
         fn("set_heap_limit", I, P, U)
+        fn("set_callout", I, P, CALLOUT, P)
+        fn("set_substitute_callout", I, P, CALLOUT, P)
+        fn("set_character_tables", I, P, P)
+        fn("set_compile_recursion_guard", I, P, GUARD, P)
+        self.callout_c = CALLOUT(lambda _block, _data: 0)
+        self.guard_c = GUARD(lambda _depth, _data: 0)
         fn("compile", P, P, S, U, ctypes.POINTER(I), ctypes.POINTER(S), P)
         fn("code_free", None, P)
         fn("code_copy", P, P)
@@ -236,6 +247,14 @@ def run_cases(t, failures):
         compiled(f"lookbehind after 128 groups, memory for {budget} blocks", "(a)" * 128 + "(?<=b)",
                  fail=budget)
     keep.append(compiled("no context", "(a)(b)c|d+", context=ctypes.c_void_p(None)))
+    guarded = t.compile_context_create(general)
+    t.set_compile_recursion_guard(guarded, t.guard_c, None)
+    keep.append(compiled("with a recursion guard", "((a)(?:b|c))+", context=guarded))
+    caller_tables = t.maketables(general)
+    table_context = t.compile_context_create(general)
+    t.set_character_tables(table_context, caller_tables)
+    keep.append(compiled("with tables of the caller", "(a)\\w+", context=table_context))
+    keep.append(compiled("with the same tables again", "[[:alpha:]]", context=table_context))
 
     md = t.step("matchdata", "from a pattern", lambda: t.match_data_create_from_pattern(code, general))
     small = [
@@ -257,6 +276,11 @@ def run_cases(t, failures):
         text, length = t.units(subject)
         t.step("match", name, lambda: t.match(code, text, length, 0, options, md, None), result=rc)
     t.step("match", "abc, bad offset", lambda: t.match(code, abc, abc_length, 9, 0, md, None), result=rc)
+    with_callout = compiled("a(?C1)b(?C\"x\")c", "a(?C1)b(?C\"x\")c", kind="match")
+    keep.append(with_callout)
+    t.set_callout(mcontext, t.callout_c, None)
+    t.step("match", "callouts of the caller",
+           lambda: t.match(with_callout, abc, abc_length, 0, 0, md, mcontext), result=rc)
     star = compiled("a*", "a*", kind="match")
     empty, _ = t.units("")
     t.step("match", "empty subject, copy", lambda: t.match(star, empty, 0, 0, COPY_SUBJECT, md, None), result=rc)
@@ -337,6 +361,8 @@ def run_cases(t, failures):
     substitute("with match data, copy of the subject", COPY_SUBJECT, md, None)
     for budget in failing(range(3)):
         substitute(f"no match data, memory for {budget} blocks", 0, None, mcontext, budget)
+    t.set_substitute_callout(mcontext, t.callout_c, None)
+    substitute("callouts of the caller", GLOBAL, md, mcontext)
 
     t.step("match", "xabcx", lambda: t.match(code, xabcx, xabcx_length, 0, 0, md, None), result=rc)
     string, length = P(), S()
@@ -410,6 +436,9 @@ def run_cases(t, failures):
     t.step("compile", "free null", lambda: t.code_free(None))
     for block in keep + [star, loop, big, nested, recursive]:
         t.code_free(block)
+    t.compile_context_free(guarded)
+    t.compile_context_free(table_context)
+    t.maketables_free(general, caller_tables)
     t.step("context", "free compile context", lambda: t.compile_context_free(ccontext))
     t.step("context", "free match context", lambda: t.match_context_free(mcontext))
     t.step("context", "free convert context", lambda: t.convert_context_free(vcontext))
@@ -457,7 +486,7 @@ def trace(lib, width, failures):
     return t.lines
 
 
-def compare(lines, corpus):
+def compare(lines, corpus, kinds=None):
     """Prints the cases of each kind that differ from the corpus."""
     expected = {}
     for line in corpus:
@@ -468,6 +497,8 @@ def compare(lines, corpus):
     shown = {}
     for line in lines:
         width, kind, name, events, result = line.split("\t")
+        if kinds and kind not in kinds:
+            continue
         key = (width, kind, name)
         index = seen.get(key, 0)
         seen[key] = index + 1
@@ -488,6 +519,11 @@ def compare(lines, corpus):
 def main(args):
     failures = "--failures" in args
     args = [arg for arg in args if arg != "--failures"]
+    kinds = None
+    if "--kinds" in args:
+        at = args.index("--kinds")
+        kinds = set(args[at + 1].split(","))
+        del args[at:at + 2]
     if args and args[0] == "--check":
         lib = ctypes.CDLL(str(pathlib.Path(args[1]).resolve()))
         corpus_file = pathlib.Path(args[2]) if len(args) > 2 else ROOT / "tests" / "original_memory.txt"
@@ -497,7 +533,7 @@ def main(args):
         corpus = [line for line in corpus_file.read_text().splitlines() if not line.startswith("#")]
         if not failures:
             corpus = [line for line in corpus if "memory for" not in line]
-        sys.exit(0 if compare(lines, corpus) else 1)
+        sys.exit(0 if compare(lines, corpus, kinds) else 1)
 
     oracle = pathlib.Path(args[0]) if args else ROOT / "oracle-dll"
     output = pathlib.Path(args[1]) if len(args) > 1 else ROOT / "tests" / "original_memory.txt"

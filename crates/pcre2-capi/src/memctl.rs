@@ -1,10 +1,16 @@
 //! Memory for the blocks that the interface hands out. After the memory
 //! control of pcre2_context.c and `pcre2_memctl` of pcre2_intmodedep.h.
 //!
-//! Each block starts with a header that has the functions of the general
-//! context it came from and its size, so that a block can be freed with
-//! nothing but its address, as `pcre2_substring_free()` does. The caller
-//! sees the address after the header.
+//! A block of `malloc` starts with a header that has the functions of the
+//! general context it came from and its size, so that it can be freed with
+//! nothing but its address. The caller sees the address after the header.
+//! The objects that do not yet have the layout of the original use it, and
+//! so does the allocator of the library.
+//!
+//! A block of `new_with_memctl` has the functions alone in front of it, as
+//! the strings, the lists of strings and the serialized data of the
+//! original, which `pcre2_substring_free()` and the like free by their
+//! address.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::ffi::c_void;
@@ -205,8 +211,6 @@ pub fn new_with_memctl(memctl: &Memctl, size: usize) -> *mut u8 {
         unsafe { memctl.give_back(base) };
         return ptr::null_mut();
     }
-    // The functions are found again by the address of the block alone.
-    let _ = base.expose_provenance();
     // SAFETY: the block has room for the functions and is aligned for them.
     unsafe {
         base.cast::<Memctl>().write(*memctl);
@@ -224,9 +228,10 @@ pub unsafe fn free_with_memctl(block: *mut u8) {
     if block.is_null() {
         return;
     }
-    let base: *mut u8 = ptr::with_exposed_provenance_mut(block.addr() - MEMCTL_SIZE);
-    // SAFETY: the functions lie in front of the block.
+    // SAFETY: the functions lie in front of the block, and the pointer of
+    // the caller keeps the right to the whole block.
     unsafe {
+        let base = block.sub(MEMCTL_SIZE);
         let memctl = base.cast::<Memctl>().read();
         memctl.give_back(base);
     }

@@ -1092,7 +1092,7 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
         mut options: u32,
         mut use_existing_match: bool,
         match_data: &mut MatchData<U>,
-        mcontext: Option<&MatchContext<U>>,
+        contexts: Contexts<'_, U>,
     ) -> Result<(i32, usize), Failure> {
         let code = self.code;
         let subject = self.subject;
@@ -1123,6 +1123,8 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
                 use_existing_match = false;
                 match_data.rc
             } else {
+                let mut fresh = None;
+                let mcontext = contexts.get(&mut fresh);
                 match_pattern(
                     code,
                     subject,
@@ -1170,6 +1172,8 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
             let extra_needed_start = self.out.extra_needed;
             self.expand(match_data)?;
 
+            let mut fresh = None;
+            let mcontext = contexts.get(&mut fresh);
             if let Some(callout) = mcontext.and_then(MatchContext::substitute_callout) {
                 if !self.out.overflowed {
                     let block = SubstituteCalloutBlock {
@@ -1318,7 +1322,90 @@ pub fn substitute<U: CodeUnit>(
     buffer: &mut [U],
     blength: &mut usize,
 ) -> i32 {
+    let contexts = Contexts::Fixed(mcontext);
+    substitute_in(
+        code,
+        subject,
+        start_offset,
+        options,
+        match_data,
+        contexts,
+        replacement,
+        buffer,
+        blength,
+    )
+}
+
+/// `substitute()` with a match context that `context` gives at each use, as
+/// the original reads the context of the caller for each match and before
+/// each substitute callout. A callout may change the context meanwhile.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn substitute_live<U: CodeUnit>(
+    code: &Code<U>,
+    subject: &[U],
+    start_offset: usize,
+    options: u32,
+    match_data: Option<&mut MatchData<U>>,
+    context: &dyn Fn() -> Option<MatchContext<U>>,
+    replacement: &[U],
+    buffer: &mut [U],
+    blength: &mut usize,
+) -> i32 {
+    let contexts = Contexts::Live(context);
+    substitute_in(
+        code,
+        subject,
+        start_offset,
+        options,
+        match_data,
+        contexts,
+        replacement,
+        buffer,
+        blength,
+    )
+}
+
+/// Where a substitution takes its match context from.
+#[derive(Clone, Copy)]
+enum Contexts<'a, U: CodeUnit> {
+    Fixed(Option<&'a MatchContext<U>>),
+    Live(&'a dyn Fn() -> Option<MatchContext<U>>),
+}
+
+impl<'a, U: CodeUnit> Contexts<'a, U> {
+    /// The context for one use. A context that is made for it stays in
+    /// `slot`.
+    fn get<'b>(self, slot: &'b mut Option<MatchContext<U>>) -> Option<&'b MatchContext<U>>
+    where
+        'a: 'b,
+    {
+        match self {
+            Contexts::Fixed(context) => context,
+            Contexts::Live(make) => {
+                *slot = make();
+                slot.as_ref()
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn substitute_in<U: CodeUnit>(
+    code: &Code<U>,
+    subject: &[U],
+    start_offset: usize,
+    options: u32,
+    match_data: Option<&mut MatchData<U>>,
+    contexts: Contexts<'_, U>,
+    replacement: &[U],
+    buffer: &mut [U],
+    blength: &mut usize,
+) -> i32 {
     *blength = PCRE2_UNSET;
+    // The case callout is read once at the start, as in the original.
+    let mut first = None;
+    let mcontext = contexts.get(&mut first);
 
     // A partial match cannot be replaced, and the text after one is not
     // known, so a partial match is allowed for the replacement alone.
@@ -1382,7 +1469,7 @@ pub fn substitute<U: CodeUnit>(
         options & !SUBSTITUTE_OPTIONS,
         use_existing_match,
         match_data,
-        mcontext,
+        contexts,
     );
     let rc = match result {
         Ok((subs, length)) => {

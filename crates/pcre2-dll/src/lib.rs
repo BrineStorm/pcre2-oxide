@@ -143,6 +143,51 @@ mod tests {
         }
     }
 
+    // Patterns compiled with the tables of the caller share a copy of them.
+    // The copy and the list of copies are no blocks of the caller, which
+    // gets every block back when it frees its objects, as in the original.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn tables_of_the_caller_leave_no_block_behind() {
+        let budget = Budget {
+            left: AtomicIsize::new(isize::MAX),
+            live: AtomicIsize::new(0),
+        };
+        let data = (&raw const budget).cast_mut().cast::<c_void>();
+        // SAFETY: every pointer is live where it is used, and each block is
+        // freed once.
+        unsafe {
+            let general =
+                bits8::general_context_create(Some(budget_malloc), Some(budget_free), data);
+            let tables = bits8::maketables(general);
+            let context = bits8::compile_context_create(general);
+            assert_eq!(bits8::set_character_tables(context, tables), 0);
+            let (mut error, mut offset) = (0, 0);
+            let codes: Vec<_> = [&b"(a)\\w+"[..], b"[[:alpha:]]+"]
+                .iter()
+                .map(|pattern| {
+                    let code = bits8::compile(
+                        pattern.as_ptr(),
+                        pattern.len(),
+                        0,
+                        &mut error,
+                        &mut offset,
+                        context,
+                    );
+                    assert!(!code.is_null());
+                    code
+                })
+                .collect();
+            for code in codes {
+                bits8::code_free(code);
+            }
+            bits8::compile_context_free(context);
+            bits8::maketables_free(general, tables);
+            bits8::general_context_free(general);
+        }
+        assert_eq!(budget.live.load(Ordering::SeqCst), 0);
+    }
+
     // The memory of the caller ends after each count of blocks in turn.
     // Every call then succeeds or reports the lack of memory, and the
     // process lives on.

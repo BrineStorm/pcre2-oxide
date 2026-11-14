@@ -60,7 +60,7 @@ pub use r#match::callout::{Callout, CalloutBlock};
 pub use r#match::match_pattern;
 pub use serialize::{serialize_decode, serialize_encode, serialize_get_number_of_codes};
 pub use substitute::{
-    substitute, SubstituteCallout, SubstituteCalloutBlock, SubstituteCaseCallout,
+    substitute, substitute_live, SubstituteCallout, SubstituteCalloutBlock, SubstituteCaseCallout,
 };
 pub use substring::{
     substring_copy_byname, substring_copy_bynumber, substring_get_byname, substring_get_bynumber,

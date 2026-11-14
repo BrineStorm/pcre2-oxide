@@ -159,7 +159,9 @@ impl<T> CallerChain<T> {
 
 impl<T: Copy + Default> Chain<T> for CallerChain<T> {
     fn push(&mut self, bytes: usize) -> bool {
-        const { assert!(align_of::<T>() <= LINK_BYTES) };
+        // The values start after two words, which keeps them aligned in a
+        // block that is aligned for a word.
+        const { assert!(align_of::<T>() <= align_of::<usize>()) };
         if bytes < LINK_BYTES {
             return false;
         }
@@ -249,6 +251,11 @@ impl Memory for Memctl {
     type Chain<T: Copy + Default> = CallerChain<T>;
 
     fn block<T: Copy + Default>(&self, bytes: usize) -> Option<CallerBlock<T>> {
+        // The original asks for no empty block. `malloc(0)` differs between
+        // C libraries.
+        if bytes == 0 {
+            return None;
+        }
         let start = self.request(bytes).cast::<T>();
         if start.is_null() {
             return None;
@@ -348,6 +355,74 @@ mod tests {
             assert!(copy_caller_object::<Object>(ptr::null()).is_null());
         }
         assert_eq!(events(), "+32 +32 - -");
+    }
+
+    /// Functions that give blocks one byte past an aligned address.
+    unsafe extern "C" fn odd_malloc(size: usize, data: *mut c_void) -> *mut c_void {
+        EVENTS.lock().unwrap().push(format!("+{size}"));
+        // SAFETY: an ordinary request of the C library, one byte larger.
+        unsafe { libc::malloc(size + 1, data).cast::<u8>().add(1).cast() }
+    }
+
+    unsafe extern "C" fn odd_free(block: *mut c_void, data: *mut c_void) {
+        EVENTS.lock().unwrap().push(String::from("-"));
+        // SAFETY: the block came from `odd_malloc`.
+        unsafe { libc::free(block.cast::<u8>().sub(1).cast(), data) }
+    }
+
+    /// Functions that refuse every request after the first one.
+    unsafe extern "C" fn once_malloc(size: usize, data: *mut c_void) -> *mut c_void {
+        let mut events = EVENTS.lock().unwrap();
+        if events.iter().any(|event| event.starts_with('+')) {
+            events.push(format!("+{size}!"));
+            return ptr::null_mut();
+        }
+        events.push(format!("+{size}"));
+        // SAFETY: an ordinary request of the C library.
+        unsafe { libc::malloc(size, data) }
+    }
+
+    #[test]
+    fn blocks_that_are_not_aligned_go_back_at_once() {
+        let _serial = SERIAL.lock().unwrap();
+        events();
+        let odd = Memctl {
+            malloc: Some(odd_malloc),
+            free: Some(odd_free),
+            data: ptr::null_mut(),
+        };
+        let object = new_caller_object(
+            &odd,
+            Object {
+                memctl: odd,
+                value: 1,
+            },
+        );
+        assert!(object.is_null());
+        assert!(odd.block::<u32>(16).is_none());
+        assert!(!odd.chain::<u32>().push(32));
+        assert!(crate::memctl::new_with_memctl(&odd, 8).is_null());
+        assert_eq!(events(), "+32 - +16 - +32 - +32 -");
+        assert!(NOTING.block::<u8>(0).is_none());
+        assert_eq!(events(), "");
+    }
+
+    #[test]
+    fn a_list_that_cannot_grow_keeps_its_blocks() {
+        let _serial = SERIAL.lock().unwrap();
+        events();
+        let once = Memctl {
+            malloc: Some(once_malloc),
+            free: Some(noting_free),
+            data: ptr::null_mut(),
+        };
+        let mut chain = once.chain::<u64>();
+        assert!(chain.push(LINK_BYTES + 16));
+        assert!(!chain.push(LINK_BYTES + 32));
+        assert_eq!(chain.len(), 1);
+        assert_eq!(chain.get(0), [0, 0]);
+        drop(chain);
+        assert_eq!(events(), "+32 +48! -");
     }
 
     #[test]

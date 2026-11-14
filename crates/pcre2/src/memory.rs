@@ -104,7 +104,10 @@ pub struct HeapChain<T>(VecDeque<Vec<T>>);
 
 impl<T: Copy + Default> Chain<T> for HeapChain<T> {
     fn push(&mut self, bytes: usize) -> bool {
-        let count = bytes.saturating_sub(LINK_BYTES) / size_of::<T>().max(1);
+        if bytes < LINK_BYTES {
+            return false;
+        }
+        let count = (bytes - LINK_BYTES) / size_of::<T>().max(1);
         let mut block = Vec::new();
         if block.try_reserve_exact(count).is_err() || self.0.try_reserve(1).is_err() {
             return false;
@@ -134,6 +137,10 @@ impl Memory for Heap {
     type Chain<T: Copy + Default> = HeapChain<T>;
 
     fn block<T: Copy + Default>(&self, bytes: usize) -> Option<HeapBlock<T>> {
+        // As the memory of a caller, which gives no empty block.
+        if bytes == 0 {
+            return None;
+        }
         let capacity = bytes / size_of::<T>().max(1);
         let mut values = Vec::new();
         values.try_reserve_exact(capacity).ok()?;
@@ -294,6 +301,8 @@ pub(crate) mod tests {
         assert_eq!(chain.get(0), [0; 5]);
         assert!(chain.get(4).is_empty());
         assert!(!chain.push(usize::MAX));
+        assert!(!chain.push(LINK_BYTES - 1));
+        assert!(Heap.block::<u8>(0).is_none());
     }
 
     #[test]

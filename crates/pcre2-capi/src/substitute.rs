@@ -6,7 +6,7 @@ use std::ffi::{c_int, c_void};
 use std::sync::Arc;
 
 use pcre2_rs::{
-    substitute, CodeUnit, MatchData, SubstituteCallout, SubstituteCalloutBlock,
+    substitute_live, CodeUnit, MatchData, SubstituteCallout, SubstituteCalloutBlock,
     SubstituteCaseCallout, PCRE2_ERROR_BADOFFSET, PCRE2_ERROR_BADOPTION, PCRE2_ERROR_NOMEMORY,
     PCRE2_ERROR_NULL, PCRE2_PARTIAL_HARD, PCRE2_PARTIAL_SOFT, PCRE2_SUBSTITUTE_REPLACEMENT_ONLY,
     PCRE2_UNSET,
@@ -88,19 +88,18 @@ pub unsafe fn substitute_<U: CodeUnit>(
         } else {
             std::slice::from_raw_parts_mut(buffer, room)
         };
-        // A copy of the context, as for a match.
-        let context = mcontext.as_ref().map(MatchContext::core);
-        let callouts = context
-            .as_ref()
-            .is_some_and(pcre2_rs::MatchContext::has_callouts);
+        // The context of the caller is read for each match and before each
+        // substitute callout, as a callout may change it.
+        let context = || mcontext.as_ref().map(MatchContext::core);
+        let callouts = mcontext.as_ref().is_some_and(MatchContext::has_callouts);
         let mut call = |data: Option<&mut MatchData<U>>| {
-            substitute(
+            substitute_live(
                 code,
                 subject,
                 start_offset,
                 options,
                 data,
-                context.as_ref(),
+                &context,
                 replacement,
                 buffer,
                 blength,

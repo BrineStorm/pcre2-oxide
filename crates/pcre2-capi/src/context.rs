@@ -16,6 +16,7 @@ use crate::substitute::{
     case_callout_of, substitute_callout_of, CaseCalloutFnC, SubstituteCalloutFnC,
 };
 
+use crate::allocator::with_memctl;
 use crate::caller::{new_caller_object, CallerObject};
 use crate::libc;
 use crate::memctl::{FreeFn, MallocFn, Memctl};
@@ -101,12 +102,23 @@ impl CompileContext {
     }
 
     /// The context of the library for a compilation, with the guard of the
-    /// caller and the tables that the pointer of the caller has now.
+    /// caller and the tables that the pointer of the caller has now. Its
+    /// memory, and that of the copy of the tables, which a pattern may
+    /// share with others, is that of Rust, as the original asks the caller
+    /// for none.
     ///
     /// # Safety
     ///
     /// The tables of the caller are still alive.
     pub unsafe fn core(&self) -> pcre2_rs::CompileContext {
+        // SAFETY: the caller promises the tables.
+        with_memctl(Memctl::DEFAULT, || unsafe { self.make_core() })
+    }
+
+    /// # Safety
+    ///
+    /// As for `core`.
+    unsafe fn make_core(&self) -> pcre2_rs::CompileContext {
         let mut core = self.numbers();
         if !self.tables.is_null() {
             // SAFETY: the caller promises the tables.
@@ -207,10 +219,22 @@ impl<U: CodeUnit> MatchContext<U> {
         rc
     }
 
+    /// Whether the caller set a callout of any kind.
+    pub fn has_callouts(&self) -> bool {
+        self.callout.is_some()
+            || self.substitute_callout.is_some()
+            || self.substitute_case_callout.is_some()
+    }
+
     /// The context of the library for a call, with the callouts of the
     /// caller. The call works with it as the original copies what it needs
-    /// at the start, so that a callout may change or free the context.
+    /// at the start, so that a callout may change or free the context. Its
+    /// memory is that of Rust, as the original asks the caller for none.
     pub fn core(&self) -> pcre2_rs::MatchContext<U> {
+        with_memctl(Memctl::DEFAULT, || self.make_core())
+    }
+
+    fn make_core(&self) -> pcre2_rs::MatchContext<U> {
         let mut core = self.numbers();
         let data = self.callout_data;
         core.set_callout(self.callout.map(|f| callout_of(f, data)));
