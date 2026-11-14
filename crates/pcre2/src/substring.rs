@@ -17,8 +17,8 @@ pub fn substring_nametable_scan<U: CodeUnit>(
     code: &Code<U>,
     name: &[U],
 ) -> Result<(usize, usize), i32> {
-    let table = NameTable::of(&code.re);
-    let count = usize::from(code.re.name_count);
+    let table = NameTable::of(code.real_code());
+    let count = usize::from(code.real_code().name_count);
     let (mut bot, mut top) = (0, count);
     while top > bot {
         let mid = (top + bot) / 2;
@@ -48,7 +48,7 @@ pub fn substring_number_from_name<U: CodeUnit>(code: &Code<U>, name: &[U]) -> Re
     if first != last {
         return Err(PCRE2_ERROR_NOUNIQUESUBSTRING);
     }
-    Ok(NameTable::of(&code.re).number(first))
+    Ok(NameTable::of(code.real_code()).number(first))
 }
 
 /// The length of a captured string, `pcre2_substring_length_bynumber()`.
@@ -69,7 +69,7 @@ pub fn substring_length_bynumber<U: CodeUnit>(
     }
     // After a DFA match the vector has matches, as many as the return
     // code says, or a full vector for a return code of zero.
-    if !match_data.matched_by_dfa && number > u32::from(code.re.top_bracket) {
+    if !match_data.matched_by_dfa && number > u32::from(code.real_code().top_bracket) {
         return Err(PCRE2_ERROR_NOSUBSTRING);
     }
     if number >= u32::from(match_data.oveccount) {
@@ -146,7 +146,7 @@ fn first_set_number<U: CodeUnit>(
     }
     let (first, last) = substring_nametable_scan(code, name)?;
     let mut failure = PCRE2_ERROR_UNAVAILABLE;
-    for number in NameTable::of(&code.re).numbers(first, last - first + 1) {
+    for number in NameTable::of(code.real_code()).numbers(first, last - first + 1) {
         if number < u32::from(match_data.oveccount) {
             if match_data.ovector[2 * number as usize] != PCRE2_UNSET {
                 return Ok(number);

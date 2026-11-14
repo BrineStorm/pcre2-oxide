@@ -200,7 +200,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
     fn named_numbers(&self, ecode: usize) -> impl Iterator<Item = u32> + '_ {
         let first = self.imm2(ecode + 1) as usize;
         let count = self.imm2(ecode + 1 + U::IMM2_SIZE) as usize;
-        NameTable::of(self.re).numbers(first, count)
+        NameTable::of(*self.re).numbers(first, count)
     }
 
     /// `OP_COND` and `OP_SCOND`. The condition picks the first branch or

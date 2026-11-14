@@ -15,7 +15,7 @@ use crate::match_data::MatchData;
 fn bumpalong<U: CodeUnit>(code: &Code<U>, subject: &[U], offset: usize) -> usize {
     let unit = |at: usize| subject.get(at).map(|unit| unit.to_u32());
     if unit(offset) == Some(0x0d) && unit(offset + 1) == Some(0x0a) {
-        let newline = u32::from(code.re.newline_convention);
+        let newline = u32::from(code.real_code().newline_convention);
         if matches!(
             newline,
             PCRE2_NEWLINE_CRLF | PCRE2_NEWLINE_ANY | PCRE2_NEWLINE_ANYCRLF
@@ -24,7 +24,7 @@ fn bumpalong<U: CodeUnit>(code: &Code<U>, subject: &[U], offset: usize) -> usize
         }
     }
     let next = offset + 1;
-    if code.re.overall_options & PCRE2_UTF != 0 {
+    if code.real_code().overall_options & PCRE2_UTF != 0 {
         skip_continuation(subject, next, subject.len())
     } else {
         next

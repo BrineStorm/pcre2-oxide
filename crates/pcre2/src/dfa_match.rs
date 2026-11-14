@@ -45,7 +45,7 @@ const INTS_PER_STATEBLOCK: usize = 3;
 /// The data of a match that does not change from one start position to
 /// the next, `dfa_match_block` of the original.
 pub(crate) struct MatchBlock<'a, U: CodeUnit = u8> {
-    re: &'a RealCode<U>,
+    re: RealCode<'a, U>,
     code: &'a [U],
     /// The subject. Its start is the start of the processed string.
     subject: &'a [U],
@@ -127,7 +127,7 @@ fn run_dfa_match<U: CodeUnit>(
     mcontext: Option<&MatchContext<U>>,
     workspace: &mut [i32],
 ) -> i32 {
-    let re = &code.re;
+    let re = code.real_code();
     let original_options = options;
     let mut options = options;
     let length = subject.len();
@@ -225,7 +225,7 @@ fn run_dfa_match<U: CodeUnit>(
 
     let mut mb = MatchBlock {
         re,
-        code: &re.code,
+        code: re.code,
         subject,
         end_subject,
         start_offset,
@@ -252,7 +252,7 @@ fn run_dfa_match<U: CodeUnit>(
         call: None,
     };
     let at = StartSubject {
-        re,
+        re: re.header,
         subject,
         end_subject,
         utf,

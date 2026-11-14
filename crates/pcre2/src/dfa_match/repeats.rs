@@ -283,7 +283,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
             (code + 1, code + 1 + U::CLASS_MAP_SIZE)
         };
         let data = self.code.get(data_start..ecode).unwrap_or(&[]);
-        let isinclass = clen > 0 && class_matches(op, c, data, &self.re.char_lists, self.utf);
+        let isinclass = clen > 0 && class_matches(op, c, data, self.re.char_lists, self.utf);
         let next_state_offset = ecode as i32;
 
         let repeat = self.op(ecode);

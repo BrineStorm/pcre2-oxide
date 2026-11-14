@@ -770,7 +770,7 @@ mod tests {
         let pattern = "(?<ab>[\\x{100}\\x{102}\\x{104}\\x{106}\\x{108}\\x{10a}])\
                        [\\x{200}\\x{202}\\x{204}\\x{206}\\x{208}\\x{20a}\\x{20c}]";
         let code = crate::compile(pattern.as_bytes(), PCRE2_UTF, None).expect("a valid pattern");
-        let re = &code.re;
+        let re = code.real_code();
         let u16s = |values: &[u16]| -> Vec<u8> {
             values
                 .iter()
@@ -785,7 +785,7 @@ mod tests {
         let mut expected = vec![0, 1, b'a', b'b', 0, 0, 0, 0];
         expected.extend(u16s(&[7, 0x401, 0x405, 0x409, 0x40d, 0x411, 0x415, 0x419]));
         expected.extend(u16s(&[0xdead, 6, 0x201, 0x205, 0x209, 0x20d, 0x211, 0x215]));
-        assert_eq!([&re.name_table[..], &re.char_lists[..]].concat(), expected);
+        assert_eq!([re.name_table, re.char_lists].concat(), expected);
 
         // A class has the distance from its lists to the code in units of
         // two bytes.
@@ -803,11 +803,11 @@ mod tests {
 
         // The function that matches a class finds the lists there.
         let data = |class: usize| &re.code[class + 1 + LINK_SIZE..];
-        assert!(xclass(0x104, data(first), &re.char_lists, true));
-        assert!(!xclass(0x103, data(first), &re.char_lists, true));
-        assert!(!xclass(0x20c, data(first), &re.char_lists, true));
-        assert!(xclass(0x20c, data(second), &re.char_lists, true));
-        assert!(!xclass(0x10a, data(second), &re.char_lists, true));
+        assert!(xclass(0x104, data(first), re.char_lists, true));
+        assert!(!xclass(0x103, data(first), re.char_lists, true));
+        assert!(!xclass(0x20c, data(first), re.char_lists, true));
+        assert!(xclass(0x20c, data(second), re.char_lists, true));
+        assert!(!xclass(0x10a, data(second), re.char_lists, true));
     }
 
     #[test]
@@ -831,7 +831,7 @@ mod tests {
     fn class_in_utf_mode_is_a_map_an_extended_class_or_any_character() {
         let code_of = |pattern: &str| {
             let code = crate::compile(pattern.as_bytes(), PCRE2_UTF, None).expect("a pattern");
-            code.re.code[1 + LINK_SIZE..code.re.code.len() - 2 - LINK_SIZE].to_vec()
+            code.code[1 + LINK_SIZE..code.code.len() - 2 - LINK_SIZE].to_vec()
         };
 
         // Characters from 256 on are items after the map.

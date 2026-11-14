@@ -29,11 +29,11 @@ use crate::consts::*;
 use crate::context::CompileContext;
 use crate::find_bracket::{find_bracket, find_recurse};
 use crate::internal::{
-    CBITS_OFFSET, CTYPES_OFFSET, FCC_OFFSET, MAX_UTF_CODE_POINT, OP_BRA, OP_END, PCRE2_BSR_SET,
-    PCRE2_DEREF_TABLES, PCRE2_FIRSTCASELESS, PCRE2_FIRSTMAPSET, PCRE2_FIRSTSET, PCRE2_HASACCEPT,
-    PCRE2_LASTCASELESS, PCRE2_LASTSET, PCRE2_MATCH_EMPTY, PCRE2_NE_ATST_SET, PCRE2_NL_SET,
-    PCRE2_NOJIT, PCRE2_NOTEMPTY_SET, PCRE2_OPTIM_AUTO_POSSESS, PCRE2_OPTIM_DOTSTAR_ANCHOR,
-    PCRE2_OPTIM_START_OPTIMIZE, PCRE2_STARTLINE,
+    CBITS_OFFSET, CTYPES_OFFSET, FCC_OFFSET, MAGIC_NUMBER, MAX_UTF_CODE_POINT, OP_BRA, OP_END,
+    PCRE2_BSR_SET, PCRE2_DEREF_TABLES, PCRE2_FIRSTCASELESS, PCRE2_FIRSTMAPSET, PCRE2_FIRSTSET,
+    PCRE2_HASACCEPT, PCRE2_LASTCASELESS, PCRE2_LASTSET, PCRE2_MATCH_EMPTY, PCRE2_NE_ATST_SET,
+    PCRE2_NL_SET, PCRE2_NOJIT, PCRE2_NOTEMPTY_SET, PCRE2_OPTIM_AUTO_POSSESS,
+    PCRE2_OPTIM_DOTSTAR_ANCHOR, PCRE2_OPTIM_START_OPTIMIZE, PCRE2_STARTLINE, TABLES_LENGTH,
 };
 use crate::newline::Newline;
 use crate::reader;
@@ -172,10 +172,16 @@ impl CompileError {
     }
 }
 
-/// A compiled pattern, of 8-bit code units unless `U` says otherwise.
+/// A compiled pattern, of 8-bit code units unless `U` says otherwise. It
+/// has the parts of the block of the original, which `RealCode` shows to
+/// the code that reads a pattern.
 #[derive(Debug, Clone)]
 pub struct Code<U: CodeUnit = u8> {
-    pub(crate) re: RealCode<U>,
+    pub(crate) header: Header,
+    pub(crate) tables: Tables,
+    pub(crate) name_table: Vec<U>,
+    pub(crate) char_lists: Vec<u8>,
+    pub(crate) code: Vec<U>,
 }
 
 impl<U: CodeUnit> Code<U> {
@@ -184,17 +190,17 @@ impl<U: CodeUnit> Code<U> {
     /// pointers to two patterns.
     #[doc(hidden)]
     pub fn id(&self) -> usize {
-        self.re.code.as_ptr().addr()
+        self.code.as_ptr().addr()
     }
 
     /// `pcre2_code_copy_with_tables()`. A copy of the pattern with a copy of
     /// its character tables, which it has to itself. `clone()` is
     /// `pcre2_code_copy()`, which shares the tables.
     pub fn copy_with_tables(&self) -> Code<U> {
-        let mut re = self.re.clone();
-        re.tables = Tables::Shared(std::sync::Arc::new(*re.tables));
-        re.flags |= PCRE2_DEREF_TABLES;
-        Code { re }
+        let mut copy = self.clone();
+        copy.tables = Tables::Shared(std::sync::Arc::new(*copy.tables));
+        copy.header.flags |= PCRE2_DEREF_TABLES;
+        copy
     }
 
     /// Lets the pattern match in subjects with invalid UTF, as
@@ -202,32 +208,80 @@ impl<U: CodeUnit> Code<U> {
     /// original, also without JIT.
     #[doc(hidden)]
     pub fn allow_invalid_utf(&mut self) {
-        self.re.overall_options |= PCRE2_MATCH_INVALID_UTF;
+        self.header.overall_options |= PCRE2_MATCH_INVALID_UTF;
     }
 
-    /// The contents of the compiled pattern, for the test driver.
+    /// The contents of the compiled pattern, for the code that reads it.
     #[doc(hidden)]
-    pub fn real_code(&self) -> &RealCode<U> {
-        &self.re
+    #[inline]
+    pub fn real_code(&self) -> RealCode<'_, U> {
+        RealCode {
+            header: &self.header,
+            tables: &self.tables,
+            name_table: &self.name_table,
+            char_lists: &self.char_lists,
+            code: &self.code,
+        }
     }
 
-    /// A compiled pattern made of its contents, for the tests that run the
-    /// code of the original.
+    /// The fields of the header, for the test driver, which sets flags in a
+    /// compiled pattern as the one of the original does.
     #[doc(hidden)]
-    pub fn from_real_code(re: RealCode<U>) -> Self {
-        Code { re }
+    pub fn header_mut(&mut self) -> &mut Header {
+        &mut self.header
+    }
+
+    /// A compiled pattern made of its parts, also for the tests that run
+    /// the code of the original. The lists of characters have their padding
+    /// in front. The sizes and the magic number of the header are set here.
+    #[doc(hidden)]
+    pub fn from_parts(
+        mut header: Header,
+        tables: Tables,
+        name_table: Vec<U>,
+        char_lists: Vec<u8>,
+        code: Vec<U>,
+    ) -> Self {
+        let unit = U::WIDTH as usize / 8;
+        let code_start = REAL_CODE_SIZE + name_table.len() * unit + char_lists.len();
+        header.magic_number = MAGIC_NUMBER;
+        header.code_start = code_start as u64;
+        header.blocksize = (code_start + code.len() * unit) as u64;
+        Code {
+            header,
+            tables,
+            name_table,
+            char_lists,
+            code,
+        }
     }
 }
 
-/// The contents of a compiled pattern. `pcre2_real_code` of the original,
-/// with the table of names and the code that follow it there.
+/// The size of `pcre2_real_code`, the header of a compiled pattern in the
+/// 64-bit build of the original.
+pub(crate) const REAL_CODE_SIZE: usize = 152;
+
+/// The offset in `pcre2_real_code` of its first field after the pointers,
+/// which are the memory functions, the tables and the JIT code.
+pub(crate) const HEADER_OFFSET: usize = 40;
+
+/// The fields of `pcre2_real_code` after its pointers, with the layout of
+/// the 64-bit build of the original, where they are the bytes from 40 to
+/// 152 of the block of a compiled pattern. The alignment keeps the size on
+/// a machine that aligns 64-bit numbers to four bytes.
 #[doc(hidden)]
-#[derive(Debug, Clone)]
-pub struct RealCode<U: CodeUnit = u8> {
-    /// The character tables.
-    pub tables: Tables,
+#[repr(C, align(8))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Header {
     /// The code units below 256 that can start a match.
     pub start_bitmap: [u8; 32],
+    /// The size of the block of the original in bytes, with the whole of
+    /// `pcre2_real_code`, the table of names, the lists of characters and
+    /// the code.
+    pub blocksize: u64,
+    /// The offset of the code in that block, in bytes.
+    pub code_start: u64,
+    pub magic_number: u32,
     /// The options of the caller.
     pub compile_options: u32,
     /// The options with the ones that the pattern sets.
@@ -252,28 +306,71 @@ pub struct RealCode<U: CodeUnit = u8> {
     pub name_entry_size: u16,
     pub name_count: u16,
     pub optimization_flags: u32,
+}
+
+// The layout of `pcre2_real_code` in pcre2_intmodedep.h.
+const _: () = {
+    use std::mem::{offset_of, size_of};
+    assert!(size_of::<Header>() == REAL_CODE_SIZE - HEADER_OFFSET);
+    assert!(offset_of!(Header, start_bitmap) == 40 - HEADER_OFFSET);
+    assert!(offset_of!(Header, blocksize) == 72 - HEADER_OFFSET);
+    assert!(offset_of!(Header, code_start) == 80 - HEADER_OFFSET);
+    assert!(offset_of!(Header, magic_number) == 88 - HEADER_OFFSET);
+    assert!(offset_of!(Header, compile_options) == 92 - HEADER_OFFSET);
+    assert!(offset_of!(Header, overall_options) == 96 - HEADER_OFFSET);
+    assert!(offset_of!(Header, extra_options) == 100 - HEADER_OFFSET);
+    assert!(offset_of!(Header, flags) == 104 - HEADER_OFFSET);
+    assert!(offset_of!(Header, limit_heap) == 108 - HEADER_OFFSET);
+    assert!(offset_of!(Header, limit_match) == 112 - HEADER_OFFSET);
+    assert!(offset_of!(Header, limit_depth) == 116 - HEADER_OFFSET);
+    assert!(offset_of!(Header, first_codeunit) == 120 - HEADER_OFFSET);
+    assert!(offset_of!(Header, last_codeunit) == 124 - HEADER_OFFSET);
+    assert!(offset_of!(Header, bsr_convention) == 128 - HEADER_OFFSET);
+    assert!(offset_of!(Header, newline_convention) == 130 - HEADER_OFFSET);
+    assert!(offset_of!(Header, max_lookbehind) == 132 - HEADER_OFFSET);
+    assert!(offset_of!(Header, minlength) == 134 - HEADER_OFFSET);
+    assert!(offset_of!(Header, top_bracket) == 136 - HEADER_OFFSET);
+    assert!(offset_of!(Header, top_backref) == 138 - HEADER_OFFSET);
+    assert!(offset_of!(Header, name_entry_size) == 140 - HEADER_OFFSET);
+    assert!(offset_of!(Header, name_count) == 142 - HEADER_OFFSET);
+    assert!(offset_of!(Header, optimization_flags) == 144 - HEADER_OFFSET);
+};
+
+/// The contents of a compiled pattern as the code that reads it sees them.
+/// `pcre2_real_code` of the original, with the table of names, the lists of
+/// characters and the code that follow it there. The fields of the header
+/// are read through the view, as in `re.flags`.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct RealCode<'a, U: CodeUnit = u8> {
+    pub header: &'a Header,
+    /// The character tables.
+    pub tables: &'a [u8; TABLES_LENGTH],
     /// The table of names, in which an entry has the number of a group and
     /// its name. The original keeps it between the header and the code.
-    pub name_table: Vec<U>,
+    pub name_table: &'a [U],
     /// The lists of characters of the extended classes, which follow the
     /// table of names in the original. They start at a multiple of four
     /// bytes after padding and end where the code starts. The code refers
     /// to them by their distance from that end.
-    pub char_lists: Vec<u8>,
-    pub code: Vec<U>,
+    pub char_lists: &'a [u8],
+    pub code: &'a [U],
 }
 
-/// The size of `pcre2_real_code`, the header of a compiled pattern in the
-/// 64-bit build of the original.
-pub(crate) const REAL_CODE_SIZE: usize = 152;
+impl<U: CodeUnit> Clone for RealCode<'_, U> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
 
-impl<U: CodeUnit> RealCode<U> {
-    /// The size of the compiled pattern in the original, with its header,
-    /// the table of names, the lists of characters and the code, in bytes.
-    /// `blocksize` of `pcre2_real_code`.
-    pub fn block_size(&self) -> usize {
-        let unit = U::WIDTH as usize / 8;
-        REAL_CODE_SIZE + (self.name_table.len() + self.code.len()) * unit + self.char_lists.len()
+impl<U: CodeUnit> Copy for RealCode<'_, U> {}
+
+impl<U: CodeUnit> std::ops::Deref for RealCode<'_, U> {
+    type Target = Header;
+
+    #[inline]
+    fn deref(&self) -> &Header {
+        self.header
     }
 }
 
@@ -995,8 +1092,7 @@ fn finish_compile<U: CodeUnit>(
         }
     }
 
-    let mut re = RealCode {
-        tables: ccontext.character_tables(),
+    let mut header = Header {
         start_bitmap: [0; 32],
         compile_options: start.options,
         overall_options,
@@ -1016,31 +1112,41 @@ fn finish_compile<U: CodeUnit>(
         name_entry_size: cb.name_entry_size,
         name_count: names as u16,
         optimization_flags: start.optim_flags,
-        name_table: std::mem::take(&mut cb.name_table),
-        char_lists,
-        code,
+        // The sizes and the magic number are set with the parts.
+        ..Header::default()
     };
+    let tables = ccontext.character_tables();
+    let name_table = std::mem::take(&mut cb.name_table);
 
     if start.optim_flags & PCRE2_OPTIM_START_OPTIMIZE != 0 {
         // The study finds the least length of a match and the code units
         // that can start one. Broken code is an internal error, as in the
         // original. No memory for the lists of the groups that its scans
         // are inside gives the error of the other lists of the compiler.
-        match crate::study::study(&mut re) {
-            Ok(()) => {}
+        let re = RealCode {
+            header: &header,
+            tables: &tables,
+            name_table: &name_table,
+            char_lists: &char_lists,
+            code: &code,
+        };
+        header = match crate::study::study(re) {
+            Ok(studied) => studied,
             Err(crate::study::STUDY_NO_MEMORY) => return Err(CompileError::new(ERR21, 0)),
             Err(_) => return Err(CompileError::new(ERR31, 0)),
-        }
+        };
         // A map of starting code units implies a length of one or more.
-        if re.flags & PCRE2_FIRSTMAPSET != 0 && minminlength == 0 {
+        if header.flags & PCRE2_FIRSTMAPSET != 0 && minminlength == 0 {
             minminlength = 1;
         }
         // The length that the first and the required code unit imply
         // stands when the study found less or nothing.
-        re.minlength = re.minlength.max(minminlength);
+        header.minlength = header.minlength.max(minminlength);
     }
 
-    Ok(Code { re })
+    Ok(Code::from_parts(
+        header, tables, name_table, char_lists, code,
+    ))
 }
 
 #[cfg(test)]
@@ -1539,7 +1645,10 @@ mod tests {
             let mut context = CompileContext::new();
             context.set_parens_nest_limit(100_000);
             compile(&units, 0, Some(&context))
-                .map(|code| (code.re.minlength, code.re.flags & PCRE2_FIRSTMAPSET != 0))
+                .map(|code| {
+                    let re = code.real_code();
+                    (re.minlength, re.flags & PCRE2_FIRSTMAPSET != 0)
+                })
                 .map_err(|e| e.code)
         })
     }
@@ -1648,9 +1757,8 @@ mod tests {
             b"(?m)^(?:b|c){0,1500}c",
         ] {
             let pattern = pattern.to_vec();
-            let here = compile(&pattern, 0, None).map(|code| code.real_code().clone());
-            let small =
-                with_small_stack(move || compile(&pattern, 0, None).map(|c| c.real_code().clone()));
+            let here = compile(&pattern, 0, None).map(|code| code.header);
+            let small = with_small_stack(move || compile(&pattern, 0, None).map(|c| c.header));
             let (here, small) = (here.unwrap(), small.unwrap());
             assert_eq!(
                 (
@@ -1674,42 +1782,39 @@ mod tests {
         let inside = |open: &str, middle: &str, depth: usize| {
             [&open.repeat(depth), middle, &")".repeat(depth)].concat()
         };
-        let re = |pattern: String| {
-            let code = compile(pattern.as_bytes(), 0, None).expect(&pattern);
-            code.real_code().clone()
-        };
+        let re = |pattern: String| compile(pattern.as_bytes(), 0, None).expect(&pattern);
         // The depths go past the fixed places of the stacks of the passes.
         // The original finds the same, as its library tells.
         for depth in 1..=20 {
             // The least length, with a group that a reference leads to.
             let code = re(inside("(", "ab", depth) + r"\1");
-            assert_eq!(code.minlength, 4, "{depth}");
+            assert_eq!(code.header.minlength, 4, "{depth}");
 
             // The map of the code units that start a match.
             let code = re(inside("(?:", "[ab]", depth) + "c");
             let mut map = [0; 32];
             map[usize::from(b'a') / 8] = 0b110;
-            assert_ne!(code.flags & PCRE2_FIRSTMAPSET, 0, "{depth}");
-            assert_eq!(code.start_bitmap, map, "{depth}");
+            assert_ne!(code.header.flags & PCRE2_FIRSTMAPSET, 0, "{depth}");
+            assert_eq!(code.header.start_bitmap, map, "{depth}");
 
             // The anchoring, through groups and through a row of branches
             // that start with one.
             let code = re(inside("(", "^a", depth));
-            assert_ne!(code.overall_options & PCRE2_ANCHORED, 0, "{depth}");
+            assert_ne!(code.header.overall_options & PCRE2_ANCHORED, 0, "{depth}");
             let branches = vec!["(^a)"; depth].join("|");
             let code = re(branches.clone());
-            assert_ne!(code.overall_options & PCRE2_ANCHORED, 0, "{depth}");
+            assert_ne!(code.header.overall_options & PCRE2_ANCHORED, 0, "{depth}");
             let code = re(format!("(?m){branches}"));
-            assert_ne!(code.flags & PCRE2_STARTLINE, 0, "{depth}");
+            assert_ne!(code.header.flags & PCRE2_STARTLINE, 0, "{depth}");
 
             // The code unit that the assertions at the start require.
             let code = re(inside("(?=", "a", depth) + r"\w");
-            assert_ne!(code.flags & PCRE2_FIRSTSET, 0, "{depth}");
-            assert_eq!(code.first_codeunit, u32::from(b'a'), "{depth}");
+            assert_ne!(code.header.flags & PCRE2_FIRSTSET, 0, "{depth}");
+            assert_eq!(code.header.first_codeunit, u32::from(b'a'), "{depth}");
 
             // The length of a lookbehind.
             let code = re(format!("(?<={})c", inside("(", "ab", depth)));
-            assert_eq!(code.max_lookbehind, 2, "{depth}");
+            assert_eq!(code.header.max_lookbehind, 2, "{depth}");
 
             // A repeat becomes possessive when no group of a row of
             // optional ones can start with its character.
@@ -1747,7 +1852,7 @@ mod tests {
 
     #[test]
     fn class_with_cr_or_lf_marks_the_pattern() {
-        let flags = |pattern: &[u8]| compile(pattern, 0, None).unwrap().re.flags;
+        let flags = |pattern: &[u8]| compile(pattern, 0, None).unwrap().header.flags;
         // The end of a range counts as well as its start.
         assert_ne!(flags(b"[\\x01-\\n]") & crate::internal::PCRE2_HASCRORLF, 0);
         assert_ne!(flags(b"[\\r-\\x20]") & crate::internal::PCRE2_HASCRORLF, 0);

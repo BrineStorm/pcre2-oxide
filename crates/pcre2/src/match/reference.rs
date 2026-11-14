@@ -165,7 +165,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             let count = self.imm2(ecode + 1 + U::IMM2_SIZE) as usize;
             ecode += 1 + 2 * U::IMM2_SIZE + usize::from(caseless);
             let mut found = 0;
-            for number in NameTable::of(self.re).numbers(first, count) {
+            for number in NameTable::of(*self.re).numbers(first, count) {
                 found = (2 * number as usize).wrapping_sub(2);
                 if found < self.fr().offset_top
                     && self.ovectors[self.ovec(self.f).start + found] != PCRE2_UNSET

@@ -198,13 +198,13 @@ fn exercise<U: CodeUnit>(code: &Code<U>, subjects: &[Vec<U>]) {
     let _ = callout_enumerate(code, |_| 0);
     let _ = serialize_encode(&[code]);
 
-    let re: &RealCode<U> = code.real_code();
+    let re: RealCode<'_, U> = code.real_code();
     let mut out = Vec::new();
     let listing = Listing {
-        code: &re.code,
-        name_table: &re.name_table,
+        code: re.code,
+        name_table: re.name_table,
         name_entry_size: usize::from(re.name_entry_size),
-        char_lists: &re.char_lists,
+        char_lists: re.char_lists,
         utf: re.overall_options & PCRE2_UTF != 0,
     };
     print_code(&mut out, &listing, true);
@@ -275,7 +275,7 @@ fn exercise<U: CodeUnit>(code: &Code<U>, subjects: &[Vec<U>]) {
 /// The items of the code of a pattern, each as the offset of its opcode in
 /// the serialized block and the opcode. The code follows the header and the
 /// table of names, and the opcode is the low byte of its code unit.
-fn items<U: CodeUnit>(data: &[u8], re: &RealCode<U>) -> Vec<(usize, u8)> {
+fn items<U: CodeUnit>(data: &[u8], re: RealCode<'_, U>) -> Vec<(usize, u8)> {
     let unit = (U::WIDTH / 8) as usize;
     let names = usize::from(re.name_count) * usize::from(re.name_entry_size);
     let start = HEADER_FIELDS.end + names * unit;
@@ -283,7 +283,7 @@ fn items<U: CodeUnit>(data: &[u8], re: &RealCode<U>) -> Vec<(usize, u8)> {
     let mut items = Vec::new();
     let mut pos = 0;
     while pos < re.code.len() {
-        let op = reader::op(&re.code, pos);
+        let op = reader::op(re.code, pos);
         let offset = start + pos * unit;
         // A layout that differs from the expected one gives no items.
         if data.get(BLOCK + offset) != Some(&op) {
@@ -293,7 +293,7 @@ fn items<U: CodeUnit>(data: &[u8], re: &RealCode<U>) -> Vec<(usize, u8)> {
         if op == OP_END {
             break;
         }
-        pos = reader::next_item(&re.code, pos, utf);
+        pos = reader::next_item(re.code, pos, utf);
     }
     items
 }

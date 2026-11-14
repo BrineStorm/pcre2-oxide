@@ -107,7 +107,7 @@ impl<U: CodeUnit> MatchData<U> {
     /// A block with a pair for the whole match and for each capture group
     /// of a pattern, `pcre2_match_data_create_from_pattern()`.
     pub fn from_pattern(code: &Code<U>) -> Self {
-        Self::new(u32::from(code.re.top_bracket) + 1)
+        Self::new(u32::from(code.real_code().top_bracket) + 1)
     }
 
     /// Notes the pattern and the subject of a match that `pcre2_match()`

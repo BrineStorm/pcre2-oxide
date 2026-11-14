@@ -296,7 +296,9 @@ pub(crate) struct MatchBlock {
 /// One match of a pattern against a subject. It keeps the frames and the
 /// match block over the attempts at all start positions.
 pub(crate) struct Matcher<'a, U: CodeUnit = u8> {
-    pub re: &'a RealCode<U>,
+    /// The pattern. A copy of the view here makes the start of each match
+    /// slower by a few nanoseconds.
+    pub re: &'a RealCode<'a, U>,
     /// The compiled code. Positions in the code index it.
     pub code: &'a [U],
     pub subject: &'a [U],

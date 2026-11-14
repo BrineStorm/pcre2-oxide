@@ -70,7 +70,7 @@ fn run_match<U: CodeUnit>(
     match_data: &mut MatchData<U>,
     mcontext: Option<&MatchContext<U>>,
 ) -> i32 {
-    let re = &code.re;
+    let re = code.real_code();
     let original_options = options;
     let mut options = options;
     if options & !PUBLIC_MATCH_OPTIONS != 0 {
@@ -201,8 +201,8 @@ fn run_match<U: CodeUnit>(
     ovectors[..ovec_len].fill(PCRE2_UNSET);
 
     let mut matcher = Matcher {
-        re,
-        code: &re.code,
+        re: &re,
+        code: re.code,
         subject,
         mb: MatchBlock {
             heap_limit,
@@ -278,7 +278,7 @@ fn run_match<U: CodeUnit>(
             matcher.mb.true_end_subject = true_end_subject;
             if re.optimization_flags & PCRE2_OPTIM_START_OPTIMIZE != 0 {
                 let at = StartSubject {
-                    re,
+                    re: re.header,
                     subject,
                     end_subject: matcher.mb.end_subject,
                     utf,
@@ -415,7 +415,7 @@ fn run_match<U: CodeUnit>(
     match_data.start_offset = start_offset;
     let mark_name = |mark: Option<usize>| {
         mark.map(|at| {
-            let length = crate::reader::unit(&re.code, at - 1) as usize;
+            let length = crate::reader::unit(re.code, at - 1) as usize;
             re.code.get(at..at + length).unwrap_or_default().to_vec()
         })
     };
@@ -450,10 +450,12 @@ fn run_match<U: CodeUnit>(
     PCRE2_ERROR_NOMATCH
 }
 
-/// What the optimizations of the start read from a match: the pattern, the
-/// subject with its end for this match, and the settings of the match.
+/// What the optimizations of the start read from a match: the header of
+/// the pattern, the subject with its end for this match, and the settings
+/// of the match. A match makes one for each start, so it has no more of
+/// the pattern than it reads.
 pub(crate) struct StartSubject<'a, U: CodeUnit = u8> {
-    pub re: &'a RealCode<U>,
+    pub re: &'a Header,
     pub subject: &'a [U],
     pub end_subject: usize,
     pub utf: bool,
@@ -497,7 +499,7 @@ impl StartUnits {
     /// of a character are cut to a code unit, as in the original. The other
     /// case of a code unit above 127 comes from Unicode in UCP mode, and in
     /// 16 and 32 bits also in UTF mode, where such a unit is a character.
-    pub(crate) fn of<U: CodeUnit>(re: &RealCode<U>, utf: bool, ucp: bool) -> Self {
+    pub(crate) fn of<U: CodeUnit>(re: RealCode<'_, U>, utf: bool, ucp: bool) -> Self {
         let unit_of = |value: u32| U::from_u32(value).to_u32();
         let unicode_case = U::unicode_case(utf, ucp);
         let other_case = |unit: u32, caseless: bool| {
@@ -957,31 +959,20 @@ mod tests {
             .step_by(2)
             .map(|i| u8::from_str_radix(&code[i..i + 2], 16).unwrap())
             .collect();
-        Code::from_real_code(RealCode {
-            tables: crate::tables::Tables::Static(&DEFAULT_TABLES),
-            start_bitmap: [0; 32],
-            compile_options: 0,
+        let header = Header {
             overall_options,
-            extra_options: 0,
             flags,
             limit_heap: u32::MAX,
             limit_match: u32::MAX,
             limit_depth: u32::MAX,
-            first_codeunit: 0,
-            last_codeunit: 0,
             bsr_convention: PCRE2_BSR_UNICODE as u16,
             newline_convention: PCRE2_NEWLINE_LF as u16,
-            max_lookbehind: 0,
-            minlength: 0,
             top_bracket,
             top_backref,
-            name_entry_size: 0,
-            name_count: 0,
-            optimization_flags: 0,
-            name_table: Vec::new(),
-            char_lists: Vec::new(),
-            code,
-        })
+            ..Header::default()
+        };
+        let tables = crate::tables::Tables::Static(&DEFAULT_TABLES);
+        Code::from_parts(header, tables, Vec::new(), Vec::new(), code)
     }
 
     fn found_in(code: &Code, subject: &[u8]) -> Found {
@@ -1206,7 +1197,7 @@ mod tests {
     fn compiled_pattern_knows_where_a_match_can_start() {
         // The values come from the library of the original.
         let units = |pattern: &[u8], options: u32| {
-            let re = compile(pattern, options, None).unwrap().re;
+            let re = compile(pattern, options, None).unwrap().header;
             let flags = re.flags
                 & (PCRE2_FIRSTSET
                     | PCRE2_FIRSTCASELESS

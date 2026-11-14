@@ -27,7 +27,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             _ => U::CLASS_MAP_SIZE,
         };
         let data = self.code.get(start..start + size).unwrap_or_default();
-        class_matches(frame.op, fc, data, &self.re.char_lists, self.utf)
+        class_matches(frame.op, fc, data, self.re.char_lists, self.utf)
     }
 
     /// The longest run of up to `count` characters of a class with a bitmap

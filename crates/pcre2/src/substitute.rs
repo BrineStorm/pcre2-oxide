@@ -116,7 +116,7 @@ fn default_case_copy<U: CodeUnit>(
     state: &mut CaseState,
     code: &Code<U>,
 ) -> usize {
-    let re = &code.re;
+    let re = code.real_code();
     let utf = re.overall_options & PCRE2_UTF != 0;
     let ucp = re.overall_options & PCRE2_UCP != 0;
     if input.is_empty() {
@@ -453,7 +453,7 @@ fn find_text_end<U: CodeUnit>(
                 continue;
             }
             ptr += 1;
-            let re = &code.re;
+            let re = code.real_code();
             let escape = check_escape(
                 &view[..end],
                 text,
@@ -648,10 +648,12 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
         let number = match *group {
             Group::Number(number) => number,
             Group::Name(name) => match substring_nametable_scan(code, name) {
-                Err(PCRE2_ERROR_NOSUBSTRING) if unknown_unset => u32::from(code.re.top_bracket) + 1,
+                Err(PCRE2_ERROR_NOSUBSTRING) if unknown_unset => {
+                    u32::from(code.real_code().top_bracket) + 1
+                }
                 Err(rc) => return Err(at(rc, ptr)),
                 Ok((first, last)) => {
-                    let table = NameTable::of(&code.re);
+                    let table = NameTable::of(code.real_code());
                     let mut found = None;
                     for number in table.numbers(first, last - first + 1) {
                         if number < u32::from(match_data.oveccount) {
@@ -723,7 +725,7 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
         let replacement = self.rview;
         let units = self.replacement;
         let subject = self.subject;
-        let top_bracket = u32::from(code.re.top_bracket);
+        let top_bracket = u32::from(code.real_code().top_bracket);
         let digit = |at: usize| at < repend && replacement[at].is_ascii_digit();
 
         *ptr += 1;
@@ -834,7 +836,7 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
             Group::Number(number)
         } else {
             let start = *ptr;
-            let ctypes = &code.re.tables[CTYPES_OFFSET..];
+            let ctypes = &code.real_code().tables[CTYPES_OFFSET..];
             if !read_name_subst(&units[..repend], ptr, self.utf, ctypes) {
                 return Err(bad(*ptr));
             }
@@ -959,7 +961,7 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
         }
 
         *ptr += 1;
-        let re = &code.re;
+        let re = code.real_code();
         let escape = check_escape(
             &replacement[..repend],
             text,
@@ -1007,7 +1009,7 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
                 }
                 *ptr += 1;
                 let start = *ptr;
-                let ctypes = &code.re.tables[CTYPES_OFFSET..];
+                let ctypes = &code.real_code().tables[CTYPES_OFFSET..];
                 if !read_name_subst(text, ptr, self.utf, ctypes) {
                     return Err(bad_escape(*ptr));
                 }
@@ -1450,7 +1452,7 @@ fn substitute_in<U: CodeUnit>(
         rview: &rview,
         suboptions,
         partial,
-        utf: code.re.overall_options & PCRE2_UTF != 0,
+        utf: code.real_code().overall_options & PCRE2_UTF != 0,
         out: Output {
             buffer,
             offset: 0,

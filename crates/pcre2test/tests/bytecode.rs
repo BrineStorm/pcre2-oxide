@@ -46,8 +46,8 @@ fn result_of(options: u32, pattern: &[u8]) -> String {
                 re.max_lookbehind,
                 re.name_entry_size,
                 re.name_count,
-                hex(&[&re.name_table[..], &re.char_lists[..]].concat()),
-                hex(&re.code)
+                hex(&[re.name_table, re.char_lists].concat()),
+                hex(re.code)
             )
         }
     }

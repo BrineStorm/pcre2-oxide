@@ -31,7 +31,7 @@ impl<'a, U: CodeUnit> NameTable<'a, U> {
     }
 
     /// The names of a compiled pattern.
-    pub fn of(re: &'a RealCode<U>) -> Self {
+    pub fn of(re: RealCode<'a, U>) -> Self {
         let entry_size = usize::from(re.name_entry_size);
         let length = (usize::from(re.name_count) * entry_size).min(re.name_table.len());
         Self::new(&re.name_table[..length], entry_size)

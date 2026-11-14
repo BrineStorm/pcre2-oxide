@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pcre2_rs::code_check::check;
-use pcre2_rs::internal::{RealCode, DEFAULT_TABLES};
+use pcre2_rs::internal::{Header, DEFAULT_TABLES};
 use pcre2_rs::*;
 use pcre2test::damage::{run, Settings};
 
@@ -37,7 +37,7 @@ fn assert_none(what: &str, cases: &[String]) {
 
 /// The compiled pattern of a line of `tests/original_code.txt`, which has
 /// a part of the header. The rest gets the values of a plain pattern.
-fn code_of_code_line(result: &str) -> Option<RealCode> {
+fn code_of_code_line(result: &str) -> Option<Code> {
     let fields: Vec<&str> = result.split(' ').collect();
     if fields[0] != "C" {
         return None;
@@ -46,31 +46,28 @@ fn code_of_code_line(result: &str) -> Option<RealCode> {
     let count = |i: usize| fields[i].parse::<u16>().expect("a number");
     let names_and_lists = bytes(fields[8]);
     let names = usize::from(count(6)) * usize::from(count(7));
-    Some(RealCode {
-        tables: Tables::Static(&DEFAULT_TABLES),
-        start_bitmap: [0; 32],
-        compile_options: 0,
+    let header = Header {
         overall_options: flag(2),
-        extra_options: 0,
         flags: flag(1),
         limit_heap: u32::MAX,
         limit_match: u32::MAX,
         limit_depth: u32::MAX,
-        first_codeunit: 0,
-        last_codeunit: 0,
         bsr_convention: PCRE2_BSR_UNICODE as u16,
         newline_convention: PCRE2_NEWLINE_LF as u16,
         max_lookbehind: count(5),
-        minlength: 0,
         top_bracket: count(3),
         top_backref: count(4),
         name_entry_size: count(6),
         name_count: count(7),
-        optimization_flags: 0,
-        name_table: names_and_lists[..names].to_vec(),
-        char_lists: names_and_lists[names..].to_vec(),
-        code: bytes(fields[9]),
-    })
+        ..Header::default()
+    };
+    Some(Code::from_parts(
+        header,
+        Tables::Static(&DEFAULT_TABLES),
+        names_and_lists[..names].to_vec(),
+        names_and_lists[names..].to_vec(),
+        bytes(fields[9]),
+    ))
 }
 
 #[test]
@@ -85,7 +82,7 @@ fn code_of_the_original_passes() {
                 continue;
             };
             count += 1;
-            if let Err(error) = check(&re) {
+            if let Err(error) = check(re.real_code()) {
                 refused.push(format!("{file} {pattern}: {error:?}"));
             }
         }

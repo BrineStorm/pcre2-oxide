@@ -2,7 +2,7 @@
 //! pcre2_study.c.
 
 use crate::code_unit::CodeUnit;
-use crate::compile::RealCode;
+use crate::compile::{Header, RealCode};
 use crate::consts::{PCRE2_MATCH_UNSET_BACKREF, PCRE2_UCP, PCRE2_UTF};
 use crate::find_bracket::find_bracket;
 use crate::internal::*;
@@ -136,7 +136,7 @@ fn repeated_reference<U: CodeUnit>(
 
 /// What the scans of one pattern share.
 struct MinLength<'a, U: CodeUnit> {
-    re: &'a RealCode<U>,
+    re: RealCode<'a, U>,
     utf: bool,
     /// The count of groups scanned so far. It limits the time that a large
     /// pattern takes.
@@ -199,12 +199,12 @@ impl<U: CodeUnit> MinLength<'_, U> {
         if self.re.overall_options & PCRE2_MATCH_UNSET_BACKREF == 0 {
             let re = self.re;
             let number = recno as i32;
-            let cs = find_bracket(&re.code, 0, self.utf, number).ok_or(NoLength::MissingGroup)?;
-            let ce = group_end(&re.code, cs)?;
+            let cs = find_bracket(re.code, 0, self.utf, number).ok_or(NoLength::MissingGroup)?;
+            let ce = group_end(re.code, cs)?;
             // When several groups have the number, the one that the
             // reference gets is unknown, and the length stays zero.
             if re.flags & PCRE2_DUPCAPUSED == 0
-                || find_bracket(&re.code, ce, self.utf, number).is_none()
+                || find_bracket(re.code, ce, self.utf, number).is_none()
             {
                 if !Self::is_recursion(cs, ce, frame.cc, frame, callers) {
                     return Ok(Lookup::Group(cs));
@@ -233,7 +233,7 @@ impl<U: CodeUnit> MinLength<'_, U> {
     /// Moves the scan past the back reference at its place and its repeat,
     /// and adds the copies of the `d` characters that it matches.
     fn after_reference(&self, frame: &mut Frame, d: i32) {
-        let units = &self.re.code[..];
+        let units = self.re.code;
         let cc = frame.cc + U::OP_LENGTHS[usize::from(at(units, frame.cc))];
         (frame.cc, frame.branchlength) = repeated_reference(units, cc, d, frame.branchlength);
     }
@@ -251,8 +251,8 @@ impl<U: CodeUnit> MinLength<'_, U> {
         mut d: i32,
     ) -> Result<Option<Step>, NoLength> {
         let re = self.re;
-        let first = imm2(&re.code, frame.cc + 1) as usize;
-        let count = imm2(&re.code, frame.cc + 1 + U::IMM2_SIZE) as usize;
+        let first = imm2(re.code, frame.cc + 1) as usize;
+        let count = imm2(re.code, frame.cc + 1 + U::IMM2_SIZE) as usize;
         let numbers = NameTable::of(re).numbers(first, count);
         for (entry, recno) in numbers.enumerate().skip(index) {
             // The shortest of the groups counts, and none is shorter than
@@ -285,7 +285,7 @@ impl<U: CodeUnit> MinLength<'_, U> {
     /// empty, whose least length is zero. The start of `find_minlength()`
     /// of the original.
     fn open(&mut self, code: usize, referred: bool) -> Result<Option<Frame>, NoLength> {
-        let units = &self.re.code[..];
+        let units = self.re.code;
         let mut cc = code + 1 + U::LINK_SIZE;
         let group = at(units, code);
         if (OP_SBRA..=OP_SCOND).contains(&group) {
@@ -363,7 +363,7 @@ impl<U: CodeUnit> MinLength<'_, U> {
         returned: Option<i32>,
     ) -> Result<Step, NoLength> {
         let re = self.re;
-        let units = &re.code[..];
+        let units = re.code;
         let dupcapused = re.flags & PCRE2_DUPCAPUSED != 0;
 
         // The scan goes on after the call for which it waited.
@@ -704,9 +704,11 @@ impl<U: CodeUnit> MinLength<'_, U> {
 pub(crate) const STUDY_NO_MEMORY: i32 = 4;
 
 /// Studies a compiled pattern and records the least length of a match.
-/// An error is the internal code of the original for a pattern whose code
-/// is broken, or `STUDY_NO_MEMORY`. `_pcre2_study()` of the original.
-pub(crate) fn study<U: CodeUnit>(re: &mut RealCode<U>) -> Result<(), i32> {
+/// Returns the header of the pattern with what it found. An error is the
+/// internal code of the original for a pattern whose code is broken, or
+/// `STUDY_NO_MEMORY`. `_pcre2_study()` of the original.
+pub(crate) fn study<U: CodeUnit>(re: RealCode<'_, U>) -> Result<Header, i32> {
+    let mut header = *re.header;
     let utf = re.overall_options & PCRE2_UTF != 0;
     let ucp = re.overall_options & PCRE2_UCP != 0;
 
@@ -714,8 +716,8 @@ pub(crate) fn study<U: CodeUnit>(re: &mut RealCode<U>) -> Result<(), i32> {
     // line gets the map of the code units that can start a match.
     if re.flags & (PCRE2_FIRSTSET | PCRE2_STARTLINE) == 0 {
         let mut scan = start_bits::StartBits {
-            code: &re.code,
-            char_lists: &re.char_lists,
+            code: re.code,
+            char_lists: re.char_lists,
             tables: &re.tables[..],
             utf,
             ucp,
@@ -723,11 +725,11 @@ pub(crate) fn study<U: CodeUnit>(re: &mut RealCode<U>) -> Result<(), i32> {
             calls: 0,
         };
         let found = scan.set_start_bits(0);
-        re.start_bitmap = scan.map;
+        header.start_bitmap = scan.map;
         match found {
             start_bits::Found::Unknown => return Err(1),
             start_bits::Found::NoMemory => return Err(STUDY_NO_MEMORY),
-            start_bits::Found::Done => use_start_bits(re, utf, ucp),
+            start_bits::Found::Done => use_start_bits::<U>(&mut header, re.tables, utf, ucp),
             _ => {}
         }
     }
@@ -738,6 +740,8 @@ pub(crate) fn study<U: CodeUnit>(re: &mut RealCode<U>) -> Result<(), i32> {
     if re.flags & (PCRE2_MATCH_EMPTY | PCRE2_HASACCEPT) == 0
         && usize::from(re.top_backref) <= MAX_CACHE_BACKREF
     {
+        // The scans read none of the fields that the map of the start
+        // has changed.
         let mut scan = MinLength {
             re,
             utf,
@@ -745,7 +749,7 @@ pub(crate) fn study<U: CodeUnit>(re: &mut RealCode<U>) -> Result<(), i32> {
             backref_cache: [0; MAX_CACHE_BACKREF + 1],
         };
         match scan.find_minlength(0) {
-            Ok(min) => re.minlength = min.min(MAX_LENGTH) as u16,
+            Ok(min) => header.minlength = min.min(MAX_LENGTH) as u16,
             // The length stays zero.
             Err(NoLength::Unknown) => {}
             Err(NoLength::MissingGroup) => return Err(2),
@@ -753,14 +757,19 @@ pub(crate) fn study<U: CodeUnit>(re: &mut RealCode<U>) -> Result<(), i32> {
             Err(NoLength::NoMemory) => return Err(STUDY_NO_MEMORY),
         }
     }
-    Ok(())
+    Ok(header)
 }
 
 /// Sets the flag of the map of the start. A map of one code unit, or of
 /// the two cases of one character, becomes a first code unit instead. A
 /// required code unit that is the same goes, because its search would start
 /// at the first code unit. The end of `_pcre2_study()` in pcre2_study.c.
-fn use_start_bits<U: CodeUnit>(re: &mut RealCode<U>, utf: bool, ucp: bool) {
+fn use_start_bits<U: CodeUnit>(
+    re: &mut Header,
+    tables: &[u8; TABLES_LENGTH],
+    utf: bool,
+    ucp: bool,
+) {
     let mut first = None;
     let mut other_case = None;
     let only_one = 'scan: {
@@ -785,7 +794,7 @@ fn use_start_bits<U: CodeUnit>(re: &mut RealCode<U>, utf: bool, ucp: bool) {
             if first.is_none() {
                 first = Some(c);
             } else if other_case.is_none() {
-                let mut d = u32::from(re.tables[FCC_OFFSET + c as usize]);
+                let mut d = u32::from(tables[FCC_OFFSET + c as usize]);
                 if utf || ucp {
                     if ucd_caseset(c) != 0 {
                         break 'scan false;

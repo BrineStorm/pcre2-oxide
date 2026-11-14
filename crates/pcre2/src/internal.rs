@@ -1,7 +1,7 @@
 //! Internals that the test driver reads, like pcre2test of the original
 //! reads pcre2_internal.h. They are no part of the public interface.
 
-pub use crate::compile::RealCode;
+pub use crate::compile::{Header, RealCode};
 pub use crate::name_table::NameTable;
 pub use crate::opcodes::*;
 pub use crate::tables::DEFAULT_TABLES;

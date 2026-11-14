@@ -391,7 +391,7 @@ impl<'a, U: CodeUnit> Matcher<'a, U> {
         Hot {
             code: self.code,
             whole: self.subject,
-            tables: &self.re.tables,
+            tables: self.re.tables,
             utf: self.utf,
             ucp: self.ucp,
             plain_dot: self.mb.partial == 0 && self.mb.newline.nltype == NLTYPE_FIXED,

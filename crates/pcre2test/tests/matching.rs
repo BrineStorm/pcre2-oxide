@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use pcre2_rs::internal::{RealCode, DEFAULT_TABLES};
+use pcre2_rs::internal::{Header, DEFAULT_TABLES};
 use pcre2_rs::Tables;
 use pcre2_rs::{
     match_pattern, Code, MatchContext, MatchData, PCRE2_ERROR_DEPTHLIMIT, PCRE2_ERROR_MATCHLIMIT,
@@ -40,8 +40,7 @@ pub(crate) fn code_of(line: &str) -> Code {
     let count = |i: usize| fields[i].parse::<u16>().expect("a number");
     let names_and_lists = bytes(fields[19]);
     let names = usize::from(count(16)) * usize::from(count(17));
-    Code::from_real_code(RealCode {
-        tables: Tables::Static(&DEFAULT_TABLES),
+    let header = Header {
         start_bitmap: bytes(fields[18]).try_into().expect("a bitmap of 32 bytes"),
         compile_options: 0,
         overall_options: flag(2),
@@ -61,11 +60,16 @@ pub(crate) fn code_of(line: &str) -> Code {
         name_entry_size: count(16),
         name_count: count(17),
         optimization_flags: flag(4),
-        // The bytes before the code are the names and then the lists.
-        name_table: names_and_lists[..names].to_vec(),
-        char_lists: names_and_lists[names..].to_vec(),
-        code: bytes(fields[20]),
-    })
+        ..Header::default()
+    };
+    // The bytes before the code are the names and then the lists.
+    Code::from_parts(
+        header,
+        Tables::Static(&DEFAULT_TABLES),
+        names_and_lists[..names].to_vec(),
+        names_and_lists[names..].to_vec(),
+        bytes(fields[20]),
+    )
 }
 
 /// A match of the port, as the return code and an R line.

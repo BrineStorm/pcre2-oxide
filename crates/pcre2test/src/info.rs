@@ -218,7 +218,7 @@ pub struct PatternModifiers {
 }
 
 /// Writes what the `info` modifier shows about a compiled pattern.
-pub fn show_info<U: CodeUnit>(out: &mut Vec<u8>, re: &RealCode<U>, modifiers: PatternModifiers) {
+pub fn show_info<U: CodeUnit>(out: &mut Vec<u8>, re: RealCode<'_, U>, modifiers: PatternModifiers) {
     let utf = re.overall_options & PCRE2_UTF != 0;
 
     put(out, &format!("Capture group count = {}\n", re.top_bracket));

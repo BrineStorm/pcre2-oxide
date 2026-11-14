@@ -504,13 +504,10 @@ impl<U: CodeUnit> Session<'_, U> {
 
                 // An explicit newline modifier is noted in the pattern, which
                 // shows it with the information.
-                let code = if control2 & CTL2_NL_SET != 0 {
-                    let mut re = code.real_code().clone();
-                    re.flags |= PCRE2_NL_SET;
-                    Code::from_real_code(re)
-                } else {
-                    code
-                };
+                let mut code = code;
+                if control2 & CTL2_NL_SET != 0 {
+                    code.header_mut().flags |= PCRE2_NL_SET;
+                }
 
                 self.show_pattern_info(&code);
 
@@ -699,10 +696,10 @@ impl<U: CodeUnit> Session<'_, U> {
         }
         if control & (CTL_BINCODE | CTL_FULLBINCODE) != 0 {
             let listing = Listing {
-                code: &re.code,
-                name_table: &re.name_table,
+                code: re.code,
+                name_table: re.name_table,
                 name_entry_size: usize::from(re.name_entry_size),
-                char_lists: &re.char_lists,
+                char_lists: re.char_lists,
                 utf: re.overall_options & PCRE2_UTF != 0,
             };
             self.print(FRAME);

@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use crate::code_check::{self, CodeError};
 use crate::code_unit::CodeUnit;
-use crate::compile::{Code, RealCode, REAL_CODE_SIZE};
+use crate::compile::{Code, Header, RealCode, REAL_CODE_SIZE};
 use crate::config::{MAX_NAME_COUNT, MAX_NAME_SIZE};
 use crate::consts::*;
 use crate::internal::{MAGIC_NUMBER, PCRE2_DEREF_TABLES, TABLES_LENGTH};
@@ -85,10 +85,10 @@ pub fn serialize_encode<U: CodeUnit>(codes: &[&Code<U>]) -> Result<Vec<u8>, i32>
     let Some(first) = codes.first() else {
         return Err(PCRE2_ERROR_BADDATA);
     };
-    let tables = &first.real_code().tables;
+    let tables = first.real_code().tables;
     if codes
         .iter()
-        .any(|code| !std::ptr::eq(&**tables, &*code.real_code().tables))
+        .any(|code| !std::ptr::eq(tables, code.real_code().tables))
     {
         return Err(PCRE2_ERROR_MIXEDTABLES);
     }
@@ -111,19 +111,16 @@ pub fn serialize_encode<U: CodeUnit>(codes: &[&Code<U>]) -> Result<Vec<u8>, i32>
 }
 
 /// Writes the block of one pattern.
-fn encode_code<U: CodeUnit>(re: &RealCode<U>, data: &mut Vec<u8>) {
-    let unit = unit_bytes::<U>();
-    let code_start = CODE_HEADER_SIZE + re.name_table.len() * unit + re.char_lists.len();
-    let blocksize = re.block_size();
+fn encode_code<U: CodeUnit>(re: RealCode<'_, U>, data: &mut Vec<u8>) {
     let start = data.len();
     data.resize(start + CODE_HEADER_SIZE, 0);
     let header = &mut data[start..];
 
     header[START_BITMAP..START_BITMAP + 32].copy_from_slice(&re.start_bitmap);
-    header[BLOCKSIZE..BLOCKSIZE + 8].copy_from_slice(&(blocksize as u64).to_le_bytes());
-    header[CODE_START..CODE_START + 8].copy_from_slice(&(code_start as u64).to_le_bytes());
+    header[BLOCKSIZE..BLOCKSIZE + 8].copy_from_slice(&re.blocksize.to_le_bytes());
+    header[CODE_START..CODE_START + 8].copy_from_slice(&re.code_start.to_le_bytes());
     let words = [
-        MAGIC_NUMBER,
+        re.magic_number,
         re.compile_options,
         re.overall_options,
         re.extra_options,
@@ -153,9 +150,9 @@ fn encode_code<U: CodeUnit>(re: &RealCode<U>, data: &mut Vec<u8>) {
     header[OPTIMIZATION_FLAGS..OPTIMIZATION_FLAGS + 4]
         .copy_from_slice(&re.optimization_flags.to_le_bytes());
 
-    put_units(data, &re.name_table);
-    data.extend_from_slice(&re.char_lists);
-    put_units(data, &re.code);
+    put_units(data, re.name_table);
+    data.extend_from_slice(re.char_lists);
+    put_units(data, re.code);
 }
 
 /// Reads the header of serialized data. Returns the count of patterns.
@@ -216,8 +213,8 @@ pub fn serialize_decode<U: CodeUnit>(
     let mut src = tables_end;
     for _ in 0..count {
         let block = bytes.get(src..).unwrap_or_default();
-        let (re, blocksize) = decode_code(block, Tables::Shared(Arc::clone(&tables)))?;
-        codes.push(Code::from_real_code(re));
+        let (code, blocksize) = decode_code(block, Tables::Shared(Arc::clone(&tables)))?;
+        codes.push(code);
         src += blocksize;
     }
     Ok(codes)
@@ -225,7 +222,7 @@ pub fn serialize_decode<U: CodeUnit>(
 
 /// Reads the block of one pattern at the start of `block`. Returns the
 /// pattern and the size of its block.
-fn decode_code<U: CodeUnit>(block: &[u8], tables: Tables) -> Result<(RealCode<U>, usize), i32> {
+fn decode_code<U: CodeUnit>(block: &[u8], tables: Tables) -> Result<(Code<U>, usize), i32> {
     const BAD: i32 = PCRE2_ERROR_BADSERIALIZEDDATA;
     let size = |at: usize| {
         block
@@ -261,8 +258,7 @@ fn decode_code<U: CodeUnit>(block: &[u8], tables: Tables) -> Result<(RealCode<U>
         return Err(BAD);
     }
 
-    let re = RealCode {
-        tables,
+    let header = Header {
         start_bitmap: block[START_BITMAP..START_BITMAP + 32]
             .try_into()
             .expect("a bitmap of 32 bytes"),
@@ -284,12 +280,24 @@ fn decode_code<U: CodeUnit>(block: &[u8], tables: Tables) -> Result<(RealCode<U>
         name_entry_size,
         name_count,
         optimization_flags: word(OPTIMIZATION_FLAGS),
-        name_table: get_units(&block[CODE_HEADER_SIZE..CODE_HEADER_SIZE + names]),
-        char_lists: block[CODE_HEADER_SIZE + names..code_start].to_vec(),
-        code: get_units(&block[code_start..]),
+        // The sizes and the magic number are set with the parts.
+        ..Header::default()
     };
-    match code_check::check(&re) {
-        Ok(()) => Ok((re, blocksize)),
+    let name_table: Vec<U> = get_units(&block[CODE_HEADER_SIZE..CODE_HEADER_SIZE + names]);
+    let char_lists = block[CODE_HEADER_SIZE + names..code_start].to_vec();
+    let code: Vec<U> = get_units(&block[code_start..]);
+    let re = RealCode {
+        header: &header,
+        tables: &tables,
+        name_table: &name_table,
+        char_lists: &char_lists,
+        code: &code,
+    };
+    match code_check::check(re) {
+        Ok(()) => Ok((
+            Code::from_parts(header, tables, name_table, char_lists, code),
+            blocksize,
+        )),
         Err(CodeError::Damaged(..)) => Err(BAD),
         Err(CodeError::NoMemory) => Err(PCRE2_ERROR_NOMEMORY),
     }
@@ -318,6 +326,8 @@ mod tests {
         let re = codes[0].real_code();
         assert_eq!(re.code, first.real_code().code);
         assert_eq!(re.name_table, first.real_code().name_table);
+        assert_eq!(re.blocksize, first.real_code().blocksize);
+        assert_eq!(re.code_start, first.real_code().code_start);
         assert_eq!(re.name_count, 1);
         assert_ne!(re.flags & PCRE2_DEREF_TABLES, 0);
 
@@ -505,7 +515,7 @@ mod tests {
         let code = pattern(b"(?<word>[a-z]+)\\s+(\\d+)\\k<word>");
         let data = serialize_encode(&[&code]).expect("data");
         let block = DATA_HEADER_SIZE + TABLES_LENGTH;
-        let start = block + code.real_code().block_size() - code.real_code().code.len();
+        let start = block + code.real_code().code_start as usize;
         let refused = |at: usize, value: u8| {
             let mut bad = data.clone();
             bad[at] = value;
@@ -549,6 +559,11 @@ mod tests {
         assert_eq!(before.name_table, after.name_table);
         assert_eq!(before.char_lists, after.char_lists);
         assert_eq!(before.code, after.code);
+        // The header comes back whole, with its sizes and the magic number.
+        // A pattern from data has tables of its own.
+        let mut header = *before.header;
+        header.flags |= PCRE2_DEREF_TABLES;
+        assert_eq!(header, *after.header);
 
         let subject: Vec<U> = "-\u{101}\u{2c30}Z"
             .chars()

@@ -57,9 +57,9 @@ pub fn pattern_info<U: CodeUnit>(code: &Code<U>, what: u32) -> Result<PatternInf
             0
         }),
         PCRE2_INFO_FIRSTCODEUNIT => Number(re.first_codeunit * flag(PCRE2_FIRSTSET)),
-        PCRE2_INFO_FIRSTBITMAP => {
-            PatternInfo::Bitmap((re.flags & PCRE2_FIRSTMAPSET != 0).then_some(&re.start_bitmap))
-        }
+        PCRE2_INFO_FIRSTBITMAP => PatternInfo::Bitmap(
+            (re.flags & PCRE2_FIRSTMAPSET != 0).then_some(&re.header.start_bitmap),
+        ),
         PCRE2_INFO_FRAMESIZE => {
             Size(FRAME_HEADER_SIZE + usize::from(re.top_bracket) * 2 * size_of::<usize>())
         }
@@ -77,9 +77,9 @@ pub fn pattern_info<U: CodeUnit>(code: &Code<U>, what: u32) -> Result<PatternInf
         PCRE2_INFO_MINLENGTH => Number(re.minlength.into()),
         PCRE2_INFO_NAMEENTRYSIZE => Number(re.name_entry_size.into()),
         PCRE2_INFO_NAMECOUNT => Number(re.name_count.into()),
-        PCRE2_INFO_NAMETABLE => PatternInfo::NameTable(&re.name_table),
+        PCRE2_INFO_NAMETABLE => PatternInfo::NameTable(re.name_table),
         PCRE2_INFO_NEWLINE => Number(re.newline_convention.into()),
-        PCRE2_INFO_SIZE => Size(re.block_size()),
+        PCRE2_INFO_SIZE => Size(re.blocksize as usize),
         _ => return Err(PCRE2_ERROR_BADOPTION),
     })
 }

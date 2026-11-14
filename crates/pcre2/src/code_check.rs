@@ -36,7 +36,7 @@ fn damaged<T>(what: &'static str, at: usize) -> Checked<T> {
 
 /// Checks a compiled pattern, its header, its table of names and its code
 /// with the lists of characters that the code refers to.
-pub fn check<U: CodeUnit>(re: &RealCode<U>) -> Checked {
+pub fn check<U: CodeUnit>(re: RealCode<'_, U>) -> Checked {
     header(re)?;
     names(re)?;
     Walk::new(re).run()
@@ -44,7 +44,7 @@ pub fn check<U: CodeUnit>(re: &RealCode<U>) -> Checked {
 
 /// The fields of the header that the matchers and the functions for
 /// information rely on.
-fn header<U: CodeUnit>(re: &RealCode<U>) -> Checked {
+fn header<U: CodeUnit>(re: RealCode<'_, U>) -> Checked {
     // Flags of another width are refused here. The original decodes them
     // and refuses the pattern with PCRE2_ERROR_BADMODE when it is used,
     // but a pattern block of the port must have the width of its code.
@@ -77,7 +77,7 @@ fn header<U: CodeUnit>(re: &RealCode<U>) -> Checked {
 /// a zero ends inside the entry. The order of the entries is not checked.
 /// The original sorts them by the bytes of their code units, which is no
 /// order of the code units in the wide libraries.
-fn names<U: CodeUnit>(re: &RealCode<U>) -> Checked {
+fn names<U: CodeUnit>(re: RealCode<'_, U>) -> Checked {
     let (size, count) = (usize::from(re.name_entry_size), usize::from(re.name_count));
     if re.name_table.len() != size * count {
         return damaged("size of the table of names", 0);
@@ -132,7 +132,7 @@ enum After {
 }
 
 struct Walk<'a, U: CodeUnit> {
-    re: &'a RealCode<U>,
+    re: RealCode<'a, U>,
     code: &'a [U],
     utf: bool,
     top_bracket: u32,
@@ -216,10 +216,10 @@ impl<'a, U: CodeUnit> Walk<'a, U> {
     /// length and its flags.
     const CLASS_LEAST: usize = 1 + U::LINK_SIZE + 1;
 
-    fn new(re: &'a RealCode<U>) -> Self {
+    fn new(re: RealCode<'a, U>) -> Self {
         Walk {
             re,
-            code: &re.code,
+            code: re.code,
             utf: re.overall_options & PCRE2_UTF != 0,
             top_bracket: u32::from(re.top_bracket),
             open: List::new(),
@@ -649,7 +649,7 @@ impl<'a, U: CodeUnit> Walk<'a, U> {
     /// others of four, and a list has its count in its kind or before its
     /// items.
     fn char_lists(&self, mut kinds: u32, offset: usize, pos: usize) -> Checked {
-        let lists = &self.re.char_lists;
+        let lists = self.re.char_lists;
         let bad = || damaged("lists of characters", pos);
         let Some(mut start) = offset
             .checked_mul(2)
@@ -734,29 +734,27 @@ impl<'a, U: CodeUnit> Walk<'a, U> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compile::Code;
     use crate::consts::{PCRE2_CASELESS, PCRE2_UCP};
 
-    fn compiled(pattern: &str, options: u32) -> RealCode {
-        crate::compile(pattern.as_bytes(), options, None)
-            .expect("a valid pattern")
-            .real_code()
-            .clone()
+    fn compiled(pattern: &str, options: u32) -> Code {
+        crate::compile(pattern.as_bytes(), options, None).expect("a valid pattern")
     }
 
     /// The rule that refuses a pattern after a change.
-    fn refusal(pattern: &str, options: u32, change: impl FnOnce(&mut RealCode)) -> &'static str {
+    fn refusal(pattern: &str, options: u32, change: impl FnOnce(&mut Code)) -> &'static str {
         let mut re = compiled(pattern, options);
-        assert_eq!(check(&re), Ok(()), "{pattern}");
+        assert_eq!(check(re.real_code()), Ok(()), "{pattern}");
         change(&mut re);
-        match check(&re) {
+        match check(re.real_code()) {
             Err(CodeError::Damaged(what, _)) => what,
             other => panic!("{pattern} is not refused: {other:?}"),
         }
     }
 
     /// The index of the first item with an opcode.
-    fn find(re: &RealCode, op: u8) -> usize {
-        let utf = re.overall_options & PCRE2_UTF != 0;
+    fn find(re: &Code, op: u8) -> usize {
+        let utf = re.header.overall_options & PCRE2_UTF != 0;
         let mut pos = 0;
         while crate::reader::op(&re.code, pos) != op {
             assert!(pos < re.code.len(), "no opcode {op}");
@@ -788,7 +786,11 @@ mod tests {
             ),
         ];
         for (pattern, options) in patterns {
-            assert_eq!(check(&compiled(pattern, options)), Ok(()), "{pattern}");
+            assert_eq!(
+                check(compiled(pattern, options).real_code()),
+                Ok(()),
+                "{pattern}"
+            );
         }
     }
 
@@ -869,7 +871,7 @@ mod tests {
         );
         assert_eq!(refusal("(a)b", 0, |re| re.code[7] = 2), "group number");
         assert_eq!(
-            refusal("(a)\\1", 0, |re| re.top_bracket = 0),
+            refusal("(a)\\1", 0, |re| re.header.top_bracket = 0),
             "highest back reference"
         );
         assert_eq!(
@@ -937,7 +939,7 @@ mod tests {
     #[test]
     fn damaged_classes_are_refused() {
         let class = "[\\x{100}-\\x{200}\\p{Lu}]";
-        let at = |re: &RealCode| find(re, OP_XCLASS);
+        let at = |re: &Code| find(re, OP_XCLASS);
         assert_eq!(
             refusal(class, PCRE2_UTF, |re| {
                 let pos = at(re);
@@ -986,27 +988,30 @@ mod tests {
     #[test]
     fn damaged_headers_are_refused() {
         let named = "(?<name>a)(?<other>b)";
-        assert_eq!(refusal("a", 0, |re| re.flags ^= PCRE2_MODE16), "flags");
         assert_eq!(
-            refusal("a", 0, |re| re.newline_convention = 7),
+            refusal("a", 0, |re| re.header.flags ^= PCRE2_MODE16),
+            "flags"
+        );
+        assert_eq!(
+            refusal("a", 0, |re| re.header.newline_convention = 7),
             "newline or \\R convention"
         );
         assert_eq!(
-            refusal("a", 0, |re| re.bsr_convention = 0),
+            refusal("a", 0, |re| re.header.bsr_convention = 0),
             "newline or \\R convention"
         );
         assert_eq!(
-            refusal("ab", 0, |re| re.first_codeunit = 0x100),
+            refusal("ab", 0, |re| re.header.first_codeunit = 0x100),
             "first or last code unit"
         );
         assert_eq!(
-            refusal(named, 0, |re| re.name_count = 1),
+            refusal(named, 0, |re| re.header.name_count = 1),
             "size of the table of names"
         );
         assert_eq!(refusal(named, 0, |re| re.name_table[1] = 3), "name entry");
         assert_eq!(
             refusal(named, 0, |re| {
-                let size = usize::from(re.name_entry_size);
+                let size = usize::from(re.header.name_entry_size);
                 re.name_table[size - 1] = b'x';
             }),
             "name entry"
