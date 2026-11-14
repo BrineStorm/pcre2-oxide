@@ -636,13 +636,6 @@ pub(crate) struct CompileBlock<'a, U: CodeUnit = u8> {
     /// The parsed pattern, which the first pass leaves here. It stands in
     /// the memory of `pcre2_compile()` for it.
     pub parsed_pattern: &'a mut [u32],
-    /// The lists of groups after calls, which the first run of the code
-    /// generator works out and the second run takes in the same order.
-    pub recurse_args: std::collections::VecDeque<cgroup::RecurseArguments>,
-    /// The ranges of the classes in UTF mode, which the first run of the
-    /// code generator makes and the second run uses up in the same order.
-    /// `first_data` of the original.
-    pub class_ranges: std::collections::VecDeque<class_ranges::ClassRanges>,
     /// The size in bytes of the lists of characters of the classes so
     /// far, a multiple of four.
     pub char_lists_size: usize,
@@ -1088,8 +1081,6 @@ fn compile_parsed<U: CodeUnit, M: Memory>(
         name_entry_size: 0,
         dupnames: false,
         parsed_pattern: &mut [],
-        recurse_args: Default::default(),
-        class_ranges: std::collections::VecDeque::new(),
         char_lists_size: 0,
     };
 
@@ -1111,7 +1102,13 @@ fn compile_parsed<U: CodeUnit, M: Memory>(
     if cb.has_lookbehind {
         measure_lookbehinds(&mut cb, &mut scratch.groupinfo, memory)?;
     }
-    let sizes = measure_code(&mut cb, start, ccontext)?;
+    // The blocks of the classes and of the lists of groups after calls,
+    // which the first run of the code generator asks for and the second run
+    // gives back one by one. After an error the ones that are left go back
+    // in their order, after the block of the pattern and before the blocks
+    // of the passes above. pcre2_compile.c, HAD_ERROR.
+    let mut data = memory.chain::<u32>();
+    let sizes = measure_code(&mut cb, start, ccontext, &mut data, memory)?;
 
     // The block of the pattern, the one request that stays after the call.
     // An error from here on gives it back before the blocks of the passes.
@@ -1124,7 +1121,7 @@ fn compile_parsed<U: CodeUnit, M: Memory>(
     // The scans of the code after it for the anchoring, the first code
     // unit and the study work in the block and take no stack for the depth
     // of the pattern either.
-    let header = write_code(&mut cb, start, ccontext, &sizes, parts)?;
+    let header = write_code(&mut cb, start, ccontext, &sizes, parts, &mut data, memory)?;
     Code::in_block(header, tables, block, memory).ok_or(CompileError::new(ERR23, 0))
 }
 
@@ -1176,30 +1173,54 @@ fn measure_lookbehinds<U: CodeUnit, M: Memory>(
         .map_err(|code| CompileError::new(code, cb.erroroffset))
 }
 
+/// Runs the first run of the code generator with its workspace, an array
+/// of `N` code units on the stack, `cworkspace` of the original. The array
+/// is in a call of its own, so the passes after the run have the stack
+/// without it.
+#[inline(never)]
+fn with_workspace<U: CodeUnit, R, const N: usize>(run: impl FnOnce(&mut [U]) -> R) -> R {
+    let mut workspace = [U::default(); N];
+    run(&mut workspace)
+}
+
 /// The part of `pcre2_compile()` after the first pass that finds the size
 /// of the compiled pattern. It runs the code generator for the first time,
-/// in a workspace.
-fn measure_code<U: CodeUnit>(
+/// in a workspace. The blocks that the run asks the caller for are left in
+/// `data` for the second run.
+fn measure_code<U: CodeUnit, M: Memory>(
     cb: &mut CompileBlock<U>,
     start: &Start,
     ccontext: &CompileContext,
+    data: &mut M::Chain<u32>,
+    memory: &M,
 ) -> Result<Sizes, CompileError> {
     // The first run of the code generator finds the length of the code.
     // An error that sets no offset of its own is at the end of the pattern.
     cb.erroroffset = cb.upattern.len();
-    let mut workspace = vec![U::default(); compile_work_size(U::LINK_SIZE)];
-    let mut generator = Generator::new(&mut *cb, &mut workspace, true);
-    generator.put(0, OP_BRA);
-    // The length starts with the opcode that ends the code.
-    let length = match generator.compile_regex(start.external_options, start.xoptions, 1) {
-        Ok(compiled) => compiled.length,
-        Err(code) => return Err(CompileError::new(code, generator.cb.erroroffset)),
+    let first_run = |workspace: &mut [U]| {
+        let mut generator = Generator::new(&mut *cb, workspace, true, data, memory);
+        generator.put(0, OP_BRA);
+        // The length starts with the opcode that ends the code.
+        let length = match generator.compile_regex(start.external_options, start.xoptions, 1) {
+            Ok(compiled) => compiled.length,
+            Err(code) => return Err(CompileError::new(code, generator.cb.erroroffset)),
+        };
+        // An item that the checks between the items let write past the
+        // workspace was not counted right.
+        if generator.overflow {
+            return Err(CompileError::new(ERR52, 0));
+        }
+        Ok(length)
     };
-    // An item that the checks between the items let write past the
-    // workspace was not counted right.
-    if generator.overflow {
-        return Err(CompileError::new(ERR52, 0));
-    }
+    // The size of the workspace goes by the size of a link, which the
+    // width of the code units gives. pcre2_compile.c, COMPILE_WORK_SIZE.
+    const LONG: usize = compile_work_size(2);
+    const SHORT: usize = compile_work_size(1);
+    let length = if U::LINK_SIZE == 2 {
+        with_workspace::<U, _, LONG>(first_run)?
+    } else {
+        with_workspace::<U, _, SHORT>(first_run)?
+    };
     // The lists of characters are counted in bytes, the code in code units.
     let unit_bytes = unit_bytes::<U>();
     let lists_size = cb.char_lists_size;
@@ -1232,12 +1253,15 @@ fn measure_code<U: CodeUnit>(
 /// table of names and the lists of characters are written in their places
 /// after the room for `pcre2_real_code`, and the second run of the code
 /// generator writes the code after them. Gives the header of the pattern.
-fn write_code<U: CodeUnit>(
+/// The run gives the blocks of the first run in `data` back to the caller.
+fn write_code<U: CodeUnit, M: Memory>(
     cb: &mut CompileBlock<U>,
     start: &Start,
     ccontext: &CompileContext,
     sizes: &Sizes,
     block: &mut [U],
+    data: &mut M::Chain<u32>,
+    memory: &M,
 ) -> Result<Header, CompileError> {
     let unit_bytes = unit_bytes::<U>();
     let internal = CompileError::new(ERR23, 0);
@@ -1275,7 +1299,7 @@ fn write_code<U: CodeUnit>(
     cb.had_accept = false;
     cb.had_pruneorskip = false;
     cb.char_lists_size = 0;
-    let mut generator = Generator::new(&mut *cb, &mut *code, false);
+    let mut generator = Generator::new(&mut *cb, &mut *code, false, data, memory);
     generator.name_table = name_table;
     generator.char_lists = &mut *char_lists;
     generator.put(0, OP_BRA);
@@ -2379,9 +2403,8 @@ mod tests {
         compile_in(&pattern, options, None, memory)
     }
 
-    // The lists of the code generator are still memory of Rust, so for
-    // these patterns the memory functions see the block of the pattern
-    // alone. Its sizes are the ones of the original in
+    // The sizes of the block of the pattern and of the blocks of the first
+    // run of the code generator are the ones of the original in
     // tests/original_memory.txt.
     #[test]
     fn pattern_is_one_block_of_the_size_of_the_original() {
@@ -2411,23 +2434,34 @@ mod tests {
             |count: usize| -> String { (0..count).map(|i| format!("(?<n{i}>a)")).collect() };
         let utf = PCRE2_UTF;
         let cases = [
-            (names(20), 0, 479),
-            ("a".repeat(1023), 0, 2205),
-            ("(a)".repeat(127) + "(?<=b)", 0, 1440),
-            ("[a-z\\d]+[^x]".to_string(), 0, 195),
-            ("[a-z]".to_string(), utf, 192),
-            ("[a-c\\x{100}-\\x{200}x]".to_string(), utf, 201),
-            ("[a-c][\\x{100}-\\x{200}x-z\\x{400}]".to_string(), utf, 237),
+            (names(20), 0, 479, "+479"),
+            ("a".repeat(1023), 0, 2205, "+2205"),
+            ("(a)".repeat(127) + "(?<=b)", 0, 1440, "+1440"),
+            ("[a-z\\d]+[^x]".to_string(), 0, 195, "+195"),
+            ("[a-z]".to_string(), utf, 192, "+52 +192 -52"),
+            (
+                "[a-c\\x{100}-\\x{200}x]".to_string(),
+                utf,
+                201,
+                "+68 +201 -68",
+            ),
+            (
+                "[a-c][\\x{100}-\\x{200}x-z\\x{400}]".to_string(),
+                utf,
+                237,
+                "+52 +68 +237 -52 -68",
+            ),
             (
                 "[a-f\\x{400}-\\x{410}k]".to_string(),
                 utf | PCRE2_CASELESS,
                 213,
+                "+268 +213 -268",
             ),
-            ("[^a]".to_string(), utf, 161),
+            ("[^a]".to_string(), utf, 161, "+161"),
         ];
-        for (pattern, options, size) in cases {
+        for (pattern, options, size, events) in cases {
             let code = recorded::<u8>(&pattern, options, &memory).expect("a pattern");
-            assert_eq!(memory.take(), format!("+{size}"), "{pattern}");
+            assert_eq!(memory.take(), events, "{pattern}");
             // The block ends with the code, which may be shorter than the
             // first run of the code generator counted.
             let re = code.real_code();
@@ -2469,7 +2503,8 @@ mod tests {
             let mut cb = test_support::block(b"abc(d|e)+f", test_support::LF);
             test_support::parse_regex(0, 0, 0, &mut cb).expect("a parsed pattern");
             let mut room = vec![0u8; room];
-            let mut generator = Generator::new(&mut cb, &mut room, lengthrun);
+            let mut data = Heap.chain::<u32>();
+            let mut generator = Generator::new(&mut cb, &mut room, lengthrun, &mut data, &Heap);
             generator.put(0, OP_BRA);
             let result = generator.compile_regex(0, 0, 1);
             (result.err(), generator.overflow)

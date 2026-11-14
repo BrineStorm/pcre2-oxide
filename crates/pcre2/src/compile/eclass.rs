@@ -17,6 +17,7 @@ use super::meta::*;
 use super::parse_class::CLASS_IS_ECLASS;
 use crate::code_unit::CodeUnit;
 use crate::internal::*;
+use crate::memory::Memory;
 
 /// What the parts of one class share. `eclass_context` of the original.
 struct Context {
@@ -56,7 +57,7 @@ fn is_operator(item: u32) -> bool {
     (META_ECLASS_AND..=META_ECLASS_NOT).contains(&item)
 }
 
-impl<U: CodeUnit> Generator<'_, '_, U> {
+impl<U: CodeUnit, M: Memory> Generator<'_, '_, U, M> {
     /// Compiles a class with set operators at `*pptr` into one item, which
     /// is left at `*pptr` with its end at `*pcode`. `*pptr` is left at the
     /// end of the class. `_pcre2_compile_class_nested()` of the original.

@@ -57,8 +57,6 @@ pub(super) fn block(pattern: &[u8], newline: Newline) -> CompileBlock<'_> {
         name_entry_size: 0,
         dupnames: false,
         parsed_pattern: &mut [],
-        recurse_args: Default::default(),
-        class_ranges: std::collections::VecDeque::new(),
         char_lists_size: 0,
     }
 }
@@ -137,13 +135,15 @@ pub(super) fn esc(escape: i32) -> u32 {
     META_ESCAPE + escape as u32
 }
 
-/// Runs a test in a thread with a stack of 64 KiB. That is too small for a
-/// part of the compiler that calls itself for each nested group, so the
-/// tests of deep patterns show that no part does.
+/// Runs a test in a thread with a stack of 512 KiB. The compiler has the
+/// arrays of the original on its stack, and the lists of its passes for the
+/// first levels of a pattern. The stack is too small for a part of the
+/// compiler that calls itself for each nested group, so the tests of deep
+/// patterns show that no part does.
 pub(crate) fn with_small_stack<R: Send>(run: impl FnOnce() -> R + Send) -> R {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
-            .stack_size(64 << 10)
+            .stack_size(512 << 10)
             .spawn_scoped(scope, run)
             .expect("a thread")
             .join()

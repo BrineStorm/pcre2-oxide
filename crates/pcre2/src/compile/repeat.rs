@@ -8,6 +8,7 @@ use super::meta::*;
 use crate::code_unit::CodeUnit;
 use crate::consts::PCRE2_UNGREEDY;
 use crate::internal::*;
+use crate::memory::Memory;
 
 /// What to add to a repeat opcode of a character for the caseless one, the
 /// negated one and the negated caseless one. `chartypeoffset` of the
@@ -68,7 +69,7 @@ fn copies_length(count: u32, length: usize) -> Result<usize, i32> {
     Ok(product as usize)
 }
 
-impl<U: CodeUnit> Generator<'_, '_, U> {
+impl<U: CodeUnit, M: Memory> Generator<'_, '_, U, M> {
     /// Applies a quantifier to the item before it. `meta` is its code in
     /// the parsed pattern, which tells whether it is greedy, lazy or
     /// possessive.

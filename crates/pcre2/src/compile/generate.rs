@@ -22,6 +22,7 @@ use crate::code_unit::ord2utf;
 use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::internal::*;
+use crate::memory::{Heap, Memory};
 use crate::reader;
 use crate::stack::Stack;
 
@@ -197,8 +198,16 @@ pub(super) struct Branch {
     pub had_accept: bool,
 }
 
-pub(super) struct Generator<'a, 'b, U: CodeUnit = u8> {
+pub(super) struct Generator<'a, 'b, U: CodeUnit = u8, M: Memory = Heap> {
     pub cb: &'b mut CompileBlock<'a, U>,
+    /// The blocks that the first run asks the caller for, one for each
+    /// class with ranges of characters and for each list of groups after a
+    /// call. The second run meets them in the same order and gives each
+    /// one back. `first_data` of the original. The blocks are taken from
+    /// here while a class is compiled from one of them.
+    pub data: Option<&'b mut M::Chain<u32>>,
+    /// The memory functions of the caller.
+    pub memory: &'b M,
     /// The code. In the first run it is the workspace, in the second one
     /// the place of the code in the block of the pattern.
     pub code: &'b mut [U],
@@ -249,12 +258,21 @@ fn is_quantifier(meta: u32) -> bool {
     (META_FIRST_QUANTIFIER..=META_LAST_QUANTIFIER).contains(&meta)
 }
 
-impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
+impl<'a, 'b, U: CodeUnit, M: Memory> Generator<'a, 'b, U, M> {
     /// A generator for a run that writes its code to `code`. The first
     /// run has no table of names and no place for lists of characters.
-    pub(super) fn new(cb: &'b mut CompileBlock<'a, U>, code: &'b mut [U], lengthrun: bool) -> Self {
+    /// `data` has the blocks of the first run.
+    pub(super) fn new(
+        cb: &'b mut CompileBlock<'a, U>,
+        code: &'b mut [U],
+        lengthrun: bool,
+        data: &'b mut M::Chain<u32>,
+        memory: &'b M,
+    ) -> Self {
         Generator {
             cb,
+            data: Some(data),
+            memory,
             code,
             name_table: &[],
             char_lists: &mut [],
@@ -1293,8 +1311,10 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
     ///
     /// A list of groups after the call names the groups whose captures the
     /// call gives back. It becomes a row of `OP_CREF` after `OP_RECURSE`.
-    /// The first run works the list out and counts its length, the second
-    /// run takes it from there, as the original does with its compile data.
+    /// The first run works the list out in a block of the caller and
+    /// counts its length. The second run writes the list from the block
+    /// and gives the block back, as the original does with its compile
+    /// data.
     fn numerical_recursion(
         &mut self,
         b: &mut Branch,
@@ -1310,21 +1330,17 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
 
         let next = meta_code(self.at(b.pptr + 1));
         if next == META_OFFSET || next == META_CAPTURE_NAME || next == META_CAPTURE_NUMBER {
-            let (count, skip_size) = if self.lengthrun {
-                let args = self.parse_recurse_args(b.pptr, b.offset)?;
-                let sizes = (args.captures.len(), args.skip_size);
-                *lengthptr += sizes.0 * (1 + U::IMM2_SIZE);
-                self.cb.recurse_args.push_back(args);
-                sizes
+            let data = self.data.take().ok_or(ERR53)?;
+            let args = if self.lengthrun {
+                self.parse_recurse_args(b.pptr, b.offset, data)
             } else {
-                let args = self.cb.recurse_args.pop_front().ok_or(ERR53)?;
-                for &group in &args.captures {
-                    self.put(b.code, OP_CREF);
-                    self.put_imm2(b.code + 1, u32::from(group));
-                    b.code += 1 + U::IMM2_SIZE;
-                }
-                (args.captures.len(), args.skip_size)
+                self.write_recurse_args(b, data)
             };
+            self.data = Some(data);
+            let (count, skip_size) = args?;
+            if self.lengthrun {
+                *lengthptr += count * (1 + U::IMM2_SIZE);
+            }
             b.length_prevgroup += count * (1 + U::IMM2_SIZE);
             b.pptr += skip_size;
         }

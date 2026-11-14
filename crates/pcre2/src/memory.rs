@@ -56,6 +56,14 @@ pub trait Chain<T> {
     }
     /// The values of a block.
     fn get(&mut self, index: usize) -> &mut [T];
+    /// The values of the last block, which is the one of the last request
+    /// that succeeded.
+    fn last(&mut self) -> &mut [T] {
+        match self.len().checked_sub(1) {
+            Some(index) => self.get(index),
+            None => &mut [],
+        }
+    }
     /// Gives the first block back.
     fn pop_first(&mut self);
 }
@@ -295,11 +303,16 @@ pub(crate) mod tests {
         assert!(chain.push(LINK_BYTES + 4 * 3));
         assert!(chain.push(LINK_BYTES + 4 * 5));
         assert_eq!(chain.get(1).len(), 5);
+        chain.last()[4] = 3;
+        assert_eq!(chain.get(1)[4], 3);
+        chain.last()[4] = 0;
         chain.get(0)[2] = 9;
         chain.pop_first();
         assert_eq!(chain.len(), 1);
         assert_eq!(chain.get(0), [0; 5]);
         assert!(chain.get(4).is_empty());
+        chain.pop_first();
+        assert!(chain.last().is_empty());
         assert!(!chain.push(usize::MAX));
         assert!(!chain.push(LINK_BYTES - 1));
         assert!(Heap.block::<u8>(0).is_none());

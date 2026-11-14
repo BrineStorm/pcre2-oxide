@@ -224,6 +224,18 @@ impl<T: Copy + Default> Chain<T> for CallerChain<T> {
         }
     }
 
+    fn last(&mut self) -> &mut [T] {
+        if self.last.is_null() {
+            return &mut [];
+        }
+        // SAFETY: the last block is live, has its count of values after
+        // the link, and the list is not shared.
+        unsafe {
+            let count = self.last.add(size_of::<usize>()).cast::<usize>().read();
+            std::slice::from_raw_parts_mut(self.last.add(LINK_BYTES).cast::<T>(), count)
+        }
+    }
+
     fn pop_first(&mut self) {
         if self.first.is_null() {
             return;
@@ -448,9 +460,13 @@ mod tests {
         chain.get(1)[2] = 9;
         assert_eq!(chain.get(0), [0, 0]);
         assert_eq!(chain.get(1), [0, 0, 9]);
+        assert_eq!(chain.last(), [0, 0, 9]);
         assert!(chain.get(2).is_empty());
         chain.pop_first();
         assert_eq!(chain.get(0), [0, 0, 9]);
+        chain.last()[0] = 4;
+        assert_eq!(chain.get(0), [4, 0, 9]);
+        assert!(NOTING.chain::<u32>().last().is_empty());
         drop(block);
         NOTING.free_null();
         drop(chain);

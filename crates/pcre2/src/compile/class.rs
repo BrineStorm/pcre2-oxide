@@ -10,7 +10,7 @@
 // letter is the case of the escape.
 #![allow(non_upper_case_globals)]
 
-use super::class_ranges::{compile_optimize_class, ClassRanges};
+use super::class_ranges::{compile_optimize_class, Class, ClassRanges};
 use super::errors::*;
 use super::escape::{
     ESC_d, ESC_h, ESC_p, ESC_s, ESC_v, ESC_w, ESC_D, ESC_H, ESC_P, ESC_S, ESC_V, ESC_W,
@@ -21,6 +21,7 @@ use crate::code_unit::ord2utf;
 use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::internal::*;
+use crate::memory::{Chain, Memory};
 
 /// An extended class is needed.
 const XCLASS_REQUIRED: u32 = 0x1;
@@ -143,7 +144,7 @@ fn max_char<U: CodeUnit>(utf: bool) -> u32 {
     }
 }
 
-impl<U: CodeUnit> Generator<'_, '_, U> {
+impl<U: CodeUnit, M: Memory> Generator<'_, '_, U, M> {
     /// Adds a range of characters to the map of the class that is being
     /// built. `add_to_class()` of the original. In caseless matching the
     /// other cases below 256 are added as well.
@@ -261,19 +262,33 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
         }
 
         // The characters of the class are put into ranges in order. The
-        // first run makes the ranges and keeps them for the second run,
-        // which meets the classes in the same order.
-        let cranges = if self.lengthrun {
-            compile_optimize_class(
-                self.cb.parsed_pattern,
+        // first run makes the ranges in a block of the caller and keeps
+        // them for the second run, which meets the classes in the same
+        // order and gives each block back. The blocks are apart from the
+        // generator while the class is compiled from one of them.
+        let data = self.data.take().ok_or(ERR89)?;
+        let values = if self.lengthrun {
+            let class = Class {
+                parsed: self.cb.parsed_pattern,
                 start_ptr,
                 options,
                 xoptions,
-                max_char::<U>(utf),
-                U::WIDTH,
-            )
+                max_char: max_char::<U>(utf),
+                width: U::WIDTH,
+            };
+            match compile_optimize_class(&class, data) {
+                Ok(()) => data.last(),
+                Err(code) => {
+                    self.data = Some(data);
+                    self.cb.erroroffset = 0;
+                    return Err(code);
+                }
+            }
+        } else if data.is_empty() {
+            self.data = Some(data);
+            return Err(ERR89);
         } else {
-            self.cb.class_ranges.pop_front().ok_or(ERR89)?
+            data.get(0)
         };
         let result = self.class_item(
             options,
@@ -283,11 +298,14 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
             negate_class,
             has_bitmap,
             lengthptr,
-            Some(&cranges),
+            Some(ClassRanges::new(values)),
         );
-        if self.lengthrun {
-            self.cb.class_ranges.push_back(cranges);
+        // pcre2_compile_class.c, the two calls of the free function at the
+        // end of a class.
+        if !self.lengthrun {
+            data.pop_first();
         }
+        self.data = Some(data);
         result
     }
 
@@ -301,11 +319,11 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
     /// units of two bytes from the start of the lists to the code.
     fn add_char_lists(
         &mut self,
-        cranges: &ClassRanges,
+        cranges: ClassRanges,
         mut code: usize,
         lengthptr: &mut usize,
     ) -> Result<usize, i32> {
-        let size = cranges.char_lists.len();
+        let size = cranges.char_lists_size();
         if self.lengthrun {
             let size = size.next_multiple_of(4);
             *lengthptr += if U::WIDTH == 8 { 2 } else { 1 } + U::LINK_SIZE;
@@ -317,7 +335,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
             return Ok(code);
         }
 
-        let types = u32::from(cranges.char_lists_types);
+        let types = cranges.char_lists_types();
         if U::WIDTH == 8 {
             self.put(code, U::XCL_LIST | (types >> 8));
             self.put(code + 1, types & 0xff);
@@ -339,9 +357,9 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
         // lists are bytes in the order of memory, and their place has the
         // code units of the block.
         let padding = 0xdead_u16.to_ne_bytes();
-        let bytes = padding[..aligned - total].iter().chain(&cranges.char_lists);
+        let padding = padding[..aligned - total].iter().copied();
         let mut word = [0; 4];
-        for (at, &byte) in bytes.enumerate() {
+        for (at, byte) in padding.chain(cranges.char_lists()).enumerate() {
             word[at % unit] = byte;
             if at % unit == unit - 1 {
                 if let Some(place) = self.char_lists.get_mut((start + at) / unit) {
@@ -368,7 +386,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
         negate_class: bool,
         has_bitmap: Option<&mut bool>,
         lengthptr: &mut usize,
-        cranges: Option<&ClassRanges>,
+        cranges: Option<ClassRanges>,
     ) -> Result<usize, i32> {
         let utf = options & PCRE2_UTF != 0;
         let mut pptr = start_ptr;
@@ -381,11 +399,12 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
         let mut should_flip_negation = false;
         let mut xclass_props = 0;
         if let Some(cranges) = cranges {
-            if let (Some(first), Some(last)) = (cranges.ranges.first(), cranges.ranges.last()) {
-                if first.0 <= 255 {
+            let ranges = cranges.ranges();
+            if let (Some(first), Some(last)) = (ranges.first(), ranges.last()) {
+                if first[0] <= 255 {
                     xclass_props |= XCLASS_HAS_8BIT_CHARS;
                 }
-                if last.1 == max_char::<U>(utf) && last.0 <= 256 {
+                if last[1] == max_char::<U>(utf) && last[0] <= 256 {
                     xclass_props |= XCLASS_HIGH_ANY;
                 }
             }
@@ -622,9 +641,9 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
             } else {
                 options
             };
-            let ranges = &cranges.ranges;
+            let ranges = cranges.ranges();
             let mut range = 0;
-            while let Some(&(start, end)) = ranges.get(range).filter(|pair| pair.0 < 256) {
+            while let Some(&[start, end]) = ranges.get(range).filter(|pair| pair[0] < 256) {
                 self.add_to_class(map_options, xoptions, start, end);
                 if end > 255 {
                     break;
@@ -632,7 +651,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                 range += 1;
             }
 
-            if !cranges.char_lists.is_empty() {
+            if cranges.char_lists_size() > 0 {
                 xclass_props |= XCLASS_REQUIRED | XCLASS_HAS_CHAR_LISTS;
             } else {
                 // A class with every character from 256 on is a class of
@@ -644,7 +663,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
 
                 // The other ranges from 256 on are items of an extended
                 // class.
-                for &(start, end) in ranges.get(range..).unwrap_or(&[]) {
+                for &[start, end] in ranges.get(range..).unwrap_or(&[]) {
                     xclass_props |= XCLASS_REQUIRED;
                     let start = start.max(256);
                     // The characters are in UTF-8 in every mode of the 8-bit
@@ -728,7 +747,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                 code = class_uchardata;
             }
 
-            if let Some(cranges) = cranges.filter(|cranges| !cranges.char_lists.is_empty()) {
+            if let Some(cranges) = cranges.filter(|cranges| cranges.char_lists_size() > 0) {
                 code = self.add_char_lists(cranges, code, lengthptr)?;
             }
 

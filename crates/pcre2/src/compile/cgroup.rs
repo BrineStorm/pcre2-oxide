@@ -2,22 +2,89 @@
 //! pcre2_compile_cgroup.c and the definitions in pcre2_compile.h and
 //! pcre2_intmodedep.h.
 
-use super::errors::{ERR15, ERR53};
-use super::generate::Generator;
+use super::errors::{ERR15, ERR21, ERR53};
+use super::generate::{Branch, Generator};
 use super::meta::{
     meta_code, meta_data, META_CAPTURE_NAME, META_CAPTURE_NUMBER, META_OFFSET, SIZEOFFSET,
 };
 use super::CompileBlock;
 use crate::code_unit::CodeUnit;
+use crate::memory::{Block, Chain, Memory};
 use crate::name_table::NameTable;
+use crate::opcodes::OP_CREF;
 
-/// The groups of a list after a call, `recurse_arguments` of the original.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RecurseArguments {
-    /// The numbers of the groups in ascending order, without duplicates.
-    pub captures: Vec<u16>,
-    /// The count of elements of the parsed pattern that the list takes.
-    pub skip_size: usize,
+/// The size in bytes of `recurse_arguments` of the original, which the
+/// numbers of the groups of a list after a call follow in its block.
+const RECURSE_ARGUMENTS_SIZE: usize = 24;
+
+/// The number of a group of a list after a call in the values of its
+/// block. The first value is the count of the numbers, and each value after
+/// it has two of them.
+fn capture(values: &[u32], index: usize) -> u16 {
+    let pair = values.get(1 + index / 2).copied().unwrap_or(0);
+    (pair >> (16 * (index % 2))) as u16
+}
+
+/// Sets the number of a group in the values of a block.
+fn set_capture(values: &mut [u32], index: usize, number: u16) {
+    if let Some(pair) = values.get_mut(1 + index / 2) {
+        let shift = 16 * (index % 2);
+        *pair = (*pair & !(0xffff << shift)) | (u32::from(number) << shift);
+    }
+}
+
+/// Moves a number down a heap of the first `size` numbers until the ones
+/// below it are no greater. `do_heapify_u16()` of the original.
+fn heapify_captures(values: &mut [u32], size: usize, mut i: usize) {
+    loop {
+        let mut max = i;
+        let left = 2 * i + 1;
+        let right = left + 1;
+        if left < size && capture(values, left) > capture(values, max) {
+            max = left;
+        }
+        if right < size && capture(values, right) > capture(values, max) {
+            max = right;
+        }
+        if i == max {
+            return;
+        }
+        let moved = capture(values, i);
+        set_capture(values, i, capture(values, max));
+        set_capture(values, max, moved);
+        i = max;
+    }
+}
+
+/// Puts the first `size` numbers of a block in ascending order and leaves
+/// each of them once. Gives their count then. The end of
+/// `_pcre2_compile_parse_recurse_args()` of the original, a heap sort in
+/// place.
+fn sort_captures(values: &mut [u32], size: usize) -> usize {
+    if size < 2 {
+        return size;
+    }
+    for i in (0..size / 2).rev() {
+        heapify_captures(values, size, i);
+    }
+    for i in (1..size).rev() {
+        let first = capture(values, 0);
+        set_capture(values, 0, capture(values, i));
+        set_capture(values, i, first);
+        heapify_captures(values, i, 0);
+    }
+
+    let mut last = capture(values, 0);
+    let mut count = 1;
+    for current in 1..size {
+        let number = capture(values, current);
+        if number != last {
+            last = number;
+            set_capture(values, count, number);
+            count += 1;
+        }
+    }
+    count
 }
 
 /// The part of `NamedGroup::hash_dup` with the hash of the name.
@@ -161,7 +228,7 @@ pub(crate) fn add_name_to_table<U: CodeUnit>(
     tablecount + duplicates + 1
 }
 
-impl<U: CodeUnit> Generator<'_, '_, U> {
+impl<U: CodeUnit, M: Memory> Generator<'_, '_, U, M> {
     /// Checks the list of groups after a call or in a scan of a substring,
     /// which starts after the element at `pptr`, and counts its groups. A
     /// name of one group becomes its number in the parsed pattern, a name
@@ -237,6 +304,10 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
     /// duplicates whose groups are all in the list already. Returns the
     /// index of the last element of the list.
     /// `_pcre2_compile_parse_scan_substr_args()` of the original.
+    ///
+    /// The groups of the list so far have a bit each in a block of the
+    /// caller, which goes back when the list ends. Without memory for it
+    /// the error is at the offset of the list.
     pub(super) fn parse_scan_substr_args(
         &mut self,
         mut pptr: usize,
@@ -244,7 +315,20 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
     ) -> Result<usize, i32> {
         self.process_capture_list(pptr - 1, 0)?;
         // The highest group in the list can be the highest group.
-        let mut captures = vec![false; self.cb.bracount as usize + 1];
+        let size = (self.cb.bracount as usize + 8) >> 3;
+        let Some(mut block) = self.memory.block::<u8>(size) else {
+            self.cb.erroroffset = self.offset_after(pptr);
+            return Err(ERR21);
+        };
+        let captures = block.extend(size);
+        // Notes a group and tells whether it was in the list already.
+        let mut note = |number: usize| -> Result<bool, i32> {
+            let bits = captures.get_mut(number >> 3).ok_or(ERR53)?;
+            let bit = 1 << (number & 7);
+            let found = *bits & bit != 0;
+            *bits |= bit;
+            Ok(found)
+        };
         loop {
             match meta_code(self.at(pptr)) {
                 META_OFFSET => pptr += 1 + SIZEOFFSET,
@@ -255,9 +339,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                     let ng = *groups.get(index).ok_or(ERR53)?;
                     let mut all_found = true;
                     for group in groups[index..].iter().filter(|later| later.name == ng.name) {
-                        let found = captures.get_mut(group.number as usize).ok_or(ERR53)?;
-                        if !*found {
-                            *found = true;
+                        if !note(group.number as usize)? {
                             all_found = false;
                         }
                     }
@@ -271,12 +353,10 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                 META_CAPTURE_NUMBER => {
                     let number = self.at(pptr + 1) as usize;
                     pptr += 2;
-                    let found = captures.get_mut(number).ok_or(ERR53)?;
-                    if *found {
+                    if note(number)? {
                         self.set_parsed(pptr - 1, 0);
                         continue;
                     }
-                    *found = true;
                     *lengthptr += 1 + U::IMM2_SIZE;
                 }
                 _ => break,
@@ -285,16 +365,36 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
         Ok(pptr - 1)
     }
 
-    /// Works out the groups of the list after a call, which follows the
-    /// element at `pptr_start`. `_pcre2_compile_parse_recurse_args()` of the
-    /// original, which sorts them by a heap sort of its own.
+    /// Works out the groups of the list after a call in the first run,
+    /// which follows the element at `pptr_start`. Gives the count of the
+    /// groups and the count of elements of the parsed pattern that the
+    /// list takes. `_pcre2_compile_parse_recurse_args()` of the original.
+    ///
+    /// The numbers of the groups go into a block of the caller at the end
+    /// of `data`, in ascending order and each once. The block has the size
+    /// of the one of the original, which is `recurse_arguments` and two
+    /// bytes for each group of the list as it stands in the pattern.
+    /// Without memory for it the error is at the offset of the call.
     pub(super) fn parse_recurse_args(
         &mut self,
         pptr_start: usize,
         offset: usize,
-    ) -> Result<RecurseArguments, i32> {
+        data: &mut M::Chain<u32>,
+    ) -> Result<(usize, usize), i32> {
         let size = self.process_capture_list(pptr_start, offset)?;
-        let mut captures = Vec::with_capacity(size);
+        // The parser lets no list without a group through.
+        if size == 0 {
+            return Err(ERR53);
+        }
+        let bytes = size
+            .checked_mul(size_of::<u16>())
+            .and_then(|bytes| bytes.checked_add(RECURSE_ARGUMENTS_SIZE));
+        if !bytes.is_some_and(|bytes| data.push(bytes)) {
+            self.cb.erroroffset = offset;
+            return Err(ERR21);
+        }
+        let values = data.last();
+        let mut filled = 0;
         let mut pptr = pptr_start;
         loop {
             pptr += 1;
@@ -305,28 +405,65 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                     let groups = self.cb.named_groups;
                     let index = self.at(pptr) as usize;
                     let ng = *groups.get(index).ok_or(ERR53)?;
-                    let numbers = std::iter::once(&ng)
-                        .chain(
-                            groups[index + 1..]
-                                .iter()
-                                .filter(|later| later.name == ng.name),
-                        )
-                        .map(|group| group.number as u16);
-                    captures.extend(numbers);
+                    let later = groups[index + 1..]
+                        .iter()
+                        .filter(|later| later.name == ng.name);
+                    for group in std::iter::once(&ng).chain(later) {
+                        set_capture(values, filled, group.number as u16);
+                        filled += 1;
+                    }
                 }
                 META_CAPTURE_NUMBER => {
                     pptr += 1;
-                    captures.push(self.at(pptr) as u16);
+                    set_capture(values, filled, self.at(pptr) as u16);
+                    filled += 1;
                 }
                 _ => break,
             }
         }
-        captures.sort_unstable();
-        captures.dedup();
-        Ok(RecurseArguments {
-            captures,
-            skip_size: pptr - pptr_start - 1,
-        })
+        let count = sort_captures(values, filled.min(size));
+        if let Some(first) = values.first_mut() {
+            *first = count as u32;
+        }
+        Ok((count, pptr - pptr_start - 1))
+    }
+
+    /// Writes the list of groups after a call in the second run, a row of
+    /// `OP_CREF`, from the block of the first run, which is the first one
+    /// of `data` and goes back to the caller. Gives the count of the
+    /// groups and the count of elements of the parsed pattern that the
+    /// list takes. The second run of `HANDLE_NUMERICAL_RECURSION` in the
+    /// original.
+    pub(super) fn write_recurse_args(
+        &mut self,
+        b: &mut Branch,
+        data: &mut M::Chain<u32>,
+    ) -> Result<(usize, usize), i32> {
+        if data.is_empty() {
+            return Err(ERR53);
+        }
+        let values = data.get(0);
+        let count = values.first().copied().unwrap_or(0) as usize;
+        for index in 0..count {
+            self.put(b.code, OP_CREF);
+            self.put_imm2(b.code + 1, u32::from(capture(values, index)));
+            b.code += 1 + U::IMM2_SIZE;
+        }
+        data.pop_first();
+
+        // The original keeps the count of the elements in its block. Here
+        // the block has no room for it, and the list is stepped over once
+        // more.
+        let mut pptr = b.pptr;
+        loop {
+            pptr += 1;
+            match meta_code(self.at(pptr)) {
+                META_OFFSET => pptr += SIZEOFFSET,
+                META_CAPTURE_NAME | META_CAPTURE_NUMBER => pptr += 1,
+                _ => break,
+            }
+        }
+        Ok((count, pptr - b.pptr - 1))
     }
 }
 

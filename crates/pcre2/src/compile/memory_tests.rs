@@ -5,13 +5,14 @@
 use super::errors::*;
 use super::parse::parse_regex;
 use super::parse_memory::{NameList, ParseMemory, Parsed, NAMED_GROUP_LIST_SIZE};
-use super::test_support::{block, LF};
+use super::test_support::{block, with_small_stack, LF};
 use super::{cgroup, compile_in, Code, CompileError};
 use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::context::CompileContext;
 use crate::memory::tests::Recorder;
 use crate::memory::Heap;
+use crate::opcodes::OP_CREF;
 
 /// A pattern of 8-bit text in a width.
 fn units<U: CodeUnit>(pattern: &str) -> Vec<U> {
@@ -46,14 +47,15 @@ fn names(count: usize) -> String {
 }
 
 /// The pattern and the options of a case of the corpus, as
-/// `maint/original_memory.py` makes them. A case with a class, with a
-/// list of groups after a call or with a scan of a substring has blocks of
-/// the code generator in the original, which the port keeps in memory of
-/// Rust so far. Such a case and a case of the C interface give nothing.
-fn case_pattern(name: &str) -> Option<(String, u32)> {
+/// `maint/original_memory.py` makes them. A case of the C interface gives
+/// nothing.
+fn case_pattern(full_name: &str) -> Option<(String, u32)> {
+    let name = full_name;
     let groups = |count: usize, tail: &str| "(a)".repeat(count) + tail;
     let nested = |count: usize| "(".repeat(count) + "a" + &")".repeat(count);
     let name = name.split(", memory for").next()?;
+    let utf = |pattern: &str| (pattern.to_string(), PCRE2_UTF);
+    let plain = |pattern: &str| (pattern.to_string(), 0);
     let (pattern, options) = match name {
         "(a)(b)c|d+" => (name.to_string(), 0),
         "20 names" => (names(20), 0),
@@ -68,6 +70,33 @@ fn case_pattern(name: &str) -> Option<(String, u32)> {
         "lookbehind after 127 groups" => (groups(127, "(?<=b)"), 0),
         "lookbehind after 128 groups" => (groups(128, "(?<=b)"), 0),
         "lookbehind after 200 groups" => (groups(200, "(?<=b)"), 0),
+        "classes" => plain("[a-z\\d]+[^x]"),
+        "utf class of 1 range" => utf("[a-z]"),
+        "utf class of 3 ranges" => utf("[a-c\\x{100}-\\x{200}x]"),
+        "2 utf classes" => {
+            // The case with requests that fail has other classes.
+            if case_budget(full_name).is_some() {
+                utf("[a-c\\x{100}-\\x{200}x][\\x{300}-\\x{310}y]")
+            } else {
+                utf("[a-c][\\x{100}-\\x{200}x-z\\x{400}]")
+            }
+        }
+        "utf class of 8 wide characters" => {
+            utf("[\\x{100}\\x{110}\\x{120}\\x{130}\\x{140}\\x{150}\\x{160}\\x{170}]")
+        }
+        "caseless utf class" => (
+            "[a-f\\x{400}-\\x{410}k]".to_string(),
+            PCRE2_UTF | PCRE2_CASELESS,
+        ),
+        "negated utf class" => utf("[^a]"),
+        "utf class of \\d" => utf("[\\d]"),
+        "utf class of a property" => utf("[\\pL]"),
+        "call with arguments" => plain("(a)(b)(?1(2,1))(?R)"),
+        "two calls with arguments" => plain("(a)(b)(c)(?1(2))(?2(3,1,2))"),
+        "scan substring" => plain("(a)(?<n>b)(*scs:(1,<n>)c)"),
+        "scan substring after 100 groups" => (groups(100, "(*scs:(1)c)"), 0),
+        "extended class" => plain("(?[ [a-z] & [^aeiou] ])+"),
+        "utf extended class" => utf("(?[ [\\x{100}-\\x{200}] - [\\x{150}] ])+"),
         "40 nested groups" => (nested(40), 0),
         "250 nested groups" => (nested(250), 0),
         "error, unmatched" => ("(a".to_string(), 0),
@@ -121,10 +150,449 @@ fn first_pass_asks_for_the_memory_of_the_original() {
         "/../../tests/original_memory.txt"
     );
     let corpus = std::fs::read_to_string(path).expect("the corpus of memory requests");
-    // 21 cases, and ten more with requests that fail.
-    assert_eq!(corpus_cases::<u8>(&corpus), 31);
-    assert_eq!(corpus_cases::<u16>(&corpus), 31);
-    assert_eq!(corpus_cases::<u32>(&corpus), 31);
+    // Every case of the kind but the six of the C interface. 14 of them
+    // have requests that fail.
+    assert_eq!(corpus_cases::<u8>(&corpus), 50);
+    assert_eq!(corpus_cases::<u16>(&corpus), 50);
+    assert_eq!(corpus_cases::<u32>(&corpus), 50);
+}
+
+/// The patterns of the corpus of code with their options, as
+/// `maint/original_memory.py` reads them.
+fn code_patterns() -> Vec<(u32, Vec<u8>)> {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/original_code.txt");
+    let corpus = std::fs::read_to_string(path).expect("the corpus of code");
+    let hex = |text: &str| -> Vec<u8> {
+        let digits = if text == "-" { "" } else { text };
+        (0..digits.len() / 2)
+            .map(|at| u8::from_str_radix(&digits[2 * at..2 * at + 2], 16).expect("hex"))
+            .collect()
+    };
+    corpus
+        .lines()
+        .map(|line| {
+            let mut fields = line.split(' ');
+            let options = u32::from_str_radix(fields.next().expect("options"), 16).expect("hex");
+            (options, hex(fields.next().expect("a pattern")))
+        })
+        .collect()
+}
+
+/// A pattern of the corpus of code in a width. In UTF mode the wide
+/// libraries get the characters of its UTF-8, and it is left out when it
+/// has none.
+fn in_width<U: CodeUnit>(pattern: &[u8], options: u32) -> Option<Vec<U>> {
+    if U::WIDTH == 8 || options & PCRE2_UTF == 0 {
+        return Some(pattern.iter().map(|&c| U::from_u32(c.into())).collect());
+    }
+    let text = std::str::from_utf8(pattern).ok()?;
+    Some(if U::WIDTH == 16 {
+        text.encode_utf16().map(|c| U::from_u32(c.into())).collect()
+    } else {
+        text.chars().map(|c| U::from_u32(c.into())).collect()
+    })
+}
+
+/// Compiles the patterns of the corpus of code that the corpus of memory
+/// has in one width, gives each one back, and gives their count.
+fn corpus_patterns<U: CodeUnit>(corpus: &str, patterns: &[(u32, Vec<u8>)]) -> usize {
+    let mut count = 0;
+    for line in corpus.lines().filter(|line| !line.starts_with('#')) {
+        let fields: Vec<&str> = line.split('\t').collect();
+        let [width, "pattern", index, events, result] = fields[..] else {
+            continue;
+        };
+        if width.parse() != Ok(U::WIDTH) {
+            continue;
+        }
+        let (options, pattern) = &patterns[index.parse::<usize>().expect("an index")];
+        let units = in_width::<U>(pattern, *options).expect("a pattern in the width");
+        let memory = Recorder::default();
+        let compiled: Result<Code<U, Recorder>, CompileError> =
+            compile_in(&units, *options, None, &memory);
+        let found = match &compiled {
+            Ok(_) => String::from("ok"),
+            Err(error) => format!("E{}@{}", error.code, error.offset),
+        };
+        // The requests of the call, a mark, and what goes back with the
+        // pattern.
+        let mut all = vec![memory.take(), String::from("/")];
+        drop(compiled);
+        all.push(memory.take());
+        all.retain(|part| !part.is_empty());
+        let expected = (events.to_string(), result.to_string());
+        assert_eq!((all.join(" "), found), expected, "{width} bits, {index}");
+        count += 1;
+    }
+    count
+}
+
+#[test]
+fn patterns_of_the_corpus_of_code_ask_for_the_memory_of_the_original() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/original_memory.txt"
+    );
+    let corpus = std::fs::read_to_string(path).expect("the corpus of memory requests");
+    let patterns = code_patterns();
+    // Every pattern in 8 bits and every tenth in 16 and 32 bits.
+    assert_eq!(corpus_patterns::<u8>(&corpus, &patterns), patterns.len());
+    assert!(corpus_patterns::<u16>(&corpus, &patterns) > 400);
+    assert!(corpus_patterns::<u32>(&corpus, &patterns) > 400);
+}
+
+/// Checks the requests and the result of patterns in one width.
+fn check<U: CodeUnit>(cases: &[(&str, u32, &str, &str)]) {
+    for &(pattern, options, events, result) in cases {
+        let found = traced::<U>(&units(pattern), options, None, None);
+        let expected = (events.to_string(), result.to_string());
+        assert_eq!(found, expected, "{} bits, {pattern}", U::WIDTH);
+    }
+}
+
+const WIDE_SIX: &str = "[\\x{100}\\x{102}\\x{104}\\x{106}\\x{108}\\x{10a}]";
+
+// pcre2_compile_class.c, compile_optimize_class() and the calls of the free
+// function in the second run. The requests are the ones of the original,
+// read from its libraries.
+#[test]
+fn class_has_a_block_in_utf_mode_and_in_the_wide_libraries() {
+    let (utf, caseless, ucp) = (PCRE2_UTF, PCRE2_CASELESS, PCRE2_UCP);
+    check::<u8>(&[
+        ("[a-z]", 0, "+192", "ok"),
+        ("[a-z]", ucp | caseless, "+192", "ok"),
+        ("[\\d]", utf, "+32 +192 -32", "ok"),
+        ("[a-zc-f\\x{10ffff}\\x{10fffe}]", utf, "+76 +205 -76", "ok"),
+        // Each other case that is not next to its range counts as one.
+        ("[a-z]", utf | caseless, "+276 +203 -276", "ok"),
+        ("[\\h\\V]", utf, "+148 +210 -148", "ok"),
+        // The lists of characters are made in the block of the class.
+        (WIDE_SIX, utf, "+92 +183 -92", "ok"),
+        (
+            "[a-\\x{101}\\x{200}\\x{300}\\x{400}\\x{500}\\x{7000}-\\x{8001}\\x{10000}]",
+            utf,
+            "+100 +219 -100",
+            "ok",
+        ),
+        // A class of one character is no class, and a class that is
+        // repeated has one block.
+        (
+            "[^\\x{100}]+[\\x{100}-\\x{200}]{0}[b-d\\x{200}]{2,3}",
+            utf,
+            "+52 +60 +217 -52 -60",
+            "ok",
+        ),
+        (
+            "(?:[\\x{100}-\\x{200}]|[\\x{300}])*",
+            utf,
+            "+52 +182 -52",
+            "ok",
+        ),
+    ]);
+    check::<u16>(&[
+        ("[a-z]", 0, "+52 +196 -52", "ok"),
+        ("[\\d]", 0, "+32 +196 -32", "ok"),
+        ("[a-z]", caseless, "+52 +196 -52", "ok"),
+        ("[a-z]", caseless | ucp, "+276 +210 -276", "ok"),
+        ("[^a]", 0, "+166", "ok"),
+        ("[\\D\\x{ffff}]", 0, "+60 +196 -60", "ok"),
+        (WIDE_SIX, 0, "+92 +188 -92", "ok"),
+    ]);
+    check::<u32>(&[
+        ("[a-z]", 0, "+52 +208 -52", "ok"),
+        ("[a-z]", caseless | ucp, "+276 +236 -276", "ok"),
+        (
+            "[\\x{400}-\\x{410}\\x{10400}]",
+            caseless | ucp,
+            "+204 +236 -204",
+            "ok",
+        ),
+        ("[\\D\\x{ffff}]", 0, "+60 +208 -60", "ok"),
+        (WIDE_SIX, 0, "+92 +208 -92", "ok"),
+    ]);
+}
+
+// A range that ends with the highest value of 32 bits ends the merging of
+// the ranges, and the list for the characters from 0x80000000 on is for
+// this width alone. The requests are the ones of the original, read from
+// its library.
+#[test]
+fn class_of_the_highest_characters_of_32_bits_has_its_block() {
+    check::<u32>(&[
+        (
+            "[\\x{fffffff0}-\\x{ffffffff}a\\x{ffffffff}\\D]",
+            0,
+            "+76 +208 -76",
+            "ok",
+        ),
+        ("[\\x{ffffffff}\\x{fffffffe}]", 0, "+60 +200 -60", "ok"),
+        (
+            "[\\x{ffffffff}\\x{fffffffe}a-z\\D\\x{100}]",
+            0,
+            "+84 +208 -84",
+            "ok",
+        ),
+        (
+            "[\\x{100}\\x{102}\\x{104}\\x{106}\\x{108}\\x{10a}\\x{80000000}-\\x{ffffffff}]",
+            0,
+            "+100 +208 -100",
+            "ok",
+        ),
+        (
+            "[\\x{100}\\x{102}\\x{104}\\x{106}\\x{108}\\x{10a}\\x{7ffffff0}-\\x{80000010}\\x{ffffffff}]",
+            0,
+            "+108 +220 -108",
+            "ok",
+        ),
+    ]);
+}
+
+// pcre2_compile_cgroup.c, _pcre2_compile_parse_recurse_args(). The block
+// has room for the groups of the list as the pattern has them. The
+// requests are the ones of the original, read from its library.
+#[test]
+fn list_of_groups_after_a_call_has_a_block() {
+    check::<u8>(&[
+        ("(a)(b)(?1(1,1,1))", 0, "+30 +185 -30", "ok"),
+        ("(a)(b)(c)(?1(3,2,1,2,3,1,1))", 0, "+38 +201 -38", "ok"),
+        (
+            "(?<n>a)(?<n>b)(c)(?3(<n>,3))",
+            PCRE2_DUPNAMES,
+            "+30 +209 -30",
+            "ok",
+        ),
+        ("(?<n>a)(?<m>b)(?1(<n>,<m>,<n>))", 0, "+30 +196 -30", "ok"),
+        ("(a)(b)(?1(2)){3}(?2(1))?", 0, "+26 +26 +210 -26 -26", "ok"),
+        // A list with an error has no block.
+        ("(a)(?1(5))", 0, "", "E115@7"),
+        ("(a)(?1(<x>))", 0, "", "E115@8"),
+        ("(a)(?1())", 0, "", "E217@7"),
+    ]);
+    let numbers: Vec<String> = (1..=300).rev().map(|n| n.to_string()).collect();
+    let pattern = "(a)".repeat(300) + "(?1(" + &numbers.join(",") + "))";
+    check::<u8>(&[(&pattern, 0, "+7992 +624 +4062 -624 -7992", "ok")]);
+    // The groups are in ascending order in the code, each once.
+    let code = crate::compile(b"(a)(b)(c)(?1(3,2,1,2,3,1,1))", 0, None).expect("a pattern");
+    let code = code.real_code().code;
+    let list: Vec<u8> = [1, 2, 3].iter().flat_map(|&n| [OP_CREF, 0, n]).collect();
+    let end = code.len() - 2 - crate::config::LINK_SIZE;
+    assert_eq!(code[end - list.len()..end], list);
+}
+
+// pcre2_compile_cgroup.c, _pcre2_compile_parse_scan_substr_args(). The
+// requests are the ones of the original, read from its library.
+#[test]
+fn scan_of_a_substring_has_a_block_for_the_time_of_its_list() {
+    check::<u8>(&[
+        ("(a)(b)(c)(d)(e)(f)(g)(*scs:(1)c)", 0, "+1 -1 +240", "ok"),
+        (
+            "(a)(b)(c)(d)(e)(f)(g)(h)(*scs:(8,8)c)",
+            0,
+            "+2 -2 +250",
+            "ok",
+        ),
+        ("(*scs:(1)a)(b)", 0, "+1 -1 +180", "ok"),
+        (
+            "(?<n>a)(?<n>b)(*scs:(<n>,2,<n>)c)(*scs:(1)d)",
+            PCRE2_DUPNAMES,
+            "+1 -1 +1 -1 +211",
+            "ok",
+        ),
+        (
+            "(a)(*scs:(1)[\\x{100}-\\x{200}])(?1(1))",
+            PCRE2_UTF,
+            "+1 -1 +52 +26 +194 -52 -26",
+            "ok",
+        ),
+    ]);
+}
+
+// pcre2_compile.c, HAD_ERROR. The requests are the ones of the original,
+// read from its libraries.
+#[test]
+fn blocks_of_the_code_generator_go_back_after_an_error() {
+    let failed = |pattern: &str, options: u32, results: &[(&str, &str)]| {
+        for (budget, &(events, result)) in results.iter().enumerate() {
+            let found = traced::<u8>(pattern.as_bytes(), options, None, Some(budget));
+            let expected = (events.to_string(), result.to_string());
+            assert_eq!(found, expected, "{pattern}, {budget}");
+        }
+    };
+    // Without memory for the block of a scan of a substring or of a list
+    // of groups the error is at the list, and for a class at the start.
+    failed(
+        "(a)(?<n>b)(*scs:(1,<n>)c)",
+        0,
+        &[("+1!", "E121@17"), ("+1 -1 +197!", "E121@0")],
+    );
+    failed(
+        "xx(a)(b)(?1(2,1))(?R)",
+        0,
+        &[("+28!", "E121@11"), ("+28 +195! -28", "E121@0")],
+    );
+    failed(
+        "[a-c](a)(?1(1))[\\x{100}-\\x{200}x-z\\x{400}](*scs:(1)b)",
+        PCRE2_UTF,
+        &[
+            ("+52!", "E121@0"),
+            ("+52 +26! -52", "E121@11"),
+            ("+52 +26 +68! -52 -26", "E121@0"),
+            ("+52 +26 +68 +1! -52 -26 -68", "E121@49"),
+            ("+52 +26 +68 +1 -1 +264! -52 -26 -68", "E121@0"),
+            ("+52 +26 +68 +1 -1 +264 -52 -26 -68", "ok"),
+        ],
+    );
+    let wide = "[a-c](a)(?1(1))[\\x{100}-\\x{200}x-z\\x{400}]";
+    for (budget, events) in [
+        "+52!",
+        "+52 +26! -52",
+        "+52 +26 +68! -52 -26",
+        "+52 +26 +68 +268! -52 -26 -68",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let (found, result) = traced::<u16>(&units(wide), 0, None, Some(budget));
+        assert_eq!(found, *events);
+        assert!(result.starts_with("E121@"), "{result}");
+    }
+
+    // An error of the first run gives the blocks so far back.
+    check::<u8>(&[
+        (
+            "[\\x{100}-\\x{200}x][\\x{300}y](?9)",
+            PCRE2_UTF,
+            "+60 +60 -60 -60",
+            "E115@31",
+        ),
+        (
+            "(a)(b)(?1(2,1))[\\x{100}-\\x{200}](?9)",
+            PCRE2_UTF,
+            "+28 +52 -28 -52",
+            "E115@35",
+        ),
+        (
+            "[\\x{100}-\\x{200}x](a)(?1(2))",
+            PCRE2_UTF,
+            "+60 -60",
+            "E115@25",
+        ),
+        (
+            "[\\x{100}-\\x{200}](*scs:(3)a)",
+            PCRE2_UTF,
+            "+52 -52",
+            "E115@24",
+        ),
+    ]);
+}
+
+// The requests are the ones of the original, read from its libraries.
+#[test]
+fn many_classes_and_long_classes_have_their_blocks_in_order() {
+    let pattern = "[a-z]".repeat(50);
+    let events = "+52 ".repeat(50) + "+1862" + &" -52".repeat(50);
+    check::<u16>(&[(&pattern, 0, &events, "ok")]);
+
+    // 3000 characters from 256 on, which become lists.
+    let characters: String = (0..3000)
+        .map(|n| format!("\\x{{{:x}}}", 0x100 + 2 * n))
+        .collect();
+    let pattern = format!("[{characters}]");
+    check::<u8>(&[
+        (
+            &pattern,
+            PCRE2_UTF,
+            "+88332 +24044 +6171 -24044 -88332",
+            "ok",
+        ),
+        (
+            &pattern,
+            PCRE2_UTF | PCRE2_CASELESS,
+            "+88332 +26372 +5907 -26372 -88332",
+            "ok",
+        ),
+    ]);
+}
+
+// The workspace of the first run and the blocks of the classes take no
+// stack for the depth of a pattern.
+#[test]
+fn classes_inside_deep_groups_fit_a_stack_of_512_kib() {
+    fn deep<U: CodeUnit>() {
+        let class = "[a-f\\x{100}-\\x{200}k]";
+        let groups = "(?<n>a)(b)";
+        let call = "(?1(<n>,2))(*scs:(1,2)c)";
+        let inside = format!("{class}{call}{WIDE_SIX}");
+        let pattern = groups.to_string() + &"(".repeat(248) + &inside + &")".repeat(248);
+        let pattern: Vec<U> = units(&pattern);
+        let options = PCRE2_UTF | PCRE2_CASELESS;
+        let small = with_small_stack(|| traced::<U>(&pattern, options, None, None));
+        let here = traced::<U>(&pattern, options, None, None);
+        assert_eq!(small, here);
+        assert_eq!(small.1, "ok");
+        // The blocks of the class, of the list of the call, of the scan
+        // of a substring among 250 groups and of the second class.
+        assert!(small.0.starts_with("+332 +28 +32 -32 +92 +"), "{}", small.0);
+        assert!(small.0.ends_with(" -332 -28 -92"), "{}", small.0);
+
+        // A long class is sorted and made into lists in its block.
+        let characters: String = (0..3000)
+            .map(|n| format!("\\x{{{:x}}}", 0x100 + 2 * n))
+            .collect();
+        let long: Vec<U> = units(&format!("(?:[{characters}])+"));
+        let small = with_small_stack(|| traced::<U>(&long, options, None, None));
+        assert_eq!(small, traced::<U>(&long, options, None, None));
+        assert_eq!(small.1, "ok");
+    }
+    deep::<u8>();
+    deep::<u16>();
+    deep::<u32>();
+}
+
+/// Compares the requests of the port with a file of the requests of the
+/// original for other patterns, which a script writes from the libraries
+/// of the original. A line of the file has the width, the options, the
+/// extra options, the newline convention, the limit on nesting, the count
+/// of requests that succeed or -1, the code units, the events and the
+/// result. The path of the file is in `PCRE2_MEMORY_TRACES`.
+#[test]
+#[ignore = "needs a file of requests of the original"]
+fn traces_of_a_file_are_the_ones_of_the_original() {
+    fn line_of<U: CodeUnit>(fields: &[&str]) -> (String, String) {
+        let number = |text: &str, radix| u32::from_str_radix(text, radix).expect("a number");
+        let mut context = CompileContext::new();
+        context.set_compile_extra_options(number(fields[2], 16));
+        context.set_newline(number(fields[3], 10));
+        context.set_parens_nest_limit(number(fields[4], 10));
+        let budget = fields[5].parse::<usize>().ok();
+        let pattern: Vec<U> = fields[6]
+            .split(',')
+            .filter(|unit| !unit.is_empty() && *unit != "-")
+            .map(|unit| U::from_u32(number(unit, 16)))
+            .collect();
+        traced::<U>(&pattern, number(fields[1], 16), Some(&context), budget)
+    }
+
+    let path = std::env::var("PCRE2_MEMORY_TRACES").expect("the path of the file");
+    let text = std::fs::read_to_string(path).expect("the file of requests");
+    let mut differ = 0;
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        assert_eq!(fields.len(), 9, "{line}");
+        let found = match fields[0] {
+            "8" => line_of::<u8>(&fields),
+            "16" => line_of::<u16>(&fields),
+            _ => line_of::<u32>(&fields),
+        };
+        let events = if fields[7] == "-" { "" } else { fields[7] };
+        if found != (events.to_string(), fields[8].to_string()) {
+            differ += 1;
+            if differ <= 10 {
+                eprintln!("{line}\n  port: {} {}", found.0, found.1);
+            }
+        }
+    }
+    assert_eq!(differ, 0, "of {}", text.lines().count());
 }
 
 /// The requests of a successful call in 8 bits.
