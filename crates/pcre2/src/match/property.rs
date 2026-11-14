@@ -41,7 +41,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             return outcome;
         }
         let c = self.next_char();
-        let ecode = self.fr().ecode;
+        let ecode = self.fr().ecode();
         let (ptype, value) = (self.op(ecode + 1), self.op(ecode + 2));
         let Some(has) = has_prop(c, ptype, value) else {
             return Err(PCRE2_ERROR_INTERNAL);
@@ -49,7 +49,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if has == (op == OP_NOTPROP) {
             return Ok(Step::Return(MATCH_NOMATCH));
         }
-        self.fm().ecode = ecode + 3;
+        self.fm().set_ecode(ecode + 3);
         Ok(Step::Next)
     }
 
@@ -62,8 +62,14 @@ impl<U: CodeUnit> Matcher<'_, U> {
         }
         let c = self.next_char();
         let subject = &self.subject[..self.mb.end_subject];
-        let (eptr, _) = extuni(c, subject, self.fr().eptr, self.mb.check_subject, self.utf);
-        self.fm().eptr = eptr;
+        let (eptr, _) = extuni(
+            c,
+            subject,
+            self.fr().eptr(),
+            self.mb.check_subject,
+            self.utf,
+        );
+        self.fm().set_eptr(eptr);
         self.check_partial().err().map(Err)
     }
 
@@ -72,7 +78,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if let Some(outcome) = self.extuni_step() {
             return outcome;
         }
-        self.fm().ecode += 1;
+        self.fm().add_ecode(1);
         Ok(Step::Next)
     }
 }

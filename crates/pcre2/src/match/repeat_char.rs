@@ -47,7 +47,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// `first` is the first opcode of its family. All families of single
     /// character repeats have the order of `OP_STAR` to `OP_POSUPTO`.
     pub(super) fn single_repeat(&self, op: u8, first: u8) -> (u32, u32, u8, usize) {
-        let ecode = self.fr().ecode;
+        let ecode = self.fr().ecode();
         let count = self.imm2(ecode + 1);
         let after_count = ecode + 1 + U::IMM2_SIZE;
         match op - first {
@@ -68,18 +68,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
 
     /// `RMATCH` from the current code position.
     pub(super) fn try_rest(&self, rm: u8) -> Step {
-        self.rmatch(self.fr().ecode, rm, 0)
-    }
-
-    /// One more character for a minimizing repeat, `Lmin++ >= Lmax` of the
-    /// original. False when the greatest count is reached.
-    pub(super) fn count_up(&mut self) -> bool {
-        let locals = &mut self.fm().locals;
-        if locals.min >= locals.max {
-            return false;
-        }
-        locals.min += 1;
-        true
+        self.rmatch(self.fr().ecode(), rm, 0)
     }
 
     /// The repeats of one character, `OP_STAR` to `OP_POSUPTOI`.
@@ -87,25 +76,25 @@ impl<U: CodeUnit> Matcher<'_, U> {
         let caseless = op >= OP_STARI;
         let first = if caseless { OP_STARI } else { OP_STAR };
         let (min, max, reptype, ecode) = self.single_repeat(op, first);
-        let locals = &mut self.fm().locals;
-        locals.min = min;
-        locals.max = max;
+        let mut repeat = self.fm().char_repeat();
+        repeat.set_min(min);
+        repeat.set_max(max);
 
         if self.utf {
             let (fc, length) = get_char_len(self.code, ecode, true);
-            let frame = self.fm();
-            frame.locals.ptr = ecode;
-            frame.locals.byte1 = length as u8;
-            frame.ecode = ecode + length;
+            let mut frame = self.fm();
+            frame.set_byte1(length as u8);
+            frame.set_ecode(ecode + length);
+            frame.char_repeat().set_charptr(ecode);
             if length > 1 {
                 return self.wide_char_repeat(fc, caseless, reptype);
             }
-            self.fm().locals.c = fc;
+            self.fm().char_repeat().set_c(fc);
         } else {
             let c = crate::reader::unit(self.code, ecode);
-            let frame = self.fm();
-            frame.locals.c = c;
-            frame.ecode = ecode + 1;
+            let mut frame = self.fm();
+            frame.set_ecode(ecode + 1);
+            frame.char_repeat().set_c(c);
         }
         if caseless {
             self.caseless_char_repeat(reptype)
@@ -117,27 +106,27 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// Matches a character of several code units, or its other case, at the
     /// subject position and moves past it.
     fn wide_char_step(&mut self) -> bool {
-        let eptr = self.fr().eptr;
-        let locals = self.fr().locals;
+        let frame = self.fr();
+        let eptr = frame.eptr();
+        let (length, oclength) = (usize::from(frame.byte1()), usize::from(frame.byte2()));
+        let repeat = frame.char_repeat();
+        let (charptr, oc) = (repeat.charptr(), repeat.oc());
         let end = self.mb.end_subject;
-        let length = usize::from(locals.byte1);
-        if eptr + length <= end
-            && self.subject[eptr..eptr + length] == *self.units(locals.ptr, length)
+        if eptr + length <= end && self.subject[eptr..eptr + length] == *self.units(charptr, length)
         {
-            self.fm().eptr += length;
+            self.fm().add_eptr(length);
             return true;
         }
         // The other case is kept as a character and written out here.
-        let oclength = usize::from(locals.byte2);
         let mut other = [U::default(); 6];
         if oclength > 0 {
-            ord2utf(locals.oc, &mut other);
+            ord2utf(oc, &mut other);
         }
         if oclength > 0
             && eptr + oclength <= end
             && self.subject[eptr..eptr + oclength] == other[..oclength]
         {
-            self.fm().eptr += oclength;
+            self.fm().add_eptr(oclength);
             return true;
         }
         false
@@ -153,10 +142,11 @@ impl<U: CodeUnit> Matcher<'_, U> {
         } else {
             0
         };
-        let locals = &mut self.fm().locals;
-        locals.byte2 = oclength as u8;
-        locals.oc = othercase;
-        let (min, max) = (locals.min, locals.max);
+        let mut frame = self.fm();
+        frame.set_byte2(oclength as u8);
+        let mut repeat = frame.char_repeat();
+        repeat.set_oc(othercase);
+        let (min, max) = (repeat.min(), repeat.max());
 
         for _ in 0..min {
             if !self.wide_char_step() {
@@ -170,7 +160,8 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if reptype == REPTYPE_MIN {
             return Ok(self.try_rest(RM202));
         }
-        self.fm().locals.start_eptr = self.fr().eptr;
+        let start = self.fr().eptr();
+        self.fm().char_repeat().set_start_eptr(start);
         for _ in min..max {
             if !self.wide_char_step() {
                 self.check_partial()?;
@@ -188,7 +179,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if rrc != MATCH_NOMATCH {
             return Ok(Step::Return(rrc));
         }
-        if !self.count_up() {
+        if !self.fm().char_repeat().count_up() {
             return Ok(Step::Return(MATCH_NOMATCH));
         }
         if !self.wide_char_step() {
@@ -201,7 +192,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// The backing off of a maximizing repeat of a character of several
     /// code units. The last try goes on in this frame.
     fn wide_char_back(&mut self) -> Step {
-        if self.fr().eptr <= self.fr().locals.start_eptr {
+        if self.fr().eptr() <= self.fr().char_repeat().start_eptr() {
             return Step::Next;
         }
         self.try_rest(RM203)
@@ -213,30 +204,30 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if rrc != MATCH_NOMATCH {
             return Step::Return(rrc);
         }
-        let eptr = back_char(self.subject, self.fr().eptr - 1);
-        self.fm().eptr = eptr;
+        let eptr = back_char(self.subject, self.fr().eptr() - 1);
+        self.fm().set_eptr(eptr);
         self.wide_char_back()
     }
 
     /// Tells whether the subject has the repeated character or its other
     /// case at its position.
     fn is_repeated_char(&self, caseless: bool) -> bool {
-        let locals = self.fr().locals;
-        let cc = self.subject[self.fr().eptr].to_u32();
-        cc == locals.c || (caseless && cc == locals.oc)
+        let cc = self.subject[self.fr().eptr()].to_u32();
+        let repeat = self.fr().char_repeat();
+        cc == repeat.c() || (caseless && cc == repeat.oc())
     }
 
     /// A repeat of a character of one code unit in either case. In 8-bit
     /// UTF mode the character is below 128. In 16 and 32 bits a code unit
     /// above 127 is a character with the cases of Unicode in UTF mode too.
     fn caseless_char_repeat(&mut self, reptype: u8) -> Outcome {
-        let c = self.fr().locals.c;
+        let c = self.fr().char_repeat().c();
         let oc = if U::unicode_case(self.utf, self.ucp) && c > 127 {
             ucd_othercase(c)
         } else {
             self.fcc(c)
         };
-        self.fm().locals.oc = oc;
+        self.fm().char_repeat().set_oc(oc);
         self.char_repeat_tail(true, reptype)
     }
 
@@ -249,7 +240,8 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// caseful mismatch leaves the position after the character, as in the
     /// original.
     fn char_repeat_tail(&mut self, caseless: bool, reptype: u8) -> Outcome {
-        let (min, max) = (self.fr().locals.min, self.fr().locals.max);
+        let repeat = self.fr().char_repeat();
+        let (min, max) = (repeat.min(), repeat.max());
         for _ in 0..min {
             if let Some(outcome) = self.char_min_step(caseless) {
                 return outcome;
@@ -261,16 +253,17 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if reptype == REPTYPE_MIN {
             return self.char_min_try(caseless);
         }
-        self.fm().locals.start_eptr = self.fr().eptr;
+        let start = self.fr().eptr();
+        self.fm().char_repeat().set_start_eptr(start);
         for _ in min..max {
-            if self.fr().eptr >= self.mb.end_subject {
+            if self.fr().eptr() >= self.mb.end_subject {
                 self.scheck_partial()?;
                 break;
             }
             if !self.is_repeated_char(caseless) {
                 break;
             }
-            self.fm().eptr += 1;
+            self.fm().add_eptr(1);
         }
         if reptype == REPTYPE_POS {
             return Ok(Step::Next);
@@ -280,12 +273,12 @@ impl<U: CodeUnit> Matcher<'_, U> {
 
     /// One character of the least count. Gives the outcome of a failure.
     fn char_min_step(&mut self, caseless: bool) -> Option<Outcome> {
-        if self.fr().eptr >= self.mb.end_subject {
+        if self.fr().eptr() >= self.mb.end_subject {
             return Some(self.scheck_partial().map(|()| Step::Return(MATCH_NOMATCH)));
         }
         let found = self.is_repeated_char(caseless);
         if found || !caseless {
-            self.fm().eptr += 1;
+            self.fm().add_eptr(1);
         }
         (!found).then_some(Ok(Step::Return(MATCH_NOMATCH)))
     }
@@ -295,10 +288,10 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if rrc != MATCH_NOMATCH {
             return Ok(Step::Return(rrc));
         }
-        if !self.count_up() {
+        if !self.fm().char_repeat().count_up() {
             return Ok(Step::Return(MATCH_NOMATCH));
         }
-        let caseless = self.fr().op >= OP_STARI;
+        let caseless = self.fr().op() >= OP_STARI;
         if let Some(outcome) = self.char_min_step(caseless) {
             return outcome;
         }
@@ -310,7 +303,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
     #[inline(never)]
     fn char_min_try(&mut self, caseless: bool) -> Outcome {
         self.lazy_try(if caseless { RM25 } else { RM27 }, move |m| {
-            if !m.count_up() {
+            if !m.fm().char_repeat().count_up() {
                 return Some(Ok(Step::Return(MATCH_NOMATCH)));
             }
             m.char_min_step(caseless)
@@ -320,10 +313,10 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// The backing off of a maximizing repeat of a character of one code
     /// unit.
     fn char_back(&mut self, caseless: bool) -> Outcome {
-        if self.fr().eptr <= self.fr().locals.start_eptr {
+        if self.fr().eptr() <= self.fr().char_repeat().start_eptr() {
             return Ok(Step::Next);
         }
-        if !self.peekable(self.fr().ecode) {
+        if !self.peekable(self.fr().ecode()) {
             return Ok(self.try_rest(if caseless { RM26 } else { RM28 }));
         }
         self.char_back_loop(caseless)
@@ -336,25 +329,25 @@ impl<U: CodeUnit> Matcher<'_, U> {
     fn char_back_loop(&mut self, caseless: bool) -> Outcome {
         let hot = self.hot();
         loop {
-            if self.fr().eptr <= self.fr().locals.start_eptr {
+            if self.fr().eptr() <= self.fr().char_repeat().start_eptr() {
                 return Ok(Step::Next);
             }
             if let Some(start) = self.rest_start(&hot)? {
                 return Ok(self.rmatch_at(start, if caseless { RM26 } else { RM28 }, 0));
             }
             // A try that fails at once backs off as its resume does.
-            self.fm().eptr -= 1;
+            self.fm().sub_eptr(1);
         }
     }
 
     /// `RM26` and `RM28`, after a try of a maximizing repeat of a character.
     /// The position moves back before the result is looked at.
     pub(super) fn char_max_resume(&mut self, rrc: i32) -> Outcome {
-        self.fm().eptr -= 1;
+        self.fm().sub_eptr(1);
         if rrc != MATCH_NOMATCH {
             return Ok(Step::Return(rrc));
         }
-        let caseless = self.fr().op >= OP_STARI;
+        let caseless = self.fr().op() >= OP_STARI;
         self.char_back(caseless)
     }
 
@@ -370,12 +363,13 @@ impl<U: CodeUnit> Matcher<'_, U> {
         } else {
             self.fcc(c)
         };
-        let frame = self.fm();
-        frame.ecode = ecode;
-        frame.locals.min = min;
-        frame.locals.max = max;
-        frame.locals.c = c;
-        frame.locals.oc = oc;
+        let mut frame = self.fm();
+        frame.set_ecode(ecode);
+        let mut repeat = frame.charnot_repeat();
+        repeat.set_min(min);
+        repeat.set_max(max);
+        repeat.set_c(c);
+        repeat.set_oc(oc);
 
         for _ in 0..min {
             if let Some(outcome) = self.not_min_step(caseless) {
@@ -388,9 +382,10 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if reptype == REPTYPE_MIN {
             return Ok(self.try_rest(self.not_rm(caseless, true)));
         }
-        self.fm().locals.start_eptr = self.fr().eptr;
+        let start = self.fr().eptr();
+        self.fm().charnot_repeat().set_start_eptr(start);
         for _ in min..max {
-            let eptr = self.fr().eptr;
+            let eptr = self.fr().eptr();
             if eptr >= self.mb.end_subject {
                 self.scheck_partial()?;
                 break;
@@ -399,7 +394,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             if self.is_not_char(d, caseless) {
                 break;
             }
-            self.fm().eptr += length;
+            self.fm().add_eptr(length);
         }
         if reptype == REPTYPE_POS {
             return Ok(Step::Next);
@@ -423,15 +418,15 @@ impl<U: CodeUnit> Matcher<'_, U> {
 
     /// Tells whether a character is the one that must not match.
     fn is_not_char(&self, d: u32, caseless: bool) -> bool {
-        let locals = self.fr().locals;
-        d == locals.c || (caseless && d == locals.oc)
+        let repeat = self.fr().charnot_repeat();
+        d == repeat.c() || (caseless && d == repeat.oc())
     }
 
     /// One character of the least count of a NOT repeat. Gives the outcome
     /// of a failure. The position after a failure is where the original
     /// leaves it.
     fn not_min_step(&mut self, caseless: bool) -> Option<Outcome> {
-        let eptr = self.fr().eptr;
+        let eptr = self.fr().eptr();
         if eptr >= self.mb.end_subject {
             return Some(self.scheck_partial().map(|()| Step::Return(MATCH_NOMATCH)));
         }
@@ -439,7 +434,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         let d = get_char_inc(self.subject, &mut after, self.utf);
         let bad = self.is_not_char(d, caseless);
         if !bad || self.utf || !caseless {
-            self.fm().eptr = after;
+            self.fm().set_eptr(after);
         }
         bad.then_some(Ok(Step::Return(MATCH_NOMATCH)))
     }
@@ -450,10 +445,10 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if rrc != MATCH_NOMATCH {
             return Ok(Step::Return(rrc));
         }
-        if !self.count_up() {
+        if !self.fm().charnot_repeat().count_up() {
             return Ok(Step::Return(MATCH_NOMATCH));
         }
-        let caseless = self.fr().op >= OP_NOTSTARI;
+        let caseless = self.fr().op() >= OP_NOTSTARI;
         if let Some(outcome) = self.not_min_step(caseless) {
             return outcome;
         }
@@ -462,7 +457,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
 
     /// The backing off of a maximizing NOT repeat.
     fn not_back(&mut self, caseless: bool) -> Step {
-        if self.fr().eptr <= self.fr().locals.start_eptr {
+        if self.fr().eptr() <= self.fr().charnot_repeat().start_eptr() {
             return Step::Next;
         }
         self.try_rest(self.not_rm(caseless, false))
@@ -474,12 +469,12 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if rrc != MATCH_NOMATCH {
             return Step::Return(rrc);
         }
-        let mut eptr = self.fr().eptr - 1;
+        let mut eptr = self.fr().eptr() - 1;
         if self.utf {
             eptr = back_char(self.subject, eptr);
         }
-        self.fm().eptr = eptr;
-        let caseless = self.fr().op >= OP_NOTSTARI;
+        self.fm().set_eptr(eptr);
+        let caseless = self.fr().op() >= OP_NOTSTARI;
         self.not_back(caseless)
     }
 }

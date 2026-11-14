@@ -17,8 +17,8 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// which works for groups with the same number. The whole pattern has
     /// the number zero.
     pub(super) fn recursion(&mut self) -> Outcome {
-        let frame = *self.fr();
-        let bracode = self.link(frame.ecode + 1);
+        let frame = self.fr();
+        let bracode = self.link(frame.ecode() + 1);
         let number = if bracode == 0 {
             0
         } else {
@@ -29,12 +29,13 @@ impl<U: CodeUnit> Matcher<'_, U> {
         // and with no further character looked at, would never end. Some of
         // these loops are caught when the pattern is compiled. Without the
         // check the limits of the match stop them.
-        if frame.current_recurse != RECURSE_UNSET {
-            let call =
-                self.open_group(frame.last_group_offset, |kind| kind == GF_RECURSE | number)?;
+        if frame.current_recurse() != RECURSE_UNSET {
+            let call = self.open_group(frame.last_group_offset(), |kind| {
+                kind == GF_RECURSE | number
+            })?;
             if let Some(p) = call {
-                if frame.eptr == self.frames[p].eptr
-                    && self.mb.last_used_ptr == self.frames[p].recurse_last_used
+                if frame.eptr() == self.frame(p).eptr()
+                    && self.mb.last_used_ptr == self.frame(p).recurse_last_used()
                     && self.mb.moptions & PCRE2_DISABLE_RECURSELOOP_CHECK == 0
                 {
                     return Err(PCRE2_ERROR_RECURSELOOP);
@@ -43,10 +44,11 @@ impl<U: CodeUnit> Matcher<'_, U> {
         }
 
         let last_used = self.mb.last_used_ptr;
-        let current = self.fm();
-        current.recurse_last_used = last_used;
-        current.locals.ptr = bracode;
-        current.locals.frame_type = GF_RECURSE | number;
+        let mut current = self.fm();
+        current.set_recurse_last_used(last_used);
+        let mut state = current.op_recurse();
+        state.set_start_branch(bracode);
+        state.set_frame_type(GF_RECURSE | number);
         Ok(self.rmatch(bracode + self.op_length(bracode), RM11, GF_RECURSE | number))
     }
 
@@ -54,8 +56,8 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// not act beyond the call in which it stands, where it fails the whole
     /// call. A verb from after the end of the call is passed back.
     pub(super) fn recursion_resume(&mut self, mut rrc: i32) -> Step {
-        let start_branch = self.fr().locals.ptr;
-        let frame_type = self.fr().locals.frame_type;
+        let state = self.fr().op_recurse();
+        let (start_branch, frame_type) = (state.start_branch(), state.frame_type());
         let next = start_branch + self.link(start_branch + 1);
 
         if (MATCH_COMMIT..=MATCH_THEN).contains(&rrc)
@@ -74,7 +76,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if rrc != MATCH_NOMATCH {
             return Step::Return(rrc);
         }
-        self.fm().locals.ptr = next;
+        self.fm().op_recurse().set_start_branch(next);
         if self.op(next) != OP_ALT {
             return Step::Return(MATCH_NOMATCH);
         }
@@ -87,17 +89,18 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// this frame. This is the one place where the frame changes without a
     /// return.
     pub(super) fn accept_in_recursion(&mut self) -> Outcome {
-        let frame = *self.fr();
+        let frame = self.fr();
+        let (eptr, mark, start_match) = (frame.eptr(), frame.mark(), frame.start_match());
         let p = self
-            .open_group(frame.last_group_offset, |kind| {
+            .open_group(frame.last_group_offset(), |kind| {
                 kind & GF_IDMASK == GF_RECURSE
             })?
             .ok_or(PCRE2_ERROR_INTERNAL)?;
-        let previous = &mut self.frames[p];
-        previous.eptr = frame.eptr;
-        previous.mark = frame.mark;
-        previous.start_match = frame.start_match;
-        previous.ecode += 1 + U::LINK_SIZE;
+        let mut previous = self.frame_mut(p);
+        previous.set_eptr(eptr);
+        previous.set_mark(mark);
+        previous.set_start_match(start_match);
+        previous.add_ecode(1 + U::LINK_SIZE);
         self.f = p;
         Ok(Step::Next)
     }
@@ -107,29 +110,29 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// the call in the current frame with the captures from before the
     /// call. Groups that the call lists keep what the call captured.
     pub(super) fn recursion_end(&mut self, p: usize) {
-        let previous = self.frames[p];
-        let after = previous.ecode + 1 + U::LINK_SIZE;
-        self.fm().ecode = after;
+        let previous = self.frame(p);
+        let after = previous.ecode() + 1 + U::LINK_SIZE;
+        let previous_top = previous.offset_top();
+        let (capture_last, current_recurse) = (previous.capture_last(), previous.current_recurse());
+        self.fm().set_ecode(after);
         if self.op(after) == OP_CREF {
             self.recurse_update_offsets(p);
         } else {
-            let offset_top = self.fr().offset_top;
-            self.copy_offsets(p, 0, offset_top);
-            self.fm().offset_top = previous.offset_top;
+            let offset_top = self.fr().offset_top();
+            self.take_offsets(p, 0, offset_top);
+            self.fm().set_offset_top(previous_top);
         }
-        let frame = self.fm();
-        frame.capture_last = previous.capture_last;
-        frame.current_recurse = previous.current_recurse;
+        let mut frame = self.fm();
+        frame.set_capture_last(capture_last);
+        frame.set_current_recurse(current_recurse);
     }
 
     /// Copies `count` offsets from `at` on from the vector of the frame `p`
     /// into the vector of the current frame, as far as the vectors reach.
-    fn copy_offsets(&mut self, p: usize, at: usize, count: usize) {
+    fn take_offsets(&mut self, p: usize, at: usize, count: usize) {
         let end = (at + count).min(self.ovec_len);
         if at < end {
-            let from = self.ovec(p).start;
-            let to = self.ovec(self.f).start;
-            self.ovectors.copy_within(from + at..from + end, to + at);
+            self.copy_offsets(p, self.f, at..end);
         }
     }
 
@@ -140,8 +143,8 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// here as in the original, where the pair of the whole match comes
     /// first, so the vector of a frame starts at offset 2.
     fn recurse_update_offsets(&mut self, p: usize) {
-        let offset_top = self.fr().offset_top + 2;
-        let mut ecode = self.fr().ecode;
+        let offset_top = self.fr().offset_top() + 2;
+        let mut ecode = self.fr().ecode();
         let mut offset = 2;
 
         loop {
@@ -156,21 +159,21 @@ impl<U: CodeUnit> Matcher<'_, U> {
                 }
                 break;
             }
-            self.copy_offsets(p, offset - 2, group - offset);
+            self.take_offsets(p, offset - 2, group - offset);
             offset = group + 2;
             if self.op(ecode) != OP_CREF {
                 break;
             }
         }
 
-        self.copy_offsets(p, offset - 2, offset_top.saturating_sub(offset));
-        let previous_top = self.frames[p].offset_top;
-        let frame = self.fm();
-        frame.ecode = ecode;
-        frame.offset_top = if offset <= previous_top {
+        self.take_offsets(p, offset - 2, offset_top.saturating_sub(offset));
+        let previous_top = self.frame(p).offset_top();
+        let mut frame = self.fm();
+        frame.set_ecode(ecode);
+        frame.set_offset_top(if offset <= previous_top {
             previous_top
         } else {
             offset - 2
-        };
+        });
     }
 }

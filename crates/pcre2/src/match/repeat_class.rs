@@ -15,19 +15,20 @@ use crate::internal::*;
 use crate::xclass::class_matches;
 
 impl<U: CodeUnit> Matcher<'_, U> {
-    /// Tells whether a character is in the class of the current frame. The
-    /// data of the class starts at `locals.ptr` and has `locals.size`
-    /// bytes. The lists of characters of an extended class end where the
-    /// code starts, like the name table of the port does.
+    /// Tells whether a character is in the class of the current frame,
+    /// which has the start of the data of the class and its length. The
+    /// lists of characters of an extended class end where the code starts,
+    /// like the name table of the port does.
     fn in_class(&self, fc: u32) -> bool {
-        let frame = self.fr();
-        let start = frame.locals.ptr;
-        let size = match frame.op {
-            OP_XCLASS | OP_ECLASS => frame.locals.size,
+        let op = self.fr().op();
+        let class = self.fr().class_repeat();
+        let start = class.data();
+        let size = match op {
+            OP_XCLASS | OP_ECLASS => class.length(),
             _ => U::CLASS_MAP_SIZE,
         };
         let data = self.code.get(start..start + size).unwrap_or_default();
-        class_matches(frame.op, fc, data, self.re.char_lists, self.utf)
+        class_matches(op, fc, data, self.re.char_lists, self.utf)
     }
 
     /// The longest run of up to `count` characters of a class with a bitmap
@@ -43,14 +44,14 @@ impl<U: CodeUnit> Matcher<'_, U> {
         for (index, byte) in map.iter_mut().enumerate() {
             *byte = U::byte_of(units, index).unwrap_or(0);
         }
-        let above = self.fr().op == OP_NCLASS;
+        let above = self.fr().op() == OP_NCLASS;
         let in_map = |c: u32| match usize::try_from(c) {
             Ok(c) if c < 256 => map[c / 8] & (1 << (c & 7)) != 0,
             _ => above,
         };
 
         let end = self.mb.end_subject;
-        let mut eptr = self.fr().eptr;
+        let mut eptr = self.fr().eptr();
         let mut left = count;
         if self.utf {
             while left > 0 && eptr < end {
@@ -72,7 +73,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             // `left` only tells whether the run stopped at the end.
             left -= u32::try_from(run).unwrap_or(left);
         }
-        self.fm().eptr = eptr;
+        self.fm().set_eptr(eptr);
         if left > 0 && eptr >= end {
             self.scheck_partial()?;
         }
@@ -82,7 +83,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// The places where a minimizing and a maximizing repeat of the class
     /// of the current frame resume, with the numbers of the original.
     fn class_resumes(&self) -> (u8, u8) {
-        match self.fr().op {
+        match self.fr().op() {
             OP_XCLASS => (RM100, RM101),
             OP_ECLASS => (RM102, RM103),
             _ if self.utf => (RM200, RM201),
@@ -93,7 +94,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// One character of the least count, or of a minimizing repeat. Gives
     /// the outcome of a failure.
     fn class_step(&mut self) -> Option<Outcome> {
-        if self.fr().eptr >= self.mb.end_subject {
+        if self.fr().eptr() >= self.mb.end_subject {
             return Some(self.scheck_partial().map(|()| Step::Return(MATCH_NOMATCH)));
         }
         let fc = self.next_char();
@@ -103,7 +104,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// `OP_CLASS`, `OP_NCLASS`, `OP_XCLASS` and `OP_ECLASS`, with the
     /// repeat that may follow.
     pub(super) fn class(&mut self) -> Outcome {
-        let start = self.fr().ecode;
+        let start = self.fr().ecode();
         let (data, end) = match self.op(start) {
             // The item has its length after the opcode.
             // A length that ends before the data, which only damaged code
@@ -136,12 +137,13 @@ impl<U: CodeUnit> Matcher<'_, U> {
             }
             _ => (1, 1, REPTYPE_MAX),
         };
-        let frame = self.fm();
-        frame.ecode = ecode;
-        frame.locals.ptr = data;
-        frame.locals.size = end.saturating_sub(data);
-        frame.locals.min = min;
-        frame.locals.max = max;
+        let mut frame = self.fm();
+        frame.set_ecode(ecode);
+        let mut repeat = frame.class_repeat();
+        repeat.set_data(data);
+        repeat.set_length(end.saturating_sub(data));
+        repeat.set_min(min);
+        repeat.set_max(max);
 
         for _ in 0..min {
             if let Some(outcome) = self.class_step() {
@@ -156,12 +158,13 @@ impl<U: CodeUnit> Matcher<'_, U> {
             return self.class_min_try(min_resume);
         }
 
-        self.fm().locals.start_eptr = self.fr().eptr;
-        if matches!(self.fr().op, OP_CLASS | OP_NCLASS) {
+        let start = self.fr().eptr();
+        self.fm().class_repeat().set_start_eptr(start);
+        if matches!(self.fr().op(), OP_CLASS | OP_NCLASS) {
             self.map_class_max(data, max - min)?;
         } else {
             for _ in min..max {
-                let eptr = self.fr().eptr;
+                let eptr = self.fr().eptr();
                 if eptr >= self.mb.end_subject {
                     self.scheck_partial()?;
                     break;
@@ -170,7 +173,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
                 if !self.in_class(fc) {
                     break;
                 }
-                self.fm().eptr += length;
+                self.fm().add_eptr(length);
             }
         }
         if reptype == REPTYPE_POS {
@@ -183,7 +186,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// The backing off of a maximizing class repeat. The try at the start
     /// position is the last one.
     fn class_back(&mut self, rm: u8) -> Outcome {
-        if !self.peekable(self.fr().ecode) {
+        if !self.peekable(self.fr().ecode()) {
             return Ok(self.try_rest(rm));
         }
         self.class_back_loop(rm)
@@ -200,15 +203,16 @@ impl<U: CodeUnit> Matcher<'_, U> {
                 return Ok(self.rmatch_at(start, rm, 0));
             }
             // A try that fails at once backs off as its resume does.
-            let eptr = self.fr().eptr;
-            if eptr <= self.fr().locals.start_eptr {
+            let eptr = self.fr().eptr();
+            if eptr <= self.fr().class_repeat().start_eptr() {
                 return Ok(Step::Return(MATCH_NOMATCH));
             }
-            self.fm().eptr = if self.utf {
+            let back = if self.utf {
                 back_char(self.subject, eptr - 1)
             } else {
                 eptr - 1
             };
+            self.fm().set_eptr(back);
         }
     }
 
@@ -218,7 +222,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if rrc != MATCH_NOMATCH {
             return Ok(Step::Return(rrc));
         }
-        if !self.count_up() {
+        if !self.fm().class_repeat().count_up() {
             return Ok(Step::Return(MATCH_NOMATCH));
         }
         if let Some(outcome) = self.class_step() {
@@ -231,7 +235,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
     #[inline(never)]
     fn class_min_try(&mut self, rm: u8) -> Outcome {
         self.lazy_try(rm, |m| {
-            if !m.count_up() {
+            if !m.fm().class_repeat().count_up() {
                 return Some(Ok(Step::Return(MATCH_NOMATCH)));
             }
             m.class_step()
@@ -244,15 +248,16 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if rrc != MATCH_NOMATCH {
             return Ok(Step::Return(rrc));
         }
-        let eptr = self.fr().eptr;
-        if eptr <= self.fr().locals.start_eptr {
+        let eptr = self.fr().eptr();
+        if eptr <= self.fr().class_repeat().start_eptr() {
             return Ok(Step::Return(MATCH_NOMATCH));
         }
-        self.fm().eptr = if self.utf {
+        let back = if self.utf {
             back_char(self.subject, eptr - 1)
         } else {
             eptr - 1
         };
+        self.fm().set_eptr(back);
         self.class_back(rm)
     }
 }

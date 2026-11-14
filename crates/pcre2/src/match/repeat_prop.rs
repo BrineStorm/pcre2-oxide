@@ -39,14 +39,15 @@ fn prop_min_resume_point(ptype: u8) -> Option<u8> {
 
 impl<U: CodeUnit> Matcher<'_, U> {
     /// Tells whether a character passes the property test of the repeat in
-    /// the current frame. The frame has the opcode of the test in `c`, the
-    /// type of the property in `byte1` and its value in `byte2`. The
-    /// original keeps the type out of the frame and has a resume point for
-    /// each type instead.
+    /// the current frame. The frame has the opcode of the test in `ctype`,
+    /// the type of the property in `byte1` and its value in `propvalue`.
+    /// The original keeps the type out of the frame and has a resume point
+    /// for each type instead.
     fn passes_prop(&self, fc: u32) -> Result<bool, i32> {
-        let locals = &self.fr().locals;
-        let has = has_prop(fc, locals.byte1, locals.byte2).ok_or(PCRE2_ERROR_INTERNAL)?;
-        Ok(has != (locals.c as u8 == OP_NOTPROP))
+        let ptype = self.fr().byte1();
+        let repeat = self.fr().type_repeat();
+        let has = has_prop(fc, ptype, repeat.propvalue() as u8).ok_or(PCRE2_ERROR_INTERNAL)?;
+        Ok(has != (repeat.ctype() as u8 == OP_NOTPROP))
     }
 
     /// One character of the least count or of a minimizing repeat. Gives
@@ -68,14 +69,15 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// the test are in the frame, and the code position is at the type of
     /// the property.
     pub(super) fn prop_repeat(&mut self, reptype: u8) -> Outcome {
-        let ecode = self.fr().ecode;
+        let ecode = self.fr().ecode();
         let ptype = self.op(ecode);
         let value = self.op(ecode + 1);
-        let frame = self.fm();
-        frame.ecode = ecode + 2;
-        frame.locals.byte1 = ptype;
-        frame.locals.byte2 = value;
-        let (min, max) = (frame.locals.min, frame.locals.max);
+        let mut frame = self.fm();
+        frame.set_ecode(ecode + 2);
+        frame.set_byte1(ptype);
+        let mut repeat = frame.type_repeat();
+        repeat.set_propvalue(u32::from(value));
+        let (min, max) = (repeat.min(), repeat.max());
 
         // A repeat of no characters never looks at the type.
         if max == 0 {
@@ -96,14 +98,13 @@ impl<U: CodeUnit> Matcher<'_, U> {
             return Ok(self.try_rest(min_resume));
         }
 
-        self.fm().locals.start_eptr = self.fr().eptr;
+        let start = self.fr().eptr();
+        self.fm().type_repeat().set_start_eptr(start);
         // The test of the property is read once, and the position lives in
         // a local until the run ends. The common types have loops of their
         // own, as in the original.
-        let locals = self.fr().locals;
-        let (ptype, value) = (locals.byte1, locals.byte2);
-        let negated = locals.c as u8 == OP_NOTPROP;
-        let (start, count) = (self.fr().eptr, max - min);
+        let negated = self.fr().type_repeat().ctype() as u8 == OP_NOTPROP;
+        let (start, count) = (self.fr().eptr(), max - min);
         let (eptr, at_end) = match ptype {
             PT_GC => self.prop_run(start, count, negated, |c| {
                 UCP_GENTYPE[usize::from(get_ucd(c).chartype)] == value
@@ -120,7 +121,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
                 })
             }
         };
-        self.fm().eptr = eptr;
+        self.fm().set_eptr(eptr);
         if at_end {
             self.scheck_partial()?;
         }
@@ -163,7 +164,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if rrc != MATCH_NOMATCH {
             return Ok(Step::Return(rrc));
         }
-        if !self.count_up() {
+        if !self.fm().type_repeat().count_up() {
             return Ok(Step::Return(MATCH_NOMATCH));
         }
         if let Some(outcome) = self.prop_step() {
@@ -174,7 +175,8 @@ impl<U: CodeUnit> Matcher<'_, U> {
 
     /// A repeat of `OP_EXTUNI`. The counts are in the frame.
     pub(super) fn extuni_repeat(&mut self, reptype: u8) -> Outcome {
-        let (min, max) = (self.fr().locals.min, self.fr().locals.max);
+        let repeat = self.fr().type_repeat();
+        let (min, max) = (repeat.min(), repeat.max());
         for _ in 0..min {
             if let Some(outcome) = self.extuni_step() {
                 return outcome;
@@ -187,10 +189,11 @@ impl<U: CodeUnit> Matcher<'_, U> {
             return Ok(self.try_rest(RM217));
         }
 
-        self.fm().locals.start_eptr = self.fr().eptr;
+        let start = self.fr().eptr();
+        self.fm().type_repeat().set_start_eptr(start);
         for _ in min..max {
             // The end of the subject ends the run without a failure.
-            if self.fr().eptr >= self.mb.end_subject {
+            if self.fr().eptr() >= self.mb.end_subject {
                 self.scheck_partial()?;
                 break;
             }
@@ -209,7 +212,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if rrc != MATCH_NOMATCH {
             return Ok(Step::Return(rrc));
         }
-        if !self.count_up() {
+        if !self.fm().type_repeat().count_up() {
             return Ok(Step::Return(MATCH_NOMATCH));
         }
         if let Some(outcome) = self.extuni_step() {
@@ -222,7 +225,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// on in this frame. After `\C` in UTF mode the start of the run may be
     /// inside a character, so a position before it ends the run too.
     fn extuni_back(&mut self) -> Step {
-        if self.fr().eptr <= self.fr().locals.start_eptr {
+        if self.fr().eptr() <= self.fr().type_repeat().start_eptr() {
             return Step::Next;
         }
         self.try_rest(RM219)
@@ -246,8 +249,8 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if rrc != MATCH_NOMATCH {
             return Step::Return(rrc);
         }
-        let start_eptr = self.fr().locals.start_eptr;
-        let (fc, mut eptr) = self.char_back_from(self.fr().eptr - 1);
+        let start_eptr = self.fr().type_repeat().start_eptr();
+        let (fc, mut eptr) = self.char_back_from(self.fr().eptr() - 1);
         let mut rgb = ucd_graphbreak(fc);
         while eptr > start_eptr {
             let (fc, fptr) = self.char_back_from(eptr - 1);
@@ -258,7 +261,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             eptr = fptr;
             rgb = lgb;
         }
-        self.fm().eptr = eptr;
+        self.fm().set_eptr(eptr);
         self.extuni_back()
     }
 }

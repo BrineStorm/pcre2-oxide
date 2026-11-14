@@ -417,7 +417,7 @@ impl<'a, U: CodeUnit> Matcher<'a, U> {
         if n >= self.frames_ready {
             self.make_room(n)?;
         }
-        let rdepth = self.fr().rdepth + 1;
+        let rdepth = self.fr().rdepth() + 1;
         self.count_frame(rdepth)?;
         if after > self.mb.last_used_ptr {
             self.mb.last_used_ptr = after;
@@ -449,7 +449,7 @@ impl<'a, U: CodeUnit> Matcher<'a, U> {
             return !(OP_CRSTAR..=OP_CRPOSRANGE).contains(&repeat);
         }
         if op == OP_CHAR {
-            let eptr = self.fr().eptr;
+            let eptr = self.fr().eptr();
             if let (Some(want), Some(have)) = (self.code.get(ecode + 1), self.subject.get(eptr)) {
                 let one_unit = !self.utf || U::extra_units(*want) == 0;
                 if one_unit && want == have && eptr < self.mb.end_subject {
@@ -470,7 +470,7 @@ impl<'a, U: CodeUnit> Matcher<'a, U> {
         hot: &Hot<'a, U>,
         ecode: usize,
     ) -> Result<Option<(usize, usize)>, i32> {
-        let eptr = self.fr().eptr;
+        let eptr = self.fr().eptr();
         let op = reader::op(hot.code, ecode);
         if !PEEKABLE[usize::from(op)] {
             return Ok(Some((ecode, PCRE2_UNSET)));
@@ -502,8 +502,8 @@ impl<'a, U: CodeUnit> Matcher<'a, U> {
         rm: u8,
         next: impl Fn(&mut Self) -> Option<Outcome>,
     ) -> Outcome {
-        if !self.peekable(self.fr().ecode) {
-            return Ok(self.rmatch(self.fr().ecode, rm, 0));
+        if !self.peekable(self.fr().ecode()) {
+            return Ok(self.rmatch(self.fr().ecode(), rm, 0));
         }
         self.lazy_loop(rm, next)
     }
@@ -524,6 +524,6 @@ impl<'a, U: CodeUnit> Matcher<'a, U> {
     /// `RMATCH` from the current code position, as `frame_start()`.
     #[inline(always)]
     pub(super) fn rest_start(&mut self, hot: &Hot<'a, U>) -> Result<Option<(usize, usize)>, i32> {
-        self.frame_start(hot, self.fr().ecode)
+        self.frame_start(hot, self.fr().ecode())
     }
 }

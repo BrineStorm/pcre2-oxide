@@ -5,6 +5,7 @@
 mod assert;
 pub(crate) mod callout;
 pub(crate) mod engine;
+mod frame;
 mod groups;
 mod hot;
 pub(crate) mod property;

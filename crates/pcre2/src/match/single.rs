@@ -25,16 +25,16 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// Reads the character at the subject position and moves past it,
     /// `GETCHARINCTEST`. There must be a character.
     pub(super) fn next_char(&mut self) -> u32 {
-        let mut eptr = self.fr().eptr;
+        let mut eptr = self.fr().eptr();
         let c = get_char_inc(self.subject, &mut eptr, self.utf);
-        self.fm().eptr = eptr;
+        self.fm().set_eptr(eptr);
         c
     }
 
     /// Gives `Err` with a failure when the subject has no character left,
     /// after a check for a partial match.
     pub(super) fn need_char(&mut self) -> Result<(), Outcome> {
-        if self.fr().eptr >= self.mb.end_subject {
+        if self.fr().eptr() >= self.mb.end_subject {
             return Err(self.scheck_partial().map(|()| Step::Return(MATCH_NOMATCH)));
         }
         Ok(())
@@ -42,7 +42,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
 
     /// `OP_ANY`, `OP_ALLANY` and `OP_ANYBYTE`.
     pub(super) fn any(&mut self, op: u8) -> Outcome {
-        let eptr = self.fr().eptr;
+        let eptr = self.fr().eptr();
         if op == OP_ANY {
             if self.is_newline(eptr) {
                 return NOMATCH;
@@ -65,9 +65,9 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if self.utf && op != OP_ANYBYTE {
             eptr = self.across_char(eptr);
         }
-        let frame = self.fm();
-        frame.eptr = eptr;
-        frame.ecode += 1;
+        let mut frame = self.fm();
+        frame.set_eptr(eptr);
+        frame.add_ecode(1);
         Ok(Step::Next)
     }
 
@@ -75,8 +75,8 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// position after the first byte that differs, as in the original,
     /// where the latest byte looked at counts for the match.
     pub(super) fn char(&mut self) -> Outcome {
-        let ecode = self.fr().ecode + 1;
-        let eptr = self.fr().eptr;
+        let ecode = self.fr().ecode() + 1;
+        let eptr = self.fr().eptr();
         if self.utf {
             let (_, length) = get_char_len(self.code, ecode, true);
             if length > self.mb.end_subject - eptr {
@@ -86,12 +86,12 @@ impl<U: CodeUnit> Matcher<'_, U> {
             let pattern = self.units(ecode, length);
             let text = &self.subject[eptr..eptr + length];
             if let Some(differs) = pattern.iter().zip(text).position(|(a, b)| a != b) {
-                self.fm().eptr = eptr + differs + 1;
+                self.fm().set_eptr(eptr + differs + 1);
                 return NOMATCH;
             }
-            let frame = self.fm();
-            frame.ecode = ecode + length;
-            frame.eptr = eptr + length;
+            let mut frame = self.fm();
+            frame.set_ecode(ecode + length);
+            frame.set_eptr(eptr + length);
             return Ok(Step::Next);
         }
         if eptr >= self.mb.end_subject {
@@ -99,12 +99,12 @@ impl<U: CodeUnit> Matcher<'_, U> {
             return NOMATCH;
         }
         if self.code.get(ecode) != Some(&self.subject[eptr]) {
-            self.fm().eptr = eptr + 1;
+            self.fm().set_eptr(eptr + 1);
             return NOMATCH;
         }
-        let frame = self.fm();
-        frame.ecode = ecode + 1;
-        frame.eptr = eptr + 1;
+        let mut frame = self.fm();
+        frame.set_ecode(ecode + 1);
+        frame.set_eptr(eptr + 1);
         Ok(Step::Next)
     }
 
@@ -114,8 +114,8 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if let Err(outcome) = self.need_char() {
             return outcome;
         }
-        let ecode = self.fr().ecode + 1;
-        let eptr = self.fr().eptr;
+        let ecode = self.fr().ecode() + 1;
+        let eptr = self.fr().eptr();
         let cc = self.subject[eptr].to_u32();
         let (ecode, eptr) = if self.utf {
             let (fc, length) = get_char_len(self.code, ecode, true);
@@ -129,7 +129,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
                 let mut after = eptr;
                 let dc = get_char_inc(self.subject, &mut after, true);
                 if dc != fc && dc != ucd_othercase(fc) {
-                    self.fm().eptr = after;
+                    self.fm().set_eptr(after);
                     return NOMATCH;
                 }
                 (ecode + length, after)
@@ -152,9 +152,9 @@ impl<U: CodeUnit> Matcher<'_, U> {
             }
             (ecode + 1, eptr + 1)
         };
-        let frame = self.fm();
-        frame.ecode = ecode;
-        frame.eptr = eptr;
+        let mut frame = self.fm();
+        frame.set_ecode(ecode);
+        frame.set_eptr(eptr);
         Ok(Step::Next)
     }
 
@@ -163,7 +163,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if let Err(outcome) = self.need_char() {
             return outcome;
         }
-        let mut ecode = self.fr().ecode + 1;
+        let mut ecode = self.fr().ecode() + 1;
         let fc = self.next_char();
         let ch = if self.utf {
             get_char_inc(self.code, &mut ecode, true)
@@ -184,7 +184,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
                 return NOMATCH;
             }
         }
-        self.fm().ecode = ecode;
+        self.fm().set_ecode(ecode);
         Ok(Step::Next)
     }
 
@@ -205,7 +205,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if has_type != ((op - OP_NOT_DIGIT) % 2 == 1) {
             return NOMATCH;
         }
-        self.fm().ecode += 1;
+        self.fm().add_ecode(1);
         Ok(Step::Next)
     }
 
@@ -216,11 +216,11 @@ impl<U: CodeUnit> Matcher<'_, U> {
         }
         match self.next_char() {
             0x0d => {
-                let eptr = self.fr().eptr;
+                let eptr = self.fr().eptr();
                 if eptr >= self.mb.end_subject {
                     self.scheck_partial()?;
                 } else if self.subject[eptr].to_u32() == 0x0a {
-                    self.fm().eptr += 1;
+                    self.fm().add_eptr(1);
                 }
             }
             0x0a => {}
@@ -231,7 +231,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             }
             _ => return NOMATCH,
         }
-        self.fm().ecode += 1;
+        self.fm().add_ecode(1);
         Ok(Step::Next)
     }
 
@@ -248,14 +248,14 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if found != (op == OP_HSPACE || op == OP_VSPACE) {
             return NOMATCH;
         }
-        self.fm().ecode += 1;
+        self.fm().add_ecode(1);
         Ok(Step::Next)
     }
 
     /// The assertions of the start and the end of a line or of the
     /// subject.
     pub(super) fn anchor(&mut self, op: u8) -> Outcome {
-        let eptr = self.fr().eptr;
+        let eptr = self.fr().eptr();
         let moptions = self.mb.moptions;
         let ok = match op {
             OP_CIRC => eptr == 0 && moptions & PCRE2_NOTBOL == 0,
@@ -303,21 +303,21 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if !ok {
             return NOMATCH;
         }
-        self.fm().ecode += 1;
+        self.fm().add_ecode(1);
         Ok(Step::Next)
     }
 
     /// The end of the subject or a newline at its end, `OP_EODN` and
     /// `ASSERT_NL_OR_EOS` of the original.
     fn newline_or_end(&mut self) -> Outcome {
-        let eptr = self.fr().eptr;
+        let eptr = self.fr().eptr();
         let end = self.mb.true_end_subject;
         if eptr < end && (!self.is_newline(eptr) || eptr + self.mb.newline.nllen != end) {
             self.partial_crlf(eptr)?;
             return NOMATCH;
         }
         self.hit_end()?;
-        self.fm().ecode += 1;
+        self.fm().add_ecode(1);
         Ok(Step::Next)
     }
 
@@ -351,7 +351,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// at are noted.
     pub(super) fn word_boundary(&mut self, op: u8) -> Outcome {
         let ucp = op == OP_UCP_WORD_BOUNDARY || op == OP_NOT_UCP_WORD_BOUNDARY;
-        let eptr = self.fr().eptr;
+        let eptr = self.fr().eptr();
         let prev_is_word = if eptr == self.mb.check_subject {
             false
         } else {
@@ -388,7 +388,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if (cur_is_word != prev_is_word) != boundary {
             return NOMATCH;
         }
-        self.fm().ecode += 1;
+        self.fm().add_ecode(1);
         Ok(Step::Next)
     }
 }

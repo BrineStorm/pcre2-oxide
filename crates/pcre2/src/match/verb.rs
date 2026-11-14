@@ -13,7 +13,7 @@ use crate::reader;
 impl<U: CodeUnit> Matcher<'_, U> {
     /// The code position after a verb, with its name if it has one.
     fn after_verb(&self, op: u8) -> usize {
-        let ecode = self.fr().ecode;
+        let ecode = self.fr().ecode();
         let name_length = if matches!(op, OP_COMMIT | OP_PRUNE | OP_SKIP | OP_THEN) {
             0
         } else {
@@ -38,8 +38,8 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// Notes the name of a verb as the mark of the frame and of a failed
     /// match.
     fn set_mark(&mut self) {
-        let name = self.fr().ecode + 2;
-        self.fm().mark = Some(name);
+        let name = self.fr().ecode() + 2;
+        self.fm().set_mark(Some(name));
         self.mb.nomatch_mark = Some(name);
     }
 
@@ -64,7 +64,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             // A skip that a rerun of the match ignores does nothing.
             self.mb.skip_arg_count += 1;
             if self.mb.skip_arg_count <= self.mb.ignore_skip_arg {
-                self.fm().ecode = next;
+                self.fm().set_ecode(next);
                 return Step::Next;
             }
         }
@@ -74,8 +74,8 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// `RM12`, after the rest of the pattern behind a mark. A (*SKIP) with
     /// the name of this mark skips to the position of the mark.
     pub(super) fn mark_resume(&mut self, rrc: i32) -> Step {
-        if rrc == MATCH_SKIP_ARG && self.same_name(self.fr().ecode + 2, self.mb.verb_skip_name) {
-            self.mb.verb_skip_ptr = self.fr().eptr;
+        if rrc == MATCH_SKIP_ARG && self.same_name(self.fr().ecode() + 2, self.mb.verb_skip_name) {
+            self.mb.verb_skip_ptr = self.fr().eptr();
             return Step::Return(MATCH_SKIP);
         }
         Step::Return(rrc)
@@ -87,20 +87,20 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if rrc != MATCH_NOMATCH {
             return Step::Return(rrc);
         }
-        self.mb.verb_current_recurse = self.fr().current_recurse;
+        self.mb.verb_current_recurse = self.fr().current_recurse();
         let code = match rm {
             RM13 | RM36 => MATCH_COMMIT,
             RM14 | RM15 => MATCH_PRUNE,
             RM16 => {
-                self.mb.verb_skip_ptr = self.fr().eptr;
+                self.mb.verb_skip_ptr = self.fr().eptr();
                 MATCH_SKIP
             }
             RM17 => {
-                self.mb.verb_skip_name = self.fr().ecode + 2;
+                self.mb.verb_skip_name = self.fr().ecode() + 2;
                 MATCH_SKIP_ARG
             }
             _ => {
-                self.mb.verb_ecode_ptr = self.fr().ecode;
+                self.mb.verb_ecode_ptr = self.fr().ecode();
                 MATCH_THEN
             }
         };

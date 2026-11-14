@@ -66,7 +66,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// `do_callout()`. Gives its result, or 0 without a function, and the
     /// length of the callout item.
     pub(super) fn do_callout(&mut self) -> (i32, usize) {
-        let ecode = self.fr().ecode;
+        let ecode = self.fr().ecode();
         let numbered = self.op(ecode) == OP_CALLOUT;
         let length = if numbered {
             U::OP_LENGTHS[usize::from(OP_CALLOUT)]
@@ -85,8 +85,10 @@ impl<U: CodeUnit> Matcher<'_, U> {
         let mut offsets = std::mem::take(&mut self.callout_offsets);
         offsets.clear();
         offsets.extend_from_slice(&[PCRE2_UNSET; 2]);
-        offsets.extend_from_slice(&self.ovectors[self.ovec(self.f)]);
-        let frame = *self.fr();
+        offsets.extend_from_slice(self.offsets());
+        let frame = self.fr();
+        let (offset_top, capture_last, eptr) =
+            (frame.offset_top(), frame.capture_last(), frame.eptr());
         let mark = self
             .mb
             .nomatch_mark
@@ -106,13 +108,13 @@ impl<U: CodeUnit> Matcher<'_, U> {
         let block = CalloutBlock {
             version: 2,
             callout_number,
-            capture_top: (frame.offset_top / 2 + 1) as u32,
-            capture_last: frame.capture_last,
+            capture_top: (offset_top / 2 + 1) as u32,
+            capture_last,
             offset_vector: &offsets,
             mark,
             subject: &self.subject[..self.callout_subject_length],
             start_match: self.callout_start_match,
-            current_position: frame.eptr,
+            current_position: eptr,
             pattern_position: self.link(ecode + 1),
             next_item_length: self.link(ecode + 1 + U::LINK_SIZE),
             callout_string_offset: string_offset,
@@ -137,7 +139,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if rc < 0 {
             return Step::Return(rc);
         }
-        self.fm().ecode += length;
+        self.fm().add_ecode(length);
         Step::Next
     }
 }

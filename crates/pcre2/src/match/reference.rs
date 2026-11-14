@@ -54,15 +54,15 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// offsets. An unset group matches nothing, or an empty string with
     /// `PCRE2_MATCH_UNSET_BACKREF`.
     fn match_ref(&self, offset: usize, caseless: bool, caseopts: u8) -> Reference {
-        let ovector = &self.ovectors[self.ovec(self.f)];
-        if offset >= self.fr().offset_top || ovector[offset] == PCRE2_UNSET {
+        let ovector = self.offsets();
+        if offset >= self.fr().offset_top() || ovector[offset] == PCRE2_UNSET {
             return if self.mb.poptions & PCRE2_MATCH_UNSET_BACKREF != 0 {
                 Reference::Match(0)
             } else {
                 Reference::NoMatch
             };
         }
-        let start = self.fr().eptr;
+        let start = self.fr().eptr();
         let mut eptr = start;
         let mut p = ovector[offset];
         let end_ref = ovector[offset + 1];
@@ -123,11 +123,12 @@ impl<U: CodeUnit> Matcher<'_, U> {
         Reference::Match(eptr - start)
     }
 
-    /// `match_ref()` for the reference of the current frame, whose group,
-    /// caseless flag and case options are in its locals.
+    /// `match_ref()` for the reference of the current frame, which has its
+    /// group, caseless flag and case options.
     fn frame_ref(&self) -> Reference {
-        let locals = self.fr().locals;
-        self.match_ref(locals.ptr, locals.byte1 != 0, locals.byte2)
+        let frame = self.fr();
+        let (caseless, caseopts) = (frame.byte1() != 0, frame.byte2());
+        self.match_ref(frame.ref_repeat().offset(), caseless, caseopts)
     }
 
     /// One more match of the reference of the current frame. Gives the
@@ -135,12 +136,13 @@ impl<U: CodeUnit> Matcher<'_, U> {
     fn ref_step(&mut self) -> Option<Outcome> {
         match self.frame_ref() {
             Reference::Match(length) => {
-                self.fm().eptr += length;
+                self.fm().add_eptr(length);
                 None
             }
             found => {
                 if matches!(found, Reference::Partial) {
-                    self.fm().eptr = self.mb.end_subject;
+                    let end = self.mb.end_subject;
+                    self.fm().set_eptr(end);
                 }
                 Some(self.check_partial().map(|()| Step::Return(MATCH_NOMATCH)))
             }
@@ -151,7 +153,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// may follow. A reference by a duplicated name uses the first of its
     /// groups that is set, or the last one.
     pub(super) fn reference(&mut self, op: u8) -> Outcome {
-        let mut ecode = self.fr().ecode;
+        let mut ecode = self.fr().ecode();
         let caseless = op == OP_REFI || op == OP_DNREFI;
         let offset;
         let caseopts;
@@ -167,9 +169,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             let mut found = 0;
             for number in NameTable::of(*self.re).numbers(first, count) {
                 found = (2 * number as usize).wrapping_sub(2);
-                if found < self.fr().offset_top
-                    && self.ovectors[self.ovec(self.f).start + found] != PCRE2_UNSET
-                {
+                if found < self.fr().offset_top() && self.offsets()[found] != PCRE2_UNSET {
                     break;
                 }
             }
@@ -183,10 +183,10 @@ impl<U: CodeUnit> Matcher<'_, U> {
             offset = (2 * self.imm2(ecode + 1) as usize).wrapping_sub(2);
             ecode += 1 + U::IMM2_SIZE + usize::from(caseless);
         }
-        let locals = &mut self.fm().locals;
-        locals.byte1 = u8::from(caseless);
-        locals.byte2 = caseopts;
-        locals.ptr = offset;
+        let mut frame = self.fm();
+        frame.set_byte1(u8::from(caseless));
+        frame.set_byte2(caseopts);
+        frame.ref_repeat().set_offset(offset);
 
         let repeat = self.op(ecode);
         let (min, max, reptype) = match repeat {
@@ -206,23 +206,23 @@ impl<U: CodeUnit> Matcher<'_, U> {
             }
             _ => {
                 // A single reference.
-                self.fm().ecode = ecode;
+                self.fm().set_ecode(ecode);
                 if let Some(outcome) = self.ref_step() {
                     return outcome;
                 }
                 return Ok(Step::Next);
             }
         };
-        let frame = self.fm();
-        frame.ecode = ecode;
-        frame.locals.min = min;
-        frame.locals.max = max;
+        let mut frame = self.fm();
+        frame.set_ecode(ecode);
+        let mut repeat = frame.ref_repeat();
+        repeat.set_min(min);
+        repeat.set_max(max);
 
         // An empty group matches however many times. So does an unset one
         // that may be repeated zero times or that matches as empty.
-        let range = self.ovec(self.f);
-        let ovector = &self.ovectors[range];
-        if offset < self.fr().offset_top && ovector[offset] != PCRE2_UNSET {
+        let ovector = self.offsets();
+        if offset < self.fr().offset_top() && ovector[offset] != PCRE2_UNSET {
             if ovector[offset] == ovector[offset + 1] {
                 return Ok(Step::Next);
             }
@@ -254,12 +254,12 @@ impl<U: CodeUnit> Matcher<'_, U> {
         // A maximizing repeat takes as many as it can. When a caseless
         // match had other lengths than the group, it counts again for each
         // try. The group is set here, or the least count failed above.
-        let ovector = &self.ovectors[self.ovec(self.f)];
+        let ovector = self.offsets();
         let length = ovector[offset + 1].saturating_sub(ovector[offset]);
-        let start = self.fr().eptr;
-        let locals = &mut self.fm().locals;
-        locals.start_eptr = start;
-        locals.size = length;
+        let start = self.fr().eptr();
+        let mut repeat = self.fm().ref_repeat();
+        repeat.set_start(start);
+        repeat.set_length(length);
         let mut samelengths = true;
         let mut count = min;
         while count < max {
@@ -268,7 +268,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
                     if slength != length {
                         samelengths = false;
                     }
-                    self.fm().eptr += slength;
+                    self.fm().add_eptr(slength);
                 }
                 found => {
                     // The position stays for a soft partial match.
@@ -289,7 +289,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if samelengths {
             return Ok(self.try_rest(RM21));
         }
-        self.fm().locals.max = count;
+        self.fm().ref_repeat().set_max(count);
         Ok(self.try_rest(RM22))
     }
 
@@ -298,7 +298,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if rrc != MATCH_NOMATCH {
             return Ok(Step::Return(rrc));
         }
-        if !self.count_up() {
+        if !self.fm().ref_repeat().count_up() {
             return Ok(Step::Return(MATCH_NOMATCH));
         }
         if let Some(outcome) = self.ref_step() {
@@ -313,12 +313,13 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if rrc != MATCH_NOMATCH {
             return Step::Return(rrc);
         }
-        let locals = self.fr().locals;
-        let eptr = self.fr().eptr;
-        if eptr < locals.start_eptr + locals.size {
+        let repeat = self.fr().ref_repeat();
+        let (start, length) = (repeat.start(), repeat.length());
+        let eptr = self.fr().eptr();
+        if eptr < start + length {
             return Step::Return(MATCH_NOMATCH);
         }
-        self.fm().eptr = eptr - locals.size;
+        self.fm().set_eptr(eptr - length);
         self.try_rest(RM21)
     }
 
@@ -328,16 +329,17 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if rrc != MATCH_NOMATCH {
             return Step::Return(rrc);
         }
-        let locals = self.fr().locals;
-        if self.fr().eptr == locals.start_eptr {
+        let repeat = self.fr().ref_repeat();
+        let (start, min, max) = (repeat.start(), repeat.min(), repeat.max());
+        if self.fr().eptr() == start {
             return Step::Return(MATCH_NOMATCH);
         }
-        let frame = self.fm();
-        frame.eptr = locals.start_eptr;
-        frame.locals.max -= 1;
-        for _ in locals.min..locals.max - 1 {
+        let mut frame = self.fm();
+        frame.set_eptr(start);
+        frame.ref_repeat().set_max(max - 1);
+        for _ in min..max - 1 {
             if let Reference::Match(slength) = self.frame_ref() {
-                self.fm().eptr += slength;
+                self.fm().add_eptr(slength);
             }
         }
         self.try_rest(RM22)
