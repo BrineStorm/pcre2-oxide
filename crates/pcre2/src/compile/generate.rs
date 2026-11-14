@@ -22,9 +22,9 @@ use crate::code_unit::ord2utf;
 use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::internal::*;
+use crate::levels::{with_levels, Levels};
 use crate::memory::{Heap, Memory};
 use crate::reader;
-use crate::stack::Stack;
 
 /// No code unit was found yet.
 pub(super) const REQ_UNSET: u32 = 0xffff_ffff;
@@ -71,7 +71,7 @@ pub(super) struct Compiled {
 /// The first code unit of every match and a code unit that every match
 /// has, as far as they are known, each with its flags. A flag value from
 /// `REQ_NONE` on means that there is no such code unit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct CodeUnits {
     pub firstcu: u32,
     pub firstcuflags: u32,
@@ -90,6 +90,7 @@ impl CodeUnits {
 
 /// The state of `compile_regex()` for one group, whose branches are
 /// compiled one after another.
+#[derive(Clone, Copy, Default)]
 struct Regex {
     /// The options at the start of a branch. A branch gives back the ones
     /// that its items changed.
@@ -124,11 +125,16 @@ struct Regex {
     lookbehindminlength: u32,
     /// The group captures and is noted as open.
     is_capture: bool,
+    /// The number of a capture group, and the count of assertions that
+    /// were open at its start. (*ACCEPT) closes the capture groups of its
+    /// own level of assertions.
+    capture: u32,
+    capture_assert_depth: u16,
 }
 
 /// What `GROUP_PROCESS` of `compile_branch()` keeps while the contents of
 /// its group are compiled.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct GroupStart {
     /// The opcode that starts the group.
     bravalue: u8,
@@ -144,13 +150,32 @@ struct GroupStart {
 /// A group inside a branch of another group, with the branch of its own
 /// that is in work and with its start. In the original these are the
 /// variables of one more call of `compile_regex()` on the stack.
+#[derive(Clone, Copy, Default)]
 struct Nested {
     regex: Regex,
     branch: Branch,
     start: GroupStart,
 }
 
+/// Why `compile_branch()` stops before the end of its branch.
+enum Stop {
+    /// An item starts a group, whose contents come next.
+    Group(GroupStart),
+    /// (*ACCEPT), which the caller compiles.
+    Accept,
+}
+
+/// The count of groups in one array of the list of the open groups. 32
+/// arrays have room for 256 groups, which is more than the default limit
+/// on nesting lets open.
+const OPEN_ARRAY: usize = 8;
+
+/// The groups that are open, the innermost on top. Each one but the top
+/// one waits for the group inside it.
+type Open<'o, M> = Levels<'o, Nested, M, OPEN_ARRAY>;
+
 /// The state of `compile_branch()` that its parts share.
+#[derive(Clone, Copy, Default)]
 pub(super) struct Branch {
     pub options: u32,
     pub xoptions: u32,
@@ -219,10 +244,6 @@ pub(super) struct Generator<'a, 'b, U: CodeUnit = u8, M: Memory = Heap> {
     pub char_lists: &'b mut [U],
     /// The first run, which finds the length of the code.
     pub lengthrun: bool,
-    /// The capture groups that are open, each with its number and the
-    /// count of assertions that were open at its start. (*ACCEPT) closes
-    /// the ones of its own level of assertions.
-    pub open_caps: Vec<(u32, u16)>,
     /// The map of the characters below 256 of the class that is being
     /// compiled.
     pub classbits: [u8; 32],
@@ -277,7 +298,6 @@ impl<'a, 'b, U: CodeUnit, M: Memory> Generator<'a, 'b, U, M> {
             name_table: &[],
             char_lists: &mut [],
             lengthrun,
-            open_caps: Vec::new(),
             classbits: [0; 32],
             overflow: false,
         }
@@ -357,8 +377,9 @@ impl<'a, 'b, U: CodeUnit, M: Memory> Generator<'a, 'b, U, M> {
     ///
     /// In the original `compile_branch()` calls this function for a group
     /// inside the branch, as deep as the pattern nests. Here the groups
-    /// inside the outermost one are on a stack of their own while they are
-    /// open, so the depth of the pattern takes no stack of the thread. The
+    /// that are open are on a list of their own, whose first levels are
+    /// arrays on the stack for the depth that the parser found. A pattern that nests deeper than the arrays go takes memory
+    /// for the list from the caller and no more stack of the thread. The
     /// order of the work is the one of the original, and so is the depth
     /// that the guard of the caller sees.
     ///
@@ -372,38 +393,64 @@ impl<'a, 'b, U: CodeUnit, M: Memory> Generator<'a, 'b, U, M> {
         length: usize,
     ) -> Result<Compiled, i32> {
         self.check_stack()?;
-        let mut outermost = self.open_regex(options, xoptions, 0, 0, 0);
-        outermost.caller_length = length;
-        let mut outermost_branch = self.open_branch(&mut outermost);
-        // The groups inside the outermost one that are open, the innermost
-        // on top.
-        let mut open: Stack<Nested, 8> = Stack::new();
-        loop {
-            // The group in work is the innermost one.
-            let (regex, b) = match open.top() {
-                Some(inner) => (&mut inner.regex, &mut inner.branch),
-                None => (&mut outermost, &mut outermost_branch),
-            };
+        let mut regex = self.open_regex(options, xoptions, 0, 0, 0);
+        regex.caller_length = length;
+        let branch = self.open_branch(&mut regex);
+        let outermost = Nested {
+            regex,
+            branch,
+            start: GroupStart::default(),
+        };
+        let levels = usize::from(self.cb.nest_max) + 2;
+        let memory = self.memory;
+        with_levels(levels, memory, |open: &mut Open<'_, M>| {
+            self.compile_groups(outermost, open)
+        })
+    }
 
-            // An item of the branch starts a group. The call of
-            // `compile_regex()` in `GROUP_PROCESS`.
-            if let Some(start) = self.compile_branch(regex, b)? {
-                let (options, xoptions, code, pptr) = (b.options, b.xoptions, b.code, b.pptr);
-                self.check_stack()?;
-                let mut regex = self.open_regex(options, xoptions, code, pptr, start.skipunits);
-                let branch = self.open_branch(&mut regex);
-                let inner = Nested {
-                    regex,
-                    branch,
-                    start,
-                };
-                // Without memory for the stack the error is the one that
-                // `pcre2_compile()` has for its other memory.
-                if open.push(inner).is_err() {
-                    self.cb.erroroffset = 0;
-                    return Err(ERR21);
+    /// The loop of `compile_regex()` over the outermost group and the
+    /// groups inside it. The group in work is the one on top of `open`.
+    fn compile_groups(
+        &mut self,
+        outermost: Nested,
+        open: &mut Open<'_, M>,
+    ) -> Result<Compiled, i32> {
+        // Without memory for the list the error is the one that
+        // `pcre2_compile()` has for its other memory.
+        if open.push(outermost).is_err() {
+            self.cb.erroroffset = 0;
+            return Err(ERR21);
+        }
+        loop {
+            let Some(top) = open.last_mut() else {
+                return Err(ERR89);
+            };
+            let (regex, b) = (&mut top.regex, &mut top.branch);
+
+            match self.compile_branch(regex, b)? {
+                // An item of the branch starts a group. The call of
+                // `compile_regex()` in `GROUP_PROCESS`.
+                Some(Stop::Group(start)) => {
+                    let (options, xoptions, code, pptr) = (b.options, b.xoptions, b.code, b.pptr);
+                    self.check_stack()?;
+                    let mut regex = self.open_regex(options, xoptions, code, pptr, start.skipunits);
+                    let branch = self.open_branch(&mut regex);
+                    let inner = Nested {
+                        regex,
+                        branch,
+                        start,
+                    };
+                    if open.push(inner).is_err() {
+                        self.cb.erroroffset = 0;
+                        return Err(ERR21);
+                    }
+                    continue;
                 }
-                continue;
+                Some(Stop::Accept) => {
+                    self.accept(open);
+                    continue;
+                }
+                None => {}
             }
 
             // The branch ended.
@@ -414,7 +461,9 @@ impl<'a, 'b, U: CodeUnit, M: Memory> Generator<'a, 'b, U, M> {
 
             // The group ended. What `compile_regex()` gives to its caller.
             let (tempcode, pptr, length) = (regex.code, regex.pptr, regex.caller_length);
-            let Some(Nested { start, .. }) = open.pop() else {
+            let start = top.start;
+            open.pop();
+            let Some(outer) = open.last_mut() else {
                 return Ok(Compiled {
                     nonempty,
                     cu,
@@ -424,14 +473,59 @@ impl<'a, 'b, U: CodeUnit, M: Memory> Generator<'a, 'b, U, M> {
             };
 
             // The branch around the group goes on after it.
-            let (regex, b) = match open.top() {
-                Some(outer) => (&mut outer.regex, &mut outer.branch),
-                None => (&mut outermost, &mut outermost_branch),
-            };
+            let b = &mut outer.branch;
             b.pptr = pptr;
             b.length_prevgroup = length;
-            self.close_group(b, &start, tempcode, nonempty, cu, &mut regex.length)?;
+            let lengthptr = &mut outer.regex.length;
+            self.close_group(b, &start, tempcode, nonempty, cu, lengthptr)?;
             b.pptr += 1;
+        }
+    }
+
+    /// Compiles (*ACCEPT) in the branch of the group on top of `open`. It
+    /// closes the capture groups that are open at its level of assertions.
+    /// In an assertion it ends the assertion only. After it there is no
+    /// first code unit. The branch goes on after it.
+    #[inline(never)]
+    fn accept(&mut self, open: &mut Open<'_, M>) {
+        let Some(top) = open.last_mut() else {
+            return;
+        };
+        let (mut b, mut length) = (top.branch, top.regex.length);
+        self.cb.had_accept = true;
+        b.had_accept = true;
+        let depth = self.cb.assert_depth;
+        // The open capture groups, the innermost first. `open_capitem` of
+        // the original.
+        let captures = (0..open.len())
+            .rev()
+            .filter_map(|at| open.get(at))
+            .map(|nested| &nested.regex)
+            .filter(|group| group.is_capture)
+            .take_while(|group| group.capture_assert_depth >= depth);
+        for group in captures {
+            // Many nested groups could fill the workspace, so the first run
+            // only counts. The original counts the opcode in bytes,
+            // `CU2BYTES(1) + IMM2_SIZE`.
+            if self.lengthrun {
+                length += U::WIDTH as usize / 8 + U::IMM2_SIZE;
+            } else {
+                self.emit(&mut b, OP_CLOSE);
+                self.emit_imm2(&mut b, group.capture);
+            }
+        }
+        let op = if depth > 0 {
+            OP_ASSERT_ACCEPT
+        } else {
+            OP_ACCEPT
+        };
+        self.emit(&mut b, op);
+        if b.cu.firstcuflags == REQ_UNSET {
+            b.cu.firstcuflags = REQ_NONE;
+        }
+        b.pptr += 1;
+        if let Some(top) = open.last_mut() {
+            (top.branch, top.regex.length) = (b, length);
         }
     }
 
@@ -473,10 +567,11 @@ impl<'a, 'b, U: CodeUnit, M: Memory> Generator<'a, 'b, U, M> {
 
         // A capture group is noted as open while its contents are compiled.
         let is_capture = opcode == OP_CBRA;
-        if is_capture {
-            let number = self.get_imm2(start_bracket + 1 + U::LINK_SIZE);
-            self.open_caps.push((number, self.cb.assert_depth));
-        }
+        let capture = if is_capture {
+            self.get_imm2(start_bracket + 1 + U::LINK_SIZE)
+        } else {
+            0
+        };
 
         // A link of zero marks the group as still open.
         self.put_link(start_bracket + 1, 0);
@@ -498,6 +593,8 @@ impl<'a, 'b, U: CodeUnit, M: Memory> Generator<'a, 'b, U, M> {
             lookbehindlength,
             lookbehindminlength,
             is_capture,
+            capture,
+            capture_assert_depth: self.cb.assert_depth,
         }
     }
 
@@ -644,9 +741,6 @@ impl<'a, 'b, U: CodeUnit, M: Memory> Generator<'a, 'b, U, M> {
                 }
                 regex.caller_length += regex.length;
             }
-            if regex.is_capture {
-                self.open_caps.pop();
-            }
             return Ok(Some((regex.nonempty, regex.cu)));
         }
 
@@ -688,16 +782,13 @@ impl<'a, 'b, U: CodeUnit, M: Memory> Generator<'a, 'b, U, M> {
     /// branch changed, because they stay for the following branches.
     ///
     /// In the first run the length of the items is added to the length of
-    /// the group.
+    /// the group. At (*ACCEPT) the caller compiles it and comes back for
+    /// the items after it, as it needs the groups that are open.
     // Inlined into its one caller. A call for each branch, and one more
     // after each group inside it, makes a pattern with groups compile a
     // tenth slower.
     #[inline(always)]
-    fn compile_branch(
-        &mut self,
-        regex: &mut Regex,
-        b: &mut Branch,
-    ) -> Result<Option<GroupStart>, i32> {
+    fn compile_branch(&mut self, regex: &mut Regex, b: &mut Branch) -> Result<Option<Stop>, i32> {
         let (utf, ucp) = (b.utf, b.ucp);
         let lengthptr = &mut regex.length;
 
@@ -844,18 +935,40 @@ impl<'a, 'b, U: CodeUnit, M: Memory> Generator<'a, 'b, U, M> {
                 // A capture group has its number after the link.
                 META_CAPTURE => {
                     self.put_imm2(b.code + 1 + U::LINK_SIZE, meta_arg);
-                    return Ok(Some(self.open_group(b, OP_CBRA, U::IMM2_SIZE, true)));
+                    return Ok(Some(Stop::Group(self.open_group(
+                        b,
+                        OP_CBRA,
+                        U::IMM2_SIZE,
+                        true,
+                    ))));
                 }
-                META_NOCAPTURE => return Ok(Some(self.open_group(b, OP_BRA, 0, true))),
-                META_ATOMIC => return Ok(Some(self.open_group(b, OP_ONCE, 0, true))),
-                META_SCRIPT_RUN => return Ok(Some(self.open_group(b, OP_SCRIPT_RUN, 0, true))),
+                META_NOCAPTURE => {
+                    return Ok(Some(Stop::Group(self.open_group(b, OP_BRA, 0, true))))
+                }
+                META_ATOMIC => return Ok(Some(Stop::Group(self.open_group(b, OP_ONCE, 0, true)))),
+                META_SCRIPT_RUN => {
+                    return Ok(Some(Stop::Group(self.open_group(
+                        b,
+                        OP_SCRIPT_RUN,
+                        0,
+                        true,
+                    ))))
+                }
 
-                META_LOOKAHEAD => return Ok(Some(self.open_assertion(b, OP_ASSERT))),
-                META_LOOKAHEAD_NA => return Ok(Some(self.open_assertion(b, OP_ASSERT_NA))),
-                META_LOOKBEHIND => return Ok(Some(self.open_assertion(b, OP_ASSERTBACK))),
-                META_LOOKBEHINDNOT => return Ok(Some(self.open_assertion(b, OP_ASSERTBACK_NOT))),
-                META_LOOKBEHIND_NA => return Ok(Some(self.open_assertion(b, OP_ASSERTBACK_NA))),
-                META_SCS => return Ok(Some(self.open_assertion(b, OP_ASSERT_SCS))),
+                META_LOOKAHEAD => return Ok(Some(Stop::Group(self.open_assertion(b, OP_ASSERT)))),
+                META_LOOKAHEAD_NA => {
+                    return Ok(Some(Stop::Group(self.open_assertion(b, OP_ASSERT_NA))))
+                }
+                META_LOOKBEHIND => {
+                    return Ok(Some(Stop::Group(self.open_assertion(b, OP_ASSERTBACK))))
+                }
+                META_LOOKBEHINDNOT => {
+                    return Ok(Some(Stop::Group(self.open_assertion(b, OP_ASSERTBACK_NOT))))
+                }
+                META_LOOKBEHIND_NA => {
+                    return Ok(Some(Stop::Group(self.open_assertion(b, OP_ASSERTBACK_NA))))
+                }
+                META_SCS => return Ok(Some(Stop::Group(self.open_assertion(b, OP_ASSERT_SCS)))),
 
                 // (?!) is compiled like (*FAIL), unless it has a
                 // quantifier. Perl allows that for all assertions.
@@ -864,7 +977,7 @@ impl<'a, 'b, U: CodeUnit, M: Memory> Generator<'a, 'b, U, M> {
                         self.emit(b, OP_FAIL);
                         b.pptr += 1;
                     } else {
-                        return Ok(Some(self.open_assertion(b, OP_ASSERT_NOT)));
+                        return Ok(Some(Stop::Group(self.open_assertion(b, OP_ASSERT_NOT))));
                     }
                 }
 
@@ -872,7 +985,9 @@ impl<'a, 'b, U: CodeUnit, M: Memory> Generator<'a, 'b, U, M> {
                 // tests stands after the link of the group.
                 META_COND_RNUMBER | META_COND_NAME | META_COND_RNAME => {
                     let skipunits = self.named_condition(b, meta, meta_arg)?;
-                    return Ok(Some(self.open_group(b, OP_COND, skipunits, true)));
+                    return Ok(Some(Stop::Group(
+                        self.open_group(b, OP_COND, skipunits, true),
+                    )));
                 }
 
                 // The condition of a DEFINE group is always false. Its
@@ -882,7 +997,7 @@ impl<'a, 'b, U: CodeUnit, M: Memory> Generator<'a, 'b, U, M> {
                     b.offset = self.offset_after(b.pptr);
                     b.pptr += SIZEOFFSET;
                     self.put(b.code + 1 + U::LINK_SIZE, OP_DEFINE);
-                    return Ok(Some(self.open_group(b, OP_COND, 1, false)));
+                    return Ok(Some(Stop::Group(self.open_group(b, OP_COND, 1, false))));
                 }
 
                 // The test whether a group is set.
@@ -901,7 +1016,12 @@ impl<'a, 'b, U: CodeUnit, M: Memory> Generator<'a, 'b, U, M> {
                     b.offset = b.offset.wrapping_sub(2);
                     self.put(b.code + 1 + U::LINK_SIZE, OP_CREF);
                     self.put_imm2(b.code + 2 + U::LINK_SIZE, groupnumber);
-                    return Ok(Some(self.open_group(b, OP_COND, 1 + U::IMM2_SIZE, true)));
+                    return Ok(Some(Stop::Group(self.open_group(
+                        b,
+                        OP_COND,
+                        1 + U::IMM2_SIZE,
+                        true,
+                    ))));
                 }
 
                 // The test of the version is decided here.
@@ -918,12 +1038,14 @@ impl<'a, 'b, U: CodeUnit, M: Memory> Generator<'a, 'b, U, M> {
                         if holds { OP_TRUE } else { OP_FALSE },
                     );
                     b.pptr += 3;
-                    return Ok(Some(self.open_group(b, OP_COND, 1, true)));
+                    return Ok(Some(Stop::Group(self.open_group(b, OP_COND, 1, true))));
                 }
 
                 // The condition is an assertion, which is the first item
                 // of the group. A callout may stand before it.
-                META_COND_ASSERT => return Ok(Some(self.open_group(b, OP_COND, 0, true))),
+                META_COND_ASSERT => {
+                    return Ok(Some(Stop::Group(self.open_group(b, OP_COND, 0, true))))
+                }
 
                 // A literal that is as big as the codes of a parsed
                 // pattern.
@@ -936,38 +1058,7 @@ impl<'a, 'b, U: CodeUnit, M: Memory> Generator<'a, 'b, U, M> {
                 // (*ACCEPT) closes the capture groups that are open at its
                 // level of assertions. In an assertion it ends the
                 // assertion only. After it there is no first code unit.
-                META_ACCEPT => {
-                    self.cb.had_accept = true;
-                    b.had_accept = true;
-                    let depth = self.cb.assert_depth;
-                    let open = self
-                        .open_caps
-                        .iter()
-                        .rev()
-                        .take_while(|(_, at_depth)| *at_depth >= depth)
-                        .count();
-                    for index in (self.open_caps.len() - open..self.open_caps.len()).rev() {
-                        // Many nested groups could fill the workspace, so
-                        // the first run only counts. The original counts
-                        // the opcode in bytes, `CU2BYTES(1) + IMM2_SIZE`.
-                        if self.lengthrun {
-                            *lengthptr += U::WIDTH as usize / 8 + U::IMM2_SIZE;
-                        } else {
-                            let number = self.open_caps[index].0;
-                            self.emit(b, OP_CLOSE);
-                            self.emit_imm2(b, number);
-                        }
-                    }
-                    let op = if depth > 0 {
-                        OP_ASSERT_ACCEPT
-                    } else {
-                        OP_ACCEPT
-                    };
-                    self.emit(b, op);
-                    if b.cu.firstcuflags == REQ_UNSET {
-                        b.cu.firstcuflags = REQ_NONE;
-                    }
-                }
+                META_ACCEPT => return Ok(Some(Stop::Accept)),
 
                 // The verbs without a name.
                 META_PRUNE | META_SKIP | META_COMMIT | META_FAIL | META_THEN => {

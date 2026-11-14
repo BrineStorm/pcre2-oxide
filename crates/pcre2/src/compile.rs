@@ -616,6 +616,9 @@ pub(crate) struct CompileBlock<'a, U: CodeUnit = u8> {
     pub assert_depth: u16,
     /// The count of groups that the code generator is inside.
     pub parens_depth: u16,
+    /// The greatest count of groups that the parser was inside at once,
+    /// which tells the passes after it how deep the pattern nests.
+    pub nest_max: u16,
     /// The guard of the caller, which can stop the compilation of a deeply
     /// nested pattern.
     pub stack_guard: Option<&'a (dyn Fn(u32) -> bool + Send + Sync)>,
@@ -1073,6 +1076,7 @@ fn compile_parsed<U: CodeUnit, M: Memory>(
         req_varyopt: 0,
         assert_depth: 0,
         parens_depth: 0,
+        nest_max: 0,
         stack_guard: ccontext.stack_guard(),
         had_accept: false,
         had_pruneorskip: false,
@@ -1169,7 +1173,7 @@ fn measure_lookbehinds<U: CodeUnit, M: Memory>(
     } else {
         &mut stack_groupinfo[..]
     };
-    lookbehind::check_lookbehinds(cb, groupinfo)
+    lookbehind::check_lookbehinds(cb, groupinfo, memory)
         .map_err(|code| CompileError::new(code, cb.erroroffset))
 }
 
@@ -1323,7 +1327,7 @@ fn write_code<U: CodeUnit, M: Memory>(
         nonempty,
         units,
     };
-    let mut header = finish_compile(cb, start, ccontext, generated)?;
+    let mut header = finish_compile(cb, start, ccontext, generated, memory)?;
     header.magic_number = MAGIC_NUMBER;
     header.code_start = code_start as u64;
     header.blocksize = (code_start + usedlength * unit_bytes) as u64;
@@ -1347,11 +1351,12 @@ struct Generated<'a, U: CodeUnit> {
 /// The part of `pcre2_compile()` after the code generator. It finishes
 /// the code, finds what the optimizations of a match need and makes the
 /// header of the compiled pattern, which lacks its sizes.
-fn finish_compile<U: CodeUnit>(
+fn finish_compile<U: CodeUnit, M: Memory>(
     cb: &CompileBlock<U>,
     start: &Start,
     ccontext: &CompileContext,
     generated: Generated<U>,
+    memory: &M,
 ) -> Result<Header, CompileError> {
     let Generated {
         name_table,
@@ -1401,9 +1406,13 @@ fn finish_compile<U: CodeUnit>(
         backref_map: cb.backref_map,
         had_pruneorskip: cb.had_pruneorskip,
         dotstar_anchor: start.optim_flags & PCRE2_OPTIM_DOTSTAR_ANCHOR != 0,
+        // The passes go into the groups at the starts of branches. Their
+        // depth is the one of the parsed pattern, and a possessive repeat
+        // of a group may put one more group around it.
+        depth: 2 * usize::from(cb.nest_max),
     };
     let mut overall_options = start.external_options;
-    if overall_options & PCRE2_ANCHORED == 0 && info.is_anchored(0, 0, 0, false) {
+    if overall_options & PCRE2_ANCHORED == 0 && info.is_anchored(0, 0, 0, false, memory) {
         overall_options |= PCRE2_ANCHORED;
     }
     let mut first_codeunit = 0;
@@ -1440,7 +1449,7 @@ fn finish_compile<U: CodeUnit>(
         // A first code unit that an assertion at the start requires is
         // used, unless it is the required one, as in /(?=a)b?a/.
         if firstcuflags >= generate::REQ_NONE {
-            let (asserted, assertedflags) = info.find_firstassertedcu(0, 0);
+            let (asserted, assertedflags) = info.find_firstassertedcu(0, 0, memory);
             if assertedflags < generate::REQ_NONE && asserted != reqcu {
                 (firstcu, firstcuflags) = (asserted, assertedflags);
             }
@@ -1453,7 +1462,8 @@ fn finish_compile<U: CodeUnit>(
             if firstcuflags & generate::REQ_CASELESS != 0 && caseless(firstcu) {
                 flags |= PCRE2_FIRSTCASELESS;
             }
-        } else if overall_options & PCRE2_ANCHORED == 0 && info.is_startline(0, 0, 0, false) {
+        } else if overall_options & PCRE2_ANCHORED == 0 && info.is_startline(0, 0, 0, false, memory)
+        {
             flags |= PCRE2_STARTLINE;
         }
 

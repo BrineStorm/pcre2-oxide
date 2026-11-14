@@ -549,6 +549,112 @@ fn classes_inside_deep_groups_fit_a_stack_of_512_kib() {
     deep::<u32>();
 }
 
+// The passes of the code generator, of the lookbehinds and of the anchors
+// keep as many groups inside one another as the default limit lets open on
+// the stack, as the original does. The requests are the ones of the
+// original, read from its libraries.
+#[test]
+fn groups_to_the_limit_of_nesting_take_the_memory_of_the_original() {
+    fn deep<U: CodeUnit>(pattern: &str, options: u32) -> (String, String) {
+        let pattern: Vec<U> = units(pattern);
+        with_small_stack(|| traced::<U>(&pattern, options, None, None))
+    }
+    let kinds = [
+        ("(", "a", ")", 250, 0, ["+2161", "+2666", "+5180"]),
+        ("(?:", "a", ")", 250, 0, ["+1661", "+2166", "+4180"]),
+        ("(?>", "a", ")", 250, 0, ["+1661", "+2166", "+4180"]),
+        ("(?=", "a", ")", 250, 0, ["+1661", "+2166", "+4180"]),
+        (
+            "(?<=",
+            "a",
+            ")",
+            250,
+            0,
+            [
+                "+5008 +1664 -5008",
+                "+5008 +2170 -5008",
+                "+5008 +4188 -5008",
+            ],
+        ),
+        (
+            "(?:^",
+            "a",
+            ")",
+            250,
+            0,
+            [
+                "+5008 +1911 -5008",
+                "+5008 +2666 -5008",
+                "+5008 +5180 -5008",
+            ],
+        ),
+        (
+            "(?:.*",
+            "a",
+            ")",
+            250,
+            PCRE2_DOTALL,
+            [
+                "+6008 +2161 -6008",
+                "+6008 +3166 -6008",
+                "+6008 +6180 -6008",
+            ],
+        ),
+        (
+            "(?=a",
+            "a",
+            ")",
+            250,
+            0,
+            [
+                "+5008 +2161 -5008",
+                "+5008 +3166 -5008",
+                "+5008 +6180 -5008",
+            ],
+        ),
+        (
+            "(?(?=^)",
+            "a|b",
+            ")",
+            125,
+            PCRE2_MULTILINE,
+            ["+1791", "+2424", "+4696"],
+        ),
+        ("(?|(", "a", "))", 125, 0, ["+1911", "+2416", "+4680"]),
+        (
+            "(?:(*ACCEPT)|(",
+            "a",
+            "))",
+            125,
+            0,
+            [
+                "+8008 +25661 -8008",
+                "+8008 +49666 -8008",
+                "+8008 +161180 -8008",
+            ],
+        ),
+        (
+            "(?<=a|(",
+            "b",
+            "))",
+            125,
+            0,
+            [
+                "+4508 +2914 -4508",
+                "+4508 +3920 -4508",
+                "+4508 +7688 -4508",
+            ],
+        ),
+    ];
+    for (open, inside, close, count, options, [e8, e16, e32]) in kinds {
+        let pattern = open.repeat(count) + inside + &close.repeat(count);
+        let ok = |events: &str| (events.to_string(), "ok".to_string());
+        assert_eq!(deep::<u8>(&pattern, options), ok(e8), "{open}");
+        assert_eq!(deep::<u16>(&pattern, options), ok(e16), "{open}");
+        assert_eq!(deep::<u32>(&pattern, options), ok(e32), "{open}");
+    }
+}
+
 /// Compares the requests of the port with a file of the requests of the
 /// original for other patterns, which a script writes from the libraries
 /// of the original. A line of the file has the width, the options, the
@@ -702,9 +808,13 @@ fn nest_stack_of_the_first_pass_takes_no_memory_of_the_caller() {
         );
         assert_eq!(nested(most + 1), failed);
     }
-    check::<u8>(375, "+6008 +2411 -6008");
-    check::<u16>(375, "+6008 +3166 -6008");
-    check::<u32>(750, "+12008 +12180 -12008");
+    // The original has "+6008 +2411 -6008" and so on. The two runs of the
+    // code generator take a block of the caller each for the groups deeper
+    // than the 256 that its arrays on the stack have room for.
+    check::<u8>(375, "+6008 +61440 -61440 +2411 +61440 -61440 -6008");
+    check::<u16>(375, "+6008 +61440 -61440 +3166 +61440 -61440 -6008");
+    let blocks = "+61440 +122880 -61440 -122880";
+    check::<u32>(750, &format!("+12008 {blocks} +12180 {blocks} -12008"));
 }
 
 /// Runs the first pass with room for `room` elements of which the pattern

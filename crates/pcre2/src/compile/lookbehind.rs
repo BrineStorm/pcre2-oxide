@@ -18,7 +18,8 @@ use super::CompileBlock;
 use crate::code_unit::CodeUnit;
 use crate::consts::{PCRE2_MATCH_UNSET_BACKREF, PCRE2_UNSET, PCRE2_UTF};
 use crate::internal::PCRE2_DUPCAPUSED;
-use crate::stack::Stack;
+use crate::levels::{with_levels, Levels};
+use crate::memory::Memory;
 
 /// The greatest length of a lookbehind branch, and the mark of a
 /// lookbehind whose branches all have a fixed length.
@@ -35,9 +36,16 @@ const GI_FIXED_LENGTH_MASK: u32 = 0x0000_ffff;
 /// since each branch inside another adds a few of them.
 const LOOP_LIMIT: u32 = 2000;
 
-/// The functions that call one another, the innermost on top. The fixed
-/// places are enough for a lookbehind with four groups inside one another.
-type Frames = Stack<Frame, 12>;
+/// The count of levels in one array of the lists of the check. 32 arrays
+/// have room for 2048 levels, more than the limit on the branches that a
+/// check measures lets the functions call one another.
+const CHECK_ARRAY: usize = 64;
+
+/// The functions that call one another, the innermost on top.
+type Frames<'f, M> = Levels<'f, Frame, M, CHECK_ARRAY>;
+
+/// The groups that are being measured through a reference or a call.
+type Recurses<'r, M> = Levels<'r, usize, M, CHECK_ARRAY>;
 
 /// The lengths of a branch or a group, in characters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,12 +65,14 @@ impl Lengths {
 }
 
 /// The variables of `check_lookbehinds()`.
+#[derive(Clone, Copy)]
 struct Scan {
     pptr: usize,
     nestlevel: i32,
 }
 
 /// The variables of `set_lookbehind_lengths()`.
+#[derive(Clone, Copy)]
 struct Lookbehind {
     /// The index of the lookbehind.
     gbptr: usize,
@@ -77,6 +87,7 @@ struct Lookbehind {
 }
 
 /// The variables of `get_grouplength()`.
+#[derive(Clone, Copy)]
 struct Group {
     /// The first element after the start of the group.
     pptr: usize,
@@ -103,6 +114,7 @@ enum CallSite {
 }
 
 /// The variables of `get_branchlength()`.
+#[derive(Clone, Copy)]
 struct Branch {
     pptr: usize,
     branchlength: i32,
@@ -131,12 +143,23 @@ impl Branch {
 /// One of the four functions of the original with its variables. In the
 /// original they call one another as deep as the pattern nests and as far
 /// as its references lead. Here they are on a stack of their own, so the
-/// depth takes no stack of the thread.
+/// depth takes no more stack of the thread than its lists have.
+#[derive(Clone, Copy)]
 enum Frame {
     Scan(Scan),
     Lookbehind(Lookbehind),
     Group(Group),
     Branch(Branch),
+}
+
+/// The value of the free places of the list of functions.
+impl Default for Frame {
+    fn default() -> Self {
+        Frame::Scan(Scan {
+            pptr: 0,
+            nestlevel: 0,
+        })
+    }
 }
 
 /// What a function gives back to the one that called it.
@@ -156,7 +179,7 @@ enum Action {
     Return(Returned),
 }
 
-struct Checker<'a, 'b, U: CodeUnit = u8> {
+struct Checker<'a, 'b, 'r, U: CodeUnit, M: Memory> {
     cb: &'b mut CompileBlock<'a, U>,
     /// Two elements for each capture group. The first has the flags and
     /// the greatest length of the group, the second its least length.
@@ -168,32 +191,47 @@ struct Checker<'a, 'b, U: CodeUnit = u8> {
     /// is a recursion. This is the chain of `parsed_recurse_check` of the
     /// original, in which every function passes its chain on and a
     /// reference adds a link for as long as its group is measured.
-    recurses: Vec<usize>,
+    recurses: &'b mut Recurses<'r, M>,
 }
 
 /// Sets the lengths of all lookbehinds of the parsed pattern. On an error
 /// its number is returned and `cb.erroroffset` is set. `groupinfo` is the
 /// memory of `pcre2_compile()` for the lengths of the groups, zeros with
 /// two elements for each capture group and for the whole pattern.
-pub(crate) fn check_lookbehinds<U: CodeUnit>(
+///
+/// The functions that call one another and the groups measured through
+/// references are on lists whose first levels are arrays on the stack, for
+/// the depth that the groups of the pattern allow. Deeper levels take
+/// memory of the caller, where the original takes more of its stack.
+pub(crate) fn check_lookbehinds<U: CodeUnit, M: Memory>(
     cb: &mut CompileBlock<U>,
     groupinfo: &mut [u32],
+    memory: &M,
 ) -> Result<(), i32> {
     // The original has this error without memory for the lengths.
     if groupinfo.len() < 2 * (cb.bracount as usize + 1) {
         cb.erroroffset = 0;
         return Err(ERR21);
     }
-    let mut checker = Checker {
-        cb,
-        groupinfo,
-        loopcount: 0,
-        recurses: Vec::new(),
-    };
-    checker.run()
+    // A group inside another and a reference to a group each add a group
+    // and a branch to the functions that wait. A group is measured through
+    // a reference once at a time.
+    let groups = cb.bracount as usize;
+    let calls = 2 * (usize::from(cb.nest_max) + groups) + 4;
+    with_levels(calls, memory, |frames: &mut Frames<'_, M>| {
+        with_levels(groups + 1, memory, |recurses: &mut Recurses<'_, M>| {
+            let mut checker = Checker {
+                cb,
+                groupinfo,
+                loopcount: 0,
+                recurses,
+            };
+            checker.run(frames)
+        })
+    })
 }
 
-impl<U: CodeUnit> Checker<'_, '_, U> {
+impl<U: CodeUnit, M: Memory> Checker<'_, '_, '_, U, M> {
     /// The element of the parsed pattern at an index. Past the end it is
     /// the code that ends a parsed pattern.
     fn at(&self, index: usize) -> u32 {
@@ -209,8 +247,7 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
     /// runs until it calls another one or returns, and this loop passes
     /// the call or the result on. The order of the work is the one of the
     /// calls in the original.
-    fn run(&mut self) -> Result<(), i32> {
-        let mut frames = Frames::new();
+    fn run(&mut self, frames: &mut Frames<'_, M>) -> Result<(), i32> {
         let whole = Frame::Scan(Scan {
             pptr: 0,
             nestlevel: 0,
@@ -218,7 +255,7 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
         frames.push(whole).map_err(|_| self.no_memory())?;
         // The result of the function that returned last.
         let mut returned = None;
-        while let Some(frame) = frames.top() {
+        while let Some(frame) = frames.last_mut() {
             let result = returned.take();
             let action = match frame {
                 Frame::Scan(scan) => self.check(scan, result),
@@ -237,7 +274,7 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
                 Err(code) => {
                     // The function that failed has no caller to tell.
                     frames.pop();
-                    self.fail_callers(&mut frames);
+                    self.fail_callers(frames);
                     return Err(code);
                 }
             }
@@ -251,7 +288,7 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
     /// further inside or the error itself may have set one. The marks that
     /// the original sets on the groups on the way are not kept, because
     /// the error ends the compilation.
-    fn fail_callers(&mut self, frames: &mut Frames) {
+    fn fail_callers(&mut self, frames: &mut Frames<'_, M>) {
         while let Some(frame) = frames.pop() {
             if let Frame::Lookbehind(lookbehind) = frame {
                 if self.cb.erroroffset == PCRE2_UNSET {
@@ -358,13 +395,13 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
         if branch.pptr > gptr && branch.pptr < gptrend {
             return Err(ERR25);
         }
-        if self.recurses.contains(&gptr) {
+        let recurses = &*self.recurses;
+        if (0..recurses.len()).any(|at| recurses.get(at) == Some(&gptr)) {
             return Err(ERR25);
         }
-        if self.recurses.try_reserve(1).is_err() {
+        if self.recurses.push(gptr).is_err() {
             return Err(self.no_memory());
         }
-        self.recurses.push(gptr);
 
         branch.site = Some(CallSite::Reference);
         Ok(Action::Call(Frame::Group(Group {
@@ -889,7 +926,7 @@ mod tests {
     /// lengths of the groups.
     fn check(cb: &mut CompileBlock<'_>) -> Result<(), i32> {
         let mut groupinfo = vec![0; 2 * (cb.bracount as usize + 1)];
-        check_lookbehinds(cb, &mut groupinfo)
+        check_lookbehinds(cb, &mut groupinfo, &crate::memory::Heap)
     }
 
     /// The parsed pattern with the lengths of its lookbehinds, without the

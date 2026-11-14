@@ -22,7 +22,7 @@ const FIRST_BLOCK_LEVELS: usize = 256;
 
 /// The list of a pass, with arrays of `N` levels on the machine stack.
 pub(crate) struct Levels<'a, T: Copy + Default, M: Memory, const N: usize> {
-    arrays: [Option<&'a mut [T; N]>; MAX_ARRAYS],
+    arrays: [Option<&'a mut [Option<T>; N]>; MAX_ARRAYS],
     /// The count of arrays that were set up.
     ready: usize,
     len: usize,
@@ -51,7 +51,7 @@ impl<T: Copy + Default, M: Memory, const N: usize> Levels<'_, T, M, N> {
         let at = self.len;
         if at < self.on_stack() {
             if let Some(array) = self.arrays.get_mut(at / N).and_then(Option::as_mut) {
-                array[at % N] = item;
+                array[at % N] = Some(item);
             }
         } else {
             let index = at - self.on_stack();
@@ -81,10 +81,7 @@ impl<T: Copy + Default, M: Memory, const N: usize> Levels<'_, T, M, N> {
     pub(crate) fn last_mut(&mut self) -> Option<&mut T> {
         let at = self.len.checked_sub(1)?;
         if at < self.on_stack() {
-            self.arrays
-                .get_mut(at / N)?
-                .as_mut()
-                .map(|array| &mut array[at % N])
+            self.arrays.get_mut(at / N)?.as_mut()?[at % N].as_mut()
         } else {
             let index = at - self.on_stack();
             self.far.as_mut()?.ready_mut().get_mut(index)
@@ -96,10 +93,7 @@ impl<T: Copy + Default, M: Memory, const N: usize> Levels<'_, T, M, N> {
         if at >= self.len {
             None
         } else if at < self.on_stack() {
-            self.arrays
-                .get(at / N)?
-                .as_ref()
-                .map(|array| &array[at % N])
+            self.arrays.get(at / N)?.as_ref()?[at % N].as_ref()
         } else {
             self.far.as_ref()?.ready().get(at - self.on_stack())
         }
@@ -151,7 +145,9 @@ where
     M: Memory,
     F: FnOnce(&mut Levels<'_, T, M, N>) -> R,
 {
-    let mut array = [T::default(); N];
+    // Each place is set apart, which writes its mark only. A repeated
+    // value would be copied whole into every place.
+    let mut array: [Option<T>; N] = std::array::from_fn(|_| None);
     let mut list = have;
     if let Some(place) = list.arrays.get_mut(list.ready) {
         *place = Some(&mut array);
