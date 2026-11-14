@@ -5,6 +5,7 @@ use crate::code_unit::get_char_inc;
 use crate::code_unit::CodeUnit;
 use crate::internal::*;
 use crate::reader;
+use crate::stack::Stack;
 use crate::xclass::{is_hspace, is_vspace};
 
 /// The count of values that an item keeps after its opcode and its flag,
@@ -811,7 +812,7 @@ impl<U: CodeUnit> Scan<'_, U> {
         base_end: usize,
         rec_limit: &mut i32,
     ) -> bool {
-        let mut pending: Vec<Resume> = Vec::new();
+        let mut pending: Stack<Resume, 8> = Stack::new();
         let mut entered = false;
         // The end of the branch before the one to check next, inside a
         // group whose branches are being checked.
@@ -829,10 +830,9 @@ impl<U: CodeUnit> Scan<'_, U> {
                     // rest, like a call in the original.
                     // Without memory for the list the repeat stays as it is,
                     // as when the check goes too deep.
-                    if pending.try_reserve(1).is_err() {
+                    if pending.push(Resume::Branch { end }).is_err() {
                         return false;
                     }
-                    pending.push(Resume::Branch { end });
                     *rec_limit -= 1;
                     if *rec_limit <= 0 {
                         return false;
@@ -852,10 +852,9 @@ impl<U: CodeUnit> Scan<'_, U> {
                     // inside of the group.
                     // Without memory for the list the repeat stays as it is,
                     // as when the check goes too deep.
-                    if pending.try_reserve(1).is_err() {
+                    if pending.push(Resume::Inside { code, entered }).is_err() {
                         return false;
                     }
-                    pending.push(Resume::Inside { code, entered });
                     *rec_limit -= 1;
                     if *rec_limit <= 0 {
                         return false;

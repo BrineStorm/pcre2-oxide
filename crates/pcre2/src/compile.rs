@@ -1047,7 +1047,7 @@ fn finish_compile<U: CodeUnit>(
 mod tests {
     use super::test_support::with_small_stack;
     use super::*;
-    use crate::internal::{OP_CHAR, OP_KET, PCRE2_OPTIMIZATION_ALL};
+    use crate::internal::{OP_CHAR, OP_KET, OP_POSPLUS, PCRE2_OPTIMIZATION_ALL};
     use std::sync::{Arc, Mutex};
 
     fn start(pattern: &[u8], options: u32) -> Result<Start, CompileError> {
@@ -1665,6 +1665,59 @@ mod tests {
                     small.overall_options,
                     small.minlength
                 )
+            );
+        }
+    }
+
+    #[test]
+    fn passes_find_the_same_at_every_depth_of_nesting() {
+        let inside = |open: &str, middle: &str, depth: usize| {
+            [&open.repeat(depth), middle, &")".repeat(depth)].concat()
+        };
+        let re = |pattern: String| {
+            let code = compile(pattern.as_bytes(), 0, None).expect(&pattern);
+            code.real_code().clone()
+        };
+        // The depths go past the fixed places of the stacks of the passes.
+        // The original finds the same, as its library tells.
+        for depth in 1..=20 {
+            // The least length, with a group that a reference leads to.
+            let code = re(inside("(", "ab", depth) + r"\1");
+            assert_eq!(code.minlength, 4, "{depth}");
+
+            // The map of the code units that start a match.
+            let code = re(inside("(?:", "[ab]", depth) + "c");
+            let mut map = [0; 32];
+            map[usize::from(b'a') / 8] = 0b110;
+            assert_ne!(code.flags & PCRE2_FIRSTMAPSET, 0, "{depth}");
+            assert_eq!(code.start_bitmap, map, "{depth}");
+
+            // The anchoring, through groups and through a row of branches
+            // that start with one.
+            let code = re(inside("(", "^a", depth));
+            assert_ne!(code.overall_options & PCRE2_ANCHORED, 0, "{depth}");
+            let branches = vec!["(^a)"; depth].join("|");
+            let code = re(branches.clone());
+            assert_ne!(code.overall_options & PCRE2_ANCHORED, 0, "{depth}");
+            let code = re(format!("(?m){branches}"));
+            assert_ne!(code.flags & PCRE2_STARTLINE, 0, "{depth}");
+
+            // The code unit that the assertions at the start require.
+            let code = re(inside("(?=", "a", depth) + r"\w");
+            assert_ne!(code.flags & PCRE2_FIRSTSET, 0, "{depth}");
+            assert_eq!(code.first_codeunit, u32::from(b'a'), "{depth}");
+
+            // The length of a lookbehind.
+            let code = re(format!("(?<={})c", inside("(", "ab", depth)));
+            assert_eq!(code.max_lookbehind, 2, "{depth}");
+
+            // A repeat becomes possessive when no group of a row of
+            // optional ones can start with its character.
+            let code = re(format!("a+{}c", "(?:b)?".repeat(depth)));
+            assert_eq!(
+                code.code[1 + <u8 as CodeUnit>::LINK_SIZE],
+                OP_POSPLUS,
+                "{depth}"
             );
         }
     }

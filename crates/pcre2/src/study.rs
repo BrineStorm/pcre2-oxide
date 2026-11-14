@@ -7,6 +7,7 @@ use crate::consts::{PCRE2_MATCH_UNSET_BACKREF, PCRE2_UCP, PCRE2_UTF};
 use crate::find_bracket::find_bracket;
 use crate::internal::*;
 use crate::reader::{self, imm2, link, op as at};
+use crate::stack::{Below, NoMemory, Stack};
 
 mod start_bits;
 
@@ -28,8 +29,14 @@ enum NoLength {
     MissingGroup,
     /// An opcode that the scan does not know.
     UnknownOpcode,
-    /// No memory for the list of the scans that wait for another one.
+    /// No memory for the scans that wait for another one.
     NoMemory,
+}
+
+impl From<NoMemory> for NoLength {
+    fn from(_: NoMemory) -> Self {
+        NoLength::NoMemory
+    }
 }
 
 /// What the scan of a group waits for from the scan of another one. These
@@ -55,8 +62,7 @@ enum Wait {
 }
 
 /// The scan of one group, with the local variables of `find_minlength()`
-/// of the original. The scans that wait for this one are in a list, where
-/// the original has them on its stack.
+/// of the original.
 struct Frame {
     /// The group, when a reference or a call led to its scan. A reference
     /// or a call to it from inside this scan is a recursion.
@@ -72,7 +78,8 @@ struct Frame {
     had_recurse: bool,
     nextbranch: usize,
     cc: usize,
-    wait: Wait,
+    /// The call that the scan waits for.
+    wait: Option<Wait>,
 }
 
 /// How a scan goes on.
@@ -157,7 +164,13 @@ impl<U: CodeUnit> MinLength<'_, U> {
     /// Tells whether the reference or the call at `cc` to the group from
     /// `cs` to `ce` is a recursion. It is one inside the group, and when
     /// the group is being scanned for a reference or a call already.
-    fn is_recursion(cs: usize, ce: usize, cc: usize, frame: &Frame, callers: &[Frame]) -> bool {
+    fn is_recursion(
+        cs: usize,
+        ce: usize,
+        cc: usize,
+        frame: &Frame,
+        callers: &Below<Frame>,
+    ) -> bool {
         (cc > cs && cc < ce)
             || frame.referred == Some(cs)
             || callers.iter().any(|caller| caller.referred == Some(cs))
@@ -171,7 +184,7 @@ impl<U: CodeUnit> MinLength<'_, U> {
         &mut self,
         recno: usize,
         frame: &mut Frame,
-        callers: &[Frame],
+        callers: &Below<Frame>,
     ) -> Result<Lookup, NoLength> {
         // `study` runs the scan only when all references fit.
         if recno > MAX_CACHE_BACKREF {
@@ -233,7 +246,7 @@ impl<U: CodeUnit> MinLength<'_, U> {
     fn named_reference(
         &mut self,
         frame: &mut Frame,
-        callers: &[Frame],
+        callers: &Below<Frame>,
         index: usize,
         mut d: i32,
     ) -> Result<Option<Step>, NoLength> {
@@ -251,11 +264,11 @@ impl<U: CodeUnit> MinLength<'_, U> {
             match self.reference_length(recno, frame, callers)? {
                 Lookup::Length(dd) => d = d.min(dd),
                 Lookup::Group(code) => {
-                    frame.wait = Wait::NamedReference {
+                    frame.wait = Some(Wait::NamedReference {
                         recno,
                         next: entry + 1,
                         least: d,
-                    };
+                    });
                     return Ok(Some(Step::Call {
                         code,
                         referred: true,
@@ -301,7 +314,7 @@ impl<U: CodeUnit> MinLength<'_, U> {
             had_recurse: false,
             nextbranch: code + link(units, code + 1),
             cc,
-            wait: Wait::Group,
+            wait: None,
         }))
     }
 
@@ -311,36 +324,32 @@ impl<U: CodeUnit> MinLength<'_, U> {
     ///
     /// The original calls itself for a group in a branch and for the group
     /// of a reference or a call. Here the scan of a group runs until it
-    /// needs the length of another group. It waits in a list then, and
-    /// gets the length when the other scan is complete. The order of the
-    /// scans is the one of the calls in the original.
+    /// needs the length of another group. The scan of that group goes on
+    /// top of it on a stack then, and it gets the length when that scan is
+    /// complete. The order of the scans is the one of the calls in the
+    /// original.
     fn find_minlength(&mut self, code: usize) -> Result<i32, NoLength> {
-        let Some(mut frame) = self.open(code, false)? else {
+        let Some(whole) = self.open(code, false)? else {
             return Ok(0);
         };
-        let mut callers: Vec<Frame> = Vec::new();
-        // The length of the group that the scan waited for.
+        let mut scans: Stack<Frame, 8> = Stack::new();
+        scans.push(whole)?;
+        // The length of the group whose scan was complete last.
         let mut returned = None;
-        loop {
-            match self.scan(&mut frame, &callers, returned.take())? {
+        while let Some((frame, callers)) = scans.split_top() {
+            match self.scan(frame, &callers, returned.take())? {
                 Step::Call { code, referred } => match self.open(code, referred)? {
-                    Some(inner) => {
-                        if callers.try_reserve(1).is_err() {
-                            return Err(NoLength::NoMemory);
-                        }
-                        callers.push(std::mem::replace(&mut frame, inner));
-                    }
+                    Some(inner) => scans.push(inner)?,
                     None => returned = Some(0),
                 },
-                Step::Return(length) => match callers.pop() {
-                    Some(caller) => {
-                        frame = caller;
-                        returned = Some(length);
-                    }
-                    None => return Ok(length),
-                },
+                Step::Return(length) => {
+                    scans.pop();
+                    returned = Some(length);
+                }
             }
         }
+        // The scan of the whole code was complete last.
+        returned.ok_or(NoLength::Unknown)
     }
 
     /// Scans the group of `frame` until it is complete or needs the length
@@ -350,7 +359,7 @@ impl<U: CodeUnit> MinLength<'_, U> {
     fn scan(
         &mut self,
         frame: &mut Frame,
-        callers: &[Frame],
+        callers: &Below<Frame>,
         returned: Option<i32>,
     ) -> Result<Step, NoLength> {
         let re = self.re;
@@ -358,8 +367,8 @@ impl<U: CodeUnit> MinLength<'_, U> {
         let dupcapused = re.flags & PCRE2_DUPCAPUSED != 0;
 
         // The scan goes on after the call for which it waited.
-        if let Some(d) = returned {
-            match frame.wait {
+        if let Some((wait, d)) = frame.wait.take().zip(returned) {
+            match wait {
                 Wait::Group => {
                     frame.branchlength += d;
                     frame.cc = group_end(units, frame.cc)? + 1 + U::LINK_SIZE;
@@ -424,7 +433,7 @@ impl<U: CodeUnit> MinLength<'_, U> {
                         frame.cc += 1 + U::LINK_SIZE;
                         continue;
                     }
-                    frame.wait = Wait::Group;
+                    frame.wait = Some(Wait::Group);
                     return Ok(Step::Call {
                         code: frame.cc,
                         referred: false,
@@ -437,7 +446,7 @@ impl<U: CodeUnit> MinLength<'_, U> {
                     let recno = imm2(units, frame.cc + 1 + U::LINK_SIZE) as usize;
                     if dupcapused || recno != frame.prev_cap_recno {
                         frame.prev_cap_recno = recno;
-                        frame.wait = Wait::Capture;
+                        frame.wait = Some(Wait::Capture);
                         return Ok(Step::Call {
                             code: frame.cc,
                             referred: false,
@@ -628,7 +637,7 @@ impl<U: CodeUnit> MinLength<'_, U> {
                     match self.reference_length(recno, frame, callers)? {
                         Lookup::Length(d) => self.after_reference(frame, d),
                         Lookup::Group(code) => {
-                            frame.wait = Wait::Reference { recno };
+                            frame.wait = Some(Wait::Reference { recno });
                             return Ok(Step::Call {
                                 code,
                                 referred: true,
@@ -648,7 +657,7 @@ impl<U: CodeUnit> MinLength<'_, U> {
                     } else {
                         let ce = group_end(units, cs)?;
                         if !Self::is_recursion(cs, ce, frame.cc, frame, callers) {
-                            frame.wait = Wait::Recurse;
+                            frame.wait = Some(Wait::Recurse);
                             return Ok(Step::Call {
                                 code: cs,
                                 referred: true,
@@ -690,7 +699,7 @@ impl<U: CodeUnit> MinLength<'_, U> {
     }
 }
 
-/// The error of `study` when a scan has no memory for its list of the
+/// The error of `study` when a scan has no memory for the scans of the
 /// groups it is inside. The original keeps them on its stack.
 pub(crate) const STUDY_NO_MEMORY: i32 = 4;
 

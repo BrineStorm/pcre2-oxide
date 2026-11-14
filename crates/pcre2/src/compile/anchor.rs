@@ -5,15 +5,16 @@
 //! pcre2_compile.c.
 //!
 //! The functions of the original call themselves for each group inside
-//! another. Here the groups that wait to be looked at are kept in a list on
-//! the heap, so that the depth of a pattern takes no stack. A group that
-//! cannot be listed for lack of memory counts as not anchored, which only
-//! leaves out an optimization.
+//! another. Here the groups that wait to be looked at are kept in a list,
+//! so that the depth of a pattern takes no stack. A group that cannot be
+//! listed for lack of memory counts as not anchored, which only leaves out
+//! an optimization.
 
 use super::generate::{REQ_CASELESS, REQ_NONE};
 use crate::code_unit::CodeUnit;
 use crate::internal::*;
 use crate::reader;
+use crate::stack::Stack;
 
 /// What the passes need from the compiled pattern besides its code.
 pub(super) struct AnchorInfo<'c, U: CodeUnit = u8> {
@@ -127,19 +128,22 @@ impl<U: CodeUnit> AnchorInfo<'_, U> {
         atomcount: u32,
         inassert: bool,
     ) -> bool {
-        let mut pending = Vec::new();
-        let mut next = Some(Scope {
+        let mut pending: Stack<Scope, 8> = Stack::new();
+        let whole = Scope {
             code,
             bracket_map,
             atomcount,
             inassert,
-        });
+        };
+        if pending.push(whole).is_err() {
+            return false;
+        }
         while let Some(Scope {
             mut code,
             bracket_map,
             atomcount,
             inassert,
-        }) = next.take().or_else(|| pending.pop())
+        }) = pending.pop()
         {
             loop {
                 let scode = self.first_significant_code(code + self.length(code), false);
@@ -180,10 +184,9 @@ impl<U: CodeUnit> AnchorInfo<'_, U> {
                     _ => return false,
                 };
                 if let Some(group) = group {
-                    if pending.try_reserve(1).is_err() {
+                    if pending.push(group).is_err() {
                         return false;
                     }
-                    pending.push(group);
                 }
                 code += self.link(code + 1);
                 if self.op(code) != OP_ALT {
@@ -206,19 +209,22 @@ impl<U: CodeUnit> AnchorInfo<'_, U> {
         atomcount: u32,
         inassert: bool,
     ) -> bool {
-        let mut pending: Vec<Scope> = Vec::new();
-        let mut next = Some(Scope {
+        let mut pending: Stack<Scope, 8> = Stack::new();
+        let whole = Scope {
             code,
             bracket_map,
             atomcount,
             inassert,
-        });
+        };
+        if pending.push(whole).is_err() {
+            return false;
+        }
         while let Some(Scope {
             mut code,
             bracket_map,
             atomcount,
             inassert,
-        }) = next.take().or_else(|| pending.pop())
+        }) = pending.pop()
         {
             loop {
                 let mut scode = self.first_significant_code(code + self.length(code), false);
@@ -238,15 +244,15 @@ impl<U: CodeUnit> AnchorInfo<'_, U> {
                         }
                         _ => {
                             // The condition must start a line as well.
-                            if pending.try_reserve(1).is_err() {
-                                return false;
-                            }
-                            pending.push(Scope {
+                            let condition = Scope {
                                 code: scode,
                                 bracket_map,
                                 atomcount,
                                 inassert: true,
-                            });
+                            };
+                            if pending.push(condition).is_err() {
+                                return false;
+                            }
                             scode = self.group_end(scode) + 1 + U::LINK_SIZE;
                         }
                     }
@@ -283,10 +289,9 @@ impl<U: CodeUnit> AnchorInfo<'_, U> {
                     _ => return false,
                 };
                 if let Some(group) = group {
-                    if pending.try_reserve(1).is_err() {
+                    if pending.push(group).is_err() {
                         return false;
                     }
-                    pending.push(group);
                 }
                 code += self.link(code + 1);
                 if self.op(code) != OP_ALT {
@@ -305,22 +310,25 @@ impl<U: CodeUnit> AnchorInfo<'_, U> {
     ///
     /// A group inside gives its code unit to the branch it is in. The
     /// original calls itself for it. Here the groups whose branches are
-    /// still to be looked at wait in a list, and the answer of a group goes
-    /// to the one below it in the list. Without a code unit anywhere there
-    /// is none for the whole pattern.
+    /// still to be looked at are on a stack, and the answer of a group goes
+    /// to the one below it. Without a code unit anywhere there is none for
+    /// the whole pattern.
     pub fn find_firstassertedcu(&self, code: usize, inassert: u32) -> (u32, u32) {
         const NONE: (u32, u32) = (0, REQ_NONE);
-        let mut waiting: Vec<Asserted> = Vec::new();
-        let mut current = Asserted {
+        let mut groups: Stack<Asserted, 8> = Stack::new();
+        let whole = Asserted {
             code,
             inassert,
             c: 0,
             cflags: REQ_NONE,
         };
+        if groups.push(whole).is_err() {
+            return NONE;
+        }
         // The answer of the group that has just been looked at, for the
         // branch of the one that waits for it.
         let mut answer: Option<(u32, u32)> = None;
-        loop {
+        while let Some(current) = groups.top() {
             if let Some((d, dflags)) = answer.take() {
                 if dflags >= REQ_NONE {
                     return NONE;
@@ -345,16 +353,15 @@ impl<U: CodeUnit> AnchorInfo<'_, U> {
                     | OP_ASSERT | OP_ASSERT_NA | OP_ONCE | OP_SCRIPT_RUN => {
                         let deeper =
                             current.inassert + u32::from(op == OP_ASSERT || op == OP_ASSERT_NA);
-                        if waiting.try_reserve(1).is_err() {
-                            return NONE;
-                        }
                         let inside = Asserted {
                             code: scode,
                             inassert: deeper,
                             c: 0,
                             cflags: REQ_NONE,
                         };
-                        waiting.push(std::mem::replace(&mut current, inside));
+                        if groups.push(inside).is_err() {
+                            return NONE;
+                        }
                         continue;
                     }
                     OP_EXACT | OP_CHAR | OP_PLUS | OP_MINPLUS | OP_POSPLUS => {
@@ -405,15 +412,11 @@ impl<U: CodeUnit> AnchorInfo<'_, U> {
             if self.op(current.code) == OP_ALT {
                 continue;
             }
-            let result = (current.c, current.cflags);
-            match waiting.pop() {
-                Some(outer) => {
-                    current = outer;
-                    answer = Some(result);
-                }
-                None => return result,
-            }
+            answer = Some((current.c, current.cflags));
+            groups.pop();
         }
+        // The outermost group gave its answer last.
+        answer.unwrap_or(NONE)
     }
 }
 

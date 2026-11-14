@@ -18,6 +18,7 @@ use super::CompileBlock;
 use crate::code_unit::CodeUnit;
 use crate::consts::{PCRE2_MATCH_UNSET_BACKREF, PCRE2_UNSET, PCRE2_UTF};
 use crate::internal::PCRE2_DUPCAPUSED;
+use crate::stack::Stack;
 
 /// The greatest length of a lookbehind branch, and the mark of a
 /// lookbehind whose branches all have a fixed length.
@@ -30,9 +31,13 @@ const GI_SET_FIXED_LENGTH: u32 = 0x8000_0000;
 const GI_FIXED_LENGTH_MASK: u32 = 0x0000_ffff;
 
 /// The number of branches that may be measured before a lookbehind counts
-/// as too complicated. It limits the list of waiting functions as well,
+/// as too complicated. It limits the stack of waiting functions as well,
 /// since each branch inside another adds a few of them.
 const LOOP_LIMIT: u32 = 2000;
+
+/// The functions that call one another, the innermost on top. The fixed
+/// places are enough for a lookbehind with four groups inside one another.
+type Frames = Stack<Frame, 12>;
 
 /// The lengths of a branch or a group, in characters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,9 +109,8 @@ struct Branch {
     branchminlength: i32,
     lastitemlength: u32,
     lastitemminlength: u32,
-    /// The last call of the branch. A branch that has made no call yet
-    /// does not read it.
-    site: CallSite,
+    /// The call that the branch waits for.
+    site: Option<CallSite>,
 }
 
 impl Branch {
@@ -119,15 +123,15 @@ impl Branch {
             branchminlength: 0,
             lastitemlength: 0,
             lastitemminlength: 0,
-            site: CallSite::Group,
+            site: None,
         }))
     }
 }
 
 /// One of the four functions of the original with its variables. In the
 /// original they call one another as deep as the pattern nests and as far
-/// as its references lead. Here the ones that wait for a call are kept in
-/// a list on the heap, so the depth takes no stack.
+/// as its references lead. Here they are on a stack of their own, so the
+/// depth takes no stack of the thread.
 enum Frame {
     Scan(Scan),
     Lookbehind(Lookbehind),
@@ -159,8 +163,6 @@ struct Checker<'a, 'b, U: CodeUnit = u8> {
     groupinfo: Vec<u32>,
     /// The count of branches measured so far.
     loopcount: u32,
-    /// The functions that wait for a call, the outermost first.
-    frames: Vec<Frame>,
     /// The groups that are being measured through a reference or a call,
     /// by their indexes in the parsed pattern. A reference to one of them
     /// is a recursion. This is the chain of `parsed_recurse_check` of the
@@ -185,7 +187,6 @@ pub(crate) fn check_lookbehinds<U: CodeUnit>(cb: &mut CompileBlock<U>) -> Result
         cb,
         groupinfo,
         loopcount: 0,
-        frames: Vec::new(),
         recurses: Vec::new(),
     };
     checker.run()
@@ -208,15 +209,17 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
     /// the call or the result on. The order of the work is the one of the
     /// calls in the original.
     fn run(&mut self) -> Result<(), i32> {
-        let mut frame = Frame::Scan(Scan {
+        let mut frames = Frames::new();
+        let whole = Frame::Scan(Scan {
             pptr: 0,
             nestlevel: 0,
         });
-        // The result of the call that the function waited for.
+        frames.push(whole).map_err(|_| self.no_memory())?;
+        // The result of the function that returned last.
         let mut returned = None;
-        loop {
+        while let Some(frame) = frames.top() {
             let result = returned.take();
-            let action = match &mut frame {
+            let action = match frame {
                 Frame::Scan(scan) => self.check(scan, result),
                 Frame::Lookbehind(lookbehind) => self.set_lookbehind_lengths(lookbehind, result),
                 Frame::Group(group) => self.get_grouplength(group, result),
@@ -224,25 +227,21 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
             };
             match action {
                 Ok(Action::Call(called)) => {
-                    if self.frames.try_reserve(1).is_err() {
-                        return Err(self.no_memory());
-                    }
-                    self.frames.push(frame);
-                    frame = called;
+                    frames.push(called).map_err(|_| self.no_memory())?;
                 }
-                Ok(Action::Return(result)) => match self.frames.pop() {
-                    Some(caller) => {
-                        frame = caller;
-                        returned = Some(result);
-                    }
-                    None => return Ok(()),
-                },
+                Ok(Action::Return(result)) => {
+                    frames.pop();
+                    returned = Some(result);
+                }
                 Err(code) => {
-                    self.fail_callers();
+                    // The function that failed has no caller to tell.
+                    frames.pop();
+                    self.fail_callers(&mut frames);
                     return Err(code);
                 }
             }
         }
+        Ok(())
     }
 
     /// Passes an error through the functions that wait for a call, from
@@ -251,8 +250,8 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
     /// further inside or the error itself may have set one. The marks that
     /// the original sets on the groups on the way are not kept, because
     /// the error ends the compilation.
-    fn fail_callers(&mut self) {
-        while let Some(frame) = self.frames.pop() {
+    fn fail_callers(&mut self, frames: &mut Frames) {
+        while let Some(frame) = frames.pop() {
             if let Frame::Lookbehind(lookbehind) = frame {
                 if self.cb.erroroffset == PCRE2_UNSET {
                     self.cb.erroroffset = lookbehind.offset;
@@ -261,8 +260,8 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
         }
     }
 
-    /// The error for a list that cannot grow. It is the error and the
-    /// offset that the original has for the memory of this check.
+    /// The error for a stack or a list that cannot grow. It is the error
+    /// and the offset that the original has for the memory of this check.
     fn no_memory(&mut self) -> i32 {
         self.cb.erroroffset = 0;
         ERR21
@@ -366,7 +365,7 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
         }
         self.recurses.push(gptr);
 
-        branch.site = CallSite::Reference;
+        branch.site = Some(CallSite::Reference);
         Ok(Action::Call(Frame::Group(Group {
             pptr: gptr + 1,
             group,
@@ -406,7 +405,7 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
         b: &mut Branch,
         called: Option<Returned>,
     ) -> Result<Action, i32> {
-        match called {
+        match b.site.take().zip(called) {
             // A large pattern can take too long. That happens more with
             // groups that reset the numbers, whose lengths cannot be kept.
             None => {
@@ -418,9 +417,9 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
             }
 
             // The item that the call was made for is complete.
-            Some(called) => {
+            Some((site, called)) => {
                 let mut lengths = Lengths::ZERO;
-                match b.site {
+                match site {
                     // The scan ends at the closing of the lookahead. At
                     // the end of the pattern the index stays, as in the
                     // original. Quantifiers after a lookahead are ignored.
@@ -538,7 +537,7 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
                     // A lookahead adds no length, but it may contain
                     // lookbehinds.
                     META_LOOKAHEAD | META_LOOKAHEADNOT | META_LOOKAHEAD_NA | META_SCS => {
-                        b.site = CallSite::Lookahead;
+                        b.site = Some(CallSite::Lookahead);
                         return Ok(Action::Call(Frame::Scan(Scan {
                             pptr: b.pptr + 1,
                             nestlevel: 0,
@@ -549,7 +548,7 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
                     // lengths are set, which leaves the index at its
                     // closing.
                     META_LOOKBEHIND | META_LOOKBEHINDNOT | META_LOOKBEHIND_NA => {
-                        b.site = CallSite::Lookbehind;
+                        b.site = Some(CallSite::Lookbehind);
                         return Ok(self.call_lookbehind(b.pptr));
                     }
 
@@ -653,7 +652,7 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
             }
 
             if is_group {
-                b.site = CallSite::Group;
+                b.site = Some(CallSite::Group);
                 return Ok(Action::Call(Frame::Group(Group {
                     pptr: b.pptr,
                     group,

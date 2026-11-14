@@ -10,6 +10,7 @@ use crate::code_unit::get_char_inc;
 use crate::code_unit::CodeUnit;
 use crate::internal::*;
 use crate::reader;
+use crate::stack::Stack;
 use crate::utf::{not_first_cu, ord2utf};
 use crate::xclass::item as list_item;
 
@@ -26,13 +27,12 @@ pub(super) enum Found {
     Unknown,
     /// Too many groups inside one another.
     TooDeep,
-    /// No memory for the list of the scans that wait for another one.
+    /// No memory for the scans that wait for another one.
     NoMemory,
 }
 
 /// The scan of one group, with the local variables of `set_start_bits()`
-/// of the original. The scans that wait for the scan of a group inside
-/// are in a list, where the original has them on its stack.
+/// of the original.
 struct Frame {
     /// The start of the branch that is scanned.
     code: usize,
@@ -369,39 +369,41 @@ impl<U: CodeUnit> StartBits<'_, U> {
     /// code units that can start them, `set_start_bits()`.
     ///
     /// The original calls itself for a group in a branch. Here the scan of
-    /// a group runs until it reaches a group inside. It waits in a list
-    /// then, and goes on when the scan of that group is complete. The
-    /// order of the scans is the one of the calls in the original.
+    /// a group runs until it reaches a group inside. The scan of that
+    /// group goes on top of it on a stack then, and it goes on when that
+    /// scan is complete. The order of the scans is the one of the calls in
+    /// the original.
     pub fn set_start_bits(&mut self, code: usize) -> Found {
-        let Some(mut frame) = self.open(code) else {
+        let Some(whole) = self.open(code) else {
             return Found::TooDeep;
         };
-        let mut callers: Vec<Frame> = Vec::new();
-        // What the scan of the group inside found.
+        let mut scans: Stack<Frame, 8> = Stack::new();
+        if scans.push(whole).is_err() {
+            return Found::NoMemory;
+        }
+        // What the scan that was complete last found.
         let mut returned = None;
-        loop {
-            match self.scan(&mut frame, returned.take()) {
+        while let Some(frame) = scans.top() {
+            match self.scan(frame, returned.take()) {
                 Step::Call(group) => {
                     let Some(inside) = self.open(group) else {
                         return Found::TooDeep;
                     };
-                    if callers.try_reserve(1).is_err() {
+                    if scans.push(inside).is_err() {
                         return Found::NoMemory;
                     }
-                    callers.push(std::mem::replace(&mut frame, inside));
                 }
-                Step::Return(found @ (Found::Done | Found::Continue)) => match callers.pop() {
-                    Some(caller) => {
-                        frame = caller;
-                        returned = Some(found);
-                    }
-                    None => return found,
-                },
+                Step::Return(found @ (Found::Done | Found::Continue)) => {
+                    scans.pop();
+                    returned = Some(found);
+                }
                 // Every scan that waits passes these on, so they end the
                 // whole scan.
                 Step::Return(found) => return found,
             }
         }
+        // The scan of the whole code was complete last.
+        returned.unwrap_or(Found::Fail)
     }
 
     /// The first item of the branch that starts at `code`.

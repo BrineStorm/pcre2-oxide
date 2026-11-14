@@ -23,6 +23,7 @@ use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::internal::*;
 use crate::reader;
+use crate::stack::Stack;
 
 /// No code unit was found yet.
 pub(super) const REQ_UNSET: u32 = 0xffff_ffff;
@@ -86,15 +87,8 @@ impl CodeUnits {
     };
 }
 
-impl Default for CodeUnits {
-    fn default() -> Self {
-        Self::UNSET
-    }
-}
-
 /// The state of `compile_regex()` for one group, whose branches are
 /// compiled one after another.
-#[derive(Default)]
 struct Regex {
     /// The options at the start of a branch. A branch gives back the ones
     /// that its items changed.
@@ -133,7 +127,7 @@ struct Regex {
 
 /// What `GROUP_PROCESS` of `compile_branch()` keeps while the contents of
 /// its group are compiled.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct GroupStart {
     /// The opcode that starts the group.
     bravalue: u8,
@@ -149,66 +143,13 @@ struct GroupStart {
 /// A group inside a branch of another group, with the branch of its own
 /// that is in work and with its start. In the original these are the
 /// variables of one more call of `compile_regex()` on the stack.
-#[derive(Default)]
 struct Nested {
     regex: Regex,
     branch: Branch,
     start: GroupStart,
 }
 
-/// The count of open groups that have fixed places.
-const NEAR_GROUPS: usize = 8;
-
-/// The groups inside the outermost one that are open, the innermost last.
-/// In the original each one is a call of `compile_regex()` on the stack.
-/// The first few have fixed places, so that a pattern that nests little
-/// needs no memory for the list. The deeper ones are on the heap, so that
-/// the depth of a pattern takes no stack.
-#[derive(Default)]
-struct OpenGroups {
-    near: [Nested; NEAR_GROUPS],
-    far: Vec<Nested>,
-    /// The count of open groups in both parts.
-    count: usize,
-}
-
-impl OpenGroups {
-    /// The innermost open group.
-    fn last_mut(&mut self) -> Option<&mut Nested> {
-        match self.count.checked_sub(1)? {
-            index if index < NEAR_GROUPS => self.near.get_mut(index),
-            _ => self.far.last_mut(),
-        }
-    }
-
-    /// Makes a place for a group that starts and gives the place back, or
-    /// nothing without memory for it. The variables of the group are set
-    /// in that place, which is faster than moving them there.
-    fn add(&mut self, start: GroupStart) -> Option<&mut Nested> {
-        if self.count >= NEAR_GROUPS {
-            self.far.try_reserve(1).ok()?;
-            self.far.push(Nested::default());
-        }
-        self.count += 1;
-        let inner = self.last_mut()?;
-        inner.start = start;
-        Some(inner)
-    }
-
-    /// Takes the innermost open group off the list and gives its start
-    /// back.
-    fn pop(&mut self) -> Option<GroupStart> {
-        let start = self.last_mut()?.start;
-        if self.count > NEAR_GROUPS {
-            self.far.pop();
-        }
-        self.count -= 1;
-        Some(start)
-    }
-}
-
 /// The state of `compile_branch()` that its parts share.
-#[derive(Default)]
 pub(super) struct Branch {
     pub options: u32,
     pub xoptions: u32,
@@ -269,9 +210,6 @@ pub(super) struct Generator<'a, 'b, U: CodeUnit = u8> {
     /// The map of the characters below 256 of the class that is being
     /// compiled.
     pub classbits: [u8; 32],
-    /// The memory of the list of the deeper open groups, which the second
-    /// run takes over from the first.
-    far_groups: Vec<Nested>,
     /// The second run wrote past the length that the first run found. The
     /// original would write past its block, and the port gives ERR23.
     pub overflow: bool,
@@ -313,7 +251,6 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
             lengthrun: true,
             open_caps: Vec::new(),
             classbits: [0; 32],
-            far_groups: Vec::new(),
             overflow: false,
         }
     }
@@ -387,10 +324,10 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
     ///
     /// In the original `compile_branch()` calls this function for a group
     /// inside the branch, as deep as the pattern nests. Here the groups
-    /// inside the outermost one are kept in a list while they are open, so
-    /// the depth of the pattern takes no stack. The order of the work is
-    /// the one of the original, and so is the depth that the guard of the
-    /// caller sees.
+    /// inside the outermost one are on a stack of their own while they are
+    /// open, so the depth of the pattern takes no stack of the thread. The
+    /// order of the work is the one of the original, and so is the depth
+    /// that the guard of the caller sees.
     ///
     /// The outermost group starts at the start of the code and of the
     /// parsed pattern. `length` is the length that the first run counts
@@ -402,20 +339,15 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
         length: usize,
     ) -> Result<Compiled, i32> {
         self.check_stack()?;
-        let mut outermost = Regex::default();
-        self.open_regex(&mut outermost, options, xoptions, 0, 0, 0);
+        let mut outermost = self.open_regex(options, xoptions, 0, 0, 0);
         outermost.caller_length = length;
-        let mut outermost_branch = Branch::default();
-        self.open_branch(&mut outermost, &mut outermost_branch);
-        // The list of the deeper groups keeps its memory from the first run
-        // for the second.
-        let mut open = OpenGroups {
-            far: std::mem::take(&mut self.far_groups),
-            ..OpenGroups::default()
-        };
+        let mut outermost_branch = self.open_branch(&mut outermost);
+        // The groups inside the outermost one that are open, the innermost
+        // on top.
+        let mut open: Stack<Nested, 8> = Stack::new();
         loop {
             // The group in work is the innermost one.
-            let (regex, b) = match open.last_mut() {
+            let (regex, b) = match open.top() {
                 Some(inner) => (&mut inner.regex, &mut inner.branch),
                 None => (&mut outermost, &mut outermost_branch),
             };
@@ -425,35 +357,31 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
             if let Some(start) = self.compile_branch(regex, b)? {
                 let (options, xoptions, code, pptr) = (b.options, b.xoptions, b.code, b.pptr);
                 self.check_stack()?;
-                // Without memory for the list the error is the one that
+                let mut regex = self.open_regex(options, xoptions, code, pptr, start.skipunits);
+                let branch = self.open_branch(&mut regex);
+                let inner = Nested {
+                    regex,
+                    branch,
+                    start,
+                };
+                // Without memory for the stack the error is the one that
                 // `pcre2_compile()` has for its other memory.
-                let Some(inner) = open.add(start) else {
+                if open.push(inner).is_err() {
                     self.cb.erroroffset = 0;
                     return Err(ERR21);
-                };
-                self.open_regex(
-                    &mut inner.regex,
-                    options,
-                    xoptions,
-                    code,
-                    pptr,
-                    start.skipunits,
-                );
-                self.open_branch(&mut inner.regex, &mut inner.branch);
+                }
                 continue;
             }
 
             // The branch ended.
             let Some((nonempty, cu)) = self.close_branch(regex, b)? else {
-                self.open_branch(regex, b);
+                *b = self.open_branch(regex);
                 continue;
             };
 
             // The group ended. What `compile_regex()` gives to its caller.
             let (tempcode, pptr, length) = (regex.code, regex.pptr, regex.caller_length);
-            let Some(start) = open.pop() else {
-                open.far.clear();
-                self.far_groups = open.far;
+            let Some(Nested { start, .. }) = open.pop() else {
                 return Ok(Compiled {
                     nonempty,
                     cu,
@@ -463,7 +391,7 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
             };
 
             // The branch around the group goes on after it.
-            let (regex, b) = match open.last_mut() {
+            let (regex, b) = match open.top() {
                 Some(outer) => (&mut outer.regex, &mut outer.branch),
                 None => (&mut outermost, &mut outermost_branch),
             };
@@ -492,13 +420,12 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
     /// parsed pattern. The length of the caller starts at zero.
     fn open_regex(
         &mut self,
-        regex: &mut Regex,
         options: u32,
         xoptions: u32,
         start_bracket: usize,
         mut pptr: usize,
         skipunits: usize,
-    ) {
+    ) -> Regex {
         // A lookbehind has the lengths of its first branch at its start.
         let opcode = self.get(start_bracket);
         let lookbehind =
@@ -521,7 +448,7 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
         // A link of zero marks the group as still open.
         self.put_link(start_bracket + 1, 0);
 
-        *regex = Regex {
+        Regex {
             options,
             xoptions,
             start_bracket,
@@ -538,14 +465,14 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
             lookbehindlength,
             lookbehindminlength,
             is_capture,
-        };
+        }
     }
 
     /// Starts the next branch of a group, the start of the loop of
     /// `compile_regex()` and of `compile_branch()`.
     // Inlined, because a call for each branch costs as much as the work.
     #[inline(always)]
-    fn open_branch(&mut self, regex: &mut Regex, b: &mut Branch) {
+    fn open_branch(&mut self, regex: &mut Regex) -> Branch {
         // A lookbehind steps back first. When all its branches have a
         // fixed length, or this one has, the step has one length.
         if regex.lookbehind && regex.lookbehindlength > 0 {
@@ -565,7 +492,7 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
             }
         }
 
-        *b = Branch {
+        Branch {
             options: regex.options,
             xoptions: regex.xoptions,
             // UTF and UCP cannot change inside a pattern.
@@ -593,7 +520,7 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
             previous_matched_char: false,
             group_return: 0,
             had_accept: false,
-        };
+        }
     }
 
     /// Ends a branch of a group, the part of the loop of `compile_regex()`
