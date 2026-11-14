@@ -118,6 +118,11 @@ impl<U: CodeUnit> Matcher<'_, U> {
 
         let at = self.ovec(self.f).start + 2 * number as usize - 2;
         let (start, end) = (self.ovectors[at], self.ovectors[at + 1]);
+        // A capture never ends before its start or after the subject.
+        // Damaged code alone could lead here with one that does.
+        if start > end || end > self.subject.len() {
+            return Step::Return(MATCH_NOMATCH);
+        }
         let outside = Locals {
             saved_end_subject: self.mb.end_subject,
             true_end_extra: self.mb.true_end_subject.saturating_sub(self.mb.end_subject),

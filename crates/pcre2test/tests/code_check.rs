@@ -8,11 +8,12 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use pcre2_rs::code_check::check;
-use pcre2_rs::internal::{RealCode, DEFAULT_TABLES, TABLES_LENGTH};
+use pcre2_rs::internal::{RealCode, DEFAULT_TABLES};
 use pcre2_rs::*;
-use pcre2test::{print_code, Listing};
+use pcre2test::damage::{run, Settings};
 
 use crate::matching::{bytes, code_of};
 
@@ -319,188 +320,32 @@ fn code_of_the_port_passes_in_every_width() {
     assert_none("patterns of the port are refused", &refused);
 }
 
-/// A small generator of numbers, the same on every run.
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-
-    fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
-    }
-}
-
-/// Everything that reads the code of a pattern.
-fn exercise<U: CodeUnit>(code: &Code<U>, subjects: &[Vec<U>]) {
-    let mut context = MatchContext::<U>::default();
-    context.set_match_limit(3000);
-    context.set_depth_limit(300);
-    context.set_heap_limit(2000);
-    let name = [U::from_u32(u32::from(b'n'))];
-    let replacement: Vec<U> = widen(b"<$1${n}\\U$0>", false);
-    for what in 0..=27 {
-        let _ = pattern_info(code, what);
-    }
-    let _ = callout_enumerate(code, |_| 0);
-    let _ = serialize_encode(&[code]);
-    let re = code.real_code();
-    let listing = Listing {
-        code: &re.code,
-        name_table: &re.name_table,
-        name_entry_size: usize::from(re.name_entry_size),
-        char_lists: &re.char_lists,
-        utf: re.overall_options & PCRE2_UTF != 0,
-    };
-    print_code(&mut Vec::new(), &listing, true);
-    for subject in subjects {
-        let mut data = MatchData::from_pattern(code);
-        let rc = match_pattern(code, subject, 0, 0, &mut data, Some(&context));
-        if rc >= 0 {
-            for n in 0..4 {
-                let _ = substring_get_bynumber(&data, code, subject, n);
-            }
-            let _ = substring_list_get(&data, subject);
-            let _ = substring_get_byname(&data, code, subject, &name);
-        }
-        let _ = substring_number_from_name(code, &name);
-        let _ = substring_nametable_scan(code, &name);
-        let mut small = MatchData::new(1);
-        let options = PCRE2_PARTIAL_SOFT | PCRE2_NOTEMPTY_ATSTART;
-        let start = subject.len().min(1);
-        let _ = match_pattern(code, subject, start, options, &mut small, Some(&context));
-        let mut workspace = [0i32; 300];
-        let mut data = MatchData::new(4);
-        let options = PCRE2_PARTIAL_HARD;
-        let _ = dfa_match(
-            code,
-            subject,
-            0,
-            options,
-            &mut data,
-            Some(&context),
-            &mut workspace,
-        );
-        let mut buffer = [U::default(); 256];
-        let mut length = 0;
-        let options =
-            PCRE2_SUBSTITUTE_GLOBAL | PCRE2_SUBSTITUTE_EXTENDED | PCRE2_SUBSTITUTE_UNKNOWN_UNSET;
-        let _ = substitute(
-            code,
-            subject,
-            0,
-            options,
-            None,
-            Some(&context),
-            &replacement,
-            &mut buffer,
-            &mut length,
-        );
-    }
-}
-
-/// The patterns of the match corpus with two of their subjects each.
-fn patterns_with_subjects() -> Vec<(u32, Vec<u8>, Vec<Vec<u8>>)> {
-    let mut patterns: Vec<(u32, Vec<u8>, Vec<Vec<u8>>)> = Vec::new();
-    for line in corpus("tests/original_match.txt").lines() {
-        let fields: Vec<&str> = line.split(' ').collect();
-        match fields[0] {
-            "P" => patterns.push((
-                u32::from_str_radix(fields[1], 16).expect("options"),
-                bytes(fields.get(2).copied().unwrap_or("-")),
-                Vec::new(),
-            )),
-            "S" => {
-                let subject = bytes(fields.get(3).copied().unwrap_or("-"));
-                let subjects = &mut patterns.last_mut().expect("a pattern").2;
-                if subjects.len() < 2 && !subjects.contains(&subject) {
-                    subjects.push(subject);
-                }
-            }
-            _ => {}
-        }
-    }
-    patterns
-}
-
-/// Changes bytes of the serialized form of every `step`th pattern of the
-/// match corpus, `rounds` times each, and runs the readers on what the
-/// decoder accepts. Returns the counts of the cases and of the accepted
-/// ones and the cases with a panic.
-fn damage<U: CodeUnit>(step: usize, rounds: usize) -> (usize, usize, Vec<String>) {
-    const BLOCK: usize = 16 + TABLES_LENGTH;
-    let (mut cases, mut accepted, mut panics) = (0, 0, Vec::new());
-    for (index, (options, pattern, subjects)) in patterns_with_subjects().iter().enumerate() {
-        if index % step != 0 {
-            continue;
-        }
-        let utf = options & PCRE2_UTF != 0;
-        let Ok(code) = compile(&widen::<U>(pattern, utf), *options, None) else {
-            continue;
-        };
-        let data = serialize_encode(&[&code]).expect("data");
-        let mut subjects: Vec<Vec<U>> = subjects.iter().map(|s| widen(s, utf)).collect();
-        subjects.push(widen(b"aB1 \n\xc4\x80x", utf));
-        for round in 0..rounds {
-            let seed = ((index * 1000 + round) as u64).wrapping_mul(0x2545_f491_4f6c_dd1d);
-            let mut rng = Rng(0x9e37_79b9_7f4a_7c15 ^ seed);
-            rng.next();
-            rng.next();
-            let mut bad = data.clone();
-            let mut notes = String::new();
-            for _ in 0..1 + rng.below(3) {
-                // The header after the pointers, or the names, the lists
-                // of characters and the code.
-                let at = if rng.below(4) == 0 {
-                    BLOCK + 88 + rng.below(64)
-                } else {
-                    BLOCK + 152 + rng.below(data.len() - BLOCK - 152)
-                };
-                let value = match rng.below(4) {
-                    0 => rng.below(256) as u8,
-                    1 => rng.below(0xb0) as u8,
-                    2 => bad[at] ^ (1 << rng.below(8)),
-                    _ => bad[at].wrapping_add(1 + rng.below(3) as u8),
-                };
-                bad[at] = value;
-                notes.push_str(&format!(" {}={value:02x}", at - BLOCK));
-            }
-            cases += 1;
-            let Ok(codes) = serialize_decode::<U>(&bad, 1) else {
-                continue;
-            };
-            accepted += 1;
-            let run = std::panic::AssertUnwindSafe(|| exercise(&codes[0], &subjects));
-            if std::panic::catch_unwind(run).is_err() {
-                panics.push(format!(
-                    "{} bits, pattern {index} {:?} with options {options:x}, changes{notes}",
-                    U::WIDTH,
-                    String::from_utf8_lossy(pattern)
-                ));
-            }
-        }
-    }
-    (cases, accepted, panics)
-}
-
 #[test]
 fn damaged_patterns_that_pass_the_check_run_without_a_panic() {
-    let (cases8, accepted8, mut panics) = damage::<u8>(3, 12);
-    let (cases16, accepted16, panics16) = damage::<u16>(6, 12);
-    let (cases32, accepted32, panics32) = damage::<u32>(6, 12);
-    println!(
-        "accepted {accepted8} of {cases8}, {accepted16} of {cases16} and {accepted32} of \
-         {cases32} damaged patterns in 8, 16 and 32 bits"
+    let corpus = corpus("tests/original_match.txt");
+    let mut failures = Vec::new();
+    for (width, step) in [(8, 3), (16, 6), (32, 6)] {
+        let settings = Settings {
+            corpus: String::new(),
+            width,
+            mutations: 12,
+            step,
+            first: 0,
+            first_round: 0,
+            time_limit: Duration::from_secs(120),
+        };
+        let report = run(&settings, &corpus);
+        let text = report.text();
+        println!("{width} bits: {}", text.lines().next().unwrap_or_default());
+        // Both kinds occur. A changed character leaves a pattern, a changed
+        // opcode mostly does not.
+        assert!(report.refused > 0 && report.refused < report.cases);
+        if report.panics + report.hangs.len() > 0 {
+            failures.push(format!("{width} bits: {text}"));
+        }
+    }
+    assert_none(
+        "runs of damaged patterns end in a panic or a hang",
+        &failures,
     );
-    // Both kinds occur. A changed character leaves a pattern, a changed
-    // opcode mostly does not.
-    assert!(accepted8 > 0 && accepted8 < cases8);
-    assert!(accepted16 > 0 && accepted32 > 0);
-    panics.extend(panics16);
-    panics.extend(panics32);
-    assert_none("damaged patterns end in a panic", &panics);
 }

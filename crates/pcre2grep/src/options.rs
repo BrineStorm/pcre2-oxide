@@ -466,11 +466,11 @@ fn letters() -> String {
 /// `usage()`. Writes the short usage to the standard error and gives the
 /// exit code.
 pub fn usage(rc: i32) -> i32 {
-    eprintln!(
+    errorln!(
         "Usage: pcre2grep [-{}] [long options] [pattern] [files]",
         letters()
     );
-    eprintln!("Type \"pcre2grep --help\" for more information and the long options.");
+    errorln!("Type \"pcre2grep --help\" for more information and the long options.");
     rc
 }
 
@@ -545,14 +545,14 @@ pub fn decode_number(data: &[u8], op: &Item, longop: bool) -> u64 {
         let text = String::from_utf8_lossy(data);
         match op.id {
             Id::Letter(c) if !longop => {
-                eprintln!(
+                errorln!(
                     "pcre2grep: Malformed number \"{text}\" after -{}",
                     char::from(c)
                 );
             }
             _ => {
                 let name = op.long_name.split('=').next().unwrap_or_default();
-                eprintln!("pcre2grep: Malformed number \"{text}\" after --{name}");
+                errorln!("pcre2grep: Malformed number \"{text}\" after --{name}");
             }
         }
         exit(usage(2));

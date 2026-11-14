@@ -7,6 +7,15 @@
 
 #![forbid(unsafe_code)]
 
+/// `eprintln!` through the standard error stream in the text mode of the
+/// C library, as the original writes its messages.
+macro_rules! errorln {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!($crate::output::err_text(), $($arg)*);
+    }};
+}
+
 mod bzip2;
 mod files;
 mod grep;
@@ -68,14 +77,14 @@ pub fn note_resource_error() {
 pub fn exit(rc: i32) -> ! {
     let _ = out().flush();
     if RESOURCE_ERROR.load(Ordering::Relaxed) {
-        eprintln!(
+        errorln!(
             "pcre2grep: Error {}, {}, {} or {} means that a resource limit was exceeded.",
             pcre2_rs::PCRE2_ERROR_JIT_STACKLIMIT,
             pcre2_rs::PCRE2_ERROR_MATCHLIMIT,
             pcre2_rs::PCRE2_ERROR_DEPTHLIMIT,
             pcre2_rs::PCRE2_ERROR_HEAPLIMIT
         );
-        eprintln!("pcre2grep: Check your regex for nested unlimited loops.");
+        errorln!("pcre2grep: Check your regex for nested unlimited loops.");
     }
     std::process::exit(rc)
 }
@@ -396,7 +405,7 @@ impl Grep {
                     self.printname_nl = None;
                 }
                 _ => {
-                    eprintln!("pcre2grep: Unknown option -{}", char::from(c));
+                    errorln!("pcre2grep: Unknown option -{}", char::from(c));
                     exit(usage(2));
                 }
             },
@@ -425,7 +434,7 @@ impl Grep {
                     _ => &mut self.patterns,
                 };
                 if data.len() > MAXPATLEN {
-                    eprintln!("pcre2grep: pattern is too long (limit is {MAXPATLEN} bytes)");
+                    errorln!("pcre2grep: pattern is too long (limit is {MAXPATLEN} bytes)");
                     exit(2);
                 }
                 list.push(Pattern::new(data));
@@ -445,7 +454,7 @@ impl Grep {
                     b"without-match" => BinaryFiles::NoMatch,
                     b"text" => BinaryFiles::Text,
                     _ => {
-                        eprintln!(
+                        errorln!(
                             "pcre2grep: unknown value \"{}\" for binary-files",
                             String::from_utf8_lossy(data)
                         );
@@ -513,7 +522,7 @@ impl Grep {
                     break;
                 }
                 let Some((found, found_data, equals)) = find_long(&arg[2..]) else {
-                    eprintln!("pcre2grep: Unknown option {}", String::from_utf8_lossy(arg));
+                    errorln!("pcre2grep: Unknown option {}", String::from_utf8_lossy(arg));
                     exit(usage(2));
                 };
                 (op, data, longop, longopwasequals) = (found, found_data, true, equals);
@@ -523,7 +532,7 @@ impl Grep {
                 let mut s = 1;
                 let found = loop {
                     let Some(found) = find_letter(arg[s]) else {
-                        eprintln!(
+                        errorln!(
                             "pcre2grep: Unknown option letter '{}' in \"{}\"",
                             char::from(arg[s]),
                             String::from_utf8_lossy(arg)
@@ -567,7 +576,7 @@ impl Grep {
             }
             if data.is_none_or(<[u8]>::is_empty) {
                 if i + 1 >= args.len() || longopwasequals {
-                    eprintln!(
+                    errorln!(
                         "pcre2grep: Data missing after {}",
                         String::from_utf8_lossy(arg)
                     );
@@ -649,14 +658,14 @@ fn compile_pattern(
             let n = get_error_message(error.code, &mut buffer).max(0) as usize;
             let message = String::from_utf8_lossy(&buffer[..n]);
             match from {
-                Source::File(file, line) => eprintln!(
+                Source::File(file, line) => errorln!(
                     "pcre2grep: Error in regex in line {line} of {} at offset {offset}: {message}",
                     String::from_utf8_lossy(file)
                 ),
                 Source::CommandLine(what, 0) => {
-                    eprintln!("pcre2grep: Error in {what} regex at offset {offset}: {message}")
+                    errorln!("pcre2grep: Error in {what} regex at offset {offset}: {message}")
                 }
-                Source::CommandLine(what, count) => eprintln!(
+                Source::CommandLine(what, count) => errorln!(
                     "pcre2grep: Error in {} {what} regex at offset {offset}: {message}",
                     ordin(count)
                 ),
@@ -683,7 +692,7 @@ impl Grep {
         let content = match files::read_whole(name, true) {
             Ok(content) => content,
             Err(error) => {
-                eprintln!(
+                errorln!(
                     "pcre2grep: Failed to open {}: {}",
                     String::from_utf8_lossy(name),
                     files::strerror(&error)
@@ -773,17 +782,15 @@ impl Grep {
             + u32::from(self.file_offsets)
             + u32::from(self.line_offsets);
         if self.only_matching_count > 1 {
-            eprintln!(
+            errorln!(
                 "pcre2grep: Cannot mix --only-matching, --output, --file-offsets and/or --line-offsets"
             );
             exit(usage(2));
         }
         for &n in &self.only_matching {
             if n > self.capture_max {
-                eprintln!("pcre2grep: Requested group {n} cannot be captured.");
-                eprintln!(
-                    "pcre2grep: Use --om-capture to increase the size of the capture vector."
-                );
+                errorln!("pcre2grep: Requested group {n} cannot be captured.");
+                errorln!("pcre2grep: Use --om-capture to increase the size of the capture vector.");
                 return 2;
             }
         }
@@ -817,7 +824,7 @@ impl Grep {
         };
         if let Some(locale) = locale {
             let Some(tables) = pcre2_capi::tables_for_locale(&locale) else {
-                eprintln!(
+                errorln!(
                     "pcre2grep: Failed to set locale {} (obtained from {from})",
                     String::from_utf8_lossy(&locale)
                 );
@@ -836,7 +843,7 @@ impl Grep {
                 b"always" => self.do_colour = true,
                 b"auto" => self.do_colour = pcre2_capi::c_isatty(1),
                 _ => {
-                    eprintln!(
+                    errorln!(
                         "pcre2grep: Unknown colour setting \"{}\"",
                         String::from_utf8_lossy(&option)
                     );
@@ -897,7 +904,7 @@ impl Grep {
                     self.compile_context.set_newline(self.endlinetype);
                 }
                 None => {
-                    eprintln!(
+                    errorln!(
                         "pcre2grep: Invalid newline specifier \"{}\"",
                         String::from_utf8_lossy(arg)
                     );
@@ -914,7 +921,7 @@ impl Grep {
                 b"recurse" => Directories::Recurse,
                 b"skip" => Directories::Skip,
                 _ => {
-                    eprintln!(
+                    errorln!(
                         "pcre2grep: Invalid value \"{}\" for -d",
                         String::from_utf8_lossy(option)
                     );
@@ -927,7 +934,7 @@ impl Grep {
                 b"read" => false,
                 b"skip" => true,
                 _ => {
-                    eprintln!(
+                    errorln!(
                         "pcre2grep: Invalid value \"{}\" for -D",
                         String::from_utf8_lossy(option)
                     );
@@ -954,7 +961,7 @@ impl Grep {
             .set_callout(Some(output::callout(self.style())));
 
         if self.bufthird == 0 {
-            eprintln!("pcre2grep: --buffer-size must be greater than zero");
+            errorln!("pcre2grep: --buffer-size must be greater than zero");
             return 2;
         }
 
@@ -1017,7 +1024,7 @@ impl Grep {
             let content = match files::read_whole(&list, false) {
                 Ok(content) => content,
                 Err(error) => {
-                    eprintln!(
+                    errorln!(
                         "pcre2grep: Failed to open {}: {}",
                         String::from_utf8_lossy(&list),
                         files::strerror(&error)

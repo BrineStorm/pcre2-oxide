@@ -271,6 +271,11 @@ fn run_match<U: CodeUnit>(
         match_partial = None;
         matcher.mb.hitend = false;
         loop {
+            // A scan of a substring puts back the end of the subject when it
+            // ends. Taking the end from here as well keeps any way out of a
+            // scan from leaving a shorter subject to the next attempt.
+            matcher.mb.end_subject = end_subject;
+            matcher.mb.true_end_subject = true_end_subject;
             if re.optimization_flags & PCRE2_OPTIM_START_OPTIMIZE != 0 {
                 let at = StartSubject {
                     re,

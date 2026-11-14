@@ -30,6 +30,7 @@ mod serialize;
 mod strings;
 mod substitute;
 mod substring;
+#[cfg(any(test, feature = "unittest"))]
 mod unittest;
 
 pub use allocator::Allocator;
@@ -38,6 +39,7 @@ pub use libc::{
     find_files, fopen_error, set_console_attribute,
 };
 pub use locale::tables_for_locale;
+#[cfg(feature = "unittest")]
 pub use unittest::unittest;
 
 #[cfg(test)]

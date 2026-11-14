@@ -12,3 +12,8 @@ doctest = false
 
 [dependencies]
 pcre2-rs = { path = "../pcre2" }
+
+[features]
+# The unit tests of `pcre2test -unittest`, which only the test program
+# builds into the crate.
+unittest = []

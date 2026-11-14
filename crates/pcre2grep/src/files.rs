@@ -265,7 +265,7 @@ impl Grep {
             let reason = pcre2_capi::fopen_error(path, false)
                 .or_else(|| error.map(strerror))
                 .unwrap_or_default();
-            eprintln!(
+            errorln!(
                 "pcre2grep: Failed to open {}: {reason}",
                 String::from_utf8_lossy(pathname)
             );
@@ -304,7 +304,7 @@ impl Grep {
                     Ok(entries) => entries,
                     Err(error) => {
                         if !self.silent {
-                            eprintln!(
+                            errorln!(
                                 "pcre2grep: Failed to open directory {}: {}",
                                 String::from_utf8_lossy(pathname),
                                 strerror(&error)
@@ -400,7 +400,7 @@ impl Grep {
                     },
                     _ => String::new(),
                 };
-                eprintln!("pcre2grep: Failed to read {name} using zlib: {name}: {message}");
+                errorln!("pcre2grep: Failed to read {name} using zlib: {name}: {message}");
             }
             return 2;
         }
@@ -418,7 +418,7 @@ impl Grep {
                 error => {
                     if !self.silent {
                         let text = error.map_or("", BzError::name);
-                        eprintln!("pcre2grep: Failed to read {name} using bzlib: {text}");
+                        errorln!("pcre2grep: Failed to read {name} using bzlib: {text}");
                     }
                     return 2;
                 }

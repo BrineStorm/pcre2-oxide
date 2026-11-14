@@ -6,7 +6,8 @@
 //! a reader panic or hang. The patterns and subjects come from
 //! `tests/original_match.txt`. Each pattern is compiled in the chosen width,
 //! serialized, and damaged a number of times at random places of the header
-//! of its block, its table of names and its code. A case that panics or
+//! of its block, its table of names and its code, or by an opcode that
+//! takes the place of another of the same length. A case that panics or
 //! takes longer than the time limit is reported with the place of the panic
 //! and the changes that lead to it.
 
@@ -15,7 +16,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use pcre2_rs::internal::RealCode;
+use pcre2_rs::internal::*;
 use pcre2_rs::*;
 
 use crate::info::{show_info, PatternModifiers};
@@ -33,6 +34,27 @@ const HEADER_FIELDS: std::ops::Range<usize> = 88..152;
 
 /// The place of the last panic, which the panic hook writes.
 static LOCATION: Mutex<String> = Mutex::new(String::new());
+
+/// The name of the threads that run the cases. The panic hook of a run
+/// notes the panics of these threads and passes the others on.
+const CASE_THREAD: &str = "damage case";
+
+/// Opcodes that a swap prefers. Each moves the position in the subject or
+/// leaves a group in its own way, which damaged code can misuse.
+const FAVOURED: [u8; 12] = [
+    OP_REVERSE,
+    OP_VREVERSE,
+    OP_ACCEPT,
+    OP_ASSERT_ACCEPT,
+    OP_CLOSE,
+    OP_RECURSE,
+    OP_SET_SOM,
+    OP_REF,
+    OP_CREF,
+    OP_COMMIT,
+    OP_KETRMAX,
+    OP_ASSERTBACK,
+];
 
 /// What to run, from the arguments after `--damage`.
 pub struct Settings {
@@ -165,6 +187,11 @@ fn exercise<U: CodeUnit>(code: &Code<U>, subjects: &[Vec<U>]) {
     context.set_match_limit(3000);
     context.set_depth_limit(300);
     context.set_heap_limit(2000);
+    // A callout that fails every other one.
+    let mut with_callout = context.clone();
+    with_callout.set_callout(Some(Arc::new(|block: &CalloutBlock<U>| {
+        (block.current_position & 1) as i32
+    })));
     for what in 0..=30 {
         let _ = pattern_info(code, what);
     }
@@ -198,25 +225,37 @@ fn exercise<U: CodeUnit>(code: &Code<U>, subjects: &[Vec<U>]) {
         let _ = substring_number_from_name(code, &name);
         let _ = substring_nametable_scan(code, &name);
         let mut small = MatchData::new(1);
-        let _ = match_pattern(
-            code,
-            subject,
-            subject.len().min(1),
+        let start = subject.len().min(1);
+        for options in [
             PCRE2_PARTIAL_SOFT | PCRE2_NOTEMPTY_ATSTART,
-            &mut small,
-            Some(&context),
-        );
+            PCRE2_ENDANCHORED,
+            PCRE2_ANCHORED | PCRE2_NOTEMPTY,
+        ] {
+            let _ = match_pattern(code, subject, start, options, &mut small, Some(&context));
+        }
+        let _ = match_pattern(code, subject, 0, 0, &mut small, Some(&with_callout));
         let mut workspace = [0i32; 300];
         let mut data = MatchData::new(4);
-        let _ = dfa_match(
+        let rc = dfa_match(
             code,
             subject,
             0,
             PCRE2_PARTIAL_HARD,
             &mut data,
-            Some(&context),
+            Some(&with_callout),
             &mut workspace,
         );
+        if rc == PCRE2_ERROR_PARTIAL {
+            let _ = dfa_match(
+                code,
+                subject,
+                0,
+                PCRE2_PARTIAL_HARD | PCRE2_DFA_RESTART,
+                &mut data,
+                Some(&context),
+                &mut workspace,
+            );
+        }
         let mut buffer = vec![U::from_u32(0); 256];
         let mut length = 0;
         let _ = substitute(
@@ -233,22 +272,76 @@ fn exercise<U: CodeUnit>(code: &Code<U>, subjects: &[Vec<U>]) {
     }
 }
 
-/// Damages one serialized pattern, at 1 to 3 places. The notes name the
-/// offsets in the block and the new bytes.
-fn damage(data: &[u8], rng: &mut Rng) -> (Vec<u8>, String) {
+/// The items of the code of a pattern, each as the offset of its opcode in
+/// the serialized block and the opcode. The code follows the header and the
+/// table of names, and the opcode is the low byte of its code unit.
+fn items<U: CodeUnit>(data: &[u8], re: &RealCode<U>) -> Vec<(usize, u8)> {
+    let unit = (U::WIDTH / 8) as usize;
+    let names = usize::from(re.name_count) * usize::from(re.name_entry_size);
+    let start = HEADER_FIELDS.end + names * unit;
+    let utf = re.overall_options & PCRE2_UTF != 0;
+    let mut items = Vec::new();
+    let mut pos = 0;
+    while pos < re.code.len() {
+        let op = reader::op(&re.code, pos);
+        let offset = start + pos * unit;
+        // A layout that differs from the expected one gives no items.
+        if data.get(BLOCK + offset) != Some(&op) {
+            return Vec::new();
+        }
+        items.push((offset, op));
+        if op == OP_END {
+            break;
+        }
+        pos = reader::next_item(&re.code, pos, utf);
+    }
+    items
+}
+
+/// An opcode of the same length as `op` in the table of lengths, often
+/// one of the favoured ones.
+fn swap_for<U: CodeUnit>(op: u8, rng: &mut Rng) -> Option<u8> {
+    let length = U::OP_LENGTHS[usize::from(op)];
+    let same = |&other: &u8| other != op && U::OP_LENGTHS[usize::from(other)] == length;
+    let favoured: Vec<u8> = FAVOURED.iter().copied().filter(same).collect();
+    if !favoured.is_empty() && rng.below(2) == 0 {
+        return Some(favoured[rng.below(favoured.len())]);
+    }
+    let all: Vec<u8> = (0..OP_TABLE_LENGTH as u8).filter(same).collect();
+    (!all.is_empty()).then(|| all[rng.below(all.len())])
+}
+
+/// Damages one serialized pattern. One case in three swaps the opcode of an
+/// item of `items` for another of the same length. The others change 1 to
+/// 3 bytes. The notes name the offsets in the block and the new bytes.
+fn damage<U: CodeUnit>(data: &[u8], items: &[(usize, u8)], rng: &mut Rng) -> (Vec<u8>, String) {
     let mut bad = data.to_vec();
     let mut notes = String::new();
+    if !items.is_empty() && rng.below(3) == 0 {
+        let (offset, op) = items[rng.below(items.len())];
+        if let Some(value) = swap_for::<U>(op, rng) {
+            bad[BLOCK + offset] = value;
+            notes.push_str(&format!(" {offset}={value:02x}"));
+            return (bad, notes);
+        }
+    }
     let block = data.len().saturating_sub(BLOCK);
     for _ in 0..1 + rng.below(3) {
-        let offset = if rng.below(4) == 0 || block <= HEADER_FIELDS.end {
-            HEADER_FIELDS.start + rng.below(HEADER_FIELDS.len())
-        } else {
-            HEADER_FIELDS.end + rng.below(block - HEADER_FIELDS.end)
+        // A place in the checked fields is drawn again, so that every
+        // case has its change.
+        let Some(offset) = (0..16)
+            .map(|_| {
+                if rng.below(4) == 0 || block <= HEADER_FIELDS.end {
+                    HEADER_FIELDS.start + rng.below(HEADER_FIELDS.len())
+                } else {
+                    HEADER_FIELDS.end + rng.below(block - HEADER_FIELDS.end)
+                }
+            })
+            .find(|offset| BLOCK + offset < bad.len() && !CHECKED_FIELDS.contains(offset))
+        else {
+            continue;
         };
         let at = BLOCK + offset;
-        if at >= bad.len() || CHECKED_FIELDS.contains(&offset) {
-            continue;
-        }
         let value = match rng.below(4) {
             0 => rng.below(256) as u8,
             1 => rng.below(0xb0) as u8,
@@ -274,8 +367,24 @@ pub struct Report {
 
 /// Damages the patterns of the corpus in the width of the settings.
 pub fn run(settings: &Settings, corpus: &str) -> Report {
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|info| {
+    with_panic_notes(|| match settings.width {
+        16 => run_width::<u16>(settings, corpus),
+        32 => run_width::<u32>(settings, corpus),
+        _ => run_width::<u8>(settings, corpus),
+    })
+}
+
+/// Runs `f` with a panic hook that notes the place and the message of a
+/// panic of a case in `LOCATION` and passes the panics of other threads to
+/// the hook before.
+fn with_panic_notes<T>(f: impl FnOnce() -> T) -> T {
+    type Hook = dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync;
+    let previous: Arc<Hook> = Arc::from(std::panic::take_hook());
+    let others = Arc::clone(&previous);
+    std::panic::set_hook(Box::new(move |info| {
+        if std::thread::current().name() != Some(CASE_THREAD) {
+            return others(info);
+        }
         let place = info
             .location()
             .map_or(String::from("?"), |l| format!("{}:{}", l.file(), l.line()));
@@ -290,13 +399,41 @@ pub fn run(settings: &Settings, corpus: &str) -> Report {
             *location = format!("{place} {message}");
         }
     }));
-    let report = match settings.width {
-        16 => run_width::<u16>(settings, corpus),
-        32 => run_width::<u32>(settings, corpus),
-        _ => run_width::<u8>(settings, corpus),
-    };
-    std::panic::set_hook(previous);
-    report
+    let result = f();
+    drop(std::panic::take_hook());
+    std::panic::set_hook(Box::new(move |info| previous(info)));
+    result
+}
+
+/// How a case ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Outcome {
+    Passed,
+    /// The place and the message of the panic.
+    Panic(String),
+    Hang,
+}
+
+/// Runs a case in a thread of its own, so that a hang is found and the run
+/// goes on past it.
+fn run_case(case: impl FnOnce() + Send + 'static, time_limit: Duration) -> Outcome {
+    let (sender, receiver) = mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name(CASE_THREAD.to_string())
+        .spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(case));
+            let _ = sender.send(result.is_ok());
+        });
+    if spawned.is_err() {
+        return Outcome::Panic(String::from("no thread for the case"));
+    }
+    match receiver.recv_timeout(time_limit) {
+        Ok(true) => Outcome::Passed,
+        Ok(false) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+            Outcome::Panic(LOCATION.lock().map(|l| l.clone()).unwrap_or_default())
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => Outcome::Hang,
+    }
 }
 
 /// A run stops after this many hangs, whose threads go on spinning.
@@ -315,6 +452,7 @@ fn run_width<U: CodeUnit + Send + Sync + 'static>(settings: &Settings, corpus: &
         let Ok(data) = serialize_encode(&[&code]) else {
             continue;
         };
+        let items = items(&data, code.real_code());
         let mut subjects: Vec<Vec<U>> = pattern
             .subjects
             .iter()
@@ -326,7 +464,7 @@ fn run_width<U: CodeUnit + Send + Sync + 'static>(settings: &Settings, corpus: &
             if index == settings.first && round < settings.first_round {
                 continue;
             }
-            let (bad, notes) = damage(&data, &mut Rng::new(index, round));
+            let (bad, notes) = damage::<U>(&data, &items, &mut Rng::new(index, round));
             let case = format!(
                 "#{index} round {round} options {:x} pattern {} changes{notes}",
                 pattern.options,
@@ -341,24 +479,14 @@ fn run_width<U: CodeUnit + Send + Sync + 'static>(settings: &Settings, corpus: &
                 report.refused += 1;
                 continue;
             };
-            // The readers run in a thread of their own, so that a hang is
-            // found and the run goes on past it.
-            let (sender, receiver) = mpsc::channel();
             let subjects = Arc::clone(&subjects);
-            std::thread::spawn(move || {
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    exercise(&code, &subjects)
-                }));
-                let _ = sender.send(result.is_ok());
-            });
-            match receiver.recv_timeout(settings.time_limit) {
-                Ok(true) => {}
-                Ok(false) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+            match run_case(move || exercise(&code, &subjects), settings.time_limit) {
+                Outcome::Passed => {}
+                Outcome::Panic(place) => {
                     report.panics += 1;
-                    let place = LOCATION.lock().map(|l| l.clone()).unwrap_or_default();
                     report.sites.entry(place).or_insert((0, case)).0 += 1;
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
+                Outcome::Hang => {
                     report.hangs.push(case);
                     if report.hangs.len() >= MAX_HANGS {
                         return report;
@@ -408,12 +536,45 @@ mod tests {
     fn damage_leaves_the_checked_fields_and_stays_in_the_block() {
         let data = vec![0u8; BLOCK + 400];
         for round in 0..200 {
-            let (bad, _) = damage(&data, &mut Rng::new(7, round));
+            let (bad, notes) = damage::<u8>(&data, &[], &mut Rng::new(7, round));
+            assert!(!notes.is_empty());
             assert_eq!(bad.len(), data.len());
             for offset in CHECKED_FIELDS {
                 assert_eq!(bad[BLOCK + offset], 0);
             }
             assert!(bad[..BLOCK + HEADER_FIELDS.start].iter().all(|&b| b == 0));
+        }
+    }
+
+    #[test]
+    fn swaps_find_every_item_and_keep_the_length() {
+        let code = compile::<u16>(&widen(b"(a)(?<=b)\\1", false), 0, None).expect("code");
+        let data = serialize_encode(&[&code]).expect("data");
+        let items = items(&data, code.real_code());
+        let ops: Vec<u8> = items.iter().map(|&(_, op)| op).collect();
+        assert_eq!(ops.first(), Some(&OP_BRA));
+        assert_eq!(ops.last(), Some(&OP_END));
+        assert!(ops.contains(&OP_REVERSE) && ops.contains(&OP_REF));
+        for round in 0..50 {
+            let mut rng = Rng::new(1, round);
+            let new = swap_for::<u16>(OP_REF, &mut rng).expect("an opcode");
+            assert_eq!(
+                u16::OP_LENGTHS[usize::from(new)],
+                u16::OP_LENGTHS[usize::from(OP_REF)]
+            );
+        }
+    }
+
+    #[test]
+    fn a_panic_of_a_case_is_reported_with_its_place() {
+        let outcome = with_panic_notes(|| {
+            run_case(|| panic!("probe of the report"), Duration::from_secs(60))
+        });
+        match outcome {
+            Outcome::Panic(place) => {
+                assert!(place.contains("damage.rs") && place.contains("probe of the report"))
+            }
+            other => panic!("{other:?}"),
         }
     }
 
@@ -437,7 +598,7 @@ mod tests {
             // assertion, so the report goes to the output first.
             println!("width {width}: {}", report.text());
             assert_eq!(report.cases, 200);
-            assert!(report.refused < report.cases);
+            assert!(report.refused > 0 && report.refused < report.cases);
             assert_eq!(report.panics + report.hangs.len(), 0);
         }
     }

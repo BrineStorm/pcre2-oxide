@@ -111,6 +111,10 @@ struct Open {
     next: usize,
     /// The group repeats possessively and closes with `OP_KETRPOS`.
     possessive: bool,
+    /// The opcode of the group.
+    op: u8,
+    /// The index of the first item of the current branch.
+    branch_first: usize,
 }
 
 /// What the item before allows or asks for.
@@ -138,6 +142,8 @@ struct Walk<'a, U: CodeUnit> {
     /// The groups that `OP_RECURSE` items call, as indexes of the code. A
     /// call may stand before its group, so they are checked at the end.
     calls: List<usize, 4>,
+    /// The count of open assertions, `assert_depth` of the compiler.
+    asserts: usize,
 }
 
 /// A list of the walk. Its first items lie in the list itself, so that
@@ -200,6 +206,11 @@ fn is_group(op: u8) -> bool {
     (OP_ASSERT..=OP_SCOND).contains(&op)
 }
 
+/// The groups that count in `assert_depth` of the compiler.
+fn is_assertion(op: u8) -> bool {
+    (OP_ASSERT..=OP_ASSERT_SCS).contains(&op)
+}
+
 impl<'a, U: CodeUnit> Walk<'a, U> {
     /// The least length of an extended class, which has its opcode, its
     /// length and its flags.
@@ -214,6 +225,7 @@ impl<'a, U: CodeUnit> Walk<'a, U> {
             open: List::new(),
             captures: List::new(),
             calls: List::new(),
+            asserts: 0,
         }
     }
 
@@ -406,7 +418,10 @@ impl<'a, U: CodeUnit> Walk<'a, U> {
                 OP_ALT => {
                     let next = self.branch_end(pos, fixed)?;
                     match self.open.last_mut() {
-                        Some(group) if group.next == pos => group.next = next,
+                        Some(group) if group.next == pos => {
+                            group.next = next;
+                            group.branch_first = pos + fixed;
+                        }
                         _ => return damaged("branch of no group", pos),
                     }
                     fixed
@@ -415,6 +430,9 @@ impl<'a, U: CodeUnit> Walk<'a, U> {
                     let Some(group) = self.open.pop().filter(|group| group.next == pos) else {
                         return damaged("closing of no group", pos);
                     };
+                    if is_assertion(group.op) {
+                        self.asserts -= 1;
+                    }
                     // The whole pattern closes without a repeat.
                     if link(self.code, pos + 1) != pos - group.start
                         || group.possessive != (op == OP_KETRPOS)
@@ -424,6 +442,26 @@ impl<'a, U: CodeUnit> Walk<'a, U> {
                     }
                     fixed
                 }
+
+                // The step back of a lookbehind is the first item of its
+                // branches, pcre2_compile.c, compile_regex(). A branch of
+                // length zero has none.
+                OP_REVERSE | OP_VREVERSE => {
+                    let first = self.open.last_mut().is_some_and(|group| {
+                        matches!(
+                            group.op,
+                            OP_ASSERTBACK | OP_ASSERTBACK_NOT | OP_ASSERTBACK_NA
+                        ) && group.branch_first == pos
+                    });
+                    if !first {
+                        return damaged("step back outside a lookbehind", pos);
+                    }
+                    fixed
+                }
+                // The compiler writes `OP_ASSERT_ACCEPT` inside assertions
+                // and `OP_ACCEPT` outside, pcre2_compile.c, META_ACCEPT.
+                OP_ACCEPT if self.asserts > 0 => return damaged("accept", pos),
+                OP_ASSERT_ACCEPT if self.asserts == 0 => return damaged("accept", pos),
 
                 // The other items have no data, or data that every reader
                 // takes as it is, such as the count of a step back.
@@ -505,10 +543,15 @@ impl<'a, U: CodeUnit> Walk<'a, U> {
             self.captures.push(pos)?;
         }
         let possessive = matches!(op, OP_BRAPOS | OP_CBRAPOS | OP_SBRAPOS | OP_SCBRAPOS);
+        if is_assertion(op) {
+            self.asserts += 1;
+        }
         self.open.push(Open {
             start: pos,
             next,
             possessive,
+            op,
+            branch_first: pos + fixed,
         })
     }
 
@@ -752,6 +795,34 @@ mod tests {
     #[test]
     fn damaged_items_are_refused() {
         assert_eq!(refusal("ab", 0, |re| re.code[3] = 200), "unknown opcode");
+        assert_eq!(
+            refusal(r"(x)(y)(\2)(*scs:(3)\w*)", 0, |re| {
+                let reference = find(re, OP_REF);
+                re.code[reference] = OP_REVERSE;
+            }),
+            "step back outside a lookbehind"
+        );
+        assert_eq!(
+            refusal(r"(a)(?<=a\1)", 0, |re| {
+                let reference = find(re, OP_REF);
+                re.code[reference] = OP_REVERSE;
+            }),
+            "step back outside a lookbehind"
+        );
+        assert_eq!(
+            refusal("x(?<=(..)x)(*scs:(1).(*ACCEPT))", 0, |re| {
+                let accept = find(re, OP_ASSERT_ACCEPT);
+                re.code[accept] = OP_ACCEPT;
+            }),
+            "accept"
+        );
+        assert_eq!(
+            refusal("a(*ACCEPT)", 0, |re| {
+                let accept = find(re, OP_ACCEPT);
+                re.code[accept] = OP_ASSERT_ACCEPT;
+            }),
+            "accept"
+        );
         assert_eq!(
             refusal("ab", 0, |re| re.code[3] = OP_DEFINE),
             "opcode of the compiler alone"

@@ -240,7 +240,7 @@ impl Grep {
         } else {
             (subject.len(), "this text:\n\n")
         };
-        let mut err = std::io::stderr().lock();
+        let mut err = crate::output::err_text();
         let _ = write!(
             err,
             "pcre2grep: pcre2_match() gave error {rc} while matching "
@@ -416,7 +416,7 @@ impl Grep {
                 } else {
                     format!(" of file {}", String::from_utf8_lossy(filename))
                 };
-                eprintln!(
+                errorln!(
                     "pcre2grep: line {linenumber}{name} is too long for the internal buffer\n\
                      pcre2grep: the maximum buffer size is {}\n\
                      pcre2grep: use the --max-buffer-size option to change it",

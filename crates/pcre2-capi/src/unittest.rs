@@ -115,6 +115,29 @@ const SERIALIZED_TABLES_END: usize = 16 + 1088;
 const BLOCKSIZE_OFFSET: usize = 72;
 const MAGIC_OFFSET: usize = 88;
 
+/// Sets `N` bytes of serialized data at `at` to zero and gives the bytes
+/// that were there. The data is changed through its pointer alone, which
+/// the decoder reads in between.
+///
+/// # Safety
+/// `at + N` must lie inside the data at `bytes`.
+unsafe fn clear<const N: usize>(bytes: *mut u8, at: usize) -> [u8; N] {
+    let mut saved = [0u8; N];
+    unsafe {
+        ptr::copy_nonoverlapping(bytes.add(at), saved.as_mut_ptr(), N);
+        ptr::write_bytes(bytes.add(at), 0, N);
+    }
+    saved
+}
+
+/// Puts back the bytes that `clear()` gave.
+///
+/// # Safety
+/// As for `clear()`.
+unsafe fn restore<const N: usize>(bytes: *mut u8, at: usize, saved: [u8; N]) {
+    unsafe { ptr::copy_nonoverlapping(saved.as_ptr(), bytes.add(at), N) };
+}
+
 /// Runs the unit tests for the width of `width` bits. The error names the
 /// check that failed, as the original prints it.
 pub fn unittest(width: u32) -> Result<(), &'static str> {
@@ -980,16 +1003,17 @@ macro_rules! unittest_width {
             }
 
             unsafe fn decode_one(bytes: *mut u8, size: usize) -> Result<(), &'static str> {
-                let data = unsafe { std::slice::from_raw_parts_mut(bytes, size) };
+                if size < SERIALIZED_TABLES_END + MAGIC_OFFSET + 4 {
+                    return Err("serialize setup");
+                }
                 let mut decoded: [*mut CodeBlock<U>; 1] = [ptr::null_mut()];
 
                 // A block that is no larger than its header.
                 let at = SERIALIZED_TABLES_END + BLOCKSIZE_OFFSET;
-                let saved: [u8; 8] = data[at..at + 8].try_into().unwrap_or_default();
-                data[at..at + 8].fill(0);
+                let saved = unsafe { clear::<8>(bytes, at) };
                 let rc =
                     unsafe { api::serialize_decode(decoded.as_mut_ptr(), 1, bytes, ptr::null()) };
-                data[at..at + 8].copy_from_slice(&saved);
+                unsafe { restore(bytes, at, saved) };
                 check!(
                     rc == PCRE2_ERROR_BADSERIALIZEDDATA && decoded[0].is_null(),
                     "pcre2_serialize_decode(bad blocksize)"
@@ -1012,11 +1036,10 @@ macro_rules! unittest_width {
 
                 // A bad magic number.
                 let at = SERIALIZED_TABLES_END + MAGIC_OFFSET;
-                let saved: [u8; 4] = data[at..at + 4].try_into().unwrap_or_default();
-                data[at..at + 4].fill(0);
+                let saved = unsafe { clear::<4>(bytes, at) };
                 let rc =
                     unsafe { api::serialize_decode(decoded.as_mut_ptr(), 1, bytes, ptr::null()) };
-                data[at..at + 4].copy_from_slice(&saved);
+                unsafe { restore(bytes, at, saved) };
                 check!(
                     rc == PCRE2_ERROR_BADSERIALIZEDDATA && decoded[0].is_null(),
                     "pcre2_serialize_decode(goto 3)"
@@ -1025,24 +1048,23 @@ macro_rules! unittest_width {
             }
 
             unsafe fn decode_second_bad(bytes: *mut u8, size: usize) -> Result<(), &'static str> {
-                let data = unsafe { std::slice::from_raw_parts_mut(bytes, size) };
                 let first = SERIALIZED_TABLES_END + BLOCKSIZE_OFFSET;
-                let first_size = data
-                    .get(first..first + 8)
-                    .and_then(|field| field.try_into().ok())
-                    .map_or(usize::MAX, usize::from_ne_bytes);
+                let first_size = if first + 8 <= size {
+                    usize::from_ne_bytes(unsafe { ptr::read_unaligned(bytes.add(first).cast()) })
+                } else {
+                    usize::MAX
+                };
                 let Some(at) = first_size
                     .checked_add(first)
                     .filter(|at| at.checked_add(8).is_some_and(|end| end <= size))
                 else {
                     return Err("serialize setup (multi-code encode)");
                 };
-                let saved: [u8; 8] = data[at..at + 8].try_into().unwrap_or_default();
-                data[at..at + 8].fill(0);
+                let saved = unsafe { clear::<8>(bytes, at) };
                 let mut decoded: [*mut CodeBlock<U>; 2] = [ptr::null_mut(); 2];
                 let rc =
                     unsafe { api::serialize_decode(decoded.as_mut_ptr(), 2, bytes, ptr::null()) };
-                data[at..at + 8].copy_from_slice(&saved);
+                unsafe { restore(bytes, at, saved) };
                 check!(
                     rc == PCRE2_ERROR_BADSERIALIZEDDATA
                         && decoded[0].is_null()
