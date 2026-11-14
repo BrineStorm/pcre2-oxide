@@ -9,8 +9,8 @@
 use crate::code_unit::get_char_inc;
 use crate::code_unit::CodeUnit;
 use crate::internal::*;
+use crate::levels::{all_levels, with_levels, Levels, NoBlocks};
 use crate::reader;
-use crate::stack::Stack;
 use crate::utf::{not_first_cu, ord2utf};
 use crate::xclass::{item as list_item, lists_size};
 
@@ -33,6 +33,7 @@ pub(super) enum Found {
 
 /// The scan of one group, with the local variables of `set_start_bits()`
 /// of the original.
+#[derive(Clone, Copy)]
 struct Frame {
     /// The start of the branch that is scanned.
     code: usize,
@@ -44,6 +45,26 @@ struct Frame {
     /// when every match of it starts with a code unit of the map.
     optional: bool,
 }
+
+/// The value of the free places of the list of scans.
+impl Default for Frame {
+    fn default() -> Self {
+        Frame {
+            code: 0,
+            tcode: 0,
+            yield_: Found::Done,
+            optional: false,
+        }
+    }
+}
+
+/// The count of scans in one array of the list of scans. All 32 arrays
+/// have room for more scans than the limit of 1000 lets wait.
+const SCAN_ARRAY: usize = 32;
+
+/// The scans that wait for the scan of a group inside, with the one that
+/// runs on top.
+type Scans<'s> = Levels<'s, Frame, NoBlocks, SCAN_ARRAY>;
 
 /// How a scan goes on.
 enum Step {
@@ -373,17 +394,37 @@ impl<U: CodeUnit> StartBits<'_, U> {
     /// group goes on top of it on a stack then, and it goes on when that
     /// scan is complete. The order of the scans is the one of the calls in
     /// the original.
-    pub fn set_start_bits(&mut self, code: usize) -> Found {
+    ///
+    /// The scans are on a list on the stack with room for `levels` of
+    /// them. When that is not enough, the scan runs once more with room for
+    /// as many scans as the limit on them lets wait.
+    pub fn set_start_bits(&mut self, code: usize, levels: usize) -> Found {
+        let found = with_levels(levels, &NoBlocks, |scans: &mut Scans<'_>| {
+            self.start_bits_scans(code, scans)
+        });
+        if found != Found::NoMemory || levels >= all_levels::<SCAN_ARRAY>() {
+            return found;
+        }
+        self.calls = 0;
+        self.map = [0; 32];
+        with_levels(
+            all_levels::<SCAN_ARRAY>(),
+            &NoBlocks,
+            |scans: &mut Scans<'_>| self.start_bits_scans(code, scans),
+        )
+    }
+
+    /// The scans of `set_start_bits()` on a list.
+    fn start_bits_scans(&mut self, code: usize, scans: &mut Scans<'_>) -> Found {
         let Some(whole) = self.open(code) else {
             return Found::TooDeep;
         };
-        let mut scans: Stack<Frame, 8> = Stack::new();
         if scans.push(whole).is_err() {
             return Found::NoMemory;
         }
         // What the scan that was complete last found.
         let mut returned = None;
-        while let Some(frame) = scans.top() {
+        while let Some(frame) = scans.last_mut() {
             match self.scan(frame, returned.take()) {
                 Step::Call(group) => {
                     let Some(inside) = self.open(group) else {

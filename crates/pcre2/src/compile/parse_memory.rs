@@ -6,8 +6,8 @@ use super::cgroup::NamedGroup;
 use super::meta::META_END;
 use crate::code_unit::CodeUnit;
 use crate::consts::{PCRE2_AUTO_CALLOUT, PCRE2_EXTRA_MATCH_LINE, PCRE2_EXTRA_MATCH_WORD};
+use crate::levels::NoMemory;
 use crate::memory::{Block, Memory};
-use crate::stack::NoMemory;
 use std::ops::{Index, IndexMut};
 
 /// The count of elements of the parsed pattern on the stack,

@@ -10,8 +10,11 @@
 //! memory of the caller, which the original never asks for, as it uses
 //! more of the machine stack there instead.
 
-use crate::memory::{Block, Memory};
-use crate::stack::NoMemory;
+use crate::memory::{Block, Heap, HeapBlock, HeapChain, Memory};
+
+/// There is no memory for one more level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NoMemory;
 
 /// The largest count of arrays on the machine stack.
 const MAX_ARRAYS: usize = 32;
@@ -105,6 +108,83 @@ impl<T: Copy + Default, M: Memory, const N: usize> Levels<'_, T, M, N> {
         self.len -= 1;
         Some(item)
     }
+
+    /// Takes every level off.
+    pub(crate) fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    /// The top level and the ones below it, for a pass that looks at the
+    /// levels that wait.
+    pub(crate) fn split_top(&mut self) -> Option<(&mut T, Below<'_, T, N>)> {
+        let at = self.len.checked_sub(1)?;
+        let on_stack = self.on_stack();
+        if at >= on_stack {
+            let index = at - on_stack;
+            let far = self.far.as_mut()?.ready_mut().get_mut(..=index)?;
+            let (far, top) = far.split_at_mut(index);
+            let below = Below {
+                full: &self.arrays[..self.ready],
+                part: &[],
+                far,
+            };
+            Some((top.first_mut()?, below))
+        } else {
+            let (full, rest) = self.arrays.split_at_mut(at / N);
+            let (part, top) = rest.first_mut()?.as_mut()?.split_at_mut(at % N);
+            let below = Below {
+                full,
+                part,
+                far: &[],
+            };
+            Some((top.first_mut()?.as_mut()?, below))
+        }
+    }
+}
+
+/// The levels below the top one, which wait for it.
+pub(crate) struct Below<'a, T, const N: usize> {
+    /// The arrays below the one of the top level, which are full.
+    full: &'a [Option<&'a mut [Option<T>; N]>],
+    /// The levels of the array of the top level below it.
+    part: &'a [Option<T>],
+    /// The levels in the block below the top level.
+    far: &'a [T],
+}
+
+impl<T, const N: usize> Below<'_, T, N> {
+    /// The levels from the first one up.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
+        let full = self.full.iter().flatten().flat_map(|array| array.iter());
+        full.chain(self.part).flatten().chain(self.far)
+    }
+}
+
+/// Memory that refuses every request, for a pass that keeps all of its
+/// levels on the stack, as the original does. When the arrays that the pass
+/// expected are full, it runs once more with all arrays, which have room
+/// for more levels than the limits of such passes let them have.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NoBlocks;
+
+impl Memory for NoBlocks {
+    type Block<T: Copy + Default> = HeapBlock<T>;
+    type Chain<T: Copy + Default> = HeapChain<T>;
+
+    fn block<T: Copy + Default>(&self, _bytes: usize) -> Option<HeapBlock<T>> {
+        None
+    }
+
+    fn chain<T: Copy + Default>(&self) -> HeapChain<T> {
+        // An empty list, which asks for nothing.
+        Heap.chain()
+    }
+}
+
+/// The count of levels that all arrays of a list with `N` levels in an
+/// array have room for.
+pub(crate) const fn all_levels<const N: usize>() -> usize {
+    N * MAX_ARRAYS
 }
 
 /// Runs a pass with a list whose arrays have room for `levels` levels, as
@@ -128,10 +208,16 @@ where
         far: None,
         memory,
     };
-    if arrays == 0 {
-        run(&mut list)
-    } else {
-        more(list, arrays, run)
+    match arrays {
+        0 => run(&mut list),
+        // One array, the usual case, needs no more calls.
+        1 => {
+            let mut array: [Option<T>; N] = std::array::from_fn(|_| None);
+            list.arrays[0] = Some(&mut array);
+            list.ready = 1;
+            run(&mut list)
+        }
+        _ => more(list, arrays, run),
     }
 }
 
@@ -228,6 +314,39 @@ mod tests {
         });
         assert_eq!(result, Err(NoMemory));
         assert!(memory.take().starts_with("+2048 +4096! -2048"));
+    }
+
+    #[test]
+    fn the_top_level_sees_the_ones_below_it() {
+        for count in [1usize, 3, 4, 5, 9, 16, 17, 40] {
+            let memory = Recorder::default();
+            with_levels::<u32, _, _, 4>(16, &memory, |list| {
+                for item in 0..count as u32 {
+                    list.push(item).expect("memory");
+                }
+                let (top, below) = list.split_top().expect("a level");
+                assert_eq!(*top, count as u32 - 1);
+                *top += 100;
+                let below: Vec<u32> = below.iter().copied().collect();
+                assert_eq!(below, (0..count as u32 - 1).collect::<Vec<_>>());
+                assert_eq!(list.pop(), Some(count as u32 + 99));
+                list.clear();
+                assert!(list.split_top().is_none());
+            });
+        }
+    }
+
+    #[test]
+    fn a_list_without_blocks_ends_at_its_arrays() {
+        let result = with_levels::<u32, _, _, 4>(5, &NoBlocks, |list| {
+            (0..9).try_for_each(|item| list.push(item))
+        });
+        assert_eq!(result, Err(NoMemory));
+        let all = all_levels::<4>();
+        let result = with_levels::<u32, _, _, 4>(all, &NoBlocks, |list| {
+            (0..all as u32).try_for_each(|item| list.push(item))
+        });
+        assert_eq!(result, Ok(()));
     }
 
     #[test]

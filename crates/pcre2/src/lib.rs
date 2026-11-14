@@ -37,7 +37,6 @@ pub mod posix;
 pub mod reader;
 mod script_run;
 mod serialize;
-mod stack;
 mod study;
 mod substitute;
 mod substring;

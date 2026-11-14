@@ -181,10 +181,14 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   the grep test script of the original for Windows, and every part passes.
   `maint/grep_test.sh` runs RunGrepTest, the script for Unix.
 
-- The compiler takes no stack for the depth of a pattern. The lengths of lookbehinds, the
-  code generator, the checks of the anchoring and of the first code unit, the least length
-  and the start map run in loops with lists of their own, in the thread of the caller. The
-  compile recursion guard is called there, with the depths of the original.
+- The passes of the compiler that the original runs as functions which call themselves run
+  in loops with lists of their own. The first levels of a list are arrays on the stack for
+  the depth of the pattern, so compiling makes the memory requests of the original and no
+  others, which a test checks for every pattern of the test files. The code generator, the
+  lengths of lookbehinds and the checks of the anchoring take blocks of the memory functions
+  for levels beyond their arrays, where the original takes more of its stack. The study and
+  the possessive repeats run again with all their arrays when the ones they expected are
+  full. The compile recursion guard is called with the depths of the original.
 
 The driver prints a `** Not implemented` line only for the `memory` modifier on a subject
 line, which shows the memory that a match takes in the original. Among the test files only

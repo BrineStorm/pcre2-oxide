@@ -1,5 +1,6 @@
 //! Calls of the exported functions as a C program makes them.
 
+use std::cell::Cell;
 use std::ffi::c_int;
 use std::ptr;
 
@@ -1255,5 +1256,131 @@ fn posix_functions_use_the_blocks_of_the_library() {
         assert_eq!(exec(&regex, &mut untouched, 0), 0);
         assert_eq!(untouched[0], RegMatch { rm_so: 7, rm_eo: 7 });
         posix::regfree(&mut regex);
+    }
+}
+
+/// The allocator of Rust for the tests, which counts the requests of each
+/// thread.
+pub(crate) struct Counting;
+
+// The count of the thread, made in a const block.
+#[allow(clippy::missing_const_for_thread_local)]
+mod count {
+    use std::cell::Cell;
+    thread_local! {
+        pub static REQUESTS: Cell<usize> = const { Cell::new(0) };
+    }
+}
+
+/// The count of requests to the allocator of Rust on this thread so far.
+fn rust_requests() -> usize {
+    count::REQUESTS.with(Cell::get)
+}
+
+fn note_request() {
+    // A thread that ends has no count any more.
+    let _ = count::REQUESTS.try_with(|requests| requests.set(requests.get() + 1));
+}
+
+// SAFETY: every call goes to the system allocator with its arguments.
+unsafe impl std::alloc::GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        note_request();
+        // SAFETY: the caller keeps the rules of `alloc`.
+        unsafe { std::alloc::System.alloc(layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
+        note_request();
+        // SAFETY: the caller keeps the rules of `alloc_zeroed`.
+        unsafe { std::alloc::System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
+        note_request();
+        // SAFETY: the caller keeps the rules of `realloc`.
+        unsafe { std::alloc::System.realloc(ptr, layout, size) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        // SAFETY: the caller keeps the rules of `dealloc`.
+        unsafe { std::alloc::System.dealloc(ptr, layout) }
+    }
+}
+
+/// The patterns of the test files with the options they compile with,
+/// from the corpus that `maint/original_code.py` writes.
+fn corpus_patterns() -> Vec<(u32, Vec<u8>)> {
+    let corpus = include_str!("../../../tests/original_code.txt");
+    let hex = |text: &str| -> Vec<u8> {
+        (0..text.len() / 2)
+            .map(|at| u8::from_str_radix(&text[2 * at..2 * at + 2], 16).expect("hex digits"))
+            .collect()
+    };
+    corpus
+        .lines()
+        .map(|line| {
+            let mut fields = line.split(' ');
+            let options = fields.next().expect("options");
+            let options = u32::from_str_radix(options, 16).expect("hex options");
+            let pattern = fields.next().expect("a pattern");
+            (
+                options,
+                if pattern == "-" {
+                    Vec::new()
+                } else {
+                    hex(pattern)
+                },
+            )
+        })
+        .collect()
+}
+
+// The original takes all memory of a compilation from the memory functions
+// of the caller. The port takes none from the allocator of Rust either, in
+// every width, for the patterns that compile and for the ones that fail.
+#[test]
+#[cfg_attr(miri, ignore = "the corpus is too long for Miri")]
+fn compiling_and_freeing_take_no_memory_of_rust() {
+    let patterns = corpus_patterns();
+    assert_eq!(patterns.len(), 4249);
+    let (mut error, mut offset) = (0, 0);
+    for (options, pattern) in &patterns {
+        let wide: Vec<u16> = pattern.iter().map(|&unit| u16::from(unit)).collect();
+        let wider: Vec<u32> = pattern.iter().map(|&unit| u32::from(unit)).collect();
+        let before = rust_requests();
+        // SAFETY: the patterns have their lengths and the pointers are valid.
+        unsafe {
+            let code = bits8::compile(
+                pattern.as_ptr(),
+                pattern.len(),
+                *options,
+                &mut error,
+                &mut offset,
+                ptr::null(),
+            );
+            bits8::code_free(code);
+            let code = bits16::compile(
+                wide.as_ptr(),
+                wide.len(),
+                *options,
+                &mut error,
+                &mut offset,
+                ptr::null(),
+            );
+            bits16::code_free(code);
+            let code = bits32::compile(
+                wider.as_ptr(),
+                wider.len(),
+                *options,
+                &mut error,
+                &mut offset,
+                ptr::null(),
+            );
+            bits32::code_free(code);
+        }
+        let requests = rust_requests() - before;
+        let pattern = String::from_utf8_lossy(pattern);
+        assert_eq!(requests, 0, "{options:x} {pattern}");
     }
 }

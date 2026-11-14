@@ -6,8 +6,9 @@ use crate::compile::{Header, RealCode};
 use crate::consts::{PCRE2_MATCH_UNSET_BACKREF, PCRE2_UCP, PCRE2_UTF};
 use crate::find_bracket::find_bracket;
 use crate::internal::*;
+use crate::levels::NoMemory;
+use crate::levels::{all_levels, with_levels, Below, Levels, NoBlocks};
 use crate::reader::{self, imm2, link, op as at};
-use crate::stack::{Below, NoMemory, Stack};
 
 mod start_bits;
 
@@ -63,6 +64,7 @@ enum Wait {
 
 /// The scan of one group, with the local variables of `find_minlength()`
 /// of the original.
+#[derive(Clone, Copy, Default)]
 struct Frame {
     /// The group, when a reference or a call led to its scan. A reference
     /// or a call to it from inside this scan is a recursion.
@@ -81,6 +83,17 @@ struct Frame {
     /// The call that the scan waits for.
     wait: Option<Wait>,
 }
+
+/// The count of scans in one array of the list of scans. All 32 arrays
+/// have room for more scans than the limit of 1000 lets wait.
+const SCAN_ARRAY: usize = 32;
+
+/// The scans that wait for the scan of another group, with the one that
+/// runs on top.
+type Scans<'s> = Levels<'s, Frame, NoBlocks, SCAN_ARRAY>;
+
+/// The scans below the one that runs.
+type Callers<'c> = Below<'c, Frame, SCAN_ARRAY>;
 
 /// How a scan goes on.
 enum Step {
@@ -164,13 +177,7 @@ impl<U: CodeUnit> MinLength<'_, U> {
     /// Tells whether the reference or the call at `cc` to the group from
     /// `cs` to `ce` is a recursion. It is one inside the group, and when
     /// the group is being scanned for a reference or a call already.
-    fn is_recursion(
-        cs: usize,
-        ce: usize,
-        cc: usize,
-        frame: &Frame,
-        callers: &Below<Frame>,
-    ) -> bool {
+    fn is_recursion(cs: usize, ce: usize, cc: usize, frame: &Frame, callers: &Callers<'_>) -> bool {
         (cc > cs && cc < ce)
             || frame.referred == Some(cs)
             || callers.iter().any(|caller| caller.referred == Some(cs))
@@ -184,7 +191,7 @@ impl<U: CodeUnit> MinLength<'_, U> {
         &mut self,
         recno: usize,
         frame: &mut Frame,
-        callers: &Below<Frame>,
+        callers: &Callers<'_>,
     ) -> Result<Lookup, NoLength> {
         // `study` runs the scan only when all references fit.
         if recno > MAX_CACHE_BACKREF {
@@ -246,7 +253,7 @@ impl<U: CodeUnit> MinLength<'_, U> {
     fn named_reference(
         &mut self,
         frame: &mut Frame,
-        callers: &Below<Frame>,
+        callers: &Callers<'_>,
         index: usize,
         mut d: i32,
     ) -> Result<Option<Step>, NoLength> {
@@ -328,11 +335,31 @@ impl<U: CodeUnit> MinLength<'_, U> {
     /// top of it on a stack then, and it gets the length when that scan is
     /// complete. The order of the scans is the one of the calls in the
     /// original.
-    fn find_minlength(&mut self, code: usize) -> Result<i32, NoLength> {
+    ///
+    /// The scans are on a list on the stack with room for `levels` of
+    /// them. When that is not enough, the search runs once more with room
+    /// for as many scans as the limit on them lets wait.
+    fn find_minlength(&mut self, code: usize, levels: usize) -> Result<i32, NoLength> {
+        let found = with_levels(levels, &NoBlocks, |scans: &mut Scans<'_>| {
+            self.minlength_scans(code, scans)
+        });
+        if !matches!(found, Err(NoLength::NoMemory)) || levels >= all_levels::<SCAN_ARRAY>() {
+            return found;
+        }
+        self.count = 0;
+        self.backref_cache = [0; MAX_CACHE_BACKREF + 1];
+        with_levels(
+            all_levels::<SCAN_ARRAY>(),
+            &NoBlocks,
+            |scans: &mut Scans<'_>| self.minlength_scans(code, scans),
+        )
+    }
+
+    /// The scans of `find_minlength()` on a list.
+    fn minlength_scans(&mut self, code: usize, scans: &mut Scans<'_>) -> Result<i32, NoLength> {
         let Some(whole) = self.open(code, false)? else {
             return Ok(0);
         };
-        let mut scans: Stack<Frame, 8> = Stack::new();
         scans.push(whole)?;
         // The length of the group whose scan was complete last.
         let mut returned = None;
@@ -359,7 +386,7 @@ impl<U: CodeUnit> MinLength<'_, U> {
     fn scan(
         &mut self,
         frame: &mut Frame,
-        callers: &Below<Frame>,
+        callers: &Callers<'_>,
         returned: Option<i32>,
     ) -> Result<Step, NoLength> {
         let re = self.re;
@@ -707,7 +734,11 @@ pub(crate) const STUDY_NO_MEMORY: i32 = 4;
 /// Returns the header of the pattern with what it found. An error is the
 /// internal code of the original for a pattern whose code is broken, or
 /// `STUDY_NO_MEMORY`. `_pcre2_study()` of the original.
-pub(crate) fn study<U: CodeUnit>(re: RealCode<'_, U>) -> Result<Header, i32> {
+///
+/// `levels` is the count of groups inside one another that the scans are
+/// expected to go through, which their lists have room for on the stack at
+/// first.
+pub(crate) fn study<U: CodeUnit>(re: RealCode<'_, U>, levels: usize) -> Result<Header, i32> {
     let mut header = *re.header;
     let utf = re.overall_options & PCRE2_UTF != 0;
     let ucp = re.overall_options & PCRE2_UCP != 0;
@@ -724,7 +755,7 @@ pub(crate) fn study<U: CodeUnit>(re: RealCode<'_, U>) -> Result<Header, i32> {
             map: [0; 32],
             calls: 0,
         };
-        let found = scan.set_start_bits(0);
+        let found = scan.set_start_bits(0, levels);
         header.start_bitmap = scan.map;
         match found {
             start_bits::Found::Unknown => return Err(1),
@@ -748,7 +779,7 @@ pub(crate) fn study<U: CodeUnit>(re: RealCode<'_, U>) -> Result<Header, i32> {
             count: 0,
             backref_cache: [0; MAX_CACHE_BACKREF + 1],
         };
-        match scan.find_minlength(0) {
+        match scan.find_minlength(0, levels) {
             Ok(min) => header.minlength = min.min(MAX_LENGTH) as u16,
             // The length stays zero.
             Err(NoLength::Unknown) => {}

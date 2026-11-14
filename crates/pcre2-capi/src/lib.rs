@@ -45,3 +45,8 @@ pub use unittest::unittest;
 
 #[cfg(test)]
 mod tests;
+
+// The tests count the requests to the allocator of Rust on each thread.
+#[cfg(all(test, not(miri)))]
+#[global_allocator]
+static COUNTING: tests::Counting = tests::Counting;

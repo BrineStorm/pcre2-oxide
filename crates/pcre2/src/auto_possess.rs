@@ -4,8 +4,9 @@
 use crate::code_unit::get_char_inc;
 use crate::code_unit::CodeUnit;
 use crate::internal::*;
+use crate::levels::NoMemory;
+use crate::levels::{all_levels, with_levels, Levels, NoBlocks};
 use crate::reader;
-use crate::stack::Stack;
 use crate::xclass::{is_hspace, is_vspace};
 
 /// The count of values that an item keeps after its opcode and its flag,
@@ -180,6 +181,7 @@ enum Step {
 /// optional group by a call of itself. The port keeps what is left to do
 /// after such a check in a list, so that a long pattern does not use up
 /// the stack.
+#[derive(Clone, Copy)]
 enum Resume {
     /// The next branch of a group, after the branch that ends at the index.
     /// The check of the branches sets `entered` again.
@@ -187,6 +189,20 @@ enum Resume {
     /// The inside of an optional group, which starts at the index.
     Inside { code: usize, entered: bool },
 }
+
+/// The value of the free places of the list.
+impl Default for Resume {
+    fn default() -> Self {
+        Resume::Branch { end: 0 }
+    }
+}
+
+/// The count of checks in one array of the list of checks that wait. All
+/// 32 arrays have room for more of them than the limit of 1000 lets wait.
+const PENDING_ARRAY: usize = 32;
+
+/// The checks that wait, the last one on top.
+type Pending<'p> = Levels<'p, Resume, NoBlocks, PENDING_ARRAY>;
 
 fn pass_if(condition: bool) -> Step {
     if condition {
@@ -804,15 +820,17 @@ impl<U: CodeUnit> Scan<'_, U> {
 
     /// Tells whether the repeated item can become possessive, by a look at
     /// everything that can follow it from `code` on. `compare_opcodes` of
-    /// the original.
+    /// the original. The checks that wait go on `pending`, and a list that
+    /// is full ends the look.
     fn compare_opcodes(
         &self,
         mut code: usize,
         base: &Item,
         base_end: usize,
         rec_limit: &mut i32,
-    ) -> bool {
-        let mut pending: Stack<Resume, 8> = Stack::new();
+        pending: &mut Pending<'_>,
+    ) -> Result<bool, NoMemory> {
+        pending.clear();
         let mut entered = false;
         // The end of the branch before the one to check next, inside a
         // group whose branches are being checked.
@@ -820,7 +838,7 @@ impl<U: CodeUnit> Scan<'_, U> {
 
         *rec_limit -= 1;
         if *rec_limit <= 0 {
-            return false; // The check has gone too deep.
+            return Ok(false); // The check has gone too deep.
         }
 
         loop {
@@ -828,14 +846,10 @@ impl<U: CodeUnit> Scan<'_, U> {
                 if self.op(end) == OP_ALT {
                     // All but the last branch are checked apart from the
                     // rest, like a call in the original.
-                    // Without memory for the list the repeat stays as it is,
-                    // as when the check goes too deep.
-                    if pending.push(Resume::Branch { end }).is_err() {
-                        return false;
-                    }
+                    pending.push(Resume::Branch { end })?;
                     *rec_limit -= 1;
                     if *rec_limit <= 0 {
-                        return false;
+                        return Ok(false);
                     }
                     entered = false;
                 } else {
@@ -844,30 +858,26 @@ impl<U: CodeUnit> Scan<'_, U> {
             }
 
             match self.inspect(&mut code, entered, base, base_end) {
-                Step::Fail => return false,
+                Step::Fail => return Ok(false),
                 Step::Next => {}
                 Step::Branches(end) => branch = Some(end),
                 Step::Skipped(after) => {
                     // What follows the group is checked first, then the
                     // inside of the group.
-                    // Without memory for the list the repeat stays as it is,
-                    // as when the check goes too deep.
-                    if pending.push(Resume::Inside { code, entered }).is_err() {
-                        return false;
-                    }
+                    pending.push(Resume::Inside { code, entered })?;
                     *rec_limit -= 1;
                     if *rec_limit <= 0 {
-                        return false;
+                        return Ok(false);
                     }
                     code = after;
                     entered = false;
                 }
                 Step::Pass => match pending.pop() {
-                    None => return true,
+                    None => return Ok(true),
                     Some(Resume::Branch { end }) => {
                         let link = self.link(end + 1);
                         if link == 0 {
-                            return false;
+                            return Ok(false);
                         }
                         code = end + 1 + U::LINK_SIZE;
                         branch = Some(end + link);
@@ -889,28 +899,91 @@ impl<U: CodeUnit> Scan<'_, U> {
 /// with their possessive forms where that changes nothing in what the
 /// pattern matches. `_pcre2_auto_possessify()` of the original.
 ///
+/// The checks that wait are on a list on the stack with room for `levels`
+/// of them. When a check needs more, the work goes on from its repeat with
+/// room for as many checks as the limit on them lets wait.
+///
 /// The result is 0, or -1 for code with an opcode that does not exist.
-pub(crate) fn auto_possessify<U: CodeUnit>(code: &mut [U], cb: &AutoPossess<U>) -> i32 {
-    let mut pos = 0;
-    let mut rec_limit = REC_LIMIT;
+pub(crate) fn auto_possessify<U: CodeUnit>(
+    code: &mut [U],
+    cb: &AutoPossess<U>,
+    levels: usize,
+) -> i32 {
+    let mut progress = Progress {
+        pos: 0,
+        rec_limit: REC_LIMIT,
+    };
+    let all = all_levels::<PENDING_ARRAY>();
+    let done = with_levels(levels, &NoBlocks, |pending: &mut Pending<'_>| {
+        possessify(code, cb, &mut progress, pending, levels >= all)
+    });
+    match done {
+        Ok(result) => result,
+        Err(NoMemory) => with_levels(all, &NoBlocks, |pending: &mut Pending<'_>| {
+            possessify(code, cb, &mut progress, pending, true).unwrap_or(-1)
+        }),
+    }
+}
+
+/// Where `auto_possessify()` is in the code.
+struct Progress {
+    /// The item to look at next.
+    pos: usize,
+    /// What is left of the depth that the checks may go to, which the
+    /// original counts for the whole code.
+    rec_limit: i32,
+}
+
+/// The loop of `auto_possessify()` from the item of `progress`. A check
+/// that fills `pending` ends it with the error and leaves `progress` at its
+/// repeat, unless `last` says that the list has all its room. Then the
+/// repeat stays as it is, as when the check goes too deep.
+fn possessify<U: CodeUnit>(
+    code: &mut [U],
+    cb: &AutoPossess<U>,
+    progress: &mut Progress,
+    pending: &mut Pending<'_>,
+    last: bool,
+) -> Result<i32, NoMemory> {
+    let mut pos = progress.pos;
+    // A look at what follows a repeat, which tells whether it can become
+    // possessive.
+    let mut compare = |scan: &Scan<U>, pos: usize, end: usize, item: &Item| {
+        let rec_limit = progress.rec_limit;
+        match scan.compare_opcodes(end, item, end, &mut progress.rec_limit, pending) {
+            Ok(possessive) => Ok(possessive),
+            Err(NoMemory) if last => Ok(false),
+            Err(NoMemory) => {
+                (progress.pos, progress.rec_limit) = (pos, rec_limit);
+                Err(NoMemory)
+            }
+        }
+    };
 
     loop {
         let Some(&first) = code.get(pos) else {
-            return -1;
+            return Ok(-1);
         };
         if first.to_u32() as usize >= OP_TABLE_LENGTH {
-            return -1;
+            return Ok(-1);
         }
         let mut c = first.to_u32() as u8;
         let scan = Scan { code, cb };
 
         if (OP_STAR..=OP_TYPEPOSUPTO).contains(&c) {
             c -= get_repeat_base(c) - OP_STAR;
-            let possessive = c <= OP_MINUPTO
-                && scan.chr_property_list(pos).is_some_and(|(mut item, end)| {
+            let found = if c <= OP_MINUPTO {
+                scan.chr_property_list(pos)
+            } else {
+                None
+            };
+            let possessive = match found {
+                Some((mut item, end)) => {
                     item.flag = matches!(c, OP_STAR | OP_PLUS | OP_QUERY | OP_UPTO);
-                    scan.compare_opcodes(end, &item, end, &mut rec_limit)
-                });
+                    compare(&scan, pos, end, &item)?
+                }
+                None => false,
+            };
             if possessive {
                 let delta = match c {
                     OP_STAR => OP_POSSTAR - OP_STAR,
@@ -934,10 +1007,13 @@ pub(crate) fn auto_possessify<U: CodeUnit>(code: &mut [U], cb: &AutoPossess<U>) 
             };
             let repeat = scan.op(repeat_at);
             if (OP_CRSTAR..=OP_CRMINRANGE).contains(&repeat) {
-                let possessive = scan.chr_property_list(pos).is_some_and(|(mut item, end)| {
-                    item.flag = repeat & 1 == 0;
-                    scan.compare_opcodes(end, &item, end, &mut rec_limit)
-                });
+                let possessive = match scan.chr_property_list(pos) {
+                    Some((mut item, end)) => {
+                        item.flag = repeat & 1 == 0;
+                        compare(&scan, pos, end, &item)?
+                    }
+                    None => false,
+                };
                 if possessive {
                     let possessive_repeat = match repeat {
                         OP_CRSTAR | OP_CRMINSTAR => OP_CRPOSSTAR,
@@ -951,13 +1027,13 @@ pub(crate) fn auto_possessify<U: CodeUnit>(code: &mut [U], cb: &AutoPossess<U>) 
         }
 
         if c == OP_END {
-            return 0;
+            return Ok(0);
         }
         let next = reader::next_item(code, pos, cb.utf);
 
         // Damaged code might not move on.
         if next <= pos {
-            return -1;
+            return Ok(-1);
         }
         pos = next;
     }
