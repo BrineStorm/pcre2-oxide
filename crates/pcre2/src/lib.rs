@@ -19,11 +19,16 @@ mod error;
 mod extuni;
 mod find;
 mod find_bracket;
+// The passes of the compiler and the matchers move to these lists step by
+// step, until then the lists serve their tests alone.
 #[doc(hidden)]
 pub mod internal;
+#[cfg_attr(not(test), allow(dead_code))]
+mod levels;
 mod r#match;
 mod match_data;
 mod match_next;
+pub mod memory;
 mod name_table;
 mod newline;
 mod opcodes;

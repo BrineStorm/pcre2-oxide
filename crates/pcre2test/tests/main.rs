@@ -11,6 +11,7 @@ mod info;
 mod internals;
 mod lengths;
 mod matching;
+mod memory;
 mod oracle;
 mod printint;
 mod regressions;

@@ -1,0 +1,222 @@
+//! The list of a pass that the original runs as a function which calls
+//! itself, with the levels in the memory where the original has them.
+//!
+//! The original keeps the variables of each level on the machine stack and
+//! asks for no memory. `Levels` keeps its first levels in arrays on the
+//! machine stack as well, which `with_levels()` sets up before the pass for
+//! the depth that the pass expects, so that the requests to the memory of
+//! the caller are those of the original. The stack that a level takes is
+//! less than in the original. Levels beyond the arrays go to a block of the
+//! memory of the caller, which the original never asks for, as it uses
+//! more of the machine stack there instead.
+
+use crate::memory::{Block, Memory};
+use crate::stack::NoMemory;
+
+/// The largest count of arrays on the machine stack.
+const MAX_ARRAYS: usize = 32;
+
+/// The count of levels of the first block beyond the arrays. Each next
+/// block is twice as large.
+const FIRST_BLOCK_LEVELS: usize = 256;
+
+/// The list of a pass, with arrays of `N` levels on the machine stack.
+pub(crate) struct Levels<'a, T: Copy + Default, M: Memory, const N: usize> {
+    arrays: [Option<&'a mut [T; N]>; MAX_ARRAYS],
+    /// The count of arrays that were set up.
+    ready: usize,
+    len: usize,
+    /// The levels beyond the arrays.
+    far: Option<M::Block<T>>,
+    memory: &'a M,
+}
+
+impl<T: Copy + Default, M: Memory, const N: usize> Levels<'_, T, M, N> {
+    /// The count of levels in the arrays.
+    fn on_stack(&self) -> usize {
+        self.ready * N
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Adds a level on top. Beyond the arrays a full block is replaced by
+    /// one twice as large, and a request that fails ends the pass.
+    pub(crate) fn push(&mut self, item: T) -> Result<(), NoMemory> {
+        let at = self.len;
+        if at < self.on_stack() {
+            if let Some(array) = self.arrays.get_mut(at / N).and_then(Option::as_mut) {
+                array[at % N] = item;
+            }
+        } else {
+            let index = at - self.on_stack();
+            let room = self.far.as_ref().map_or(0, Block::capacity);
+            if index >= room {
+                let levels = room.saturating_mul(2).max(FIRST_BLOCK_LEVELS);
+                let bytes = levels.checked_mul(size_of::<T>()).ok_or(NoMemory)?;
+                let mut block = self.memory.block::<T>(bytes).ok_or(NoMemory)?;
+                if let Some(old) = &self.far {
+                    block.extend(index).copy_from_slice(&old.ready()[..index]);
+                }
+                // The old block goes back after the new one came, as with
+                // a request that grows a block in the original.
+                self.far = Some(block);
+            }
+            let place = self
+                .far
+                .as_mut()
+                .and_then(|far| far.extend(index + 1).get_mut(index));
+            *place.ok_or(NoMemory)? = item;
+        }
+        self.len += 1;
+        Ok(())
+    }
+
+    /// The top level.
+    pub(crate) fn last_mut(&mut self) -> Option<&mut T> {
+        let at = self.len.checked_sub(1)?;
+        if at < self.on_stack() {
+            self.arrays
+                .get_mut(at / N)?
+                .as_mut()
+                .map(|array| &mut array[at % N])
+        } else {
+            let index = at - self.on_stack();
+            self.far.as_mut()?.ready_mut().get_mut(index)
+        }
+    }
+
+    /// Takes the top level off.
+    pub(crate) fn pop(&mut self) -> Option<T> {
+        let item = *self.last_mut()?;
+        self.len -= 1;
+        Some(item)
+    }
+}
+
+/// Runs a pass with a list whose arrays have room for `levels` levels, as
+/// far as `MAX_ARRAYS` arrays go. Each array is set up by a call of its
+/// own, so the machine stack that the list takes follows the depth that
+/// the pass expects.
+pub(crate) fn with_levels<T, M, R, const N: usize>(
+    levels: usize,
+    memory: &M,
+    run: impl FnOnce(&mut Levels<'_, T, M, N>) -> R,
+) -> R
+where
+    T: Copy + Default,
+    M: Memory,
+{
+    let arrays = levels.div_ceil(N.max(1)).clamp(1, MAX_ARRAYS);
+    let list = Levels {
+        arrays: [const { None }; MAX_ARRAYS],
+        ready: 0,
+        len: 0,
+        far: None,
+        memory,
+    };
+    more(list, arrays, run)
+}
+
+/// Sets up one more array and runs the pass when there are enough. The
+/// list moves into each call, which shortens the life of its arrays to
+/// that of the call.
+#[inline(never)]
+fn more<T, M, R, F, const N: usize>(have: Levels<'_, T, M, N>, need: usize, run: F) -> R
+where
+    T: Copy + Default,
+    M: Memory,
+    F: FnOnce(&mut Levels<'_, T, M, N>) -> R,
+{
+    let mut array = [T::default(); N];
+    let mut list = have;
+    if let Some(place) = list.arrays.get_mut(list.ready) {
+        *place = Some(&mut array);
+        list.ready += 1;
+    }
+    if list.ready >= need || list.ready >= MAX_ARRAYS {
+        run(&mut list)
+    } else {
+        more(list, need, run)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::tests::Recorder;
+    use crate::memory::Heap;
+
+    /// Pushes `count` levels and takes them off again, from the top.
+    fn round_trip<M: Memory, const N: usize>(levels: usize, count: u32, memory: &M) -> Vec<u32> {
+        with_levels::<u32, M, _, N>(levels, memory, |list| {
+            for item in 0..count {
+                list.push(item).expect("memory");
+                assert_eq!(list.last_mut().copied(), Some(item));
+            }
+            assert_eq!(list.len(), count as usize);
+            assert_eq!(list.is_empty(), count == 0);
+            std::iter::from_fn(|| list.pop()).collect()
+        })
+    }
+
+    #[test]
+    fn levels_leave_in_the_reverse_order_at_any_depth() {
+        for count in [0, 1, 7, 8, 9, 31, 300, 2000] {
+            let expected: Vec<u32> = (0..count).rev().collect();
+            assert_eq!(round_trip::<_, 8>(count as usize, count, &Heap), expected);
+            assert_eq!(round_trip::<_, 8>(1, count, &Heap), expected);
+        }
+    }
+
+    #[test]
+    fn levels_in_the_arrays_ask_for_no_memory() {
+        let memory = Recorder::default();
+        assert_eq!(round_trip::<_, 4>(10, 12, &memory).len(), 12);
+        assert_eq!(memory.take(), "");
+        // The arrays go up to 32 of them.
+        assert_eq!(round_trip::<_, 4>(1000, 128, &memory).len(), 128);
+        assert_eq!(memory.take(), "");
+    }
+
+    #[test]
+    fn deeper_levels_go_to_blocks_that_double() {
+        let memory = Recorder::default();
+        round_trip::<_, 4>(10, 12 + 256 + 1, &memory);
+        assert_eq!(memory.take(), "+1024 +2048 -1024 -2048");
+        // A list that expects too little takes one array and then blocks.
+        round_trip::<_, 4>(0, 5, &memory);
+        assert_eq!(memory.take(), "+1024 -1024");
+    }
+
+    #[test]
+    fn a_failed_request_ends_the_pass() {
+        let memory = Recorder {
+            budget: Some(1),
+            ..Recorder::default()
+        };
+        let result = with_levels::<u64, _, _, 2>(2, &memory, |list| {
+            for item in 0..300 {
+                list.push(item)?;
+            }
+            Ok::<_, NoMemory>(())
+        });
+        assert_eq!(result, Err(NoMemory));
+        assert!(memory.take().starts_with("+2048 +4096! -2048"));
+    }
+
+    #[test]
+    fn a_deep_pass_runs_on_a_small_stack() {
+        let run = || round_trip::<_, 64>(2048, 5000, &Heap).len();
+        let thread = std::thread::Builder::new()
+            .stack_size(128 << 10)
+            .spawn(run)
+            .expect("a thread");
+        assert_eq!(thread.join().ok(), Some(5000));
+    }
+}

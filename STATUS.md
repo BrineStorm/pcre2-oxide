@@ -215,7 +215,9 @@ The queue closes the known gaps below, in this order.
 
 1. Memory. The library asks the memory functions of the caller for the same blocks as the
    original, with the frames of a match in one buffer of the size of the original. The
-   driver gets `\=memory` and `-malloc`.
+   driver gets `\=memory` and `-malloc`. `tests/original_memory.txt`, written by
+   `maint/original_memory.py`, has the requests of the original for each kind of call, and
+   `--check` compares a library of the port with it.
 
 ## Known gaps
 
