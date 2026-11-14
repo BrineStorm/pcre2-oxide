@@ -15,6 +15,8 @@ use crate::code_unit::CodeUnit;
 use crate::compile::RealCode;
 use crate::consts::{PCRE2_BSR_ANYCRLF, PCRE2_NEWLINE_NUL, PCRE2_UTF};
 use crate::internal::*;
+use crate::levels::Levels;
+use crate::memory::{Heap, Memory};
 use crate::reader::{imm2, link};
 use crate::xclass::{item as list_item, lists_size};
 
@@ -37,9 +39,33 @@ fn damaged<T>(what: &'static str, at: usize) -> Checked<T> {
 /// Checks a compiled pattern, its header, its table of names and its code
 /// with the lists of characters that the code refers to.
 pub fn check<U: CodeUnit>(re: RealCode<'_, U>) -> Checked {
+    check_in(re, &Heap)
+}
+
+/// `check()` with the memory functions for the lists of the walk beyond
+/// their first arrays, which are on the stack. A pattern takes them with
+/// more than 64 groups inside one another, 64 capture groups or 32 calls
+/// of groups.
+pub fn check_in<U: CodeUnit, M: Memory>(re: RealCode<'_, U>, memory: &M) -> Checked {
     header(re)?;
     names(re)?;
-    Walk::new(re).run()
+    let mut open: [Option<Open>; 64] = std::array::from_fn(|_| None);
+    let mut captures: [Option<usize>; 64] = std::array::from_fn(|_| None);
+    let mut calls: [Option<usize>; 32] = std::array::from_fn(|_| None);
+    let mut walk = Walk {
+        re,
+        code: re.code,
+        utf: re.overall_options & PCRE2_UTF != 0,
+        top_bracket: u32::from(re.top_bracket),
+        open: Levels::empty(memory),
+        captures: Levels::empty(memory),
+        calls: Levels::empty(memory),
+        asserts: 0,
+    };
+    walk.open.add_array(&mut open);
+    walk.captures.add_array(&mut captures);
+    walk.calls.add_array(&mut calls);
+    walk.run()
 }
 
 /// The fields of the header that the matchers and the functions for
@@ -131,75 +157,24 @@ enum After {
     Repeatable,
 }
 
-struct Walk<'a, U: CodeUnit> {
+struct Walk<'a, 'l, U: CodeUnit, M: Memory> {
     re: RealCode<'a, U>,
     code: &'a [U],
     utf: bool,
     top_bracket: u32,
-    open: List<Open, 8>,
+    open: Levels<'l, Open, M, 64>,
     /// The starts of the capture groups, in the order of the code.
-    captures: List<usize, 8>,
+    captures: Levels<'l, usize, M, 64>,
     /// The groups that `OP_RECURSE` items call, as indexes of the code. A
     /// call may stand before its group, so they are checked at the end.
-    calls: List<usize, 4>,
+    calls: Levels<'l, usize, M, 32>,
     /// The count of open assertions, `assert_depth` of the compiler.
     asserts: usize,
 }
 
-/// A list of the walk. Its first items lie in the list itself, so that
-/// the check of a small pattern asks for no memory, which would take most
-/// of its time.
-struct List<T, const N: usize> {
-    len: usize,
-    first: [T; N],
-    rest: Vec<T>,
-}
-
-impl<T: Copy + Default, const N: usize> List<T, N> {
-    fn new() -> Self {
-        List {
-            len: 0,
-            first: [T::default(); N],
-            rest: Vec::new(),
-        }
-    }
-
-    fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    /// Appends an item. A list that cannot grow ends the check.
-    fn push(&mut self, value: T) -> Checked {
-        if self.len < N {
-            self.first[self.len] = value;
-        } else {
-            self.rest.try_reserve(1).map_err(|_| CodeError::NoMemory)?;
-            self.rest.push(value);
-        }
-        self.len += 1;
-        Ok(())
-    }
-
-    fn pop(&mut self) -> Option<T> {
-        self.len = self.len.checked_sub(1)?;
-        if self.len < N {
-            Some(self.first[self.len])
-        } else {
-            self.rest.pop()
-        }
-    }
-
-    fn last_mut(&mut self) -> Option<&mut T> {
-        match self.len.checked_sub(1)? {
-            last if last < N => self.first.get_mut(last),
-            _ => self.rest.last_mut(),
-        }
-    }
-
-    /// The two parts of the list, each in the order of its items.
-    fn parts(&self) -> (&[T], &[T]) {
-        (&self.first[..self.len.min(N)], &self.rest)
-    }
+/// A list of the walk that cannot grow ends the check.
+fn no_memory(_: crate::levels::NoMemory) -> CodeError {
+    CodeError::NoMemory
 }
 
 fn is_group(op: u8) -> bool {
@@ -211,23 +186,10 @@ fn is_assertion(op: u8) -> bool {
     (OP_ASSERT..=OP_ASSERT_SCS).contains(&op)
 }
 
-impl<'a, U: CodeUnit> Walk<'a, U> {
+impl<U: CodeUnit, M: Memory> Walk<'_, '_, U, M> {
     /// The least length of an extended class, which has its opcode, its
     /// length and its flags.
     const CLASS_LEAST: usize = 1 + U::LINK_SIZE + 1;
-
-    fn new(re: RealCode<'a, U>) -> Self {
-        Walk {
-            re,
-            code: re.code,
-            utf: re.overall_options & PCRE2_UTF != 0,
-            top_bracket: u32::from(re.top_bracket),
-            open: List::new(),
-            captures: List::new(),
-            calls: List::new(),
-            asserts: 0,
-        }
-    }
 
     /// The value of a code unit inside an item whose end was checked.
     fn unit(&self, at: usize) -> u32 {
@@ -236,7 +198,7 @@ impl<'a, U: CodeUnit> Walk<'a, U> {
 
     /// The whole pattern is one group of `OP_BRA`, and `OP_END` follows its
     /// closing as the last code unit.
-    fn run(mut self) -> Checked {
+    fn run(&mut self) -> Checked {
         let end = self.code.len();
         let mut pos = 0;
         let mut after = After::Other;
@@ -369,7 +331,9 @@ impl<'a, U: CodeUnit> Walk<'a, U> {
                     fixed
                 }
                 OP_RECURSE => {
-                    self.calls.push(link(self.code, pos + 1))?;
+                    self.calls
+                        .push(link(self.code, pos + 1))
+                        .map_err(no_memory)?;
                     fixed
                 }
 
@@ -540,19 +504,21 @@ impl<'a, U: CodeUnit> Walk<'a, U> {
         let next = self.branch_end(pos, fixed)?;
         if matches!(op, OP_CBRA | OP_CBRAPOS | OP_SCBRA | OP_SCBRAPOS) {
             self.group_number(imm2(self.code, pos + 1 + U::LINK_SIZE), pos)?;
-            self.captures.push(pos)?;
+            self.captures.push(pos).map_err(no_memory)?;
         }
         let possessive = matches!(op, OP_BRAPOS | OP_CBRAPOS | OP_SBRAPOS | OP_SCBRAPOS);
         if is_assertion(op) {
             self.asserts += 1;
         }
-        self.open.push(Open {
-            start: pos,
-            next,
-            possessive,
-            op,
-            branch_first: pos + fixed,
-        })
+        self.open
+            .push(Open {
+                start: pos,
+                next,
+                possessive,
+                op,
+                branch_first: pos + fixed,
+            })
+            .map_err(no_memory)
     }
 
     /// Where the link of the branch that starts at `pos` leads. It skips
@@ -568,10 +534,19 @@ impl<'a, U: CodeUnit> Walk<'a, U> {
     /// Every call leads to the start of a capture group, or to the start of
     /// the code for a call of the whole pattern.
     fn check_calls(&self) -> Checked {
-        let (first, rest) = self.captures.parts();
-        let (calls, more_calls) = self.calls.parts();
-        for &target in calls.iter().chain(more_calls) {
-            let found = first.binary_search(&target).is_ok() || rest.binary_search(&target).is_ok();
+        let captures = &self.captures;
+        for target in (0..self.calls.len()).filter_map(|at| self.calls.get(at).copied()) {
+            // The starts of the capture groups are in order.
+            let (mut low, mut high) = (0, captures.len());
+            while low < high {
+                let middle = low + (high - low) / 2;
+                if captures.get(middle).is_some_and(|&start| start < target) {
+                    low = middle + 1;
+                } else {
+                    high = middle;
+                }
+            }
+            let found = captures.get(low) == Some(&target);
             if target != 0 && !found {
                 return damaged("call of no group", target);
             }

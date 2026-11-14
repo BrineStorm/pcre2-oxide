@@ -1384,3 +1384,54 @@ fn compiling_and_freeing_take_no_memory_of_rust() {
         assert_eq!(requests, 0, "{options:x} {pattern}");
     }
 }
+
+// Encoding and decoding patterns take all their memory from the memory
+// functions as well, and the check of the decoded code takes none from
+// Rust.
+#[test]
+#[cfg_attr(miri, ignore = "the corpus is too long for Miri")]
+fn serializing_takes_no_memory_of_rust() {
+    let (mut error, mut offset) = (0, 0);
+    let (mut compiled, mut decoded) = (0, 0);
+    for (options, pattern) in corpus_patterns() {
+        // SAFETY: the pattern has its length and the pointers are valid.
+        let code = unsafe {
+            bits8::compile(
+                pattern.as_ptr(),
+                pattern.len(),
+                options,
+                &mut error,
+                &mut offset,
+                ptr::null(),
+            )
+        };
+        if code.is_null() {
+            continue;
+        }
+        compiled += 1;
+        let before = rust_requests();
+        // SAFETY: the pattern is live and the pointers are valid.
+        unsafe {
+            let codes = [code.cast_const()];
+            let (mut bytes, mut size) = (ptr::null_mut(), 0);
+            let count =
+                bits8::serialize_encode(codes.as_ptr(), 1, &mut bytes, &mut size, ptr::null());
+            assert_eq!(count, 1);
+            let mut back = [ptr::null_mut()];
+            if bits8::serialize_decode(back.as_mut_ptr(), 1, bytes, ptr::null()) == 1 {
+                decoded += 1;
+            }
+            bits8::code_free(back[0]);
+            bits8::serialize_free(bytes);
+            bits8::code_free(code);
+        }
+        let requests = rust_requests() - before;
+        assert_eq!(
+            requests,
+            0,
+            "{options:x} {}",
+            String::from_utf8_lossy(&pattern)
+        );
+    }
+    assert_eq!(decoded, compiled);
+}

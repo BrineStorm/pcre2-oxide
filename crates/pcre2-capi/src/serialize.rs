@@ -20,7 +20,6 @@ use pcre2_rs::{
     PCRE2_ERROR_NOMEMORY, PCRE2_ERROR_NULL,
 };
 
-use crate::allocator::with_memctl;
 use crate::compile::{CodeBlock, Pattern, TABLES_BLOCK_SIZE};
 use crate::context::{memctl_from, GeneralContext};
 use crate::memctl::{self, Memctl};
@@ -172,10 +171,11 @@ unsafe fn decode_code<U: CodeUnit>(
             (*code).tables = tables;
             (*code).executable_jit = ptr::null_mut();
             (*code).header.flags |= PCRE2_DEREF_TABLES;
-            // The check of the code takes its memory from the system, as
-            // the original has no such request to the caller.
+            // The check of the code takes the memory for its lists beyond
+            // the stack from the system, as the original has no such
+            // request to the caller.
             let pattern = Pattern::new(code);
-            with_memctl(Memctl::DEFAULT, || code_check::check(pattern.real_code()))
+            code_check::check_in(pattern.real_code(), &Memctl::DEFAULT)
         } else {
             Err(CodeError::Damaged("header", 0))
         }
