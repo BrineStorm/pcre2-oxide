@@ -489,7 +489,7 @@ macro_rules! exports {
 
         #[export_name = concat!("pcre2_substring_free_", $w)]
         pub unsafe extern "C" fn substring_free(string: *mut U) {
-            unsafe { memctl::free(string.cast()) }
+            unsafe { memctl::free_with_memctl(string.cast()) }
         }
 
         #[export_name = concat!("pcre2_substring_get_byname_", $w)]
@@ -558,7 +558,7 @@ macro_rules! exports {
 
         #[export_name = concat!("pcre2_substring_list_free_", $w)]
         pub unsafe extern "C" fn substring_list_free(list: *mut *mut U) {
-            unsafe { memctl::free(list.cast()) }
+            unsafe { memctl::free_with_memctl(list.cast()) }
         }
 
         #[export_name = concat!("pcre2_substring_list_get_", $w)]
@@ -659,7 +659,7 @@ macro_rules! exports {
 
         #[export_name = concat!("pcre2_serialize_free_", $w)]
         pub unsafe extern "C" fn serialize_free(bytes: *mut u8) {
-            unsafe { memctl::free(bytes) }
+            unsafe { memctl::free_with_memctl(bytes) }
         }
 
         // Pattern conversion.
@@ -678,7 +678,7 @@ macro_rules! exports {
 
         #[export_name = concat!("pcre2_converted_pattern_free_", $w)]
         pub unsafe extern "C" fn converted_pattern_free(converted: *mut U) {
-            unsafe { memctl::free(converted.cast()) }
+            unsafe { memctl::free_with_memctl(converted.cast()) }
         }
 
         // Error messages and character tables.
@@ -699,10 +699,10 @@ macro_rules! exports {
 
         #[export_name = concat!("pcre2_maketables_free_", $w)]
         pub unsafe extern "C" fn maketables_free(
-            _gcontext: *const GeneralContext,
+            gcontext: *const GeneralContext,
             tables: *const u8,
         ) {
-            unsafe { misc::free_tables(tables) }
+            unsafe { misc::free_tables(gcontext, tables) }
         }
 
         // The JIT compiler, absent as in a build of the original without it.

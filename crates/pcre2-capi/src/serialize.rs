@@ -54,7 +54,7 @@ pub unsafe fn encode<U: CodeUnit>(
         Err(error) => return error,
     };
     // SAFETY: the caller promises a live context.
-    let block = memctl::malloc(&unsafe { memctl_from(gcontext) }, data.len());
+    let block = memctl::new_with_memctl(&unsafe { memctl_from(gcontext) }, data.len());
     if block.is_null() {
         return PCRE2_ERROR_NOMEMORY;
     }

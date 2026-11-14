@@ -15,7 +15,6 @@ use pcre2_rs::*;
 use crate::compile::CodeBlock;
 use crate::context::{memctl_from, GeneralContext};
 use crate::locale::locale_tables;
-use crate::memctl;
 
 /// `pcre2_config()`. A string is written in code units of the width, and
 /// its length with the zero is returned.
@@ -87,8 +86,9 @@ pub unsafe fn error_message<U: CodeUnit>(enumber: c_int, buffer: *mut U, size: u
 ///
 /// `gcontext` is null or a live general context.
 pub unsafe fn make_tables(gcontext: *const GeneralContext) -> *const u8 {
-    // SAFETY: the caller promises a live context.
-    let block = memctl::malloc(&unsafe { memctl_from(gcontext) }, TABLES_LENGTH);
+    // SAFETY: the caller promises a live context. The tables are one block
+    // of their size, which the caller gives back with the same context.
+    let block = unsafe { memctl_from(gcontext) }.request(TABLES_LENGTH);
     if !block.is_null() {
         let tables = locale_tables();
         // SAFETY: the block has room for the tables.
@@ -98,14 +98,16 @@ pub unsafe fn make_tables(gcontext: *const GeneralContext) -> *const u8 {
 }
 
 /// `pcre2_maketables_free()`. The tables go back to the memory functions
-/// they came from.
+/// of the context, which must be the ones they came from.
 ///
 /// # Safety
 ///
-/// `tables` is null or came from `pcre2_maketables()` and was not freed.
-pub unsafe fn free_tables(tables: *const u8) {
-    // SAFETY: the caller promises tables of `make_tables`.
-    unsafe { memctl::free(tables.cast_mut()) }
+/// `gcontext` is null or a live general context, and `tables` is null or
+/// came from `pcre2_maketables()` with the same functions and was not
+/// freed.
+pub unsafe fn free_tables(gcontext: *const GeneralContext, tables: *const u8) {
+    // SAFETY: the caller promises the context and the tables.
+    unsafe { memctl_from(gcontext).give_back(tables.cast_mut()) }
 }
 
 /// `pcre2_jit_compile()` of a build without JIT. It checks the options and

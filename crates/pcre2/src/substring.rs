@@ -91,8 +91,8 @@ pub fn substring_length_bynumber<U: CodeUnit>(
     Ok(right.saturating_sub(left))
 }
 
-/// A captured string as a part of the subject.
-fn substring<'s, U: CodeUnit>(
+/// A captured string as a part of the subject, which takes no memory.
+pub fn substring_ref_bynumber<'s, U: CodeUnit>(
     match_data: &MatchData<U>,
     code: &Code<U>,
     subject: &'s [U],
@@ -114,7 +114,7 @@ pub fn substring_copy_bynumber<U: CodeUnit>(
     number: u32,
     buffer: &mut [U],
 ) -> Result<usize, i32> {
-    let string = substring(match_data, code, subject, number)?;
+    let string = substring_ref_bynumber(match_data, code, subject, number)?;
     if string.len() + 1 > buffer.len() {
         return Err(PCRE2_ERROR_NOMEMORY);
     }
@@ -130,7 +130,7 @@ pub fn substring_get_bynumber<U: CodeUnit>(
     subject: &[U],
     number: u32,
 ) -> Result<Vec<U>, i32> {
-    substring(match_data, code, subject, number).map(<[U]>::to_vec)
+    substring_ref_bynumber(match_data, code, subject, number).map(<[U]>::to_vec)
 }
 
 /// The number of the first group with a name that is set. Gives
@@ -187,8 +187,19 @@ pub fn substring_get_byname<U: CodeUnit>(
     subject: &[U],
     name: &[U],
 ) -> Result<Vec<U>, i32> {
+    substring_ref_byname(match_data, code, subject, name).map(<[U]>::to_vec)
+}
+
+/// A captured string by name as a part of the subject, which takes no
+/// memory.
+pub fn substring_ref_byname<'s, U: CodeUnit>(
+    match_data: &MatchData<U>,
+    code: &Code<U>,
+    subject: &'s [U],
+    name: &[U],
+) -> Result<&'s [U], i32> {
     let number = first_set_number(match_data, code, name)?;
-    substring_get_bynumber(match_data, code, subject, number)
+    substring_ref_bynumber(match_data, code, subject, number)
 }
 
 /// All captured strings, `pcre2_substring_list_get()`. An unset group gives
@@ -198,6 +209,17 @@ pub fn substring_list_get<U: CodeUnit>(
     match_data: &MatchData<U>,
     subject: &[U],
 ) -> Result<Vec<Vec<U>>, i32> {
+    Ok(substring_list_ref(match_data, subject)?
+        .map(<[U]>::to_vec)
+        .collect())
+}
+
+/// The strings of `substring_list_get()` as parts of the subject, which
+/// take no memory.
+pub fn substring_list_ref<'a, U: CodeUnit>(
+    match_data: &'a MatchData<U>,
+    subject: &'a [U],
+) -> Result<impl ExactSizeIterator<Item = &'a [U]> + Clone + 'a, i32> {
     let rc = match_data.rc;
     if rc < 0 {
         return Err(rc);
@@ -207,17 +229,15 @@ pub fn substring_list_get<U: CodeUnit>(
     } else {
         rc as usize
     };
-    Ok(match_data.ovector[..2 * count]
-        .chunks(2)
-        .map(|pair| {
-            let size = pair[1].saturating_sub(pair[0]);
-            if size == 0 {
-                Vec::new()
-            } else {
-                subject.get(pair[0]..pair[1]).unwrap_or_default().to_vec()
-            }
-        })
-        .collect())
+    let pairs = match_data.ovector.get(..2 * count).unwrap_or_default();
+    Ok(pairs.chunks(2).map(move |pair| {
+        let size = pair[1].saturating_sub(pair[0]);
+        if size == 0 {
+            &[][..]
+        } else {
+            subject.get(pair[0]..pair[1]).unwrap_or_default()
+        }
+    }))
 }
 
 #[cfg(test)]

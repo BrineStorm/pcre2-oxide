@@ -184,13 +184,61 @@ pub unsafe fn free_object<T>(object: *mut T) {
     }
 }
 
+/// The memory functions in front of a string, a list of strings or
+/// serialized data, which the original keeps there so that the caller can
+/// free the block with its address alone.
+pub const MEMCTL_SIZE: usize = size_of::<Memctl>();
+
+/// A block of `size` bytes after the memory functions, in one request of
+/// `MEMCTL_SIZE + size` bytes. Gives the address after the functions, or
+/// null when there is no memory.
+pub fn new_with_memctl(memctl: &Memctl, size: usize) -> *mut u8 {
+    let Some(total) = size.checked_add(MEMCTL_SIZE) else {
+        return ptr::null_mut();
+    };
+    let base = memctl.request(total);
+    if base.is_null() {
+        return base;
+    }
+    if !base.cast::<Memctl>().is_aligned() {
+        // SAFETY: the block came from these functions.
+        unsafe { memctl.give_back(base) };
+        return ptr::null_mut();
+    }
+    // The functions are found again by the address of the block alone.
+    let _ = base.expose_provenance();
+    // SAFETY: the block has room for the functions and is aligned for them.
+    unsafe {
+        base.cast::<Memctl>().write(*memctl);
+        base.add(MEMCTL_SIZE)
+    }
+}
+
+/// Gives a block of `new_with_memctl` back with the functions in front of
+/// it. Null is ignored.
+///
+/// # Safety
+///
+/// `block` is null or came from `new_with_memctl` and was not given back.
+pub unsafe fn free_with_memctl(block: *mut u8) {
+    if block.is_null() {
+        return;
+    }
+    let base: *mut u8 = ptr::with_exposed_provenance_mut(block.addr() - MEMCTL_SIZE);
+    // SAFETY: the functions lie in front of the block.
+    unsafe {
+        let memctl = base.cast::<Memctl>().read();
+        memctl.give_back(base);
+    }
+}
+
 /// Copies code units into a new block with a zero after them, for the
-/// strings that the caller frees.
+/// strings that the caller frees with `free_with_memctl`.
 pub fn new_string<U: Copy + Default>(memctl: &Memctl, units: &[U]) -> *mut U {
     let Some(size) = (units.len() + 1).checked_mul(size_of::<U>()) else {
         return ptr::null_mut();
     };
-    let block = malloc(memctl, size).cast::<U>();
+    let block = new_with_memctl(memctl, size).cast::<U>();
     if !block.is_null() {
         // SAFETY: the block has room for the units and the zero.
         unsafe {
@@ -255,7 +303,7 @@ mod tests {
         // SAFETY: the string has three units.
         unsafe {
             assert_eq!(std::slice::from_raw_parts(string, 3), [0x41, 0x42, 0]);
-            free(string.cast());
+            free_with_memctl(string.cast());
         }
     }
 }

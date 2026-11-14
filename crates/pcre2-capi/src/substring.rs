@@ -134,12 +134,12 @@ pub unsafe fn get<U: CodeUnit>(
     unsafe {
         with_match(match_data, |data, code, subject| {
             let string = match number {
-                Some(number) => substring_get_bynumber(data, code, subject, number),
-                None => substring_get_byname(data, code, subject, name(string_name)),
+                Some(number) => substring_ref_bynumber(data, code, subject, number),
+                None => substring_ref_byname(data, code, subject, name(string_name)),
             };
             match string {
                 Ok(string) => {
-                    let block = new_string(&memctl::memctl_of(match_data.cast()), &string);
+                    let block = new_string(&memctl::memctl_of(match_data.cast()), string);
                     if block.is_null() {
                         return PCRE2_ERROR_NOMEMORY;
                     }
@@ -168,7 +168,7 @@ pub unsafe fn list_get<U: CodeUnit>(
     // SAFETY: the caller promises the arguments.
     unsafe {
         with_match(match_data, |data, _, subject| {
-            let strings = match substring_list_get(data, subject) {
+            let strings = match substring_list_ref(data, subject) {
                 Ok(strings) => strings,
                 Err(error) => return error,
             };
@@ -179,16 +179,16 @@ pub unsafe fn list_get<U: CodeUnit>(
             } else {
                 count * size_of::<usize>()
             };
-            let units: usize = strings.iter().map(|string| string.len() + 1).sum();
+            let units: usize = strings.clone().map(|string| string.len() + 1).sum();
             let size = pointers + lengths + units * size_of::<U>();
-            let block = memctl::malloc(&memctl::memctl_of(match_data.cast()), size);
+            let block = memctl::new_with_memctl(&memctl::memctl_of(match_data.cast()), size);
             if block.is_null() {
                 return PCRE2_ERROR_NOMEMORY;
             }
             let list = block.cast::<*mut U>();
             let sizes = block.add(pointers).cast::<usize>();
             let mut text = block.add(pointers + lengths).cast::<U>();
-            for (i, string) in strings.iter().enumerate() {
+            for (i, string) in strings.enumerate() {
                 ptr::copy_nonoverlapping(string.as_ptr(), text, string.len());
                 text.add(string.len()).write(U::default());
                 list.add(i).write(text);
