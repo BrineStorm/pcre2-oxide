@@ -218,10 +218,15 @@ way.
 The queue closes the known gaps below, in this order.
 
 1. Memory. The library asks the memory functions of the caller for the same blocks as the
-   original, with the frames of a match in one buffer of the size of the original. The
-   driver gets `\=memory` and `-malloc`. `tests/original_memory.txt`, written by
-   `maint/original_memory.py`, has the requests of the original for each kind of call, and
-   `--check` compares a library of the port with it.
+   original. `tests/original_memory.txt`, written by `maint/original_memory.py`, has the
+   requests of the original for each kind of call, and `--check` compares a library of the
+   port with it. The contexts, compiling, a pattern as one block with the size of the
+   original, its copies, serialization, the captured strings, conversion and the character
+   tables make the requests of the original, which the commit checks compare. So do the
+   blocks of workspace of a DFA match. Next are the frames of a match in one buffer of the
+   size of the original, the block of the match data with the copies of the subject,
+   substitution, a library without its own allocator, and `\=memory` and `-malloc` in the
+   driver.
 
 ## Known gaps
 
