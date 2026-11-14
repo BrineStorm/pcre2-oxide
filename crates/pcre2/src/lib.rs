@@ -47,7 +47,7 @@ mod utf;
 mod xclass;
 
 pub use code_unit::CodeUnit;
-pub use compile::{compile, compile_in, Code, CompileError};
+pub use compile::{compile, compile_in, Code, CompileError, Compiled};
 pub use consts::*;
 pub use context::{CompileContext, ConvertContext, MatchContext, StackGuard};
 pub use convert::{pattern_convert, pattern_convert_into, ConvertError};

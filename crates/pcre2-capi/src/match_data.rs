@@ -4,9 +4,9 @@
 use std::ffi::c_int;
 use std::ptr;
 
-use pcre2_rs::{next_match, Code, CodeUnit, MatchData};
+use pcre2_rs::{next_match, CodeUnit, Compiled, MatchData};
 
-use crate::compile::{code_ref, CodeBlock};
+use crate::compile::{code_ref, CodeBlock, Pattern};
 use crate::context::{memctl_from, GeneralContext};
 use crate::memctl;
 
@@ -19,7 +19,7 @@ const MATCH_DATA_HEADER_SIZE: usize = 120;
 pub struct MatchDataBlock<U: CodeUnit> {
     pub data: MatchData<U>,
     /// The pattern of the last match, `match_data->code`.
-    code: *const Code<U>,
+    code: *const CodeBlock<U>,
     /// The subject of the last match and its length, `match_data->subject`.
     subject: *const U,
     subject_length: usize,
@@ -28,7 +28,7 @@ pub struct MatchDataBlock<U: CodeUnit> {
 /// The pattern and the subject that a block points to.
 #[derive(Clone, Copy)]
 pub struct LastMatch<U: CodeUnit> {
-    code: *const Code<U>,
+    code: *const CodeBlock<U>,
     subject: *const U,
     subject_length: usize,
 }
@@ -56,9 +56,9 @@ impl<U: CodeUnit> MatchDataBlock<U> {
     /// which matches with the block, so that its callouts read them as in
     /// the original. `record()` afterwards takes back what the substitution
     /// left alone.
-    pub fn point_to(&mut self, code: &Code<U>, subject: &[U]) -> LastMatch<U> {
+    pub fn point_to(&mut self, code: Pattern<'_, U>, subject: &[U]) -> LastMatch<U> {
         let before = self.last();
-        self.code = code;
+        self.code = code.block();
         self.subject = subject.as_ptr();
         self.subject_length = subject.len();
         before
@@ -69,7 +69,7 @@ impl<U: CodeUnit> MatchDataBlock<U> {
     /// other error, the original forgets the subject. A call that left the
     /// block alone, such as a refused substitution of a match made before,
     /// leaves the pointers as they were before it.
-    pub fn record(&mut self, before: LastMatch<U>, code: &Code<U>, subject: &[U]) {
+    pub fn record(&mut self, before: LastMatch<U>, code: Pattern<'_, U>, subject: &[U]) {
         let LastMatch {
             code: old_code,
             subject: old_subject,
@@ -79,7 +79,7 @@ impl<U: CodeUnit> MatchDataBlock<U> {
         if self.data.code_id() != code.id() {
             return;
         }
-        self.code = code;
+        self.code = code.block();
         match self.data.subject_id() {
             Some(id) if id == subject.as_ptr().addr() => {
                 self.subject = subject.as_ptr();
@@ -101,9 +101,12 @@ impl<U: CodeUnit> MatchDataBlock<U> {
     ///
     /// The pattern and the subject of the last match are still alive, as
     /// the original requires.
-    pub unsafe fn last_match(&self) -> Option<(&Code<U>, &[U])> {
-        // SAFETY: the caller promises the pattern.
-        let code = unsafe { self.code.as_ref() }?;
+    pub unsafe fn last_match(&self) -> Option<(Pattern<'_, U>, &[U])> {
+        if self.code.is_null() {
+            return None;
+        }
+        // SAFETY: the caller promises the pattern, which a match checked.
+        let code = unsafe { Pattern::new(self.code) };
         let subject = match self.data.copied_subject() {
             Some(subject) => subject,
             None if self.subject.is_null() => &[],
@@ -175,14 +178,14 @@ pub unsafe fn create_from_pattern<U: CodeUnit>(
         return ptr::null_mut();
     };
     let memctl = if gcontext.is_null() {
-        // SAFETY: the pattern is a block of the interface.
-        unsafe { memctl::memctl_of(code.cast()) }
+        // SAFETY: the pattern starts with its memory functions.
+        unsafe { (*code).memctl }
     } else {
         // SAFETY: the caller promises a live context.
         unsafe { memctl_from(gcontext) }
     };
     memctl::new_object(&memctl, || {
-        MatchDataBlock::new(MatchData::from_pattern(pattern))
+        MatchDataBlock::new(MatchData::from_pattern(&pattern))
     })
 }
 
@@ -199,10 +202,14 @@ pub fn size<U: CodeUnit>(block: &MatchDataBlock<U>) -> usize {
 ///
 /// The pattern of the last match is still alive.
 pub unsafe fn mark<U: CodeUnit>(block: &MatchDataBlock<U>) -> *const U {
-    // SAFETY: the caller promises the pattern.
-    match (unsafe { block.code.as_ref() }, block.data.mark_offset()) {
-        (Some(code), Some(at)) => code.real_code().code.as_ptr().wrapping_add(at),
-        _ => ptr::null(),
+    if block.code.is_null() {
+        return ptr::null();
+    }
+    // SAFETY: the caller promises the pattern, which a match checked.
+    let code = unsafe { Pattern::new(block.code) };
+    match block.data.mark_offset() {
+        Some(at) => code.real_code().code.as_ptr().wrapping_add(at),
+        None => ptr::null(),
     }
 }
 
@@ -222,7 +229,7 @@ pub unsafe fn next<U: CodeUnit>(
     let Some((code, subject)) = (unsafe { block.last_match() }) else {
         return 0;
     };
-    match next_match(&block.data, code, subject) {
+    match next_match(&block.data, &code, subject) {
         Some((offset, next_options)) => {
             // SAFETY: the caller promises valid pointers.
             unsafe {

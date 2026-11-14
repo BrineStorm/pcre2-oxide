@@ -55,7 +55,6 @@ pub unsafe fn substitute_<U: CodeUnit>(
     if (replacement.is_null() && rlength != 0) || (subject.is_null() && length != 0) {
         return PCRE2_ERROR_NULL;
     }
-    let code_block = code;
     // SAFETY: the caller promises a live pattern.
     let code = match unsafe { code_ref(code) } {
         Ok(code) => code,
@@ -76,7 +75,7 @@ pub unsafe fn substitute_<U: CodeUnit>(
         } else if let Some(context) = mcontext.as_ref() {
             context.memctl
         } else {
-            memctl::memctl_of(code_block.cast())
+            (*code.block()).memctl
         }
     };
     // SAFETY: the caller promises the strings, the blocks and the room.
@@ -94,7 +93,7 @@ pub unsafe fn substitute_<U: CodeUnit>(
         let callouts = mcontext.as_ref().is_some_and(MatchContext::has_callouts);
         let mut call = |data: Option<&mut MatchData<U>>| {
             substitute_live(
-                code,
+                &code,
                 subject,
                 start_offset,
                 options,

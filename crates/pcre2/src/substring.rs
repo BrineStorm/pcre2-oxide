@@ -5,7 +5,7 @@
 //! the caller passes both, and they must be the ones of the last match.
 
 use crate::code_unit::CodeUnit;
-use crate::compile::Code;
+use crate::compile::Compiled;
 use crate::consts::*;
 use crate::match_data::MatchData;
 use crate::name_table::NameTable;
@@ -13,8 +13,8 @@ use crate::name_table::NameTable;
 /// The entries of the name table with a name, as the indexes of the first
 /// and the last one, `pcre2_substring_nametable_scan()`. Gives
 /// `PCRE2_ERROR_NOSUBSTRING` for a name that is absent.
-pub fn substring_nametable_scan<U: CodeUnit>(
-    code: &Code<U>,
+pub fn substring_nametable_scan<U: CodeUnit, P: Compiled<U> + ?Sized>(
+    code: &P,
     name: &[U],
 ) -> Result<(usize, usize), i32> {
     let table = NameTable::of(code.real_code());
@@ -43,7 +43,10 @@ pub fn substring_nametable_scan<U: CodeUnit>(
 
 /// The number of the group with a name, `pcre2_substring_number_from_name()`.
 /// Gives `PCRE2_ERROR_NOUNIQUESUBSTRING` when groups share the name.
-pub fn substring_number_from_name<U: CodeUnit>(code: &Code<U>, name: &[U]) -> Result<u32, i32> {
+pub fn substring_number_from_name<U: CodeUnit, P: Compiled<U> + ?Sized>(
+    code: &P,
+    name: &[U],
+) -> Result<u32, i32> {
     let (first, last) = substring_nametable_scan(code, name)?;
     if first != last {
         return Err(PCRE2_ERROR_NOUNIQUESUBSTRING);
@@ -54,9 +57,9 @@ pub fn substring_number_from_name<U: CodeUnit>(code: &Code<U>, name: &[U]) -> Re
 /// The length of a captured string, `pcre2_substring_length_bynumber()`.
 /// The start of a match can be after its end through `\K` in an
 /// assertion, which counts as an empty string.
-pub fn substring_length_bynumber<U: CodeUnit>(
+pub fn substring_length_bynumber<U: CodeUnit, P: Compiled<U> + ?Sized>(
     match_data: &MatchData<U>,
-    code: &Code<U>,
+    code: &P,
     number: u32,
 ) -> Result<usize, i32> {
     let rc = match_data.rc;
@@ -92,9 +95,9 @@ pub fn substring_length_bynumber<U: CodeUnit>(
 }
 
 /// A captured string as a part of the subject, which takes no memory.
-pub fn substring_ref_bynumber<'s, U: CodeUnit>(
+pub fn substring_ref_bynumber<'s, U: CodeUnit, P: Compiled<U> + ?Sized>(
     match_data: &MatchData<U>,
-    code: &Code<U>,
+    code: &P,
     subject: &'s [U],
     number: u32,
 ) -> Result<&'s [U], i32> {
@@ -107,9 +110,9 @@ pub fn substring_ref_bynumber<'s, U: CodeUnit>(
 
 /// Copies a captured string into a buffer, with a zero after it,
 /// `pcre2_substring_copy_bynumber()`. Gives its length.
-pub fn substring_copy_bynumber<U: CodeUnit>(
+pub fn substring_copy_bynumber<U: CodeUnit, P: Compiled<U> + ?Sized>(
     match_data: &MatchData<U>,
-    code: &Code<U>,
+    code: &P,
     subject: &[U],
     number: u32,
     buffer: &mut [U],
@@ -124,9 +127,9 @@ pub fn substring_copy_bynumber<U: CodeUnit>(
 }
 
 /// A captured string in new memory, `pcre2_substring_get_bynumber()`.
-pub fn substring_get_bynumber<U: CodeUnit>(
+pub fn substring_get_bynumber<U: CodeUnit, P: Compiled<U> + ?Sized>(
     match_data: &MatchData<U>,
-    code: &Code<U>,
+    code: &P,
     subject: &[U],
     number: u32,
 ) -> Result<Vec<U>, i32> {
@@ -136,9 +139,9 @@ pub fn substring_get_bynumber<U: CodeUnit>(
 /// The number of the first group with a name that is set. Gives
 /// `PCRE2_ERROR_UNSET` when the ones in the vector of offsets are unset.
 /// A DFA match has no groups to find by name.
-fn first_set_number<U: CodeUnit>(
+fn first_set_number<U: CodeUnit, P: Compiled<U> + ?Sized>(
     match_data: &MatchData<U>,
-    code: &Code<U>,
+    code: &P,
     name: &[U],
 ) -> Result<u32, i32> {
     if match_data.matched_by_dfa {
@@ -159,9 +162,9 @@ fn first_set_number<U: CodeUnit>(
 
 /// `pcre2_substring_length_byname()`. With duplicate names the first group
 /// that is set counts.
-pub fn substring_length_byname<U: CodeUnit>(
+pub fn substring_length_byname<U: CodeUnit, P: Compiled<U> + ?Sized>(
     match_data: &MatchData<U>,
-    code: &Code<U>,
+    code: &P,
     name: &[U],
 ) -> Result<usize, i32> {
     let number = first_set_number(match_data, code, name)?;
@@ -169,9 +172,9 @@ pub fn substring_length_byname<U: CodeUnit>(
 }
 
 /// `pcre2_substring_copy_byname()`.
-pub fn substring_copy_byname<U: CodeUnit>(
+pub fn substring_copy_byname<U: CodeUnit, P: Compiled<U> + ?Sized>(
     match_data: &MatchData<U>,
-    code: &Code<U>,
+    code: &P,
     subject: &[U],
     name: &[U],
     buffer: &mut [U],
@@ -181,9 +184,9 @@ pub fn substring_copy_byname<U: CodeUnit>(
 }
 
 /// `pcre2_substring_get_byname()`.
-pub fn substring_get_byname<U: CodeUnit>(
+pub fn substring_get_byname<U: CodeUnit, P: Compiled<U> + ?Sized>(
     match_data: &MatchData<U>,
-    code: &Code<U>,
+    code: &P,
     subject: &[U],
     name: &[U],
 ) -> Result<Vec<U>, i32> {
@@ -192,9 +195,9 @@ pub fn substring_get_byname<U: CodeUnit>(
 
 /// A captured string by name as a part of the subject, which takes no
 /// memory.
-pub fn substring_ref_byname<'s, U: CodeUnit>(
+pub fn substring_ref_byname<'s, U: CodeUnit, P: Compiled<U> + ?Sized>(
     match_data: &MatchData<U>,
-    code: &Code<U>,
+    code: &P,
     subject: &'s [U],
     name: &[U],
 ) -> Result<&'s [U], i32> {
@@ -244,6 +247,7 @@ pub fn substring_list_ref<'a, U: CodeUnit>(
 mod tests {
     use super::*;
     use crate::compile::compile;
+    use crate::compile::Code;
     use crate::context::CompileContext;
     use crate::r#match::match_pattern;
 

@@ -19,7 +19,7 @@ mod verb;
 
 use crate::code_unit::CodeUnit;
 use crate::code_unit::{back_char, skip_continuation};
-use crate::compile::Code;
+use crate::compile::{Compiled, RealCode};
 use crate::consts::*;
 use crate::context::MatchContext;
 use crate::find::find_unit;
@@ -46,8 +46,8 @@ pub const PUBLIC_MATCH_OPTIONS: u32 = PCRE2_ANCHORED
 /// `pcre2_match()`. Returns the number of pairs set in the vector of
 /// offsets of `match_data`, 0 when they do not all fit, or a negative
 /// error code such as `PCRE2_ERROR_NOMATCH`.
-pub fn match_pattern<U: CodeUnit>(
-    code: &Code<U>,
+pub fn match_pattern<U: CodeUnit, P: Compiled<U> + ?Sized>(
+    code: &P,
     subject: &[U],
     start_offset: usize,
     options: u32,
@@ -56,14 +56,14 @@ pub fn match_pattern<U: CodeUnit>(
 ) -> i32 {
     let rc = run_match(code, subject, start_offset, options, match_data, mcontext);
     match_data.rc = rc;
-    match_data.record_match(code, subject, options);
+    match_data.record_match(code.real_code(), subject, options);
     rc
 }
 
 /// The body of `pcre2_match()`. Every result goes into the match data as
 /// its return code.
-fn run_match<U: CodeUnit>(
-    code: &Code<U>,
+fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized>(
+    code: &P,
     subject: &[U],
     start_offset: usize,
     options: u32,
@@ -656,6 +656,7 @@ impl StartUnits {
 mod tests {
     use super::*;
     use crate::compile::compile;
+    use crate::compile::Code;
 
     const U: usize = PCRE2_UNSET;
 

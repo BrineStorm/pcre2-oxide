@@ -5,7 +5,7 @@ use std::ptr;
 
 use pcre2_rs::*;
 
-use crate::compile::{code_ref, CodeBlock};
+use crate::compile::{code_ref, CodeBlock, Pattern};
 use crate::match_data::MatchDataBlock;
 use crate::memctl::{self, new_string};
 use crate::strings::units;
@@ -19,7 +19,7 @@ use crate::strings::units;
 /// last match are alive.
 unsafe fn with_match<U: CodeUnit>(
     match_data: *const MatchDataBlock<U>,
-    run: impl FnOnce(&MatchData<U>, &Code<U>, &[U]) -> c_int,
+    run: impl FnOnce(&MatchData<U>, &Pattern<'_, U>, &[U]) -> c_int,
 ) -> c_int {
     // SAFETY: the caller promises a live block.
     let Some(block) = (unsafe { match_data.as_ref() }) else {
@@ -27,7 +27,7 @@ unsafe fn with_match<U: CodeUnit>(
     };
     // SAFETY: the caller promises the last match.
     match unsafe { block.last_match() } {
-        Some((code, subject)) => run(&block.data, code, subject),
+        Some((code, subject)) => run(&block.data, &code, subject),
         None if block.data.rc() < 0 => block.data.rc(),
         None => PCRE2_ERROR_NULL,
     }
@@ -230,10 +230,10 @@ pub unsafe fn nametable_scan<U: CodeUnit>(
     // SAFETY: the caller promises the name.
     let string_name = unsafe { name(string_name) };
     if firstptr.is_null() {
-        return substring_number_from_name(code, string_name)
+        return substring_number_from_name(&code, string_name)
             .map_or_else(|error| error, |number| number as c_int);
     }
-    let (first, last) = match substring_nametable_scan(code, string_name) {
+    let (first, last) = match substring_nametable_scan(&code, string_name) {
         Ok(entries) => entries,
         Err(error) => return error,
     };
@@ -266,7 +266,7 @@ pub unsafe fn number_from_name<U: CodeUnit>(
         Err(error) => return error,
     };
     // SAFETY: the caller promises the name.
-    match substring_number_from_name(code, unsafe { name(string_name) }) {
+    match substring_number_from_name(&code, unsafe { name(string_name) }) {
         Ok(number) => number as c_int,
         Err(error) => error,
     }

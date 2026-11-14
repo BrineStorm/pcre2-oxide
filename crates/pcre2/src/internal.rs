@@ -4,6 +4,7 @@
 pub use crate::compile::{Header, RealCode};
 pub use crate::name_table::NameTable;
 pub use crate::opcodes::*;
+pub use crate::serialize::{decoded_header_fits, serialized_data_count, serialized_data_header};
 pub use crate::tables::DEFAULT_TABLES;
 
 /// The number of code units in a 16-bit number inside a compiled pattern.

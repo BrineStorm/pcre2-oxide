@@ -143,9 +143,10 @@ mod tests {
         }
     }
 
-    // Patterns compiled with the tables of the caller share a copy of them.
-    // The copy and the list of copies are no blocks of the caller, which
-    // gets every block back when it frees its objects, as in the original.
+    // Patterns compiled with the tables of the caller point to them. The
+    // copy of the tables that the compiler reads is no block of the caller,
+    // which gets every block back when it frees its objects, as in the
+    // original.
     #[test]
     #[cfg_attr(miri, ignore)]
     fn tables_of_the_caller_leave_no_block_behind() {

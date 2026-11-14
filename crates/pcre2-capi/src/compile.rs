@@ -3,107 +3,182 @@
 //! pcre2_compile.c.
 
 use std::ffi::{c_int, c_void};
+use std::marker::PhantomData;
+use std::mem::{offset_of, size_of};
 use std::ptr;
-use std::sync::Arc;
 
-use pcre2_rs::internal::{COMPILE_ERROR_BASE, MAGIC_NUMBER};
+use pcre2_rs::internal::{
+    Header, RealCode, COMPILE_ERROR_BASE, DEFAULT_TABLES, MAGIC_NUMBER, PCRE2_DEREF_TABLES,
+    TABLES_LENGTH,
+};
 use pcre2_rs::{
-    callout_enumerate, compile, pattern_info, Code, CodeUnit, PatternInfo, PCRE2_ERROR_BADMAGIC,
-    PCRE2_ERROR_BADMODE, PCRE2_ERROR_BADOPTION, PCRE2_ERROR_NULL, PCRE2_ERROR_UNSET,
-    PCRE2_INFO_ALLOPTIONS, PCRE2_INFO_EXTRAOPTIONS, PCRE2_INFO_FIRSTBITMAP, PCRE2_INFO_FRAMESIZE,
-    PCRE2_INFO_JITSIZE, PCRE2_INFO_NAMETABLE, PCRE2_INFO_SIZE,
+    callout_enumerate, compile_in, pattern_info, Code, CodeUnit, Compiled, PatternInfo,
+    PCRE2_ERROR_BADMAGIC, PCRE2_ERROR_BADMODE, PCRE2_ERROR_BADOPTION, PCRE2_ERROR_NULL,
+    PCRE2_ERROR_UNSET, PCRE2_INFO_ALLOPTIONS, PCRE2_INFO_EXTRAOPTIONS, PCRE2_INFO_FIRSTBITMAP,
+    PCRE2_INFO_FRAMESIZE, PCRE2_INFO_JITSIZE, PCRE2_INFO_NAMETABLE, PCRE2_INFO_SIZE,
 };
 
 use crate::allocator::with_memctl_checked;
 use crate::context::CompileContext;
-use crate::memctl::{self, Memctl};
+use crate::memctl::Memctl;
 use crate::strings::{units, within};
 
-/// `pcre2_code`. The magic number and the bit of the width of its code
-/// units come first in every width, as in `pcre2_real_code`, so that a
-/// pattern of another width is refused with `PCRE2_ERROR_BADMODE`.
+/// `pcre2_real_code`, which the block of a compiled pattern starts with,
+/// in the layout of the original. The table of names, the lists of
+/// characters and the code follow it in the block, where the library wrote
+/// them. The block is one request to the memory functions at its start.
 #[repr(C)]
 pub struct CodeBlock<U: CodeUnit> {
-    magic_number: u32,
-    mode: u32,
-    pub code: Code<U>,
-    /// The block of the character tables that the patterns of one
-    /// deserialization share, freed with the last of them.
-    pub shared_tables: Option<Arc<SharedTables>>,
+    pub memctl: Memctl,
+    /// The character tables. They belong to the caller, or to the library
+    /// when the pattern has no context. With `PCRE2_DEREF_TABLES` they are
+    /// a block of the pattern and of its copies, see `TABLES_BLOCK_SIZE`.
+    pub tables: *const u8,
+    /// The JIT code of the original, which the port leaves null.
+    pub executable_jit: *mut c_void,
+    pub header: Header,
+    units: PhantomData<U>,
 }
 
-impl<U: CodeUnit> CodeBlock<U> {
-    pub fn new(code: Code<U>) -> Self {
-        CodeBlock {
-            magic_number: MAGIC_NUMBER,
-            mode: U::WIDTH / 8,
+// The layout of `pcre2_real_code` in pcre2_intmodedep.h.
+const _: () = assert!(
+    size_of::<CodeBlock<u8>>() == 152
+        && offset_of!(CodeBlock<u8>, tables) == 24
+        && offset_of!(CodeBlock<u8>, executable_jit) == 32
+        && offset_of!(CodeBlock<u8>, header) == 40
+);
+
+/// The size of the block of the tables of a pattern with
+/// `PCRE2_DEREF_TABLES`. The count of the patterns that use the tables
+/// follows them, and the block is freed with the last of those patterns,
+/// pcre2_serialize.c and `pcre2_code_free()`.
+pub const TABLES_BLOCK_SIZE: usize = TABLES_LENGTH + size_of::<usize>();
+
+/// The bytes of padding at the end of `pcre2_real_code`, which the original
+/// sets to zero so that copies of a pattern are equal byte by byte.
+const PADDING: usize = size_of::<Header>() - offset_of!(Header, optimization_flags) - 4;
+
+/// A live pattern of the width `U` in its block, for the functions of the
+/// library, which read it through the view that it gives on each call. It
+/// is the address of the block alone, as a call passes it on several times.
+pub struct Pattern<'a, U: CodeUnit> {
+    code: *const CodeBlock<U>,
+    block: PhantomData<&'a CodeBlock<U>>,
+}
+
+impl<U: CodeUnit> Clone for Pattern<'_, U> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<U: CodeUnit> Copy for Pattern<'_, U> {}
+
+impl<U: CodeUnit> Pattern<'_, U> {
+    /// The pattern in a block. The original trusts the header of a block
+    /// with the magic number, and so does the port.
+    ///
+    /// # Safety
+    ///
+    /// `code` is a pattern of this width as the library made it, in a block
+    /// that is aligned for `pcre2_real_code`. The pattern and its tables
+    /// stay alive and unchanged while the result is used.
+    pub unsafe fn new(code: *const CodeBlock<U>) -> Self {
+        Pattern {
             code,
-            shared_tables: None,
+            block: PhantomData,
         }
     }
 
-    /// A pattern that shares a block of tables with others.
-    pub fn with_tables(code: Code<U>, shared_tables: Option<Arc<SharedTables>>) -> Self {
-        CodeBlock {
-            shared_tables,
-            ..CodeBlock::new(code)
+    /// Where the table of names ends and where the code starts and ends in
+    /// the block of a header, in code units.
+    #[inline]
+    fn parts(header: &Header) -> (usize, usize, usize) {
+        let unit = size_of::<U>();
+        let names = usize::from(header.name_count) * usize::from(header.name_entry_size);
+        (
+            size_of::<CodeBlock<U>>() / unit + names,
+            header.code_start as usize / unit,
+            header.blocksize as usize / unit,
+        )
+    }
+
+    /// The address of the block, `pcre2_code *`.
+    pub fn block(self) -> *const CodeBlock<U> {
+        self.code
+    }
+
+    /// The address that the library tells the pattern by.
+    #[inline]
+    pub fn id(self) -> usize {
+        self.real_code().id()
+    }
+}
+
+impl<U: CodeUnit> Compiled<U> for Pattern<'_, U> {
+    #[inline]
+    fn real_code(&self) -> RealCode<'_, U> {
+        // SAFETY: `new` got a live pattern in an aligned block.
+        let block = unsafe { &*self.code };
+        let header = &block.header;
+        let (names_end, code_start, code_end) = Self::parts(header);
+        let start = size_of::<CodeBlock<U>>() / size_of::<U>();
+        let units = self.code.cast::<U>();
+        // SAFETY: `new` got a block of the library, which has the parts
+        // in this order up to the size in its header, and its tables.
+        // Lengths that could not be ones of such a block count as zero.
+        unsafe {
+            RealCode {
+                header,
+                tables: &*block.tables.cast::<[u8; TABLES_LENGTH]>(),
+                name_table: std::slice::from_raw_parts(units.add(start), names_end - start),
+                char_lists: std::slice::from_raw_parts(
+                    units.add(names_end),
+                    code_start.saturating_sub(names_end),
+                ),
+                code: std::slice::from_raw_parts(
+                    units.add(code_start),
+                    code_end.saturating_sub(code_start),
+                ),
+            }
         }
     }
 }
-
-/// The character tables of deserialized patterns in a block of the memory
-/// functions of the general context. The original gets them before the
-/// patterns and frees them when the count of patterns that use them drops
-/// to zero, pcre2_serialize.c and `pcre2_code_free()`.
-pub struct SharedTables(*mut u8);
-
-impl SharedTables {
-    /// A block of the size that the original asks for, the tables with the
-    /// count of references after them. Nothing when there is no memory.
-    pub fn new(memctl: &memctl::Memctl, tables: &[u8]) -> Option<SharedTables> {
-        let block = memctl::malloc(memctl, tables.len() + size_of::<usize>());
-        if block.is_null() {
-            return None;
-        }
-        // SAFETY: the block has room for the tables.
-        unsafe { ptr::copy_nonoverlapping(tables.as_ptr(), block, tables.len()) };
-        Some(SharedTables(block))
-    }
-}
-
-impl Drop for SharedTables {
-    fn drop(&mut self) {
-        // SAFETY: the block came from `memctl::malloc` and only this frees it.
-        unsafe { memctl::free(self.0) }
-    }
-}
-
-// SAFETY: the block is never written after it is made, and freeing it goes
-// through the functions that its header names.
-unsafe impl Send for SharedTables {}
-unsafe impl Sync for SharedTables {}
 
 /// The pattern of a pointer of the caller, after the checks of the
 /// original for null, for the magic number and for the width.
 ///
 /// # Safety
 ///
-/// `code` is null or a live pattern of some width.
-pub unsafe fn code_ref<'a, U: CodeUnit>(code: *const CodeBlock<U>) -> Result<&'a Code<U>, c_int> {
+/// `code` is null or a live pattern of some width, which stays alive and
+/// unchanged while the result is used.
+pub unsafe fn code_ref<'a, U: CodeUnit>(
+    code: *const CodeBlock<U>,
+) -> Result<Pattern<'a, U>, c_int> {
     if code.is_null() {
         return Err(PCRE2_ERROR_NULL);
     }
-    // SAFETY: the two words come first in a pattern of every width.
-    let (magic_number, mode) =
-        unsafe { (code.cast::<u32>().read(), code.cast::<u32>().add(1).read()) };
+    // SAFETY: the two words lie at the same place in a pattern of every
+    // width. A block that is no pattern may lie anywhere.
+    let (magic_number, flags) = unsafe {
+        (
+            (&raw const (*code).header.magic_number).read_unaligned(),
+            (&raw const (*code).header.flags).read_unaligned(),
+        )
+    };
     if magic_number != MAGIC_NUMBER {
         return Err(PCRE2_ERROR_BADMAGIC);
     }
-    if mode & (U::WIDTH / 8) == 0 {
+    if flags & (U::WIDTH / 8) == 0 {
         return Err(PCRE2_ERROR_BADMODE);
     }
+    // A block of the library is aligned for its header. One that is not
+    // has the magic number by chance.
+    if !code.is_aligned() {
+        return Err(PCRE2_ERROR_BADMAGIC);
+    }
     // SAFETY: the pattern has this width.
-    Ok(unsafe { &(*code).code })
+    Ok(unsafe { Pattern::new(code) })
 }
 
 /// `pcre2_compile()`.
@@ -145,40 +220,61 @@ pub unsafe fn compile_pattern<U: CodeUnit>(
     // SAFETY: the caller promises a live context or null.
     let context = unsafe { ccontext.as_ref() };
     let memctl = context.map_or(Memctl::DEFAULT, |context| context.memctl);
-    let (block, no_memory) = with_memctl_checked(memctl, || {
+    // The pattern points to the tables that the context has now, and the
+    // caller keeps them alive for it, pcre2_compile.c, `re->tables`.
+    let tables = context
+        .map(|context| context.tables)
+        .filter(|tables| !tables.is_null())
+        .unwrap_or(DEFAULT_TABLES.as_ptr());
+    let (compiled, no_memory) = with_memctl_checked(memctl, || {
         // The compiler works with a copy of the context, so that its guard
-        // may change the context, and with the tables that the context
-        // points to now.
+        // may change the context, and with a copy of the tables.
         // SAFETY: the caller promises the tables of the context.
         let inner = context.map(|context| unsafe { context.core() });
-        match compile(pattern, options, inner.as_ref()) {
-            Ok(code) => {
-                let block = memctl::new_object(&memctl, || CodeBlock::new(code));
-                if block.is_null() {
-                    *errorcode = COMPILE_ERROR_BASE + 21;
-                }
-                block
-            }
-            Err(error) => {
-                *errorcode = error.code;
-                *erroroffset = error.offset;
-                ptr::null_mut()
-            }
-        }
+        compile_in(pattern, options, inner.as_ref(), &memctl).map(Code::into_parts)
     });
-    if no_memory {
-        // SAFETY: the block is null or was made above.
-        unsafe { memctl::free_object(block) };
+    let (header, block) = match compiled {
+        Ok(parts) if !no_memory => parts,
+        Err(error) if !no_memory => {
+            *errorcode = error.code;
+            *erroroffset = error.offset;
+            return ptr::null_mut();
+        }
+        // A part of the work did not fit into the memory of the caller.
+        // The block of a pattern that was compiled goes back here.
+        _ => {
+            *errorcode = COMPILE_ERROR_BASE + 21;
+            return ptr::null_mut();
+        }
+    };
+    let code = block.into_raw().cast::<CodeBlock<U>>();
+    if !code.is_aligned() {
+        // SAFETY: the block came from these functions.
+        unsafe { memctl.give_back(code.cast()) };
         *errorcode = COMPILE_ERROR_BASE + 21;
-        *erroroffset = 0;
         return ptr::null_mut();
     }
-    block
+    // SAFETY: the library left the room of `pcre2_real_code` at the start
+    // of the block, which is aligned for it. The padding at its end is set
+    // after the header, which may leave it undefined.
+    unsafe {
+        code.write(CodeBlock {
+            memctl,
+            tables,
+            executable_jit: ptr::null_mut(),
+            header,
+            units: PhantomData,
+        });
+        code.cast::<u8>()
+            .add(size_of::<CodeBlock<U>>() - PADDING)
+            .write_bytes(0, PADDING);
+    }
+    code
 }
 
-/// A copy of a pattern with the memory functions of the pattern, for
-/// `pcre2_code_copy()` and `pcre2_code_copy_with_tables()`. Null and a
-/// pattern of another width give null.
+/// `pcre2_code_copy()` and `pcre2_code_copy_with_tables()`. The copy is a
+/// block of the memory functions of the pattern. It shares the tables of
+/// the pattern, or gets a copy of them in a block of its own.
 ///
 /// # Safety
 ///
@@ -187,29 +283,71 @@ pub unsafe fn code_copy<U: CodeUnit>(
     code: *const CodeBlock<U>,
     with_tables: bool,
 ) -> *mut CodeBlock<U> {
-    // SAFETY: the caller promises a live pattern.
-    let Ok(source) = (unsafe { code_ref(code) }) else {
-        return ptr::null_mut();
-    };
-    // SAFETY: the pattern is a block of the interface.
-    let memctl = unsafe { memctl::memctl_of(code.cast()) };
-    let (block, no_memory) = with_memctl_checked(memctl, || {
-        let (copy, shared_tables) = if with_tables {
-            (source.copy_with_tables(), None)
-        } else {
-            // A copy shares the tables of a deserialized pattern, whose
-            // count of references the original raises.
-            // SAFETY: the pattern was checked above.
-            (source.clone(), unsafe { (*code).shared_tables.clone() })
-        };
-        memctl::new_object(&memctl, || CodeBlock::with_tables(copy, shared_tables))
-    });
-    if no_memory {
-        // SAFETY: the block is null or was made above.
-        unsafe { memctl::free_object(block) };
+    if code.is_null() {
         return ptr::null_mut();
     }
-    block
+    // SAFETY: the caller promises a live pattern, whose block has the size
+    // in its header. The copies are blocks of that size and of the size of
+    // the tables with their count.
+    unsafe {
+        let memctl = (*code).memctl;
+        let blocksize = (*code).header.blocksize as usize;
+        let copy = memctl.request(blocksize).cast::<CodeBlock<U>>();
+        if copy.is_null() {
+            return copy;
+        }
+        if !copy.is_aligned() {
+            memctl.give_back(copy.cast());
+            return ptr::null_mut();
+        }
+        ptr::copy_nonoverlapping(code.cast::<u8>(), copy.cast::<u8>(), blocksize);
+        (*copy).executable_jit = ptr::null_mut();
+        if with_tables {
+            let tables = memctl.request(TABLES_BLOCK_SIZE);
+            if tables.is_null() {
+                memctl.give_back(copy.cast());
+                return ptr::null_mut();
+            }
+            ptr::copy_nonoverlapping((*code).tables, tables, TABLES_LENGTH);
+            tables.add(TABLES_LENGTH).cast::<usize>().write_unaligned(1);
+            (*copy).tables = tables;
+            (*copy).header.flags |= PCRE2_DEREF_TABLES;
+        } else if (*code).header.flags & PCRE2_DEREF_TABLES != 0 {
+            // The tables of a deserialized pattern count their patterns.
+            let count = (*code).tables.cast_mut().add(TABLES_LENGTH).cast::<usize>();
+            count.write_unaligned(count.read_unaligned().wrapping_add(1));
+        }
+        copy
+    }
+}
+
+/// `pcre2_code_free()`. The tables of a pattern with `PCRE2_DEREF_TABLES`
+/// go back with the last pattern that uses them, before its block.
+///
+/// # Safety
+///
+/// `code` is null or a live pattern, which is not used afterwards.
+pub unsafe fn code_free<U: CodeUnit>(code: *mut CodeBlock<U>) {
+    if code.is_null() {
+        return;
+    }
+    // SAFETY: the caller promises a live pattern. Its tables with the flag
+    // are a block of its memory functions with their count after them.
+    unsafe {
+        let memctl = (*code).memctl;
+        if (*code).header.flags & PCRE2_DEREF_TABLES != 0 {
+            let tables = (*code).tables.cast_mut();
+            let count = tables.add(TABLES_LENGTH).cast::<usize>();
+            let references = count.read_unaligned();
+            if references > 0 {
+                count.write_unaligned(references - 1);
+                if references == 1 {
+                    memctl.give_back(tables);
+                }
+            }
+        }
+        memctl.give_back(code.cast());
+    }
 }
 
 /// The size of the field that `pcre2_pattern_info()` fills in for a
@@ -241,7 +379,7 @@ pub unsafe fn info<U: CodeUnit>(code: *const CodeBlock<U>, what: u32, field: *mu
         Ok(code) => code,
         Err(error) => return error,
     };
-    let info = match pattern_info(code, what) {
+    let info = match pattern_info(&code, what) {
         Ok(info) => info,
         Err(error) => return error,
     };
@@ -303,8 +441,8 @@ pub unsafe fn enumerate<U: CodeUnit>(
     let Some(callback) = callback else {
         return PCRE2_ERROR_NULL;
     };
-    let pattern_code = &code.real_code().code;
-    callout_enumerate(code, |block| {
+    let pattern_code = code.real_code().code;
+    callout_enumerate(&code, |block| {
         let mut block = CalloutEnumerateBlock {
             version: block.version,
             pattern_position: block.pattern_position,
@@ -334,6 +472,7 @@ fn field_size<U: CodeUnit>(info: &PatternInfo<'_, U>) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pcre2_rs::compile;
 
     /// The sizes that `info()` gives without a field are those of the
     /// fields that it writes, for every piece of information.

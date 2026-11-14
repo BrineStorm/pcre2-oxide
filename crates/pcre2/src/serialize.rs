@@ -74,6 +74,23 @@ const CODEUNITS: usize = 120;
 const CONVENTIONS: usize = 128;
 const OPTIMIZATION_FLAGS: usize = 144;
 
+/// The header of serialized data with a count of patterns,
+/// `pcre2_serialized_data`.
+#[doc(hidden)]
+pub fn serialized_data_header<U: CodeUnit>(number_of_codes: i32) -> [u8; DATA_HEADER_SIZE] {
+    let mut header = [0; DATA_HEADER_SIZE];
+    let words = [
+        SERIALIZED_DATA_MAGIC,
+        SERIALIZED_DATA_VERSION,
+        serialized_data_config::<U>(),
+        number_of_codes as u32,
+    ];
+    for (place, word) in header.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+        *place = word.to_le_bytes();
+    }
+    header
+}
+
 /// `pcre2_serialize_encode()`. Writes the patterns, which must share their
 /// character tables, into one block of data.
 pub fn serialize_encode<U: CodeUnit, M: Memory>(codes: &[&Code<U, M>]) -> Result<Vec<u8>, i32> {
@@ -89,15 +106,7 @@ pub fn serialize_encode<U: CodeUnit, M: Memory>(codes: &[&Code<U, M>]) -> Result
     }
     let count = i32::try_from(codes.len()).map_err(|_| PCRE2_ERROR_BADDATA)?;
 
-    let mut data = Vec::new();
-    for value in [
-        SERIALIZED_DATA_MAGIC,
-        SERIALIZED_DATA_VERSION,
-        serialized_data_config::<U>(),
-        count as u32,
-    ] {
-        data.extend_from_slice(&value.to_le_bytes());
-    }
+    let mut data = serialized_data_header::<U>(count).to_vec();
     data.extend_from_slice(&tables[..]);
     for code in codes {
         encode_code(code.real_code(), &mut data);
@@ -179,6 +188,35 @@ pub fn serialize_get_number_of_codes<U: CodeUnit>(bytes: &[u8]) -> i32 {
     data_header::<U>(bytes).unwrap_or_else(|error| error)
 }
 
+/// The count of patterns in the header of serialized data, with the checks
+/// of `pcre2_serialize_decode()` in the order of the original.
+#[doc(hidden)]
+pub fn serialized_data_count<U: CodeUnit>(bytes: &[u8]) -> Result<i32, i32> {
+    match bytes.get(12..16) {
+        Some(count) if i32::from_le_bytes(count.try_into().expect("four bytes")) <= 0 => {
+            Err(PCRE2_ERROR_BADSERIALIZEDDATA)
+        }
+        _ => data_header::<U>(bytes),
+    }
+}
+
+/// Whether the header of a serialized pattern is one that the original
+/// accepts and describes parts that a block of its size has. The table of
+/// names must fit before the code, which must have room for its end. The
+/// block and what stands before the code have whole code units.
+#[doc(hidden)]
+pub fn decoded_header_fits<U: CodeUnit>(header: &Header) -> bool {
+    let unit = unit_bytes::<U>() as u64;
+    let names = u64::from(header.name_entry_size) * u64::from(header.name_count) * unit;
+    header.magic_number == MAGIC_NUMBER
+        && usize::from(header.name_entry_size) <= MAX_NAME_SIZE + U::IMM2_SIZE + 1
+        && usize::from(header.name_count) <= MAX_NAME_COUNT
+        && header.code_start >= CODE_HEADER_SIZE as u64 + names
+        && header.code_start < header.blocksize
+        && header.code_start.is_multiple_of(unit)
+        && header.blocksize.is_multiple_of(unit)
+}
+
 /// `pcre2_serialize_decode()`. Reads up to `number_of_codes` patterns
 /// from serialized data. The patterns share one copy of the character
 /// tables.
@@ -200,14 +238,7 @@ pub fn serialize_decode_in<U: CodeUnit, M: Memory>(
     if number_of_codes == 0 {
         return Err(PCRE2_ERROR_BADDATA);
     }
-    // The checks of the header come in the order of the original.
-    let count = match bytes.get(12..16) {
-        Some(count) if i32::from_le_bytes(count.try_into().expect("four bytes")) <= 0 => {
-            return Err(PCRE2_ERROR_BADSERIALIZEDDATA)
-        }
-        _ => data_header::<U>(bytes)?,
-    };
-    let count = number_of_codes.min(count as usize);
+    let count = number_of_codes.min(serialized_data_count::<U>(bytes)? as usize);
 
     let tables_end = DATA_HEADER_SIZE + TABLES_LENGTH;
     let Some(tables) = bytes.get(DATA_HEADER_SIZE..tables_end) else {
@@ -249,28 +280,8 @@ fn decode_code<U: CodeUnit, M: Memory>(
     let word = |at: usize| u32::from_le_bytes(block[at..at + 4].try_into().expect("four bytes"));
     let half = |at: usize| u16::from_le_bytes(block[at..at + 2].try_into().expect("two bytes"));
 
-    let name_entry_size = half(CONVENTIONS + 12);
-    let name_count = half(CONVENTIONS + 14);
-    if word(MAGIC) != MAGIC_NUMBER
-        || usize::from(name_entry_size) > MAX_NAME_SIZE + U::IMM2_SIZE + 1
-        || usize::from(name_count) > MAX_NAME_COUNT
-    {
-        return Err(BAD);
-    }
-    // The table of names must fit before the code, which must have room
-    // for its end. The block and what stands before the code have whole
-    // code units.
     let unit = unit_bytes::<U>();
     let code_start = size(CODE_START).ok_or(BAD)?;
-    let names = usize::from(name_entry_size) * usize::from(name_count) * unit;
-    if code_start < CODE_HEADER_SIZE + names
-        || code_start >= blocksize
-        || code_start % unit != 0
-        || blocksize % unit != 0
-    {
-        return Err(BAD);
-    }
-
     let header = Header {
         start_bitmap: block[START_BITMAP..START_BITMAP + 32]
             .try_into()
@@ -290,13 +301,16 @@ fn decode_code<U: CodeUnit, M: Memory>(
         minlength: half(CONVENTIONS + 6),
         top_bracket: half(CONVENTIONS + 8),
         top_backref: half(CONVENTIONS + 10),
-        name_entry_size,
-        name_count,
+        name_entry_size: half(CONVENTIONS + 12),
+        name_count: half(CONVENTIONS + 14),
         optimization_flags: word(OPTIMIZATION_FLAGS),
         blocksize: blocksize as u64,
         code_start: code_start as u64,
-        magic_number: MAGIC_NUMBER,
+        magic_number: word(MAGIC),
     };
+    if !decoded_header_fits::<U>(&header) {
+        return Err(BAD);
+    }
 
     // The pattern gets a block of the size that it has in the data, and
     // what follows `pcre2_real_code` there goes to the same place here.

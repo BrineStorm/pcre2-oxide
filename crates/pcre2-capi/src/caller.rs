@@ -102,6 +102,14 @@ pub struct CallerBlock<T> {
     memctl: Memctl,
 }
 
+impl<T> CallerBlock<T> {
+    /// The address of the block, for a caller that keeps the block and
+    /// gives it back itself.
+    pub fn into_raw(self) -> *mut T {
+        std::mem::ManuallyDrop::new(self).start
+    }
+}
+
 impl<T: Copy + Default> Block<T> for CallerBlock<T> {
     fn capacity(&self) -> usize {
         self.capacity

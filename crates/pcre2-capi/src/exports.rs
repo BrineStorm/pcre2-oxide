@@ -281,7 +281,7 @@ macro_rules! exports {
 
         #[export_name = concat!("pcre2_code_free_", $w)]
         pub unsafe extern "C" fn code_free(code: *mut CodeBlock<U>) {
-            unsafe { free_object(code) }
+            unsafe { compile::code_free(code) }
         }
 
         #[export_name = concat!("pcre2_code_copy_", $w)]

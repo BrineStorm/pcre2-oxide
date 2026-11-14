@@ -258,12 +258,12 @@ impl<U: CodeUnit, M: Memory> Code<U, M> {
         })
     }
 
-    /// The address of the block, which tells a compiled pattern from every
+    /// The address of the code, which tells a compiled pattern from every
     /// other one, also from a copy of it. The original compares the
     /// pointers to two patterns.
     #[doc(hidden)]
     pub fn id(&self) -> usize {
-        self.block.ready().as_ptr().addr()
+        self.real_code().id()
     }
 
     /// `pcre2_code_copy()`. A copy of the pattern in a block of its size
@@ -510,6 +510,52 @@ impl<U: CodeUnit> Clone for RealCode<'_, U> {
         *self
     }
 }
+
+impl<U: CodeUnit> RealCode<'_, U> {
+    /// The address of the code, which tells a compiled pattern from every
+    /// other one, also from a copy of it. The original compares the
+    /// pointers to two patterns.
+    #[inline]
+    pub fn id(&self) -> usize {
+        self.code.as_ptr().addr()
+    }
+}
+
+/// A compiled pattern that the functions of the library read. `Code` is
+/// one, and so is the view of a pattern that lies somewhere else, such as
+/// in a block of the C interface.
+pub trait Compiled<U: CodeUnit> {
+    /// The contents of the compiled pattern.
+    fn real_code(&self) -> RealCode<'_, U>;
+}
+
+impl<U: CodeUnit, M: Memory> Compiled<U> for Code<U, M> {
+    #[inline]
+    fn real_code(&self) -> RealCode<'_, U> {
+        Code::real_code(self)
+    }
+}
+
+impl<U: CodeUnit> Compiled<U> for RealCode<'_, U> {
+    #[inline]
+    fn real_code(&self) -> RealCode<'_, U> {
+        *self
+    }
+}
+
+/// A pointer to a compiled pattern stands for the pattern.
+macro_rules! compiled_through {
+    ($($pointer:ty),*) => {$(
+        impl<U: CodeUnit, P: Compiled<U> + ?Sized> Compiled<U> for $pointer {
+            #[inline]
+            fn real_code(&self) -> RealCode<'_, U> {
+                (**self).real_code()
+            }
+        }
+    )*};
+}
+
+compiled_through!(&P, Box<P>, std::rc::Rc<P>, std::sync::Arc<P>);
 
 impl<U: CodeUnit> Copy for RealCode<'_, U> {}
 

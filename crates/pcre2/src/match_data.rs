@@ -5,7 +5,7 @@
 //! the vector has to grow.
 
 use crate::code_unit::CodeUnit;
-use crate::compile::Code;
+use crate::compile::{Compiled, RealCode};
 use crate::consts::{PCRE2_COPY_MATCHED_SUBJECT, PCRE2_ERROR_NOMATCH, PCRE2_ERROR_PARTIAL};
 use crate::r#match::engine::Frame;
 
@@ -106,7 +106,7 @@ impl<U: CodeUnit> MatchData<U> {
 
     /// A block with a pair for the whole match and for each capture group
     /// of a pattern, `pcre2_match_data_create_from_pattern()`.
-    pub fn from_pattern(code: &Code<U>) -> Self {
+    pub fn from_pattern<P: Compiled<U> + ?Sized>(code: &P) -> Self {
         Self::new(u32::from(code.real_code().top_bracket) + 1)
     }
 
@@ -115,8 +115,8 @@ impl<U: CodeUnit> MatchData<U> {
     /// subject when the options ask for one. A match and a failure to
     /// match keep the address of the subject, any other result keeps
     /// nothing.
-    pub(crate) fn record_match(&mut self, code: &Code<U>, subject: &[U], options: u32) {
-        self.code_id = code.id();
+    pub(crate) fn record_match(&mut self, re: RealCode<'_, U>, subject: &[U], options: u32) {
+        self.code_id = re.id();
         self.matched_by_dfa = false;
         self.subject_id = None;
         self.copied_subject = None;

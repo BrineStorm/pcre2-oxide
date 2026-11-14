@@ -170,14 +170,15 @@ pub fn regcomp(pattern: &[u8], cflags: i32) -> Result<Regex, RegcompError> {
             re_cflags: cflags,
         }),
         Err(error) => Err(RegcompError {
-            code: posix_code(error.code),
+            code: regcomp_error(error.code),
             erroffset: error.offset,
         }),
     }
 }
 
 /// The POSIX code of a compile error. A UTF error is a pattern error.
-fn posix_code(errorcode: i32) -> i32 {
+#[doc(hidden)]
+pub fn regcomp_error(errorcode: i32) -> i32 {
     if errorcode < COMPILE_ERROR_BASE {
         return REG_BADPAT;
     }
@@ -265,6 +266,12 @@ pub fn regexec(
         return 0;
     }
 
+    regexec_error(rc)
+}
+
+/// The POSIX code of a match that failed.
+#[doc(hidden)]
+pub fn regexec_error(rc: i32) -> i32 {
     if (PCRE2_ERROR_UTF8_ERR21..=PCRE2_ERROR_UTF8_ERR1).contains(&rc) {
         return REG_INVARG;
     }

@@ -1,25 +1,39 @@
-//! Serialized patterns. After the checks of the arguments in
-//! pcre2_serialize.c.
+//! Serialized patterns. After pcre2_serialize.c.
+//!
+//! A pattern is a block in the layout of the original, so the data has a
+//! copy of each block, and a decoded pattern is a copy of its block in the
+//! data. The original trusts the code of the data. The port checks it with
+//! the library before a matcher sees it.
 
 use std::ffi::c_int;
+use std::mem::{offset_of, size_of};
 use std::ptr;
-use std::sync::Arc;
 
-use pcre2_rs::internal::TABLES_LENGTH;
+use pcre2_rs::code_check::{self, CodeError};
+use pcre2_rs::internal::{
+    decoded_header_fits, serialized_data_count, serialized_data_header, Header, MAGIC_NUMBER,
+    PCRE2_DEREF_TABLES, TABLES_LENGTH,
+};
 use pcre2_rs::{
-    serialize_decode, serialize_encode, serialize_get_number_of_codes, Code, CodeUnit,
-    PCRE2_ERROR_BADDATA, PCRE2_ERROR_NOMEMORY, PCRE2_ERROR_NULL,
+    serialize_get_number_of_codes, CodeUnit, Compiled, PCRE2_ERROR_BADDATA, PCRE2_ERROR_BADMAGIC,
+    PCRE2_ERROR_BADMODE, PCRE2_ERROR_BADSERIALIZEDDATA, PCRE2_ERROR_MIXEDTABLES,
+    PCRE2_ERROR_NOMEMORY, PCRE2_ERROR_NULL,
 };
 
-use crate::allocator::with_memctl_checked;
-use crate::compile::{code_ref, CodeBlock, SharedTables};
+use crate::allocator::with_memctl;
+use crate::compile::{CodeBlock, Pattern, TABLES_BLOCK_SIZE};
 use crate::context::{memctl_from, GeneralContext};
-use crate::memctl;
+use crate::memctl::{self, Memctl};
 
 /// The size of `pcre2_serialized_data`, the header of serialized data.
 const DATA_HEADER_SIZE: usize = 16;
+
+/// The start of a block of a pattern that the data has as zeros, which are
+/// the memory functions, the tables and the JIT code of `pcre2_real_code`.
+const POINTERS_SIZE: usize = offset_of!(CodeBlock<u8>, header);
+
 /// The offset of the size of a pattern in its block.
-const BLOCKSIZE_OFFSET: usize = 72;
+const BLOCKSIZE_OFFSET: usize = POINTERS_SIZE + offset_of!(Header, blocksize);
 
 /// `pcre2_serialize_encode()`. The data comes in memory of the general
 /// context, and the caller frees it with `pcre2_serialize_free()`.
@@ -41,78 +55,148 @@ pub unsafe fn encode<U: CodeUnit>(
     if number_of_codes <= 0 {
         return PCRE2_ERROR_BADDATA;
     }
-    let mut patterns: Vec<&Code<U>> = Vec::new();
-    for i in 0..number_of_codes as usize {
-        // SAFETY: the caller promises the pointers to the patterns.
-        match unsafe { code_ref(codes.add(i).read()) } {
-            Ok(code) => patterns.push(code),
-            Err(error) => return error,
+    let count = number_of_codes as usize;
+
+    // The size of the data. The patterns must share their tables.
+    let mut total_size = DATA_HEADER_SIZE + TABLES_LENGTH;
+    let mut tables: *const u8 = ptr::null();
+    for i in 0..count {
+        // SAFETY: the caller promises the pointers to the patterns, which
+        // are null or live. The magic number is read as in `code_ref`.
+        let (code, magic_number) = unsafe {
+            let code = codes.add(i).read();
+            if code.is_null() {
+                return PCRE2_ERROR_NULL;
+            }
+            let magic_number = (&raw const (*code).header.magic_number).read_unaligned();
+            (code, magic_number)
+        };
+        if magic_number != MAGIC_NUMBER {
+            return PCRE2_ERROR_BADMAGIC;
         }
+        // SAFETY: the block is a pattern of some width.
+        let (flags, pattern_tables, blocksize) = unsafe {
+            (
+                (&raw const (*code).header.flags).read_unaligned(),
+                (&raw const (*code).tables).read_unaligned(),
+                (&raw const (*code).header.blocksize).read_unaligned(),
+            )
+        };
+        // The original writes a pattern of another width into the data,
+        // which then decodes into a pattern that nothing accepts.
+        if flags & (U::WIDTH / 8) == 0 {
+            return PCRE2_ERROR_BADMODE;
+        }
+        if tables.is_null() {
+            tables = pattern_tables;
+        } else if tables != pattern_tables {
+            return PCRE2_ERROR_MIXEDTABLES;
+        }
+        total_size = match usize::try_from(blocksize)
+            .ok()
+            .and_then(|blocksize| total_size.checked_add(blocksize))
+        {
+            Some(size) => size,
+            None => return PCRE2_ERROR_NOMEMORY,
+        };
     }
-    let data = match serialize_encode(&patterns) {
-        Ok(data) => data,
-        Err(error) => return error,
-    };
+
     // SAFETY: the caller promises a live context.
-    let block = memctl::new_with_memctl(&unsafe { memctl_from(gcontext) }, data.len());
-    if block.is_null() {
+    let bytes = memctl::new_with_memctl(&unsafe { memctl_from(gcontext) }, total_size);
+    if bytes.is_null() {
         return PCRE2_ERROR_NOMEMORY;
     }
-    // SAFETY: the block has room for the data, and the caller promises
-    // the pointers.
+    // SAFETY: the block has room for the header, the tables and the blocks
+    // of the patterns, which were counted above, and the caller promises
+    // the patterns with their tables and the two places for the result.
     unsafe {
-        ptr::copy_nonoverlapping(data.as_ptr(), block, data.len());
-        serialized_bytes.write(block);
-        serialized_size.write(data.len());
+        let header = serialized_data_header::<U>(number_of_codes);
+        ptr::copy_nonoverlapping(header.as_ptr(), bytes, DATA_HEADER_SIZE);
+        let mut dst = bytes.add(DATA_HEADER_SIZE);
+        ptr::copy_nonoverlapping(tables, dst, TABLES_LENGTH);
+        dst = dst.add(TABLES_LENGTH);
+        for i in 0..count {
+            let code = codes.add(i).read();
+            let blocksize = (&raw const (*code).header.blocksize).read_unaligned() as usize;
+            ptr::copy_nonoverlapping(code.cast::<u8>(), dst, blocksize);
+            // The pointers are set again when the data is decoded. They
+            // are zero in the data, so that the data of a pattern is always
+            // the same.
+            dst.write_bytes(0, POINTERS_SIZE);
+            dst = dst.add(blocksize);
+        }
+        serialized_bytes.write(bytes);
+        serialized_size.write(total_size);
     }
     number_of_codes
 }
 
-/// The serialized data up to the end of the patterns that a decode reads.
-/// The original reads the data without its length. Data with a bad header
-/// is cut after the header, where the library finds the error.
+/// Reads the pattern at the start of `src` into a block of the functions
+/// of `memctl`, with the tables of the data. Gives the block and its size.
 ///
 /// # Safety
 ///
-/// `bytes` points to serialized data with a valid header, or to at least a
-/// header.
-unsafe fn serialized_data<'a, U: CodeUnit>(bytes: *const u8, number_of_codes: usize) -> &'a [u8] {
-    // SAFETY: the caller promises a header.
-    let header = unsafe { std::slice::from_raw_parts(bytes, DATA_HEADER_SIZE) };
-    let count = serialize_get_number_of_codes::<U>(header);
-    if count <= 0 {
-        return header;
+/// `src` points to the block of a pattern in serialized data, and `tables`
+/// to a block of tables that stays alive with the pattern.
+unsafe fn decode_code<U: CodeUnit>(
+    src: *const u8,
+    tables: *const u8,
+    memctl: &Memctl,
+) -> Result<(*mut CodeBlock<U>, usize), c_int> {
+    // The data may lie anywhere, so the size is read byte by byte.
+    // SAFETY: the caller promises the start of a block.
+    let blocksize = unsafe { src.add(BLOCKSIZE_OFFSET).cast::<u64>().read_unaligned() };
+    let blocksize = usize::try_from(blocksize).unwrap_or(0);
+    if blocksize <= size_of::<CodeBlock<U>>() {
+        return Err(PCRE2_ERROR_BADSERIALIZEDDATA);
     }
-    let mut length = DATA_HEADER_SIZE + TABLES_LENGTH;
-    for _ in 0..number_of_codes.min(count as usize) {
-        // SAFETY: the caller promises the blocks that the header counts.
-        let size = unsafe {
-            bytes
-                .add(length + BLOCKSIZE_OFFSET)
-                .cast::<[u8; 8]>()
-                .read_unaligned()
-        };
-        // A size that cannot be a block ends the data there, where the
-        // library finds it damaged.
-        let size = u64::from_le_bytes(size);
-        match usize::try_from(size)
-            .ok()
-            .filter(|&size| size > BLOCKSIZE_OFFSET + 8)
-            .and_then(|size| length.checked_add(size))
-        {
-            Some(end) => length = end,
-            None => {
-                length += BLOCKSIZE_OFFSET + 8;
-                break;
-            }
+    let code = memctl.request(blocksize).cast::<CodeBlock<U>>();
+    if code.is_null() {
+        return Err(PCRE2_ERROR_NOMEMORY);
+    }
+    // SAFETY: the new block has the size of the block in the data, which
+    // the caller promises. The pattern gets the memory functions of the
+    // call in place of the zeros of the data.
+    let checked = unsafe {
+        if !code.is_aligned() {
+            memctl.give_back(code.cast());
+            return Err(PCRE2_ERROR_NOMEMORY);
+        }
+        ptr::copy_nonoverlapping(
+            src.add(size_of::<Memctl>()),
+            code.cast::<u8>().add(size_of::<Memctl>()),
+            blocksize - size_of::<Memctl>(),
+        );
+        (*code).memctl = *memctl;
+        if decoded_header_fits::<U>(&(*code).header) {
+            (*code).tables = tables;
+            (*code).executable_jit = ptr::null_mut();
+            (*code).header.flags |= PCRE2_DEREF_TABLES;
+            // The check of the code takes its memory from the system, as
+            // the original has no such request to the caller.
+            let pattern = Pattern::new(code);
+            with_memctl(Memctl::DEFAULT, || code_check::check(pattern.real_code()))
+        } else {
+            Err(CodeError::Damaged("header", 0))
+        }
+    };
+    match checked {
+        Ok(()) => Ok((code, blocksize)),
+        Err(error) => {
+            // SAFETY: the block came from these functions.
+            unsafe { memctl.give_back(code.cast()) };
+            Err(match error {
+                CodeError::Damaged(..) => PCRE2_ERROR_BADSERIALIZEDDATA,
+                CodeError::NoMemory => PCRE2_ERROR_NOMEMORY,
+            })
         }
     }
-    // SAFETY: as above.
-    unsafe { std::slice::from_raw_parts(bytes, length) }
 }
 
 /// `pcre2_serialize_decode()`. The patterns get the memory functions of
-/// the general context.
+/// the general context. They share one block of tables, which has the
+/// count of the patterns after the tables and goes back with the last of
+/// them.
 ///
 /// # Safety
 ///
@@ -130,52 +214,54 @@ pub unsafe fn decode<U: CodeUnit>(
     if number_of_codes <= 0 {
         return PCRE2_ERROR_BADDATA;
     }
-    // SAFETY: the caller promises the data and a live context.
-    let (data, memctl) = unsafe {
+    // SAFETY: the caller promises a header and a live context.
+    let (header, memctl) = unsafe {
         (
-            serialized_data::<U>(bytes, number_of_codes as usize),
+            std::slice::from_raw_parts(bytes, DATA_HEADER_SIZE),
             memctl_from(gcontext),
         )
     };
-    // The patterns are made with the memory functions of the context.
-    let (decoded, no_memory) = with_memctl_checked(memctl, || {
-        serialize_decode::<U>(data, number_of_codes as usize)
-    });
-    if no_memory {
-        return PCRE2_ERROR_NOMEMORY;
-    }
-    let patterns = match decoded {
-        Ok(patterns) => patterns,
+    let number_of_codes = match serialized_data_count::<U>(header) {
+        Ok(count) => number_of_codes.min(count),
         Err(error) => return error,
     };
-    // The tables come first, as in the original, in one block that the
-    // patterns share.
-    let tables = data
-        .get(DATA_HEADER_SIZE..DATA_HEADER_SIZE + TABLES_LENGTH)
-        .unwrap_or_default();
-    let Some(tables) = SharedTables::new(&memctl, tables) else {
+
+    // The tables come first, with the count of their patterns after them.
+    let tables = memctl.request(TABLES_BLOCK_SIZE);
+    if tables.is_null() {
         return PCRE2_ERROR_NOMEMORY;
-    };
-    let tables = Arc::new(tables);
-    let count = patterns.len();
-    for (i, pattern) in patterns.into_iter().enumerate() {
-        let block = memctl::new_object(&memctl, || {
-            CodeBlock::with_tables(pattern, Some(Arc::clone(&tables)))
-        });
-        if block.is_null() {
-            for j in 0..i {
-                // SAFETY: the patterns before were made here.
-                unsafe {
-                    memctl::free_object(codes.add(j).read());
-                    codes.add(j).write(std::ptr::null_mut());
+    }
+    // SAFETY: the caller promises the tables and the blocks that the header
+    // counts in the data, and the room for the pointers. Each block is
+    // checked before the next one is read.
+    unsafe {
+        let mut src = bytes.add(DATA_HEADER_SIZE);
+        ptr::copy_nonoverlapping(src, tables, TABLES_LENGTH);
+        tables
+            .add(TABLES_LENGTH)
+            .cast::<usize>()
+            .write_unaligned(number_of_codes as usize);
+        src = src.add(TABLES_LENGTH);
+        for i in 0..number_of_codes as usize {
+            match decode_code::<U>(src, tables, &memctl) {
+                Ok((code, blocksize)) => {
+                    codes.add(i).write(code);
+                    src = src.add(blocksize);
+                }
+                Err(error) => {
+                    // The tables go back before the patterns that were
+                    // made, as in the original.
+                    memctl.give_back(tables);
+                    for j in 0..i {
+                        memctl.give_back(codes.add(j).read().cast());
+                        codes.add(j).write(ptr::null_mut());
+                    }
+                    return error;
                 }
             }
-            return PCRE2_ERROR_NOMEMORY;
         }
-        // SAFETY: the caller promises the room.
-        unsafe { codes.add(i).write(block) };
     }
-    count as i32
+    number_of_codes
 }
 
 /// `pcre2_serialize_get_number_of_codes()`.

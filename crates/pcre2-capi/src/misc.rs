@@ -129,15 +129,16 @@ pub unsafe fn jit_compile<U: CodeUnit>(code: *mut CodeBlock<U>, options: u32) ->
             PCRE2_ERROR_JIT_BADOPTION
         };
     }
-    // SAFETY: the caller promises a live pattern.
-    let Some(block) = (unsafe { code.as_mut() }) else {
+    if code.is_null() {
         return PCRE2_ERROR_NULL;
-    };
+    }
     if options & !PUBLIC_JIT_COMPILE_OPTIONS != 0 {
         return PCRE2_ERROR_JIT_BADOPTION;
     }
     if options & PCRE2_JIT_INVALID_UTF != 0 {
-        block.code.allow_invalid_utf();
+        // SAFETY: the caller promises a live pattern, which no call reads
+        // meanwhile.
+        unsafe { (*code).header.overall_options |= PCRE2_MATCH_INVALID_UTF };
     }
     PCRE2_ERROR_JIT_BADOPTION
 }

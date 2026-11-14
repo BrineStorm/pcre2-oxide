@@ -699,3 +699,561 @@ fn posix_functions_match_and_report() {
         posix::regfree(&mut regex);
     }
 }
+
+/// Memory functions that note each call with the size of its block and
+/// refuse the requests after a count of them. The data of the functions
+/// is the trace of a test.
+mod traced {
+    use std::alloc::{alloc, dealloc, Layout};
+    use std::cell::{Cell, RefCell};
+    use std::ffi::c_void;
+    use std::ptr;
+
+    pub struct Trace {
+        events: RefCell<Vec<String>>,
+        /// The count of requests that still get a block.
+        pub left: Cell<usize>,
+        /// Tells for the size of a request whether its block starts one
+        /// byte after an aligned address.
+        pub odd: Cell<fn(usize) -> bool>,
+    }
+
+    /// The room in front of a block for its size and its shift.
+    const FRONT: usize = 16;
+
+    impl Trace {
+        pub fn new() -> Self {
+            Trace {
+                events: RefCell::new(Vec::new()),
+                left: Cell::new(usize::MAX),
+                odd: Cell::new(|_| false),
+            }
+        }
+
+        pub fn data(&self) -> *mut c_void {
+            ptr::from_ref(self).cast_mut().cast()
+        }
+
+        /// The calls since the last look, in their order.
+        pub fn take(&self) -> String {
+            std::mem::take(&mut *self.events.borrow_mut()).join(" ")
+        }
+    }
+
+    pub unsafe extern "C" fn malloc(size: usize, data: *mut c_void) -> *mut c_void {
+        // SAFETY: the data is the trace of the test.
+        let trace = unsafe { &*data.cast::<Trace>() };
+        if trace.left.get() == 0 {
+            trace.events.borrow_mut().push(format!("+{size}!"));
+            return ptr::null_mut();
+        }
+        trace.left.set(trace.left.get() - 1);
+        trace.events.borrow_mut().push(format!("+{size}"));
+        let shift = usize::from(trace.odd.get()(size));
+        // SAFETY: an ordinary allocation with its size and its shift in
+        // front.
+        unsafe {
+            let block = alloc(Layout::from_size_align(size + FRONT + 1, 16).unwrap());
+            block.cast::<usize>().write(size);
+            block.add(8).cast::<usize>().write(shift);
+            block.add(FRONT + shift).cast()
+        }
+    }
+
+    pub unsafe extern "C" fn free(block: *mut c_void, data: *mut c_void) {
+        // SAFETY: the data is the trace of the test, and the block comes
+        // from `malloc`.
+        unsafe {
+            let trace = &*data.cast::<Trace>();
+            if block.is_null() {
+                trace.events.borrow_mut().push(String::from("-null"));
+                return;
+            }
+            let block = block.cast::<u8>();
+            let shift = if block.addr() % 2 == 1 { 1 } else { 0 };
+            let start = block.sub(FRONT + shift);
+            let size = start.cast::<usize>().read();
+            assert_eq!(start.add(8).cast::<usize>().read(), shift);
+            trace.events.borrow_mut().push(format!("-{size}"));
+            dealloc(
+                start,
+                Layout::from_size_align(size + FRONT + 1, 16).unwrap(),
+            );
+        }
+    }
+}
+
+/// Compiles an 8-bit pattern that must compile.
+unsafe fn compiled(
+    pattern: &[u8],
+    context: *const crate::context::CompileContext,
+) -> *mut crate::compile::CodeBlock<u8> {
+    let (mut error, mut offset) = (0, 0);
+    // SAFETY: the pattern is a slice, and the caller promises the context.
+    let code = unsafe {
+        bits8::compile(
+            pattern.as_ptr(),
+            pattern.len(),
+            0,
+            &mut error,
+            &mut offset,
+            context,
+        )
+    };
+    assert!(!code.is_null(), "error {error} at {offset}");
+    code
+}
+
+/// The size of the block of a pattern.
+unsafe fn blocksize(code: *const crate::compile::CodeBlock<u8>) -> usize {
+    let mut size = 0usize;
+    // SAFETY: the caller promises a live pattern.
+    assert_eq!(
+        unsafe { bits8::pattern_info(code, PCRE2_INFO_SIZE, (&raw mut size).cast()) },
+        0
+    );
+    size
+}
+
+/// The requests of the lines `copy` and `serialize` of
+/// tests/original_memory.txt, which the original makes for these calls.
+#[test]
+fn patterns_copies_and_serialized_data_take_the_requests_of_the_original() {
+    let trace = traced::Trace::new();
+    // SAFETY: every pointer is live where it is used, and each block is
+    // freed once.
+    unsafe {
+        let general =
+            bits8::general_context_create(Some(traced::malloc), Some(traced::free), trace.data());
+        let context = bits8::compile_context_create(general);
+        assert_eq!(trace.take(), "+24 +88");
+        let code = compiled(b"(a)(b)c|d+", context);
+        assert_eq!(trace.take(), "+186");
+        let other = compiled(b"(?:a|b)+c", context);
+        assert_eq!(trace.take(), "+174");
+
+        let copy = bits8::code_copy(code);
+        assert_eq!(trace.take(), "+186");
+        let with_tables = bits8::code_copy_with_tables(code);
+        assert_eq!(trace.take(), "+186 +1096");
+        let copy_of_copy = bits8::code_copy(with_tables);
+        assert_eq!(trace.take(), "+186");
+        // The tables go back with the last pattern that uses them.
+        bits8::code_free(with_tables);
+        assert_eq!(trace.take(), "-186");
+        bits8::code_free(copy_of_copy);
+        assert_eq!(trace.take(), "-1096 -186");
+        bits8::code_free(copy);
+        assert_eq!(trace.take(), "-186");
+        trace.left.set(0);
+        assert!(bits8::code_copy(code).is_null());
+        assert!(bits8::code_copy_with_tables(code).is_null());
+        assert_eq!(trace.take(), "+186! +186!");
+        trace.left.set(1);
+        assert!(bits8::code_copy_with_tables(code).is_null());
+        assert_eq!(trace.take(), "+186 +1096! -186");
+        trace.left.set(usize::MAX);
+
+        let codes = [code.cast_const(), other.cast_const()];
+        let (mut bytes, mut size) = (ptr::null_mut(), 0);
+        trace.left.set(0);
+        assert_eq!(
+            bits8::serialize_encode(codes.as_ptr(), 2, &mut bytes, &mut size, general),
+            PCRE2_ERROR_NOMEMORY
+        );
+        trace.left.set(usize::MAX);
+        assert_eq!(
+            bits8::serialize_encode(codes.as_ptr(), 2, &mut bytes, &mut size, general),
+            2
+        );
+        assert_eq!(size, 16 + 1088 + 186 + 174);
+        assert_eq!(trace.take(), "+1488! +1488");
+
+        let mut decoded = [ptr::null_mut(); 2];
+        assert_eq!(
+            bits8::serialize_decode(decoded.as_mut_ptr(), 2, bytes, general),
+            2
+        );
+        assert_eq!(trace.take(), "+1096 +186 +174");
+        bits8::code_free(decoded[0]);
+        assert_eq!(trace.take(), "-186");
+        bits8::code_free(decoded[1]);
+        assert_eq!(trace.take(), "-1096 -174");
+        // A request that fails gives back the tables and then the patterns
+        // that were made, and clears their places.
+        for (budget, events) in [
+            (0, "+1096!"),
+            (1, "+1096 +186! -1096"),
+            (2, "+1096 +186 +174! -1096 -186"),
+        ] {
+            trace.left.set(budget);
+            assert_eq!(
+                bits8::serialize_decode(decoded.as_mut_ptr(), 2, bytes, general),
+                PCRE2_ERROR_NOMEMORY
+            );
+            assert_eq!(trace.take(), events);
+            assert!(budget < 2 || decoded[0].is_null());
+        }
+        trace.left.set(usize::MAX);
+        // Without a context the patterns are blocks of the C library.
+        assert_eq!(
+            bits8::serialize_decode(decoded.as_mut_ptr(), 2, bytes, ptr::null()),
+            2
+        );
+        bits8::code_free(decoded[0]);
+        bits8::code_free(decoded[1]);
+        assert_eq!(trace.take(), "");
+        bits8::serialize_free(bytes);
+        bits8::code_free(other);
+        bits8::code_free(code);
+        bits8::code_free(ptr::null_mut());
+        bits8::compile_context_free(context);
+        bits8::general_context_free(general);
+        assert_eq!(trace.take(), "-1488 -174 -186 -88 -24");
+    }
+}
+
+/// The fields of `pcre2_real_code` that a program may read from the block
+/// are at the offsets of the original, and serialized data has the blocks
+/// of its patterns.
+#[test]
+fn pattern_is_a_block_in_the_layout_of_the_original() {
+    use pcre2_rs::internal::{MAGIC_NUMBER, PCRE2_DEREF_TABLES, TABLES_LENGTH};
+    let trace = traced::Trace::new();
+    // SAFETY: every pointer is live where it is used, each block is freed
+    // once, and the offsets lie inside the blocks.
+    unsafe {
+        let general =
+            bits8::general_context_create(Some(traced::malloc), Some(traced::free), trace.data());
+        let context = bits8::compile_context_create(general);
+        let tables = bits8::maketables(general);
+        assert_eq!(bits8::set_character_tables(context, tables), 0);
+        trace.take();
+        let code = compiled(b"(?<n>a)\\w[b-d]", context);
+        let size = blocksize(code);
+        assert_eq!(trace.take(), format!("+{size}"));
+        let block = code.cast::<u8>();
+        let word = |at: usize| block.add(at).cast::<u32>().read();
+        let half = |at: usize| block.add(at).cast::<u16>().read();
+
+        assert_eq!(
+            block.add(16).cast::<*mut std::ffi::c_void>().read(),
+            trace.data()
+        );
+        assert_eq!(block.add(24).cast::<*const u8>().read(), tables);
+        assert!(block.add(32).cast::<*const u8>().read().is_null());
+        assert_eq!(block.add(72).cast::<usize>().read(), size);
+        assert_eq!(word(88), MAGIC_NUMBER);
+        assert_eq!(word(104) & 7, 1);
+        assert_eq!((half(136), half(140), half(142)), (1, 4, 1));
+        // The padding at the end of the header is set.
+        assert_eq!(word(148), 0);
+        let mut names = ptr::null::<u8>();
+        bits8::pattern_info(code, PCRE2_INFO_NAMETABLE, (&raw mut names).cast());
+        assert_eq!(names, block.add(152).cast_const());
+        assert_eq!(std::slice::from_raw_parts(names, 4), [0, 1, b'n', 0]);
+        let mut bitmap = ptr::null::<u8>();
+        bits8::pattern_info(code, PCRE2_INFO_FIRSTBITMAP, (&raw mut bitmap).cast());
+        assert!(bitmap.is_null() || bitmap == block.add(40).cast_const());
+        let code_start = block.add(80).cast::<usize>().read();
+        assert_eq!(code_start, 152 + 4);
+
+        // The data has the tables and the block with its pointers cleared.
+        let codes = [code.cast_const()];
+        let (mut bytes, mut data_size) = (ptr::null_mut(), 0);
+        assert_eq!(
+            bits8::serialize_encode(codes.as_ptr(), 1, &mut bytes, &mut data_size, general),
+            1
+        );
+        assert_eq!(data_size, 16 + TABLES_LENGTH + size);
+        let data = std::slice::from_raw_parts(bytes, data_size);
+        let after_pointers = std::slice::from_raw_parts(block.add(40), size - 40);
+        assert_eq!(
+            data[16..16 + TABLES_LENGTH],
+            *std::slice::from_raw_parts(tables, TABLES_LENGTH)
+        );
+        assert_eq!(data[16 + TABLES_LENGTH..][..40], [0; 40]);
+        assert_eq!(data[16 + TABLES_LENGTH + 40..], *after_pointers);
+
+        // A decoded pattern is the block of the data with tables of its
+        // own, which count the patterns that use them.
+        trace.take();
+        let mut decoded = [ptr::null_mut(); 1];
+        assert_eq!(
+            bits8::serialize_decode(decoded.as_mut_ptr(), 1, bytes, general),
+            1
+        );
+        let twin = decoded[0].cast::<u8>();
+        let twin_tables = twin.add(24).cast::<*const u8>().read();
+        assert_ne!(twin_tables, tables);
+        let count = || {
+            twin_tables
+                .add(TABLES_LENGTH)
+                .cast::<usize>()
+                .read_unaligned()
+        };
+        assert_eq!(count(), 1);
+        assert_eq!(
+            twin.add(104).cast::<u32>().read(),
+            word(104) | PCRE2_DEREF_TABLES
+        );
+        assert_eq!(
+            *std::slice::from_raw_parts(twin.add(108), size - 108),
+            after_pointers[68..]
+        );
+        let copy = bits8::code_copy(decoded[0]);
+        assert_eq!(count(), 2);
+        bits8::code_free(decoded[0]);
+        assert_eq!(count(), 1);
+        assert_eq!(trace.take(), format!("+1096 +{size} +{size} -{size}"));
+        // The copy matches with the tables that outlive the first pattern.
+        let data_block = bits8::match_data_create_from_pattern(copy, ptr::null());
+        assert_eq!(
+            bits8::match_(copy, b"xa_c".as_ptr(), 4, 0, 0, data_block, ptr::null()),
+            2
+        );
+        bits8::match_data_free(data_block);
+        trace.take();
+        bits8::code_free(copy);
+        assert_eq!(trace.take(), format!("-1096 -{size}"));
+
+        // Patterns with other tables, of another width and blocks that are
+        // no patterns are refused.
+        let plain = compiled(b"a", ptr::null());
+        let wide = bits16::compile([0x61u16].as_ptr(), 1, 0, &mut 0, &mut 0, ptr::null());
+        let zeros = [0u64; 32];
+        let mut unused = ptr::null_mut();
+        for (second, error) in [
+            (plain.cast_const(), PCRE2_ERROR_MIXEDTABLES),
+            (wide.cast_const().cast(), PCRE2_ERROR_BADMODE),
+            (zeros.as_ptr().cast(), PCRE2_ERROR_BADMAGIC),
+            (ptr::null(), PCRE2_ERROR_NULL),
+        ] {
+            let codes = [code.cast_const(), second];
+            assert_eq!(
+                bits8::serialize_encode(codes.as_ptr(), 2, &mut unused, &mut data_size, general),
+                error
+            );
+        }
+        assert_eq!(trace.take(), "");
+        bits16::code_free(wide);
+        bits8::code_free(plain);
+
+        // `PCRE2_JIT_INVALID_UTF` is kept in the options of the block.
+        assert_eq!(word(96) & PCRE2_MATCH_INVALID_UTF, 0);
+        bits8::jit_compile(code, PCRE2_JIT_INVALID_UTF);
+        assert_eq!(word(96) & PCRE2_MATCH_INVALID_UTF, PCRE2_MATCH_INVALID_UTF);
+
+        bits8::serialize_free(bytes);
+        bits8::code_free(code);
+        bits8::maketables_free(general, tables);
+        bits8::compile_context_free(context);
+        bits8::general_context_free(general);
+    }
+}
+
+/// Damaged data gives no pattern and leaves no block behind. The blocks go
+/// back in the order of the original.
+#[test]
+fn damaged_serialized_data_is_refused_with_its_blocks_given_back() {
+    const TABLES_END: usize = 16 + 1088;
+    let trace = traced::Trace::new();
+    // SAFETY: every pointer is live where it is used, each block is freed
+    // once, and the offsets lie inside the data.
+    unsafe {
+        let general =
+            bits8::general_context_create(Some(traced::malloc), Some(traced::free), trace.data());
+        let first = compiled(b"(a)b", ptr::null());
+        let second = compiled(b"c+", ptr::null());
+        let (first_size, second_size) = (blocksize(first), blocksize(second));
+        let codes = [first.cast_const(), second.cast_const()];
+        let (mut bytes, mut size) = (ptr::null_mut(), 0);
+        assert_eq!(
+            bits8::serialize_encode(codes.as_ptr(), 2, &mut bytes, &mut size, ptr::null()),
+            2
+        );
+        bits8::code_free(first);
+        bits8::code_free(second);
+        trace.take();
+
+        let second_at = TABLES_END + first_size;
+        let code_start = bytes.add(second_at + 80).cast::<usize>().read_unaligned();
+        let both = format!("+1096 +{first_size} +{second_size} -{second_size} -1096 -{first_size}");
+        let cases = [
+            // A block that is no larger than its header gets no memory.
+            (TABLES_END + 72, 152u8, "+1096 -1096".to_string()),
+            // The magic number and the size of an entry of a name.
+            (
+                TABLES_END + 88,
+                0,
+                format!("+1096 +{first_size} -{first_size} -1096"),
+            ),
+            (second_at + 141, 1, both.clone()),
+            // The code starts before the end of the header.
+            (second_at + 80, 100, both.clone()),
+            // An opcode that the library does not have.
+            (second_at + code_start, 0xff, both),
+        ];
+        for (at, value, events) in cases {
+            let saved = bytes.add(at).read();
+            bytes.add(at).write(value);
+            let mut decoded = [ptr::null_mut(); 2];
+            assert_eq!(
+                bits8::serialize_decode(decoded.as_mut_ptr(), 2, bytes, general),
+                PCRE2_ERROR_BADSERIALIZEDDATA,
+                "byte {at}"
+            );
+            assert_eq!(trace.take(), events, "byte {at}");
+            assert!(decoded[0].is_null() && decoded[1].is_null());
+            bytes.add(at).write(saved);
+        }
+        let mut decoded = [ptr::null_mut(); 2];
+        assert_eq!(
+            bits8::serialize_decode(decoded.as_mut_ptr(), 2, bytes, general),
+            2
+        );
+        bits8::code_free(decoded[1]);
+        bits8::code_free(decoded[0]);
+        bits8::serialize_free(bytes);
+        bits8::general_context_free(general);
+        assert_eq!(
+            trace.take(),
+            format!("+1096 +{first_size} +{second_size} -{second_size} -1096 -{first_size} -24")
+        );
+    }
+}
+
+/// Memory of the caller that is not aligned for `pcre2_real_code` counts
+/// as no memory, and the block goes back at once. The tables of a pattern
+/// need no alignment.
+#[test]
+fn pattern_blocks_that_are_not_aligned_go_back_at_once() {
+    let trace = traced::Trace::new();
+    // SAFETY: every pointer is live where it is used, and each block is
+    // freed once.
+    unsafe {
+        let general =
+            bits8::general_context_create(Some(traced::malloc), Some(traced::free), trace.data());
+        let context = bits8::compile_context_create(general);
+        let code = compiled(b"(a)(b)c|d+", context);
+        let codes = [code.cast_const()];
+        let (mut bytes, mut size) = (ptr::null_mut(), 0);
+        assert_eq!(
+            bits8::serialize_encode(codes.as_ptr(), 1, &mut bytes, &mut size, general),
+            1
+        );
+        trace.take();
+
+        trace.odd.set(|_| true);
+        let (mut error, mut offset) = (0, 7);
+        let refused = bits8::compile(
+            b"(a)(b)c|d+".as_ptr(),
+            10,
+            0,
+            &mut error,
+            &mut offset,
+            context,
+        );
+        assert!(refused.is_null());
+        assert_eq!((error, offset), (121, 0));
+        assert_eq!(trace.take(), "+186 -186");
+        assert!(bits8::code_copy(code).is_null());
+        assert_eq!(trace.take(), "+186 -186");
+        let mut decoded = [ptr::null_mut(); 1];
+        assert_eq!(
+            bits8::serialize_decode(decoded.as_mut_ptr(), 1, bytes, general),
+            PCRE2_ERROR_NOMEMORY
+        );
+        assert_eq!(trace.take(), "+1096 +186 -186 -1096");
+
+        // The count of the patterns after the tables is read and written
+        // byte by byte.
+        trace.odd.set(|size| size == 1096);
+        let copy = bits8::code_copy_with_tables(code);
+        let twin = bits8::code_copy(copy);
+        bits8::code_free(copy);
+        bits8::code_free(twin);
+        assert_eq!(trace.take(), "+186 +1096 +186 -186 -1096 -186");
+        assert_eq!(
+            bits8::serialize_decode(decoded.as_mut_ptr(), 1, bytes, general),
+            1
+        );
+        bits8::code_free(decoded[0]);
+        assert_eq!(trace.take(), "+1096 +186 -1096 -186");
+
+        bits8::serialize_free(bytes);
+        bits8::code_free(code);
+        bits8::compile_context_free(context);
+        bits8::general_context_free(general);
+    }
+}
+
+/// The POSIX functions keep a pattern and a block for its matches of the
+/// 8-bit library, as the original does.
+#[test]
+fn posix_functions_use_the_blocks_of_the_library() {
+    use crate::exports::posix;
+    use crate::posix::RegexT;
+    use pcre2_rs::posix::{RegMatch, REG_INVARG, REG_NOSUB, REG_STARTEND};
+    // SAFETY: the blocks live through the test, and each is freed once.
+    unsafe {
+        let mut regex: RegexT = std::mem::zeroed();
+        assert_eq!(posix::regcomp(&mut regex, c"(b)(c)?".as_ptr(), 0), 0);
+        assert_eq!((regex.re_nsub, regex.re_erroffset), (2, usize::MAX));
+        assert_eq!(bits8::get_ovector_count(regex.re_match_data), 3);
+        let mut captures = 0u32;
+        assert_eq!(
+            bits8::pattern_info(
+                regex.re_pcre2_code,
+                PCRE2_INFO_CAPTURECOUNT,
+                (&raw mut captures).cast()
+            ),
+            0
+        );
+        assert_eq!(captures, 2);
+
+        // The start moves the string, and the offsets count from its start.
+        let mut matches = [RegMatch { rm_so: 2, rm_eo: 5 }; 4];
+        let exec = |regex: &RegexT, matches: &mut [RegMatch; 4], flags| {
+            posix::regexec(regex, c"abxbcb".as_ptr(), 4, matches.as_mut_ptr(), flags)
+        };
+        assert_eq!(exec(&regex, &mut matches, REG_STARTEND), 0);
+        let pairs = matches.map(|entry| (entry.rm_so, entry.rm_eo));
+        assert_eq!(pairs, [(3, 5), (3, 4), (4, 5), (-1, -1)]);
+        matches[0] = RegMatch { rm_so: 5, rm_eo: 2 };
+        assert_eq!(exec(&regex, &mut matches, REG_STARTEND), REG_INVARG);
+        matches[0] = RegMatch {
+            rm_so: -1,
+            rm_eo: 2,
+        };
+        assert_eq!(exec(&regex, &mut matches, REG_STARTEND), REG_INVARG);
+        assert_eq!(
+            posix::regexec(&regex, c"b".as_ptr(), 4, ptr::null_mut(), REG_STARTEND),
+            REG_INVARG
+        );
+        assert_eq!(
+            posix::regexec(&regex, ptr::null(), 0, ptr::null_mut(), 0),
+            REG_INVARG
+        );
+        posix::regfree(&mut regex);
+        assert!(regex.re_pcre2_code.is_null() && regex.re_match_data.is_null());
+        // A block without a pattern is refused and freed again.
+        assert_eq!(
+            posix::regexec(&regex, c"b".as_ptr(), 0, ptr::null_mut(), 0),
+            REG_INVARG
+        );
+        posix::regfree(&mut regex);
+
+        // A failed compilation leaves no blocks and the offset of the error.
+        assert_ne!(posix::regcomp(&mut regex, c"a(b".as_ptr(), 0), 0);
+        assert!(regex.re_pcre2_code.is_null() && regex.re_match_data.is_null());
+        assert_eq!(regex.re_erroffset, 3);
+
+        // With `REG_NOSUB` no offsets are written.
+        assert_eq!(posix::regcomp(&mut regex, c"b".as_ptr(), REG_NOSUB), 0);
+        let mut untouched = [RegMatch { rm_so: 7, rm_eo: 7 }; 4];
+        assert_eq!(exec(&regex, &mut untouched, 0), 0);
+        assert_eq!(untouched[0], RegMatch { rm_so: 7, rm_eo: 7 });
+        posix::regfree(&mut regex);
+    }
+}

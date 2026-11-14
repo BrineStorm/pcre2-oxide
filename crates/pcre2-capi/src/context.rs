@@ -6,7 +6,7 @@
 //! library from the fields of the context of the caller.
 
 use std::ffi::{c_int, c_void};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::Arc;
 
 use pcre2_rs::internal::TABLES_LENGTH;
 use pcre2_rs::{CodeUnit, Tables, PCRE2_ERROR_NULL};
@@ -102,10 +102,10 @@ impl CompileContext {
     }
 
     /// The context of the library for a compilation, with the guard of the
-    /// caller and the tables that the pointer of the caller has now. Its
-    /// memory, and that of the copy of the tables, which a pattern may
-    /// share with others, is that of Rust, as the original asks the caller
-    /// for none.
+    /// caller and a copy of the tables that the pointer of the caller has
+    /// now, which the compiler reads. The pattern itself points to the
+    /// tables of the caller. The memory of the context and of the copy is
+    /// that of Rust, as the original asks the caller for none.
     ///
     /// # Safety
     ///
@@ -121,8 +121,9 @@ impl CompileContext {
     unsafe fn make_core(&self) -> pcre2_rs::CompileContext {
         let mut core = self.numbers();
         if !self.tables.is_null() {
-            // SAFETY: the caller promises the tables.
-            core.set_character_tables(Some(unsafe { shared_tables(self.tables) }));
+            // SAFETY: the caller promises tables of this length.
+            let tables = unsafe { self.tables.cast::<[u8; TABLES_LENGTH]>().read_unaligned() };
+            core.set_character_tables(Some(Tables::Shared(Arc::new(tables))));
         }
         if let Some(guard) = self.stack_guard {
             let data = Data(self.stack_guard_data);
@@ -134,36 +135,6 @@ impl CompileContext {
         }
         core
     }
-}
-
-/// The copies of the tables of callers, by their address. Patterns compiled
-/// with tables at one address and with the same contents share one copy, so
-/// that serialization takes them as the same tables like the original.
-static TABLE_COPIES: Mutex<Vec<(usize, Weak<[u8; TABLES_LENGTH]>)>> = Mutex::new(Vec::new());
-
-/// The shared copy of the tables at an address.
-///
-/// # Safety
-///
-/// `tables` points to tables of `TABLES_LENGTH` bytes.
-unsafe fn shared_tables(tables: *const u8) -> Tables {
-    // SAFETY: the caller promises tables of this length.
-    let contents = unsafe { tables.cast::<[u8; TABLES_LENGTH]>().read_unaligned() };
-    let mut copies = TABLE_COPIES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    copies.retain(|(_, copy)| copy.strong_count() > 0);
-    let found = copies
-        .iter()
-        .filter(|(address, _)| *address == tables.addr())
-        .filter_map(|(_, copy)| copy.upgrade())
-        .find(|copy| **copy == contents);
-    let copy = found.unwrap_or_else(|| {
-        let copy = Arc::new(contents);
-        copies.push((tables.addr(), Arc::downgrade(&copy)));
-        copy
-    });
-    Tables::Shared(copy)
 }
 
 /// `pcre2_match_context`, in the layout of the original. The fields of
@@ -400,15 +371,15 @@ pub unsafe fn convert_context_create(gcontext: *const GeneralContext) -> *mut Co
     new_caller_object(&memctl, context)
 }
 
-/// `pcre2_set_character_tables()`. The context keeps the pointer, and the
-/// tables are read when a pattern is compiled. A pattern has a copy of
-/// them, so that they need not live as long as the patterns. Null selects
-/// the default tables.
+/// `pcre2_set_character_tables()`. The context keeps the pointer, and so
+/// does each pattern that is compiled with it, as in the original. Null
+/// selects the default tables.
 ///
 /// # Safety
 ///
 /// `ccontext` is null or a live context, and `tables` is null or points to
-/// tables of `PCRE2_CONFIG_TABLES_LENGTH` bytes while the context compiles.
+/// tables of `PCRE2_CONFIG_TABLES_LENGTH` bytes, which stay alive while the
+/// context compiles and while the patterns that it compiled are used.
 pub unsafe fn set_character_tables(ccontext: *mut CompileContext, tables: *const u8) -> c_int {
     // SAFETY: the caller promises a live context.
     unsafe {

@@ -6,16 +6,16 @@
 
 use crate::code_unit::skip_continuation;
 use crate::code_unit::CodeUnit;
-use crate::compile::Code;
+use crate::compile::{Compiled, RealCode};
 use crate::consts::*;
 use crate::match_data::MatchData;
 
 /// Moves an offset on by one character, and past a CRLF when CRLF can be a
 /// newline. The offset is before the end of the subject.
-fn bumpalong<U: CodeUnit>(code: &Code<U>, subject: &[U], offset: usize) -> usize {
+fn bumpalong<U: CodeUnit>(re: RealCode<'_, U>, subject: &[U], offset: usize) -> usize {
     let unit = |at: usize| subject.get(at).map(|unit| unit.to_u32());
     if unit(offset) == Some(0x0d) && unit(offset + 1) == Some(0x0a) {
-        let newline = u32::from(code.real_code().newline_convention);
+        let newline = u32::from(re.newline_convention);
         if matches!(
             newline,
             PCRE2_NEWLINE_CRLF | PCRE2_NEWLINE_ANY | PCRE2_NEWLINE_ANYCRLF
@@ -24,7 +24,7 @@ fn bumpalong<U: CodeUnit>(code: &Code<U>, subject: &[U], offset: usize) -> usize
         }
     }
     let next = offset + 1;
-    if code.real_code().overall_options & PCRE2_UTF != 0 {
+    if re.overall_options & PCRE2_UTF != 0 {
         skip_continuation(subject, next, subject.len())
     } else {
         next
@@ -35,9 +35,9 @@ fn bumpalong<U: CodeUnit>(code: &Code<U>, subject: &[U], offset: usize) -> usize
 /// one, `pcre2_next_match()`. Gives nothing after a failed match or at the
 /// end of the subject. After an empty match the next one starts at the
 /// same place and must not be empty there.
-pub fn next_match<U: CodeUnit>(
+pub fn next_match<U: CodeUnit, P: Compiled<U> + ?Sized>(
     match_data: &MatchData<U>,
-    code: &Code<U>,
+    code: &P,
     subject: &[U],
 ) -> Option<(usize, u32)> {
     if match_data.rc < 0 {
@@ -53,7 +53,7 @@ pub fn next_match<U: CodeUnit>(
         if start_offset >= length {
             return None;
         }
-        return Some((bumpalong(code, &subject[..length], end), 0));
+        return Some((bumpalong(code.real_code(), &subject[..length], end), 0));
     }
 
     if start == end {

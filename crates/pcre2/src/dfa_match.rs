@@ -13,7 +13,7 @@ mod tests;
 
 use crate::code_unit::CodeUnit;
 use crate::code_unit::{back_char, skip_continuation};
-use crate::compile::{Code, RealCode};
+use crate::compile::{Compiled, RealCode};
 use crate::consts::*;
 use crate::context::MatchContext;
 use crate::internal::*;
@@ -94,8 +94,8 @@ pub(crate) struct MatchBlock<'a, U: CodeUnit = u8> {
 ///
 /// The workspace takes the states of the match. After a partial match it
 /// has what a later call with `PCRE2_DFA_RESTART` goes on from.
-pub fn dfa_match<U: CodeUnit>(
-    code: &Code<U>,
+pub fn dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized>(
+    code: &P,
     subject: &[U],
     start_offset: usize,
     options: u32,
@@ -118,8 +118,8 @@ pub fn dfa_match<U: CodeUnit>(
 
 /// The body of `pcre2_dfa_match()`. Every result goes into the match data
 /// as its return code.
-fn run_dfa_match<U: CodeUnit>(
-    code: &Code<U>,
+fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized>(
+    code: &P,
     subject: &[U],
     start_offset: usize,
     options: u32,

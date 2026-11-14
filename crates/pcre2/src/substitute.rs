@@ -14,7 +14,7 @@ use crate::code_unit::CodeUnit;
 use crate::code_unit::{forward_char, get_char_inc, get_char_len, ord2utf};
 use crate::compile::byte_view::ByteView;
 use crate::compile::escape::{check_escape, ESC_b, ESC_g, ESC_v, ESC_E, ESC_Q};
-use crate::compile::Code;
+use crate::compile::{Compiled, RealCode};
 use crate::config::MAX_NAME_SIZE;
 use crate::consts::*;
 use crate::context::MatchContext;
@@ -114,7 +114,7 @@ fn default_case_copy<U: CodeUnit>(
     input: &[U],
     output: &mut [U],
     state: &mut CaseState,
-    code: &Code<U>,
+    code: &RealCode<'_, U>,
 ) -> usize {
     let re = code.real_code();
     let utf = re.overall_options & PCRE2_UTF != 0;
@@ -413,7 +413,12 @@ impl<U: CodeUnit> Output<'_, U> {
 /// is set for the last text, which only `}` ends. The position moves to
 /// the end character, or to where an error was found. `text` is the
 /// replacement up to its current end. Returns 0 or an error code.
-fn find_text_end<U: CodeUnit>(code: &Code<U>, text: &[U], ptrptr: &mut usize, last: bool) -> i32 {
+fn find_text_end<U: CodeUnit>(
+    code: &RealCode<'_, U>,
+    text: &[U],
+    ptrptr: &mut usize,
+    last: bool,
+) -> i32 {
     let view = ByteView::new(text);
     let end = text.len();
     let mut nestlevel = 0u32;
@@ -510,7 +515,7 @@ fn read_name_subst<U: CodeUnit>(text: &[U], ptrptr: &mut usize, utf: bool, ctype
 
 /// The state of one call of `substitute()`.
 struct Substitution<'a, U: CodeUnit> {
-    code: &'a Code<U>,
+    code: &'a RealCode<'a, U>,
     subject: &'a [U],
     replacement: &'a [U],
     /// The replacement as code units below 256 for the comparisons with
@@ -1257,7 +1262,7 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
 /// can be compared by its text only when the match kept a copy of it.
 /// Otherwise the address and the length must be the same.
 fn check_existing_match<U: CodeUnit>(
-    code: &Code<U>,
+    code: &RealCode<'_, U>,
     subject: &[U],
     start_offset: usize,
     options: u32,
@@ -1306,8 +1311,8 @@ fn check_existing_match<U: CodeUnit>(
 /// data is left as it is. Any other match data gets the result of the
 /// last match, and the return code of the substitution.
 #[allow(clippy::too_many_arguments)]
-pub fn substitute<U: CodeUnit>(
-    code: &Code<U>,
+pub fn substitute<U: CodeUnit, P: Compiled<U> + ?Sized>(
+    code: &P,
     subject: &[U],
     start_offset: usize,
     options: u32,
@@ -1319,7 +1324,7 @@ pub fn substitute<U: CodeUnit>(
 ) -> i32 {
     let contexts = Contexts::Fixed(mcontext);
     substitute_in(
-        code,
+        &code.real_code(),
         subject,
         start_offset,
         options,
@@ -1336,8 +1341,8 @@ pub fn substitute<U: CodeUnit>(
 /// each substitute callout. A callout may change the context meanwhile.
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
-pub fn substitute_live<U: CodeUnit>(
-    code: &Code<U>,
+pub fn substitute_live<U: CodeUnit, P: Compiled<U> + ?Sized>(
+    code: &P,
     subject: &[U],
     start_offset: usize,
     options: u32,
@@ -1349,7 +1354,7 @@ pub fn substitute_live<U: CodeUnit>(
 ) -> i32 {
     let contexts = Contexts::Live(context);
     substitute_in(
-        code,
+        &code.real_code(),
         subject,
         start_offset,
         options,
@@ -1387,7 +1392,7 @@ impl<'a, U: CodeUnit> Contexts<'a, U> {
 
 #[allow(clippy::too_many_arguments)]
 fn substitute_in<U: CodeUnit>(
-    code: &Code<U>,
+    code: &RealCode<'_, U>,
     subject: &[U],
     start_offset: usize,
     options: u32,
@@ -1487,6 +1492,7 @@ fn substitute_in<U: CodeUnit>(
 mod tests {
     use super::*;
     use crate::compile::compile;
+    use crate::compile::Code;
 
     /// The result of a substitution in a buffer of a size, or the error
     /// code with the length that is passed back.

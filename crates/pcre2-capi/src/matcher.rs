@@ -8,20 +8,20 @@ use std::sync::Arc;
 
 use pcre2_rs::internal::{PUBLIC_DFA_MATCH_OPTIONS, PUBLIC_MATCH_OPTIONS};
 use pcre2_rs::{
-    dfa_match, match_pattern, Callout, CalloutBlock, Code, CodeUnit, MatchData,
-    PCRE2_ERROR_BADOFFSET, PCRE2_ERROR_BADOPTION, PCRE2_ERROR_DFA_WSSIZE,
-    PCRE2_ERROR_JIT_BADOPTION, PCRE2_ERROR_NOMEMORY, PCRE2_ERROR_NULL,
+    dfa_match, match_pattern, Callout, CalloutBlock, CodeUnit, MatchData, PCRE2_ERROR_BADOFFSET,
+    PCRE2_ERROR_BADOPTION, PCRE2_ERROR_DFA_WSSIZE, PCRE2_ERROR_JIT_BADOPTION, PCRE2_ERROR_NOMEMORY,
+    PCRE2_ERROR_NULL,
 };
 
 use crate::allocator::with_memctl_checked;
-use crate::compile::{code_ref, CodeBlock};
+use crate::compile::{code_ref, CodeBlock, Pattern};
 use crate::context::{set, Data, MatchContext};
 use crate::match_data::{run_on, MatchDataBlock};
 use crate::memctl::{self, Memctl};
 use crate::strings::{units, within};
 
 /// The pattern and the subject of a match.
-type Arguments<'a, U> = (&'a Code<U>, &'a [U]);
+type Arguments<'a, U> = (Pattern<'a, U>, &'a [U]);
 
 /// The checks of a call that may match, in the order of the original.
 struct Checks {
@@ -145,7 +145,7 @@ pub unsafe fn match_<U: CodeUnit>(
             match_data,
             mcontext,
             memctl,
-            |data, context| match_pattern(code, subject, start_offset, options, data, context),
+            |data, context| match_pattern(&code, subject, start_offset, options, data, context),
         )
     }
 }
@@ -167,7 +167,6 @@ pub unsafe fn dfa_match_<U: CodeUnit>(
     workspace: *mut c_int,
     wscount: usize,
 ) -> c_int {
-    let code_block = code;
     let code = if workspace.is_null() {
         ptr::null()
     } else {
@@ -191,7 +190,7 @@ pub unsafe fn dfa_match_<U: CodeUnit>(
         let workspace = std::slice::from_raw_parts_mut(workspace, wscount);
         let memctl = match mcontext.as_ref() {
             Some(context) => context.memctl,
-            None => memctl::memctl_of(code_block.cast()),
+            None => (*code.block()).memctl,
         };
         run_match(
             (code, subject),
@@ -200,7 +199,7 @@ pub unsafe fn dfa_match_<U: CodeUnit>(
             memctl,
             |data, context| {
                 dfa_match(
-                    code,
+                    &code,
                     subject,
                     start_offset,
                     options,

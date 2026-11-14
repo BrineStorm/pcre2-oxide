@@ -2,7 +2,7 @@
 //! pcre2_pattern_info.c.
 
 use crate::code_unit::CodeUnit;
-use crate::compile::Code;
+use crate::compile::Compiled;
 
 use crate::consts::*;
 use crate::internal::*;
@@ -30,7 +30,10 @@ pub enum PatternInfo<'a, U: CodeUnit = u8> {
 /// One piece of information about a compiled pattern, selected by one of
 /// the `PCRE2_INFO_` values, `pcre2_pattern_info()`. An unknown value gives
 /// `PCRE2_ERROR_BADOPTION`.
-pub fn pattern_info<U: CodeUnit>(code: &Code<U>, what: u32) -> Result<PatternInfo<'_, U>, i32> {
+pub fn pattern_info<U: CodeUnit, P: Compiled<U> + ?Sized>(
+    code: &P,
+    what: u32,
+) -> Result<PatternInfo<'_, U>, i32> {
     use PatternInfo::{Number, Size};
     let re = code.real_code();
     let flag = |bit: u32| u32::from(re.flags & bit != 0);
@@ -109,7 +112,7 @@ pub struct CalloutEnumerateBlock<'a, U: CodeUnit = u8> {
 /// Calls `callback` for each callout of a pattern, in the order of the
 /// pattern. A callback that returns a value other than zero ends the
 /// enumeration with that value. Returns zero after the last callout.
-pub fn callout_enumerate<U: CodeUnit, F>(code: &Code<U>, mut callback: F) -> i32
+pub fn callout_enumerate<U: CodeUnit, P: Compiled<U> + ?Sized, F>(code: &P, mut callback: F) -> i32
 where
     F: FnMut(&CalloutEnumerateBlock<U>) -> i32,
 {
