@@ -19,15 +19,19 @@ pub type MallocFn = unsafe extern "C" fn(usize, *mut c_void) -> *mut c_void;
 /// A function that frees memory, `void (*)(void *, void *)`.
 pub type FreeFn = unsafe extern "C" fn(*mut c_void, *mut c_void);
 
-/// The memory functions of a general context with their data. Without
-/// functions of the caller the memory comes from the system allocator,
-/// which the allocator of the library also uses.
+/// The memory functions of a general context with their data,
+/// `pcre2_memctl`. Without functions of the caller the blocks with a
+/// header come from the system allocator, which the allocator of the
+/// library also uses, and the others from the C library.
 #[derive(Debug, Clone, Copy)]
+#[repr(C)]
 pub struct Memctl {
     pub malloc: Option<MallocFn>,
     pub free: Option<FreeFn>,
     pub data: *mut c_void,
 }
+
+const _: () = assert!(size_of::<Memctl>() == 24);
 
 impl Memctl {
     pub const DEFAULT: Memctl = Memctl {

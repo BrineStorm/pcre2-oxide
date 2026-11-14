@@ -39,7 +39,8 @@ pub unsafe fn convert<U: CodeUnit>(
     }
     // SAFETY: as above.
     let (pattern, context) = unsafe { (units(pattern, length), cvcontext.as_ref()) };
-    let inner = context.map(|context| &context.inner);
+    let core = context.map(ConvertContext::core);
+    let inner = core.as_ref();
     // SAFETY: as above.
     let buffer = unsafe { buffptr.as_mut() };
     let result = match buffer {
@@ -51,13 +52,7 @@ pub unsafe fn convert<U: CodeUnit>(
         _ => pattern_convert(pattern, options, inner).map(|converted| {
             let length = converted.len();
             if let Some(buffer) = buffer {
-                let memctl = match context {
-                    // SAFETY: the context is a block of the interface.
-                    // The header lies before the context, out of the
-                    // reach of a reference to it.
-                    Some(_) => unsafe { memctl::memctl_of(cvcontext.cast()) },
-                    None => Memctl::DEFAULT,
-                };
+                let memctl = context.map_or(Memctl::DEFAULT, |context| context.memctl);
                 *buffer = memctl::new_string(&memctl, &converted);
             }
             length

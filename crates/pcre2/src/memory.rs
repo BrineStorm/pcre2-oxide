@@ -22,7 +22,7 @@ pub trait Memory: Clone {
     fn block<T: Copy + Default>(&self, bytes: usize) -> Option<Self::Block<T>>;
 
     /// An empty list of blocks. The original links them through the first
-    /// eight bytes of each.
+    /// eight bytes of each and has their sizes after the link.
     fn chain<T: Copy + Default>(&self) -> Self::Chain<T>;
 
     /// `memctl.free(NULL)`, which the original calls in three places.
@@ -46,8 +46,8 @@ pub trait Block<T> {
 /// is dropped.
 pub trait Chain<T> {
     /// Asks for a block of `bytes` bytes at the end of the list. Its values
-    /// start after the link and are default ones. Tells whether the request
-    /// succeeded.
+    /// start after `LINK_BYTES` and are default ones. Tells whether the
+    /// request succeeded.
     fn push(&mut self, bytes: usize) -> bool;
     /// The count of blocks.
     fn len(&self) -> usize;
@@ -60,8 +60,9 @@ pub trait Chain<T> {
     fn pop_first(&mut self);
 }
 
-/// The size of the link at the start of a block of a list.
-pub const LINK_BYTES: usize = 8;
+/// The size of the link to the next block and of the count of values at
+/// the start of a block of a list.
+pub const LINK_BYTES: usize = 16;
 
 /// The memory of Rust.
 #[derive(Debug, Clone, Copy, Default)]
@@ -284,8 +285,8 @@ pub(crate) mod tests {
     fn heap_chains_keep_their_blocks_in_order() {
         let mut chain = Heap.chain::<i32>();
         assert!(chain.is_empty());
-        assert!(chain.push(8 + 4 * 3));
-        assert!(chain.push(8 + 4 * 5));
+        assert!(chain.push(LINK_BYTES + 4 * 3));
+        assert!(chain.push(LINK_BYTES + 4 * 5));
         assert_eq!(chain.get(1).len(), 5);
         chain.get(0)[2] = 9;
         chain.pop_first();

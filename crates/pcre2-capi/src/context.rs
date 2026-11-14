@@ -10,13 +10,19 @@ use std::sync::{Arc, Mutex, Weak};
 use pcre2_rs::internal::TABLES_LENGTH;
 use pcre2_rs::{CodeUnit, Tables, PCRE2_ERROR_NULL};
 
+use crate::caller::{new_caller_object, CallerObject};
 use crate::libc;
 use crate::memctl::{self, FreeFn, MallocFn, Memctl};
 
 /// `pcre2_general_context`, the memory functions of the caller.
+#[derive(Clone, Copy)]
+#[repr(C)]
 pub struct GeneralContext {
     pub memctl: Memctl,
 }
+
+// SAFETY: the context starts with its functions.
+unsafe impl CallerObject for GeneralContext {}
 
 /// `pcre2_compile_context`.
 #[derive(Clone)]
@@ -80,10 +86,37 @@ pub struct MatchContext<U: CodeUnit> {
     pub inner: pcre2_rs::MatchContext<U>,
 }
 
-/// `pcre2_convert_context`.
-#[derive(Clone)]
+/// `pcre2_convert_context`, in the layout of the original.
+#[derive(Clone, Copy)]
+#[repr(C)]
 pub struct ConvertContext {
-    pub inner: pcre2_rs::ConvertContext,
+    pub memctl: Memctl,
+    pub glob_separator: u32,
+    pub glob_escape: u32,
+}
+
+const _: () = assert!(size_of::<GeneralContext>() == 24 && size_of::<ConvertContext>() == 32);
+
+// SAFETY: the context starts with its functions.
+unsafe impl CallerObject for ConvertContext {}
+
+impl ConvertContext {
+    /// The context of the library with the same settings.
+    pub fn core(&self) -> pcre2_rs::ConvertContext {
+        let mut context = pcre2_rs::ConvertContext::new();
+        context.set_glob_separator(self.glob_separator);
+        context.set_glob_escape(self.glob_escape);
+        context
+    }
+
+    /// Runs a setter of the context of the library and keeps what it set.
+    pub fn set(&mut self, setter: impl FnOnce(&mut pcre2_rs::ConvertContext) -> i32) -> i32 {
+        let mut context = self.core();
+        let rc = setter(&mut context);
+        self.glob_separator = context.glob_separator();
+        self.glob_escape = context.glob_escape();
+        rc
+    }
 }
 
 /// Data of the caller that goes with a function of the caller. The caller
@@ -158,7 +191,7 @@ pub fn general_context_create(
             }
         }
     };
-    memctl::new_object(&memctl, || GeneralContext { memctl })
+    new_caller_object(&memctl, GeneralContext { memctl })
 }
 
 /// `pcre2_compile_context_create()`.
@@ -196,26 +229,15 @@ pub unsafe fn match_context_create<U: CodeUnit>(
 ///
 /// `gcontext` is null or a live general context.
 pub unsafe fn convert_context_create(gcontext: *const GeneralContext) -> *mut ConvertContext {
+    // SAFETY: the caller promises a live context.
+    let memctl = unsafe { memctl_from(gcontext) };
+    let defaults = pcre2_rs::ConvertContext::new();
     let context = ConvertContext {
-        inner: pcre2_rs::ConvertContext::new(),
+        memctl,
+        glob_separator: defaults.glob_separator(),
+        glob_escape: defaults.glob_escape(),
     };
-    // SAFETY: the caller promises a live context.
-    memctl::new_object(&unsafe { memctl_from(gcontext) }, || context)
-}
-
-/// `pcre2_general_context_copy()`. The copy has the same functions.
-///
-/// # Safety
-///
-/// `gcontext` is null or a live general context.
-pub unsafe fn general_context_copy(gcontext: *const GeneralContext) -> *mut GeneralContext {
-    // SAFETY: the caller promises a live context.
-    match unsafe { gcontext.as_ref() } {
-        Some(gcontext) => memctl::new_object(&gcontext.memctl, || GeneralContext {
-            memctl: gcontext.memctl,
-        }),
-        None => std::ptr::null_mut(),
-    }
+    new_caller_object(&memctl, context)
 }
 
 /// `pcre2_set_character_tables()`. The context keeps the pointer, and the

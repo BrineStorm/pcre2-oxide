@@ -8,6 +8,7 @@ macro_rules! exports {
     ($U:ty, $w:literal) => {
         use std::ffi::{c_int, c_void};
 
+        use crate::caller::{copy_caller_object, free_caller_object};
         use crate::compile::{CodeBlock, EnumerateFn};
         use crate::context::{
             self, set, CompileContext, ConvertContext, GeneralContext, GuardFn, MatchContext,
@@ -41,12 +42,12 @@ macro_rules! exports {
         pub unsafe extern "C" fn general_context_copy(
             gcontext: *const GeneralContext,
         ) -> *mut GeneralContext {
-            unsafe { context::general_context_copy(gcontext) }
+            unsafe { copy_caller_object(gcontext) }
         }
 
         #[export_name = concat!("pcre2_general_context_free_", $w)]
         pub unsafe extern "C" fn general_context_free(gcontext: *mut GeneralContext) {
-            unsafe { free_object(gcontext) }
+            unsafe { free_caller_object(gcontext) }
         }
 
         // Compile contexts.
@@ -234,12 +235,12 @@ macro_rules! exports {
         pub unsafe extern "C" fn convert_context_copy(
             cvcontext: *const ConvertContext,
         ) -> *mut ConvertContext {
-            unsafe { context::copy(cvcontext) }
+            unsafe { copy_caller_object(cvcontext) }
         }
 
         #[export_name = concat!("pcre2_convert_context_free_", $w)]
         pub unsafe extern "C" fn convert_context_free(cvcontext: *mut ConvertContext) {
-            unsafe { free_object(cvcontext) }
+            unsafe { free_caller_object(cvcontext) }
         }
 
         #[export_name = concat!("pcre2_set_glob_escape_", $w)]
@@ -247,7 +248,7 @@ macro_rules! exports {
             cvcontext: *mut ConvertContext,
             escape: u32,
         ) -> c_int {
-            unsafe { set(cvcontext, |c| c.inner.set_glob_escape(escape)) }
+            unsafe { set(cvcontext, |c| c.set(|c| c.set_glob_escape(escape))) }
         }
 
         #[export_name = concat!("pcre2_set_glob_separator_", $w)]
@@ -255,7 +256,7 @@ macro_rules! exports {
             cvcontext: *mut ConvertContext,
             separator: u32,
         ) -> c_int {
-            unsafe { set(cvcontext, |c| c.inner.set_glob_separator(separator)) }
+            unsafe { set(cvcontext, |c| c.set(|c| c.set_glob_separator(separator))) }
         }
 
         // Compiled patterns.

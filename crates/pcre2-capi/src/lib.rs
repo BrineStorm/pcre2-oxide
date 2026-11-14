@@ -15,6 +15,7 @@
 compile_error!("the C interface follows the 64-bit little-endian build of the original");
 
 mod allocator;
+mod caller;
 mod compile;
 mod context;
 mod convert;
