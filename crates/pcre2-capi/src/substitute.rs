@@ -73,8 +73,8 @@ pub unsafe fn substitute_<U: CodeUnit>(
     let memctl = unsafe {
         if !match_data.is_null() {
             memctl::memctl_of(match_data.cast())
-        } else if !mcontext.is_null() {
-            memctl::memctl_of(mcontext.cast())
+        } else if let Some(context) = mcontext.as_ref() {
+            context.memctl
         } else {
             memctl::memctl_of(code_block.cast())
         }
@@ -89,7 +89,7 @@ pub unsafe fn substitute_<U: CodeUnit>(
             std::slice::from_raw_parts_mut(buffer, room)
         };
         // A copy of the context, as for a match.
-        let context = mcontext.as_ref().map(|context| context.inner.clone());
+        let context = mcontext.as_ref().map(MatchContext::core);
         let callouts = context
             .as_ref()
             .is_some_and(pcre2_rs::MatchContext::has_callouts);
@@ -158,29 +158,37 @@ pub unsafe fn set_substitute_callout<U: CodeUnit>(
     callout: Option<SubstituteCalloutFnC<U>>,
     data: *mut c_void,
 ) -> c_int {
-    let data = Data(data);
-    let callout = callout.map(|callout| -> SubstituteCallout<U> {
-        Arc::new(move |block: &SubstituteCalloutBlock<U>| {
-            let data = data;
-            let mut block = SubstituteCalloutBlockC {
-                version: block.version,
-                input: block.input.as_ptr(),
-                output: block.output.as_ptr(),
-                output_offsets: block.output_offsets,
-                ovector: block.ovector.as_ptr().cast_mut(),
-                oveccount: block.oveccount,
-                subscount: block.subscount,
-            };
-            // SAFETY: the caller of the setter promises the function.
-            unsafe { callout(&mut block, data.0) }
-        })
-    });
     // SAFETY: the caller promises a live context.
     unsafe {
         set(mcontext, |context| {
-            context.inner.set_substitute_callout(callout)
+            context.substitute_callout = callout;
+            context.substitute_callout_data = data;
+            0
         })
     }
+}
+
+/// The substitute callout of the library that calls a function of the
+/// caller with its data.
+pub fn substitute_callout_of<U: CodeUnit>(
+    callout: SubstituteCalloutFnC<U>,
+    data: *mut c_void,
+) -> SubstituteCallout<U> {
+    let data = Data(data);
+    Arc::new(move |block: &SubstituteCalloutBlock<U>| {
+        let data = data;
+        let mut block = SubstituteCalloutBlockC {
+            version: block.version,
+            input: block.input.as_ptr(),
+            output: block.output.as_ptr(),
+            output_offsets: block.output_offsets,
+            ovector: block.ovector.as_ptr().cast_mut(),
+            oveccount: block.oveccount,
+            subscount: block.subscount,
+        };
+        // SAFETY: the caller of the setter promises the function.
+        unsafe { callout(&mut block, data.0) }
+    })
 }
 
 /// `pcre2_set_substitute_case_callout()`. The function gets a copy of the
@@ -195,27 +203,35 @@ pub unsafe fn set_substitute_case_callout<U: CodeUnit>(
     callout: Option<CaseCalloutFnC<U>>,
     data: *mut c_void,
 ) -> c_int {
-    let data = Data(data);
-    let callout = callout.map(|callout| -> SubstituteCaseCallout<U> {
-        Arc::new(move |input: &[U], output: &mut [U], to_case: i32| {
-            let data = data;
-            // SAFETY: the caller of the setter promises the function.
-            unsafe {
-                callout(
-                    input.as_ptr(),
-                    input.len(),
-                    output.as_mut_ptr(),
-                    output.len(),
-                    to_case,
-                    data.0,
-                )
-            }
-        })
-    });
     // SAFETY: the caller promises a live context.
     unsafe {
         set(mcontext, |context| {
-            context.inner.set_substitute_case_callout(callout)
+            context.substitute_case_callout = callout;
+            context.substitute_case_callout_data = data;
+            0
         })
     }
+}
+
+/// The substitute case callout of the library that calls a function of the
+/// caller with its data.
+pub fn case_callout_of<U: CodeUnit>(
+    callout: CaseCalloutFnC<U>,
+    data: *mut c_void,
+) -> SubstituteCaseCallout<U> {
+    let data = Data(data);
+    Arc::new(move |input: &[U], output: &mut [U], to_case: i32| {
+        let data = data;
+        // SAFETY: the caller of the setter promises the function.
+        unsafe {
+            callout(
+                input.as_ptr(),
+                input.len(),
+                output.as_mut_ptr(),
+                output.len(),
+                to_case,
+                data.0,
+            )
+        }
+    })
 }

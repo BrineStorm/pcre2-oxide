@@ -235,6 +235,13 @@ impl CompileContext {
     pub fn optimization_flags(&self) -> u32 {
         self.optimization_flags
     }
+
+    /// Sets the flags of `set_optimize()` at once, for a context of the C
+    /// interface that keeps them as a number.
+    #[doc(hidden)]
+    pub fn set_optimization_flags(&mut self, flags: u32) {
+        self.optimization_flags = flags & PCRE2_OPTIMIZATION_ALL;
+    }
 }
 
 /// The settings for a match, of a pattern and subject of 8-bit code units

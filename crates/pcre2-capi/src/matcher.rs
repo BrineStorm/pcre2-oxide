@@ -90,7 +90,7 @@ unsafe fn run_match<U: CodeUnit>(
     // The match works with a copy of the context, as the original copies
     // what it needs at the start. A callout may change or free the context.
     // SAFETY: the caller promises a live context or null.
-    let context = unsafe { mcontext.as_ref() }.map(|context| context.inner.clone());
+    let context = unsafe { mcontext.as_ref() }.map(MatchContext::core);
     let callouts = context
         .as_ref()
         .is_some_and(pcre2_rs::MatchContext::has_callouts);
@@ -189,10 +189,9 @@ pub unsafe fn dfa_match_<U: CodeUnit>(
     // SAFETY: as above, and the caller promises the workspace.
     unsafe {
         let workspace = std::slice::from_raw_parts_mut(workspace, wscount);
-        let memctl = if mcontext.is_null() {
-            memctl::memctl_of(code_block.cast())
-        } else {
-            memctl::memctl_of(mcontext.cast())
+        let memctl = match mcontext.as_ref() {
+            Some(context) => context.memctl,
+            None => memctl::memctl_of(code_block.cast()),
         };
         run_match(
             (code, subject),
@@ -256,33 +255,42 @@ pub unsafe fn set_callout<U: CodeUnit>(
     callout: Option<CalloutFnC<U>>,
     data: *mut c_void,
 ) -> c_int {
-    let data = Data(data);
-    let callout = callout.map(|callout| -> Callout<U> {
-        Arc::new(move |block: &CalloutBlock<U>| {
-            let data = data;
-            let in_code = |part: &[U]| within(block.pattern_code, part);
-            let mut block = CalloutBlockC {
-                version: block.version,
-                callout_number: block.callout_number,
-                capture_top: block.capture_top,
-                capture_last: block.capture_last,
-                offset_vector: block.offset_vector.as_ptr().cast_mut(),
-                mark: block.mark.map_or(ptr::null(), in_code),
-                subject: block.subject.as_ptr(),
-                subject_length: block.subject.len(),
-                start_match: block.start_match,
-                current_position: block.current_position,
-                pattern_position: block.pattern_position,
-                next_item_length: block.next_item_length,
-                callout_string_offset: block.callout_string_offset,
-                callout_string_length: block.callout_string.map_or(0, <[U]>::len),
-                callout_string: block.callout_string.map_or(ptr::null(), in_code),
-                callout_flags: block.callout_flags,
-            };
-            // SAFETY: the caller of the setter promises the function.
-            unsafe { callout(&mut block, data.0) }
-        })
-    });
     // SAFETY: the caller promises a live context.
-    unsafe { set(mcontext, |context| context.inner.set_callout(callout)) }
+    unsafe {
+        set(mcontext, |context| {
+            context.callout = callout;
+            context.callout_data = data;
+            0
+        })
+    }
+}
+
+/// The callout of the library that calls a callout function of the caller
+/// with its data.
+pub fn callout_of<U: CodeUnit>(callout: CalloutFnC<U>, data: *mut c_void) -> Callout<U> {
+    let data = Data(data);
+    Arc::new(move |block: &CalloutBlock<U>| {
+        let data = data;
+        let in_code = |part: &[U]| within(block.pattern_code, part);
+        let mut block = CalloutBlockC {
+            version: block.version,
+            callout_number: block.callout_number,
+            capture_top: block.capture_top,
+            capture_last: block.capture_last,
+            offset_vector: block.offset_vector.as_ptr().cast_mut(),
+            mark: block.mark.map_or(ptr::null(), in_code),
+            subject: block.subject.as_ptr(),
+            subject_length: block.subject.len(),
+            start_match: block.start_match,
+            current_position: block.current_position,
+            pattern_position: block.pattern_position,
+            next_item_length: block.next_item_length,
+            callout_string_offset: block.callout_string_offset,
+            callout_string_length: block.callout_string.map_or(0, <[U]>::len),
+            callout_string: block.callout_string.map_or(ptr::null(), in_code),
+            callout_flags: block.callout_flags,
+        };
+        // SAFETY: the caller of the setter promises the function.
+        unsafe { callout(&mut block, data.0) }
+    })
 }

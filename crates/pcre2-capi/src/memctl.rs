@@ -145,21 +145,6 @@ pub unsafe fn memctl_of(block: *const u8) -> Memctl {
     unsafe { base_of(block).cast::<Header>().read().memctl }
 }
 
-/// The memory functions of a block of the interface, such as a context,
-/// or the default ones for null.
-///
-/// # Safety
-///
-/// `block` is null or came from `malloc` and was not freed.
-pub unsafe fn memctl_or_default<T>(block: *const T) -> Memctl {
-    if block.is_null() {
-        Memctl::DEFAULT
-    } else {
-        // SAFETY: the caller promises a block.
-        unsafe { memctl_of(block.cast()) }
-    }
-}
-
 /// Makes a value in a new block. The memory of the parts of the value
 /// comes from the same functions as the block. Returns null when there is
 /// no memory.

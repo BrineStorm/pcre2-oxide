@@ -63,17 +63,17 @@ macro_rules! exports {
         pub unsafe extern "C" fn compile_context_copy(
             ccontext: *const CompileContext,
         ) -> *mut CompileContext {
-            unsafe { context::copy(ccontext) }
+            unsafe { copy_caller_object(ccontext) }
         }
 
         #[export_name = concat!("pcre2_compile_context_free_", $w)]
         pub unsafe extern "C" fn compile_context_free(ccontext: *mut CompileContext) {
-            unsafe { free_object(ccontext) }
+            unsafe { free_caller_object(ccontext) }
         }
 
         #[export_name = concat!("pcre2_set_bsr_", $w)]
         pub unsafe extern "C" fn set_bsr(ccontext: *mut CompileContext, value: u32) -> c_int {
-            unsafe { set(ccontext, |c| c.inner.set_bsr(value)) }
+            unsafe { set(ccontext, |c| c.set(|c| c.set_bsr(value))) }
         }
 
         #[export_name = concat!("pcre2_set_character_tables_", $w)]
@@ -89,7 +89,11 @@ macro_rules! exports {
             ccontext: *mut CompileContext,
             options: u32,
         ) -> c_int {
-            unsafe { set(ccontext, |c| c.inner.set_compile_extra_options(options)) }
+            unsafe {
+                set(ccontext, |c| {
+                    c.set(|c| c.set_compile_extra_options(options))
+                })
+            }
         }
 
         #[export_name = concat!("pcre2_set_max_pattern_length_", $w)]
@@ -97,7 +101,7 @@ macro_rules! exports {
             ccontext: *mut CompileContext,
             length: usize,
         ) -> c_int {
-            unsafe { set(ccontext, |c| c.inner.set_max_pattern_length(length)) }
+            unsafe { set(ccontext, |c| c.set(|c| c.set_max_pattern_length(length))) }
         }
 
         #[export_name = concat!("pcre2_set_max_pattern_compiled_length_", $w)]
@@ -107,7 +111,7 @@ macro_rules! exports {
         ) -> c_int {
             unsafe {
                 set(ccontext, |c| {
-                    c.inner.set_max_pattern_compiled_length(length)
+                    c.set(|c| c.set_max_pattern_compiled_length(length))
                 })
             }
         }
@@ -117,12 +121,12 @@ macro_rules! exports {
             ccontext: *mut CompileContext,
             limit: u32,
         ) -> c_int {
-            unsafe { set(ccontext, |c| c.inner.set_max_varlookbehind(limit)) }
+            unsafe { set(ccontext, |c| c.set(|c| c.set_max_varlookbehind(limit))) }
         }
 
         #[export_name = concat!("pcre2_set_newline_", $w)]
         pub unsafe extern "C" fn set_newline(ccontext: *mut CompileContext, newline: u32) -> c_int {
-            unsafe { set(ccontext, |c| c.inner.set_newline(newline)) }
+            unsafe { set(ccontext, |c| c.set(|c| c.set_newline(newline))) }
         }
 
         #[export_name = concat!("pcre2_set_parens_nest_limit_", $w)]
@@ -130,7 +134,7 @@ macro_rules! exports {
             ccontext: *mut CompileContext,
             limit: u32,
         ) -> c_int {
-            unsafe { set(ccontext, |c| c.inner.set_parens_nest_limit(limit)) }
+            unsafe { set(ccontext, |c| c.set(|c| c.set_parens_nest_limit(limit))) }
         }
 
         #[export_name = concat!("pcre2_set_compile_recursion_guard_", $w)]
@@ -147,7 +151,7 @@ macro_rules! exports {
             ccontext: *mut CompileContext,
             directive: u32,
         ) -> c_int {
-            unsafe { set(ccontext, |c| c.inner.set_optimize(directive)) }
+            unsafe { set(ccontext, |c| c.set(|c| c.set_optimize(directive))) }
         }
 
         // Match contexts.
@@ -163,12 +167,12 @@ macro_rules! exports {
         pub unsafe extern "C" fn match_context_copy(
             mcontext: *const MatchContext<U>,
         ) -> *mut MatchContext<U> {
-            unsafe { context::copy(mcontext) }
+            unsafe { copy_caller_object(mcontext) }
         }
 
         #[export_name = concat!("pcre2_match_context_free_", $w)]
         pub unsafe extern "C" fn match_context_free(mcontext: *mut MatchContext<U>) {
-            unsafe { free_object(mcontext) }
+            unsafe { free_caller_object(mcontext) }
         }
 
         #[export_name = concat!("pcre2_set_depth_limit_", $w)]
@@ -176,7 +180,7 @@ macro_rules! exports {
             mcontext: *mut MatchContext<U>,
             limit: u32,
         ) -> c_int {
-            unsafe { set(mcontext, |c| c.inner.set_depth_limit(limit)) }
+            unsafe { set(mcontext, |c| c.set(|c| c.set_depth_limit(limit))) }
         }
 
         #[export_name = concat!("pcre2_set_heap_limit_", $w)]
@@ -184,7 +188,7 @@ macro_rules! exports {
             mcontext: *mut MatchContext<U>,
             limit: u32,
         ) -> c_int {
-            unsafe { set(mcontext, |c| c.inner.set_heap_limit(limit)) }
+            unsafe { set(mcontext, |c| c.set(|c| c.set_heap_limit(limit))) }
         }
 
         #[export_name = concat!("pcre2_set_match_limit_", $w)]
@@ -192,7 +196,7 @@ macro_rules! exports {
             mcontext: *mut MatchContext<U>,
             limit: u32,
         ) -> c_int {
-            unsafe { set(mcontext, |c| c.inner.set_match_limit(limit)) }
+            unsafe { set(mcontext, |c| c.set(|c| c.set_match_limit(limit))) }
         }
 
         #[export_name = concat!("pcre2_set_offset_limit_", $w)]
@@ -200,7 +204,7 @@ macro_rules! exports {
             mcontext: *mut MatchContext<U>,
             limit: usize,
         ) -> c_int {
-            unsafe { set(mcontext, |c| c.inner.set_offset_limit(limit)) }
+            unsafe { set(mcontext, |c| c.set(|c| c.set_offset_limit(limit))) }
         }
 
         #[export_name = concat!("pcre2_set_recursion_limit_", $w)]
@@ -208,7 +212,7 @@ macro_rules! exports {
             mcontext: *mut MatchContext<U>,
             limit: u32,
         ) -> c_int {
-            unsafe { set(mcontext, |c| c.inner.set_recursion_limit(limit)) }
+            unsafe { set(mcontext, |c| c.set(|c| c.set_recursion_limit(limit))) }
         }
 
         /// Obsolete in the original, which ignores it.

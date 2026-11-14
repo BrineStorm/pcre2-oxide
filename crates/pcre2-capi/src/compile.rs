@@ -16,7 +16,7 @@ use pcre2_rs::{
 
 use crate::allocator::with_memctl_checked;
 use crate::context::CompileContext;
-use crate::memctl;
+use crate::memctl::{self, Memctl};
 use crate::strings::{units, within};
 
 /// `pcre2_code`. The magic number and the bit of the width of its code
@@ -142,15 +142,15 @@ pub unsafe fn compile_pattern<U: CodeUnit>(
     }
     // SAFETY: the caller promises the pattern.
     let pattern = unsafe { units(pattern, length) };
-    // SAFETY: the caller promises a live context or null. The header of
-    // the context lies before it, out of the reach of a reference.
-    let (context, memctl) = unsafe { (ccontext.as_ref(), memctl::memctl_or_default(ccontext)) };
+    // SAFETY: the caller promises a live context or null.
+    let context = unsafe { ccontext.as_ref() };
+    let memctl = context.map_or(Memctl::DEFAULT, |context| context.memctl);
     let (block, no_memory) = with_memctl_checked(memctl, || {
         // The compiler works with a copy of the context, so that its guard
         // may change the context, and with the tables that the context
         // points to now.
         // SAFETY: the caller promises the tables of the context.
-        let inner = context.map(|context| unsafe { context.for_compile() });
+        let inner = context.map(|context| unsafe { context.core() });
         match compile(pattern, options, inner.as_ref()) {
             Ok(code) => {
                 let block = memctl::new_object(&memctl, || CodeBlock::new(code));

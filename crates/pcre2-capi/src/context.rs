@@ -1,8 +1,9 @@
 //! The contexts of the interface. After pcre2_context.c.
 //!
-//! A context of the interface keeps the context of the library. Its block
-//! records the memory functions of the general context it was made with,
-//! and copies of it use them too.
+//! Each context is one block of the memory functions of the general context
+//! it was made with, in the layout of the original, which starts with those
+//! functions. Copies of it use them too. A call makes the context of the
+//! library from the fields of the context of the caller.
 
 use std::ffi::{c_int, c_void};
 use std::sync::{Arc, Mutex, Weak};
@@ -10,9 +11,14 @@ use std::sync::{Arc, Mutex, Weak};
 use pcre2_rs::internal::TABLES_LENGTH;
 use pcre2_rs::{CodeUnit, Tables, PCRE2_ERROR_NULL};
 
+use crate::matcher::{callout_of, CalloutFnC};
+use crate::substitute::{
+    case_callout_of, substitute_callout_of, CaseCalloutFnC, SubstituteCalloutFnC,
+};
+
 use crate::caller::{new_caller_object, CallerObject};
 use crate::libc;
-use crate::memctl::{self, FreeFn, MallocFn, Memctl};
+use crate::memctl::{FreeFn, MallocFn, Memctl};
 
 /// `pcre2_general_context`, the memory functions of the caller.
 #[derive(Clone, Copy)]
@@ -24,29 +30,97 @@ pub struct GeneralContext {
 // SAFETY: the context starts with its functions.
 unsafe impl CallerObject for GeneralContext {}
 
-/// `pcre2_compile_context`.
-#[derive(Clone)]
+/// `pcre2_compile_context`, in the layout of the original.
+#[derive(Clone, Copy)]
+#[repr(C)]
 pub struct CompileContext {
-    pub inner: pcre2_rs::CompileContext,
+    pub memctl: Memctl,
+    pub stack_guard: Option<GuardFn>,
+    pub stack_guard_data: *mut c_void,
     /// The character tables of the caller, which the original keeps as a
     /// pointer and reads when it compiles. Null for the default tables.
     pub tables: *const u8,
+    pub max_pattern_length: usize,
+    pub max_pattern_compiled_length: usize,
+    pub bsr_convention: u16,
+    pub newline_convention: u16,
+    pub parens_nest_limit: u32,
+    pub extra_options: u32,
+    pub max_varlookbehind: u32,
+    pub optimization_flags: u32,
 }
 
+// SAFETY: the context starts with its functions.
+unsafe impl CallerObject for CompileContext {}
+
 impl CompileContext {
-    /// The context of the library for a compilation, with the tables that
-    /// the pointer of the caller has now.
+    /// A context with the settings of a context of the library.
+    fn from_core(memctl: Memctl, core: &pcre2_rs::CompileContext) -> Self {
+        CompileContext {
+            memctl,
+            stack_guard: None,
+            stack_guard_data: std::ptr::null_mut(),
+            tables: std::ptr::null(),
+            max_pattern_length: core.max_pattern_length(),
+            max_pattern_compiled_length: core.max_pattern_compiled_length(),
+            bsr_convention: core.bsr() as u16,
+            newline_convention: core.newline() as u16,
+            parens_nest_limit: core.parens_nest_limit(),
+            extra_options: core.compile_extra_options(),
+            max_varlookbehind: core.max_varlookbehind(),
+            optimization_flags: core.optimization_flags(),
+        }
+    }
+
+    /// The context of the library with the numbers of this one.
+    fn numbers(&self) -> pcre2_rs::CompileContext {
+        let mut core = pcre2_rs::CompileContext::new();
+        core.set_max_pattern_length(self.max_pattern_length);
+        core.set_max_pattern_compiled_length(self.max_pattern_compiled_length);
+        core.set_bsr(u32::from(self.bsr_convention));
+        core.set_newline(u32::from(self.newline_convention));
+        core.set_parens_nest_limit(self.parens_nest_limit);
+        core.set_compile_extra_options(self.extra_options);
+        core.set_max_varlookbehind(self.max_varlookbehind);
+        core.set_optimization_flags(self.optimization_flags);
+        core
+    }
+
+    /// Runs a setter of the context of the library and keeps the numbers
+    /// that it set.
+    pub fn set(&mut self, setter: impl FnOnce(&mut pcre2_rs::CompileContext) -> i32) -> i32 {
+        let mut core = self.numbers();
+        let rc = setter(&mut core);
+        *self = CompileContext {
+            stack_guard: self.stack_guard,
+            stack_guard_data: self.stack_guard_data,
+            tables: self.tables,
+            ..CompileContext::from_core(self.memctl, &core)
+        };
+        rc
+    }
+
+    /// The context of the library for a compilation, with the guard of the
+    /// caller and the tables that the pointer of the caller has now.
     ///
     /// # Safety
     ///
     /// The tables of the caller are still alive.
-    pub unsafe fn for_compile(&self) -> pcre2_rs::CompileContext {
-        let mut inner = self.inner.clone();
+    pub unsafe fn core(&self) -> pcre2_rs::CompileContext {
+        let mut core = self.numbers();
         if !self.tables.is_null() {
             // SAFETY: the caller promises the tables.
-            inner.set_character_tables(Some(unsafe { shared_tables(self.tables) }));
+            core.set_character_tables(Some(unsafe { shared_tables(self.tables) }));
         }
-        inner
+        if let Some(guard) = self.stack_guard {
+            let data = Data(self.stack_guard_data);
+            core.set_compile_recursion_guard(Some(Arc::new(move |depth| {
+                let data = data;
+                // SAFETY: the caller of the setter promises the function.
+                unsafe { guard(depth, data.0) != 0 }
+            })));
+        }
+        core
     }
 }
 
@@ -80,10 +154,78 @@ unsafe fn shared_tables(tables: *const u8) -> Tables {
     Tables::Shared(copy)
 }
 
-/// `pcre2_match_context`.
-#[derive(Clone)]
+/// `pcre2_match_context`, in the layout of the original. The fields of
+/// JIT stay null.
+#[derive(Clone, Copy)]
+#[repr(C)]
 pub struct MatchContext<U: CodeUnit> {
-    pub inner: pcre2_rs::MatchContext<U>,
+    pub memctl: Memctl,
+    jit_callback: *mut c_void,
+    jit_callback_data: *mut c_void,
+    pub callout: Option<CalloutFnC<U>>,
+    pub callout_data: *mut c_void,
+    pub substitute_callout: Option<SubstituteCalloutFnC<U>>,
+    pub substitute_callout_data: *mut c_void,
+    pub substitute_case_callout: Option<CaseCalloutFnC<U>>,
+    pub substitute_case_callout_data: *mut c_void,
+    pub offset_limit: usize,
+    pub heap_limit: u32,
+    pub match_limit: u32,
+    pub depth_limit: u32,
+}
+
+const _: () = assert!(
+    size_of::<CompileContext>() == 88
+        && size_of::<MatchContext<u8>>() == 112
+        && std::mem::offset_of!(MatchContext<u8>, offset_limit) == 88
+        && std::mem::offset_of!(CompileContext, optimization_flags) == 80
+);
+
+// SAFETY: the context starts with its functions.
+unsafe impl<U: CodeUnit> CallerObject for MatchContext<U> {}
+
+impl<U: CodeUnit> MatchContext<U> {
+    /// The context of the library with the limits of this one.
+    fn numbers(&self) -> pcre2_rs::MatchContext<U> {
+        let mut core = pcre2_rs::MatchContext::default();
+        core.set_offset_limit(self.offset_limit);
+        core.set_heap_limit(self.heap_limit);
+        core.set_match_limit(self.match_limit);
+        core.set_depth_limit(self.depth_limit);
+        core
+    }
+
+    /// Runs a setter of the context of the library and keeps the limits
+    /// that it set.
+    pub fn set(&mut self, setter: impl FnOnce(&mut pcre2_rs::MatchContext<U>) -> i32) -> i32 {
+        let mut core = self.numbers();
+        let rc = setter(&mut core);
+        self.offset_limit = core.offset_limit();
+        self.heap_limit = core.heap_limit();
+        self.match_limit = core.match_limit();
+        self.depth_limit = core.depth_limit();
+        rc
+    }
+
+    /// The context of the library for a call, with the callouts of the
+    /// caller. The call works with it as the original copies what it needs
+    /// at the start, so that a callout may change or free the context.
+    pub fn core(&self) -> pcre2_rs::MatchContext<U> {
+        let mut core = self.numbers();
+        let data = self.callout_data;
+        core.set_callout(self.callout.map(|f| callout_of(f, data)));
+        let data = self.substitute_callout_data;
+        core.set_substitute_callout(
+            self.substitute_callout
+                .map(|f| substitute_callout_of(f, data)),
+        );
+        let data = self.substitute_case_callout_data;
+        core.set_substitute_case_callout(
+            self.substitute_case_callout
+                .map(|f| case_callout_of(f, data)),
+        );
+        core
+    }
 }
 
 /// `pcre2_convert_context`, in the layout of the original.
@@ -140,24 +282,6 @@ pub unsafe fn memctl_from(gcontext: *const GeneralContext) -> Memctl {
     unsafe { gcontext.as_ref() }.map_or(Memctl::DEFAULT, |gcontext| gcontext.memctl)
 }
 
-/// A copy of a context in a block with the memory functions of the
-/// original. Null gives null.
-///
-/// # Safety
-///
-/// `context` is null or a live context of `new_object`.
-pub unsafe fn copy<T: Clone>(context: *const T) -> *mut T {
-    // SAFETY: the caller promises a live context.
-    match unsafe { context.as_ref() } {
-        // SAFETY: as above. The header lies before the context, out of
-        // the reach of a reference to it.
-        Some(value) => memctl::new_object(&unsafe { memctl::memctl_of(context.cast()) }, || {
-            value.clone()
-        }),
-        None => std::ptr::null_mut(),
-    }
-}
-
 /// Runs a setter on a context, or gives `PCRE2_ERROR_NULL` for null.
 ///
 /// # Safety
@@ -200,12 +324,10 @@ pub fn general_context_create(
 ///
 /// `gcontext` is null or a live general context.
 pub unsafe fn compile_context_create(gcontext: *const GeneralContext) -> *mut CompileContext {
-    let context = CompileContext {
-        inner: pcre2_rs::CompileContext::new(),
-        tables: std::ptr::null(),
-    };
     // SAFETY: the caller promises a live context.
-    memctl::new_object(&unsafe { memctl_from(gcontext) }, || context)
+    let memctl = unsafe { memctl_from(gcontext) };
+    let context = CompileContext::from_core(memctl, &pcre2_rs::CompileContext::new());
+    new_caller_object(&memctl, context)
 }
 
 /// `pcre2_match_context_create()`.
@@ -216,11 +338,25 @@ pub unsafe fn compile_context_create(gcontext: *const GeneralContext) -> *mut Co
 pub unsafe fn match_context_create<U: CodeUnit>(
     gcontext: *const GeneralContext,
 ) -> *mut MatchContext<U> {
-    let context = MatchContext {
-        inner: pcre2_rs::MatchContext::default(),
-    };
     // SAFETY: the caller promises a live context.
-    memctl::new_object(&unsafe { memctl_from(gcontext) }, || context)
+    let memctl = unsafe { memctl_from(gcontext) };
+    let defaults = pcre2_rs::MatchContext::<U>::default();
+    let context = MatchContext {
+        memctl,
+        jit_callback: std::ptr::null_mut(),
+        jit_callback_data: std::ptr::null_mut(),
+        callout: None,
+        callout_data: std::ptr::null_mut(),
+        substitute_callout: None,
+        substitute_callout_data: std::ptr::null_mut(),
+        substitute_case_callout: None,
+        substitute_case_callout_data: std::ptr::null_mut(),
+        offset_limit: defaults.offset_limit(),
+        heap_limit: defaults.heap_limit(),
+        match_limit: defaults.match_limit(),
+        depth_limit: defaults.depth_limit(),
+    };
+    new_caller_object(&memctl, context)
 }
 
 /// `pcre2_convert_context_create()`.
@@ -254,7 +390,7 @@ pub unsafe fn set_character_tables(ccontext: *mut CompileContext, tables: *const
     unsafe {
         set(ccontext, |context| {
             context.tables = tables;
-            context.inner.set_character_tables(None)
+            0
         })
     }
 }
@@ -275,18 +411,12 @@ pub unsafe fn set_compile_recursion_guard(
     guard: Option<GuardFn>,
     data: *mut c_void,
 ) -> c_int {
-    let data = Data(data);
-    let guard = guard.map(|guard| -> pcre2_rs::StackGuard {
-        Arc::new(move |depth| {
-            let data = data;
-            // SAFETY: the caller of the setter promises the function.
-            unsafe { guard(depth, data.0) != 0 }
-        })
-    });
     // SAFETY: the caller promises a live context.
     unsafe {
         set(ccontext, |context| {
-            context.inner.set_compile_recursion_guard(guard)
+            context.stack_guard = guard;
+            context.stack_guard_data = data;
+            0
         })
     }
 }
