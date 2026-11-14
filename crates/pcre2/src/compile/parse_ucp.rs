@@ -17,6 +17,7 @@ use crate::internal::{
     PT_PXSPACE, PT_PXXDIGIT, PT_SC, PT_SCX, PT_SPACE, PT_WORD, UCP_CC, UCP_L, UCP_LL, UCP_LT,
     UCP_LU, UCP_ND,
 };
+use crate::memory::Memory;
 
 /// The longest name of a property with its value, in characters that
 /// count. The original reads the name into a buffer of 50 code units.
@@ -63,7 +64,7 @@ pub(super) struct Property {
     pub pdata: u16,
 }
 
-impl<U: CodeUnit> Parser<'_, '_, U> {
+impl<U: CodeUnit, M: Memory> Parser<'_, '_, '_, U, M> {
     /// Adds a `\p` or `\P` item with the type and the value of a property.
     pub(super) fn push_property(&mut self, escape: i32, ptype: u16, pdata: u16) {
         self.parsed.push(META_ESCAPE + escape as u32);
@@ -129,7 +130,10 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
         let end = pattern.len();
         let mut ptr = self.ptr;
         let mut negated = false;
-        let mut name: Vec<u8> = Vec::new();
+        // The name without what loose matching ignores, in an array on
+        // the stack as in the original.
+        let mut name = [0u8; MAX_PROPERTY_NAME + 1];
+        let mut length = 0;
         // The index in the name of the separator of a name and a value.
         let mut separator = None;
 
@@ -148,7 +152,7 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
 
         if c == u32::from(b'{') {
             let mut closed = false;
-            while name.len() < MAX_PROPERTY_NAME {
+            while length < MAX_PROPERTY_NAME {
                 if ptr >= end {
                     malformed!();
                 }
@@ -164,7 +168,7 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
                 }
                 // A circumflex as the first character that counts negates
                 // the item.
-                if name.is_empty() && !negated && c == u32::from(b'^') {
+                if length == 0 && !negated && c == u32::from(b'^') {
                     negated = true;
                     continue;
                 }
@@ -183,16 +187,18 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
                 if c.is_ascii_uppercase() {
                     c |= 0x20;
                 } else if (c == b':' || c == b'=') && separator.is_none() {
-                    separator = Some(name.len());
+                    separator = Some(length);
                 }
-                name.push(c);
+                name[length] = c;
+                length += 1;
             }
             // The name is longer than any property name.
             if !closed {
                 malformed!();
             }
         } else if u8::try_from(c).is_ok_and(|c| c.is_ascii_alphabetic()) {
-            name.push(c as u8 | 0x20);
+            name[0] = c as u8 | 0x20;
+            length = 1;
         } else {
             malformed!();
         }
@@ -204,22 +210,28 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
         // meant.
         let mut ptscript = PT_NOTSCRIPT;
         if let Some(separator) = separator {
-            let value = &name[separator + 1..];
-            name = match &name[..separator] {
-                b"bidiclass" | b"bc" => [b"bidi", value].concat(),
+            let prefix: &[u8] = match &name[..separator] {
+                b"bidiclass" | b"bc" => b"bidi",
                 b"script" | b"sc" => {
                     ptscript = PT_SC;
-                    value.to_vec()
+                    b""
                 }
                 b"scriptextensions" | b"scx" => {
                     ptscript = PT_SCX;
-                    value.to_vec()
+                    b""
                 }
                 _ => return Err(ERR47),
             };
+            // The value moves to the start of the name, after the prefix.
+            // The array has room for that, as the prefix is at most one
+            // longer than what stood before the value.
+            let value = length - (separator + 1);
+            name.copy_within(separator + 1..length, prefix.len());
+            name[..prefix.len()].copy_from_slice(prefix);
+            length = prefix.len() + value;
         }
 
-        let entry = utt_search(&name).ok_or(ERR47)?;
+        let entry = utt_search(&name[..length]).ok_or(ERR47)?;
         let ptype = if ptscript == PT_NOTSCRIPT {
             entry.ptype
         } else if entry.ptype == u16::from(PT_SC) {
@@ -329,6 +341,13 @@ mod tests {
         assert_eq!(parse(b"\\p{bc:xx}"), Err((ERR47, 9)));
         assert_eq!(parse(b"\\p{xx:AL}"), Err((ERR47, 9)));
         assert_eq!(parse(b"\\p{bc:AL:}"), Err((ERR47, 10)));
+        // The longest name, whose value gets a prefix that is longer than
+        // what stood before it, and a name that is one longer.
+        let long = |value: usize| [&b"\\p{bc:"[..], &b"a".repeat(value), b"}"].concat();
+        assert_eq!(parse(&long(45)), Err((ERR47, 52)));
+        assert_eq!(parse(&long(46)), Err((ERR46, 52)));
+        let script = |value: usize| [&b"\\p{script="[..], &b"a".repeat(value), b"}"].concat();
+        assert_eq!(parse(&script(41)), Err((ERR47, 52)));
     }
 
     #[test]

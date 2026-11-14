@@ -9,6 +9,7 @@ use crate::code_unit::CodeUnit;
 use crate::code_unit::{back_char, forward_char};
 use crate::consts::PCRE2_EXTRA_NEVER_CALLOUT;
 use crate::internal::CTYPE_LCLETTER;
+use crate::memory::Memory;
 
 /// The delimiter that ends a callout string that starts with the given
 /// one. `callout_start_delims` and `callout_end_delims` of pcre2_tables.c.
@@ -20,7 +21,7 @@ fn callout_end_delimiter(start: u8) -> Option<u8> {
     }
 }
 
-impl<U: CodeUnit> Parser<'_, '_, U> {
+impl<U: CodeUnit, M: Memory> Parser<'_, '_, '_, U, M> {
     /// Moves the position after the next character, for an error that
     /// refers to it. `FAILED_FORWARD` of the original.
     fn skip_char(&mut self) {
@@ -48,14 +49,15 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
         if self.expect_cond_assert <= 0 {
             return Ok(());
         }
-        let rest = &self.pattern[self.ptr.min(self.pattern.len())..];
+        let pattern = self.pattern;
+        let ptr = self.ptr;
         let ok = c == u32::from(b'(')
-            && rest.len() >= 3
-            && match (rest[0], rest[1]) {
-                (b'*', _) => self.ctype_at(self.ptr + 1) & CTYPE_LCLETTER != 0,
+            && pattern.len().saturating_sub(ptr) >= 3
+            && match (pattern[ptr], pattern[ptr + 1]) {
+                (b'*', _) => self.ctype_at(ptr + 1) & CTYPE_LCLETTER != 0,
                 (b'?', b'C') => self.expect_cond_assert == 2,
                 (b'?', b'=' | b'!') => true,
-                (b'?', b'<') => matches!(rest[2], b'=' | b'!'),
+                (b'?', b'<') => matches!(pattern[ptr + 2], b'=' | b'!'),
                 _ => false,
             };
         if !ok {
@@ -192,8 +194,10 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
             }
             Number::Error(code) => return Err(code),
             Number::NotFound => {
-                let rest = &pattern[self.ptr..];
-                if rest.len() >= 10 && rest.starts_with(b"VERSION") && rest[7] != b')' {
+                let version = end.saturating_sub(self.ptr) >= 10
+                    && pattern.has_at(self.ptr, b"VERSION")
+                    && pattern[self.ptr + 7] != b')';
+                if version {
                     self.version_condition()?;
                 } else {
                     self.name_condition()?;
@@ -293,10 +297,10 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
         let meta = if recursion {
             META_COND_RNAME
         } else if terminator == b')' {
-            let text = &pattern[name..name + length];
-            if text == b"DEFINE" {
+            let digit = |at: usize| pattern[at].is_ascii_digit();
+            if pattern.is(name, length, b"DEFINE") {
                 META_COND_DEFINE
-            } else if text[0] == b'R' && text[1..].iter().all(u8::is_ascii_digit) {
+            } else if pattern[name] == b'R' && (name + 1..name + length).all(digit) {
                 META_COND_RNUMBER
             } else {
                 META_COND_NAME
@@ -321,7 +325,6 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
 #[cfg(test)]
 mod tests {
     use super::super::escape::ESC_d;
-    use super::super::parse::parse_regex;
     use super::super::test_support::*;
     use super::*;
     use crate::consts::*;

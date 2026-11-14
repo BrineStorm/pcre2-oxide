@@ -13,6 +13,7 @@ use super::parse::{Parser, CHAR_NEL};
 use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::internal::CTYPE_SPACE;
+use crate::memory::Memory;
 
 /// The longest name of a verb in code units, `MAX_MARK` of the original.
 /// The length stands in a code unit of the code, of which the wide modes
@@ -58,7 +59,7 @@ const fn verb(name: &'static [u8], meta: u32, has_arg: i32) -> Verb {
     }
 }
 
-impl<U: CodeUnit> Parser<'_, '_, U> {
+impl<U: CodeUnit, M: Memory> Parser<'_, '_, '_, U, M> {
     /// Handles `(*VERB)` and the start of `(*VERB:NAME)`. The position is at
     /// the asterisk. The name is read by the main loop, so that escapes and
     /// quoting in it are handled there.
@@ -68,8 +69,10 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
         if !matches!(pattern.get(self.ptr), Some(b':' | b')')) {
             return Err(ERR60);
         }
-        let name = &pattern[name..name + length];
-        let verb = VERBS.iter().find(|verb| verb.name == name).ok_or(ERR60)?;
+        let verb = VERBS
+            .iter()
+            .find(|verb| pattern.is(name, length, verb.name))
+            .ok_or(ERR60)?;
 
         // An empty argument is no argument.
         if pattern[self.ptr] == b':' && pattern.get(self.ptr + 1) == Some(&b')') {
@@ -155,7 +158,6 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
             Ok(b'\\') => {
                 let (escape, c) = if self.options & PCRE2_ALT_VERBNAMES != 0 {
                     check_escape(
-                        self.pattern,
                         self.upattern,
                         &mut self.ptr,
                         self.options,
@@ -198,7 +200,6 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::parse::new_parser;
     use super::super::test_support::*;
     use super::*;
 
@@ -217,9 +218,10 @@ mod tests {
         options: u32,
     ) -> (Result<(usize, usize), i32>, usize) {
         let mut cb = block(text, LF);
-        let mut parser = new_parser(0, options, 0, &mut cb);
-        let result = parser.read_name(terminator);
-        (result, parser.ptr)
+        with_parser(options, 0, &mut cb, |parser| {
+            let result = parser.read_name(terminator);
+            (result, parser.ptr)
+        })
     }
 
     fn name(text: &[u8], terminator: u8) -> (Result<(usize, usize), i32>, usize) {

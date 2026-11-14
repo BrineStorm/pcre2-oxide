@@ -27,7 +27,7 @@ pub(crate) const NAMED_GROUP_HASH_MASK: u16 = 0x7fff;
 pub(crate) const NAMED_GROUP_IS_DUPNAME: u16 = 0x8000;
 
 /// A group with a name, `named_group` of the original.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct NamedGroup {
     /// The offset of the name in the pattern. A later entry for a name that
     /// is there already has the offset of the first entry.
@@ -188,7 +188,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                     pptr += 1;
                     let length = self.at(pptr) as usize;
                     let pattern = self.cb.upattern;
-                    let groups = &self.cb.named_groups;
+                    let groups = self.cb.named_groups;
                     let index = pattern
                         .get(offset..offset.saturating_add(length))
                         .and_then(|name| find_named_group(pattern, groups, name))
@@ -251,7 +251,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                 META_CAPTURE_NAME => {
                     let index = self.at(pptr + 1) as usize;
                     pptr += 2;
-                    let groups = &self.cb.named_groups;
+                    let groups = self.cb.named_groups;
                     let ng = *groups.get(index).ok_or(ERR53)?;
                     let mut all_found = true;
                     for group in groups[index..].iter().filter(|later| later.name == ng.name) {
@@ -302,7 +302,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
                 META_OFFSET => pptr += SIZEOFFSET,
                 META_CAPTURE_NAME => {
                     pptr += 1;
-                    let groups = &self.cb.named_groups;
+                    let groups = self.cb.named_groups;
                     let index = self.at(pptr) as usize;
                     let ng = *groups.get(index).ok_or(ERR53)?;
                     let numbers = std::iter::once(&ng)
@@ -337,8 +337,7 @@ mod tests {
     /// The table of names of a pattern, as the numbers and names of its
     /// entries.
     fn table(pattern: &[u8], options: u32) -> Vec<(u32, String)> {
-        use super::super::parse::parse_regex;
-        use super::super::test_support::{block, LF};
+        use super::super::test_support::{block, parse_regex, LF};
 
         let mut cb = block(pattern, LF);
         parse_regex(0, options, 0, &mut cb).unwrap();
@@ -349,7 +348,7 @@ mod tests {
             if cb.named_groups[index].length > 0 {
                 count = add_name_to_table(
                     pattern,
-                    &cb.named_groups,
+                    cb.named_groups,
                     index,
                     &mut table,
                     entry_size,

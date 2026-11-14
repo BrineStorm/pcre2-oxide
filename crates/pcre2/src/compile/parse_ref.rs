@@ -7,8 +7,9 @@ use super::meta::*;
 use super::parse::Parser;
 use crate::code_unit::forward_char;
 use crate::code_unit::CodeUnit;
+use crate::memory::Memory;
 
-impl<U: CodeUnit> Parser<'_, '_, U> {
+impl<U: CodeUnit, M: Memory> Parser<'_, '_, '_, U, M> {
     /// Handles \g and \k that `check_escape()` leaves to the parser. The
     /// position is after the letter, and `after_backslash` is the position
     /// after the backslash.

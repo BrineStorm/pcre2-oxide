@@ -9,6 +9,7 @@
 // letter is the case of the escape.
 #![allow(non_upper_case_globals)]
 
+use super::byte_view::ByteView;
 use super::errors::*;
 use super::escape::{
     check_escape, read_repeat_counts, ESC_b, ESC_d, ESC_g, ESC_h, ESC_k, ESC_p, ESC_s, ESC_ub,
@@ -17,11 +18,14 @@ use super::escape::{
 };
 use super::meta::*;
 use super::parse_class::CLASS_MODE_PERL_EXT;
+use super::parse_memory::{NameList, ParseMemory, Parsed};
 use super::CompileBlock;
 use crate::code_unit::CodeUnit;
 use crate::code_unit::{forward_char, get_char_inc};
 use crate::consts::*;
 use crate::internal::{CTYPE_LCLETTER, CTYPE_SPACE, PCRE2_DUPCAPUSED, PCRE2_JCHANGED};
+use crate::levels::{with_levels, Levels};
+use crate::memory::{Heap, Memory};
 
 /// The character NEL, which is white space in a pattern in extended mode.
 pub(super) const CHAR_NEL: u32 = 0x85;
@@ -59,10 +63,20 @@ const fn nest_stack_size<U: CodeUnit>() -> usize {
     3000 * U::LINK_SIZE * (U::WIDTH as usize / 8) / 16
 }
 
+/// The count of blocks in one array of the nest stack. Six arrays have
+/// room for all the blocks that the workspace of the original has in any
+/// width, and most patterns need one.
+pub(super) const NEST_ARRAY: usize = 128;
+
+/// The nest stack. The original keeps it in its workspace on the machine
+/// stack. Here it takes the machine stack by the count of blocks that the
+/// pattern can need, see `most_nests`, and asks the caller for no memory.
+pub(super) type Nests<'n, M> = Levels<'n, NestSave, M, NEST_ARRAY>;
+
 /// What is remembered for a group that changes options or resets the
 /// capture count, `nest_save` of the original.
-#[derive(Debug, Clone, Copy)]
-struct NestSave {
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct NestSave {
     nest_depth: u16,
     reset_group: u16,
     max_group: u16,
@@ -72,10 +86,10 @@ struct NestSave {
 }
 
 /// The state of the pass over a pattern.
-pub(super) struct Parser<'a, 'b, U: CodeUnit = u8> {
+pub(super) struct Parser<'a, 'b, 'n, U: CodeUnit = u8, M: Memory = Heap> {
     pub(super) cb: &'b mut CompileBlock<'a, U>,
     /// The pattern as code units below 256, `CompileBlock::pattern`.
-    pub(super) pattern: &'a [u8],
+    pub(super) pattern: ByteView<'a, U>,
     /// The pattern itself, from which characters are read.
     pub(super) upattern: &'a [U],
     /// The position in the pattern.
@@ -84,7 +98,9 @@ pub(super) struct Parser<'a, 'b, U: CodeUnit = u8> {
     pub(super) xoptions: u32,
     pub(super) utf: bool,
     pub(super) auto_callout: bool,
-    pub(super) parsed: Vec<u32>,
+    pub(super) parsed: Parsed<'a>,
+    /// The groups with names so far, `cb->named_groups` of the original.
+    pub(super) names: NameList<'a, M>,
     /// The index of the last callout in the parsed pattern.
     pub(super) previous_callout: Option<usize>,
     /// The item before can take a quantifier.
@@ -99,8 +115,7 @@ pub(super) struct Parser<'a, 'b, U: CodeUnit = u8> {
     pub(super) inescq: bool,
     /// The count of open groups.
     pub(super) nest_depth: u16,
-    /// The nest stack.
-    nests: Vec<NestSave>,
+    nests: &'b mut Nests<'n, M>,
     /// Inside the name of a verb.
     pub(super) inverbname: bool,
     /// The index in the parsed pattern of the length of a verb name.
@@ -122,7 +137,7 @@ pub(super) struct Parser<'a, 'b, U: CodeUnit = u8> {
     pub(super) prev_expect_cond_assert: i32,
 }
 
-impl<U: CodeUnit> Parser<'_, '_, U> {
+impl<U: CodeUnit, M: Memory> Parser<'_, '_, '_, U, M> {
     /// The character types of the code unit at a position, from the
     /// tables. A unit above 255 has none, as `MAX_255` keeps it out of the
     /// tables in the original, whatever the tables say about the 0x80 that
@@ -231,7 +246,6 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
     fn escape_item(&mut self) -> Result<(), i32> {
         let after_backslash = self.ptr;
         let (escape, c) = match check_escape(
-            self.pattern,
             self.upattern,
             &mut self.ptr,
             self.options,
@@ -334,15 +348,17 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
         if self.nests.len() >= nest_stack_size::<U>() {
             return Err(ERR84);
         }
-        self.nests.push(NestSave {
+        let nest = NestSave {
             nest_depth: self.nest_depth,
             reset_group: groups,
             max_group: groups,
             flags,
             options: self.options & PARSE_TRACKED_OPTIONS,
             xoptions: self.xoptions & PARSE_TRACKED_EXTRA_OPTIONS,
-        });
-        Ok(())
+        };
+        // The arrays of the stack have room for every block that the
+        // limit above lets through, so this asks for no memory.
+        self.nests.push(nest).map_err(|_| ERR21)
     }
 
     /// Handles an opening parenthesis. The position is after it.
@@ -566,8 +582,9 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
         self.ptr += 1;
         if closing == b')' {
             self.nest_depth = self.nest_depth.wrapping_sub(1);
-            let count = self.nests.len();
-            if count >= 2 && self.nests[count - 2].nest_depth == self.nest_depth {
+            let below = self.nests.len().checked_sub(2);
+            let below = below.and_then(|index| self.nests.get(index));
+            if below.is_some_and(|below| below.nest_depth == self.nest_depth) {
                 self.nests.pop();
             } else if let Some(top) = self.nests.last_mut() {
                 top.nest_depth = self.nest_depth;
@@ -603,7 +620,7 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
     /// group the count of capture groups is the greatest of its branches.
     fn close_parenthesis(&mut self) -> Result<(), i32> {
         self.okquantifier = true;
-        if let Some(&top) = self.nests.last() {
+        if let Some(&mut top) = self.nests.last_mut() {
             if top.nest_depth == self.nest_depth {
                 self.options = (self.options & !PARSE_TRACKED_OPTIONS) | top.options;
                 self.xoptions = (self.xoptions & !PARSE_TRACKED_EXTRA_OPTIONS) | top.xoptions;
@@ -630,8 +647,11 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
     }
 
     /// The pass over a pattern that is a literal string.
-    fn parse_literal(&mut self) {
+    fn parse_literal(&mut self) -> Result<(), i32> {
         while self.ptr < self.pattern.len() {
+            if self.parsed.is_full() {
+                return Err(ERR63);
+            }
             let thisptr = self.ptr;
             let c = get_char_inc(self.upattern, &mut self.ptr, self.utf);
             if self.auto_callout {
@@ -639,6 +659,7 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
             }
             self.literal(c);
         }
+        Ok(())
     }
 
     /// The pass over a pattern that may contain meta-characters. An error
@@ -655,6 +676,12 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
         while self.ptr < end {
             if u32::from(self.nest_depth) > self.cb.parens_nest_limit {
                 return Err(ERR19);
+            }
+
+            // The original writes the elements of an item without a check
+            // and makes sure here that the item before left room.
+            if self.parsed.is_full() {
+                return Err(ERR63);
             }
 
             // When the last turn added something, the item before is the
@@ -703,7 +730,7 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
                     // quotation is allowed only when it is empty.
                     if self.expect_cond_assert > 0
                         && next == b'Q'
-                        && !pattern[self.ptr + 1..].starts_with(b"\\E")
+                        && !pattern.has_at(self.ptr + 1, b"\\E")
                     {
                         self.ptr -= 1;
                         return Err(ERR28);
@@ -725,7 +752,8 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
                 }
                 if c == u32::from(b'#') {
                     while self.ptr < end {
-                        if let Some(length) = self.cb.newline.at(pattern, self.ptr, self.utf) {
+                        let newline = &self.cb.newline;
+                        if let Some(length) = newline.at(self.upattern, self.ptr, self.utf) {
                             // A newline that is cut off by the end of an
                             // invalid UTF string ends at the end.
                             self.ptr = (self.ptr + length).min(end);
@@ -738,7 +766,7 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
             }
 
             // Skip a bracketed comment.
-            if c == u32::from(b'(') && pattern[self.ptr..].starts_with(b"?#") {
+            if c == u32::from(b'(') && pattern.has_at(self.ptr, b"?#") {
                 loop {
                     self.ptr += 1;
                     if self.ptr >= end || pattern[self.ptr] == b')' {
@@ -871,12 +899,14 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
 }
 
 /// Makes the state for a pass over the pattern of a compile block.
-pub(super) fn new_parser<'a, 'b, U: CodeUnit>(
+pub(super) fn new_parser<'a, 'b, 'n, U: CodeUnit, M: Memory>(
     ptr: usize,
     options: u32,
     xoptions: u32,
     cb: &'b mut CompileBlock<'a, U>,
-) -> Parser<'a, 'b, U> {
+    memory: ParseMemory<'a, M>,
+    nests: &'b mut Nests<'n, M>,
+) -> Parser<'a, 'b, 'n, U, M> {
     Parser {
         pattern: cb.pattern,
         upattern: cb.upattern,
@@ -885,16 +915,15 @@ pub(super) fn new_parser<'a, 'b, U: CodeUnit>(
         xoptions,
         utf: options & PCRE2_UTF != 0,
         auto_callout: options & PCRE2_AUTO_CALLOUT != 0,
-        // Most items take one element per code unit of the pattern, as
-        // the original reckons the size of its parsed pattern.
-        parsed: Vec::with_capacity(cb.pattern.len() + 16),
+        parsed: memory.parsed,
+        names: memory.names,
         previous_callout: None,
         okquantifier: false,
         meta_quantifier: 0,
         after_manual_callout: 0,
         inescq: false,
         nest_depth: 0,
-        nests: Vec::new(),
+        nests,
         inverbname: false,
         verblengthptr: 0,
         verbnamestart: 0,
@@ -908,61 +937,106 @@ pub(super) fn new_parser<'a, 'b, U: CodeUnit>(
     }
 }
 
-/// Parses a pattern from the given position into `cb.parsed_pattern`. On an
-/// error its number is returned and `cb.erroroffset` is set.
-pub(crate) fn parse_regex<U: CodeUnit>(
+/// The count of blocks that the nest stack of a pattern can need. Each
+/// block belongs to an opening parenthesis. The blocks on the stack are
+/// for different counts of open groups, from none up to one more than the
+/// limit on them, and the workspace of the original limits their count.
+fn most_nests<U: CodeUnit>(pattern: &[U], options: u32, parens_nest_limit: u32) -> usize {
+    if options & PCRE2_LITERAL != 0 {
+        return 0;
+    }
+    let opening = U::from_u32(u32::from(b'('));
+    let groups = pattern.iter().filter(|&&unit| unit == opening).count();
+    let levels = (parens_nest_limit as usize).saturating_add(2);
+    groups.min(levels).min(nest_stack_size::<U>())
+}
+
+/// Parses a pattern from the given position into the memory of
+/// `pcre2_compile()` for it. The parsed pattern and the groups with names
+/// are then in `cb`. On an error its number is returned and
+/// `cb.erroroffset` is set.
+pub(crate) fn parse_regex<'a, U: CodeUnit, M: Memory>(
     ptr: usize,
     options: u32,
     xoptions: u32,
-    cb: &mut CompileBlock<U>,
+    cb: &mut CompileBlock<'a, U>,
+    memory: ParseMemory<'a, M>,
 ) -> Result<(), i32> {
-    let mut parser = new_parser(ptr, options, xoptions, cb);
-
-    // Leading items for word and line matching, features for the benefit of
-    // pcre2grep.
-    if xoptions & PCRE2_EXTRA_MATCH_LINE != 0 {
-        parser.parsed.extend([META_CIRCUMFLEX, META_NOCAPTURE]);
-    } else if xoptions & PCRE2_EXTRA_MATCH_WORD != 0 {
-        parser
-            .parsed
-            .extend([META_ESCAPE + ESC_b as u32, META_NOCAPTURE]);
-    }
-
-    let result = if options & PCRE2_LITERAL != 0 {
-        parser.parse_literal();
+    let pattern = cb.upattern.get(ptr..).unwrap_or(&[]);
+    let nests = most_nests(pattern, options, cb.parens_nest_limit);
+    let caller = memory.names.memory();
+    with_levels(nests, caller, |nests: &mut Nests<'_, M>| {
+        let mut parser = new_parser(ptr, options, xoptions, cb, memory, nests);
+        let result = parser.parse_all();
+        let Parser {
+            cb,
+            parsed,
+            names,
+            ptr,
+            ..
+        } = parser;
+        if let Err(code) = result {
+            cb.erroroffset = ptr;
+            return Err(code);
+        }
+        // The pass has made sure that the last element had room.
+        let Some(parsed) = parsed.into_written() else {
+            cb.erroroffset = ptr;
+            return Err(ERR63);
+        };
+        cb.parsed_pattern = parsed;
+        cb.named_groups = names.into_groups();
         Ok(())
-    } else {
-        parser.parse()
-    };
-    if let Err(code) = result {
-        parser.cb.erroroffset = parser.ptr;
-        return Err(code);
+    })
+}
+
+impl<U: CodeUnit, M: Memory> Parser<'_, '_, '_, U, M> {
+    /// `parse_regex()` of the original. On an error the position is the
+    /// place of the error.
+    fn parse_all(&mut self) -> Result<(), i32> {
+        // Leading items for word and line matching, features for the
+        // benefit of pcre2grep.
+        if self.xoptions & PCRE2_EXTRA_MATCH_LINE != 0 {
+            self.parsed.extend([META_CIRCUMFLEX, META_NOCAPTURE]);
+        } else if self.xoptions & PCRE2_EXTRA_MATCH_WORD != 0 {
+            self.parsed
+                .extend([META_ESCAPE + ESC_b as u32, META_NOCAPTURE]);
+        }
+
+        if self.options & PCRE2_LITERAL != 0 {
+            self.parse_literal()?;
+        } else {
+            self.parse()?;
+        }
+
+        // The callout for the final item.
+        self.manage_callouts(self.ptr);
+
+        // Trailing items for word and line matching.
+        if self.xoptions & PCRE2_EXTRA_MATCH_LINE != 0 {
+            self.parsed.extend([META_KET, META_DOLLAR]);
+        } else if self.xoptions & PCRE2_EXTRA_MATCH_WORD != 0 {
+            self.parsed.extend([META_KET, META_ESCAPE + ESC_b as u32]);
+        }
+
+        // The element that ends the parsed pattern needs room as well.
+        if self.parsed.is_full() {
+            return Err(ERR63);
+        }
+        self.parsed.push(META_END);
+
+        // All groups must be closed.
+        if self.nest_depth != 0 {
+            return Err(ERR14);
+        }
+        Ok(())
     }
-
-    // The callout for the final item.
-    parser.manage_callouts(parser.ptr);
-
-    // Trailing items for word and line matching.
-    if xoptions & PCRE2_EXTRA_MATCH_LINE != 0 {
-        parser.parsed.extend([META_KET, META_DOLLAR]);
-    } else if xoptions & PCRE2_EXTRA_MATCH_WORD != 0 {
-        parser.parsed.extend([META_KET, META_ESCAPE + ESC_b as u32]);
-    }
-
-    parser.parsed.push(META_END);
-    parser.cb.parsed_pattern = std::mem::take(&mut parser.parsed);
-
-    // All groups must be closed.
-    if parser.nest_depth != 0 {
-        parser.cb.erroroffset = parser.ptr;
-        return Err(ERR14);
-    }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::escape::{ESC_z, ESC_A, ESC_B, ESC_G, ESC_K, ESC_Z, REPEAT_UNLIMITED};
+    use super::super::test_support::parse_regex;
     use super::super::test_support::*;
     use super::*;
     use crate::internal::{PCRE2_DUPCAPUSED, PCRE2_HASBKPORX, PCRE2_JCHANGED};
@@ -1215,7 +1289,7 @@ mod tests {
         let parse_nl = |pattern: &[u8], newline| {
             let mut cb = block(pattern, newline);
             parse_regex(0, PCRE2_EXTENDED, 0, &mut cb).unwrap();
-            cb.parsed_pattern
+            cb.parsed_pattern.to_vec()
         };
         let crlf = Newline {
             nltype: NLTYPE_FIXED,
@@ -1433,33 +1507,35 @@ mod tests {
     #[test]
     fn automatic_callout_is_reused_when_nothing_follows_it() {
         let mut cb = block(b"", LF);
-        let mut parser = new_parser(0, PCRE2_AUTO_CALLOUT, 0, &mut cb);
-        parser.manage_callouts(3);
-        parser.manage_callouts(5);
-        assert_eq!(parser.parsed, [META_CALLOUT_NUMBER, 5, 2, 255]);
-        // An item in between asks for a new callout.
-        parser.parsed.push(A);
-        parser.manage_callouts(6);
-        assert_eq!(
-            parser.parsed,
-            [
-                META_CALLOUT_NUMBER,
-                5,
-                1,
-                255,
-                A,
-                META_CALLOUT_NUMBER,
-                6,
-                0,
-                255
-            ]
-        );
+        with_parser(PCRE2_AUTO_CALLOUT, 0, &mut cb, |parser| {
+            parser.manage_callouts(3);
+            parser.manage_callouts(5);
+            assert_eq!(parser.parsed.written(), [META_CALLOUT_NUMBER, 5, 2, 255]);
+            // An item in between asks for a new callout.
+            parser.parsed.push(A);
+            parser.manage_callouts(6);
+            assert_eq!(
+                parser.parsed.written(),
+                [
+                    META_CALLOUT_NUMBER,
+                    5,
+                    1,
+                    255,
+                    A,
+                    META_CALLOUT_NUMBER,
+                    6,
+                    0,
+                    255
+                ]
+            );
+        });
 
         // Without automatic callouts nothing is added.
         let mut cb = block(b"", LF);
-        let mut parser = new_parser(0, 0, 0, &mut cb);
-        parser.manage_callouts(3);
-        assert!(parser.parsed.is_empty());
+        with_parser(0, 0, &mut cb, |parser| {
+            parser.manage_callouts(3);
+            assert!(parser.parsed.written().is_empty());
+        });
     }
 
     const KET: u32 = META_KET;
@@ -1765,9 +1841,10 @@ mod tests {
     /// Parses a pattern and returns the options at the end of the pass.
     fn final_options(pattern: &[u8], options: u32, xoptions: u32) -> (u32, u32) {
         let mut cb = block(pattern, LF);
-        let mut parser = new_parser(0, options, xoptions, &mut cb);
-        parser.parse().unwrap();
-        (parser.options, parser.xoptions)
+        with_parser(options, xoptions, &mut cb, |parser| {
+            parser.parse().unwrap();
+            (parser.options, parser.xoptions)
+        })
     }
 
     /// The numbers of the capture groups of a pattern in the order of their

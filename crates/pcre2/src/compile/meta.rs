@@ -315,8 +315,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
 
-    use super::super::parse::parse_regex;
-    use super::super::test_support::{block, LF};
+    use super::super::test_support::{block, parse_regex, LF};
     use super::*;
 
     /// The numeric definitions of a text whose names start with `META_`.

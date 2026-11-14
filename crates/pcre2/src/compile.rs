@@ -1,6 +1,7 @@
 //! Compilation of a pattern. After pcre2_compile.c.
 
 mod anchor;
+pub(crate) mod byte_view;
 mod cgroup;
 mod class;
 mod class_ranges;
@@ -9,11 +10,14 @@ mod errors;
 pub(crate) mod escape;
 mod generate;
 mod lookbehind;
+#[cfg(test)]
+mod memory_tests;
 mod meta;
 mod parse;
 mod parse_assert;
 mod parse_class;
 mod parse_cond;
+mod parse_memory;
 mod parse_name;
 mod parse_ref;
 mod parse_ucp;
@@ -22,8 +26,13 @@ mod repeat;
 #[cfg(test)]
 mod test_support;
 
+use self::byte_view::ByteView;
 use self::errors::*;
 use self::generate::{compile_work_size, max_pattern_size, Generator};
+use self::parse_memory::{
+    parsed_size_needed, NameList, ParseMemory, Parsed, GROUPINFO_DEFAULT_SIZE,
+    NAMED_GROUP_LIST_SIZE, PARSED_PATTERN_DEFAULT_SIZE, SHORT_PARSED_PATTERN_SIZE,
+};
 use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::context::CompileContext;
@@ -517,8 +526,8 @@ impl<U: CodeUnit> std::ops::Deref for RealCode<'_, U> {
 /// original.
 pub(crate) struct CompileBlock<'a, U: CodeUnit = u8> {
     /// The pattern as the parser compares it with ASCII characters,
-    /// where a code unit above 255 stands as 0x80. See `byte_view`.
-    pub pattern: &'a [u8],
+    /// where a code unit above 255 stands as 0x80.
+    pub pattern: ByteView<'a, U>,
     /// The pattern itself, from which the characters are read.
     pub upattern: &'a [U],
     /// The table of character types.
@@ -570,14 +579,17 @@ pub(crate) struct CompileBlock<'a, U: CodeUnit = u8> {
     pub had_pruneorskip: bool,
     /// The pattern has a call of a group or of the whole pattern.
     pub had_recurse: bool,
-    /// The groups with names, in the order of the pattern.
-    pub named_groups: Vec<cgroup::NamedGroup>,
+    /// The groups with names, in the order of the pattern. The first pass
+    /// leaves them here, in the memory of `pcre2_compile()` for them.
+    pub named_groups: &'a [cgroup::NamedGroup],
     /// The size of an entry of the name table.
     pub name_entry_size: u16,
     /// A name stands for more than one group. The original sets this and
     /// reads the mark in the entries of the list instead.
     pub dupnames: bool,
-    pub parsed_pattern: Vec<u32>,
+    /// The parsed pattern, which the first pass leaves here. It stands in
+    /// the memory of `pcre2_compile()` for it.
+    pub parsed_pattern: &'a mut [u32],
     /// The lists of groups after calls, which the first run of the code
     /// generator works out and the second run takes in the same order.
     pub recurse_args: std::collections::VecDeque<cgroup::RecurseArguments>,
@@ -633,18 +645,17 @@ fn pattern_start<U: CodeUnit>(
     options: u32,
     ccontext: &CompileContext,
 ) -> Result<Start, CompileError> {
-    start_of(upattern, &byte_view(upattern), options, ccontext)
+    start_of(upattern, options, ccontext)
 }
 
 /// The first part of `pcre2_compile()`. Checks the options and reads the
-/// items at the start of the pattern. `pattern` is its view as bytes, see
-/// `byte_view`.
+/// items at the start of the pattern.
 fn start_of<U: CodeUnit>(
     upattern: &[U],
-    pattern: &[u8],
     mut options: u32,
     ccontext: &CompileContext,
 ) -> Result<Start, CompileError> {
+    let pattern = ByteView::new(upattern);
     // PCRE2_MATCH_INVALID_UTF implies UTF.
     if options & PCRE2_MATCH_INVALID_UTF != 0 {
         options |= PCRE2_UTF;
@@ -695,12 +706,11 @@ fn start_of<U: CodeUnit>(
     // Unless PCRE2_LITERAL is set, check for global one-time option settings
     // at the start of the pattern.
     if options & PCRE2_LITERAL == 0 {
-        while patlen - skipatstart >= 2 && pattern[skipatstart..].starts_with(b"(*") {
-            let rest = &pattern[skipatstart + 2..];
+        while patlen - skipatstart >= 2 && pattern.has_at(skipatstart, b"(*") {
             let utf_item = (utf_item::<U>(), Pso::Opt(PCRE2_UTF));
             let Some(&(name, pso)) = std::iter::once(&utf_item)
                 .chain(PSO_LIST)
-                .find(|(name, _)| rest.starts_with(name))
+                .find(|(name, _)| pattern.has_at(skipatstart + 2, name))
             else {
                 break;
             };
@@ -876,19 +886,46 @@ fn set_recursion_offsets<U: CodeUnit>(code: &mut [U], utf: bool) -> Result<(), i
     Ok(())
 }
 
-/// The pattern as code units below 256, for the parts of the compiler that
-/// compare them with ASCII characters. A code unit above 255 stands as 0x80,
-/// which is no ASCII character and has no character type, as `MAX_255`
-/// keeps such units out of the tables in the original. Characters are read
-/// from the pattern itself. An 8-bit pattern is its own view.
-pub(crate) fn byte_view<U: CodeUnit>(pattern: &[U]) -> std::borrow::Cow<'_, [u8]> {
-    match U::as_bytes(pattern) {
-        Some(bytes) => std::borrow::Cow::Borrowed(bytes),
-        None => pattern
-            .iter()
-            .map(|unit| u8::try_from(unit.to_u32()).unwrap_or(0x80))
-            .collect(),
+/// The blocks that `pcre2_compile()` asks the caller for after the first
+/// pass has begun, when its arrays on the stack are too small. The call
+/// gives them back when it ends, in the order of the original,
+/// pcre2_compile.c, EXIT.
+struct Scratch<'m, M: Memory> {
+    /// The groups with names, for more than `NAMED_GROUP_LIST_SIZE`.
+    names: Option<M::Block<cgroup::NamedGroup>>,
+    groupinfo: Groupinfo<M>,
+    memory: &'m M,
+}
+
+/// Where the lengths of the groups are, which the check of the lookbehinds
+/// keeps. `cb.groupinfo` of the original.
+enum Groupinfo<M: Memory> {
+    /// In the array on the stack.
+    Stack,
+    Block(M::Block<u32>),
+    /// The request for a block failed. The original then has a null
+    /// pointer here, which it passes to the free function of the caller.
+    Refused,
+}
+
+impl<M: Memory> Drop for Scratch<'_, M> {
+    fn drop(&mut self) {
+        self.names = None;
+        match std::mem::replace(&mut self.groupinfo, Groupinfo::Stack) {
+            Groupinfo::Refused => self.memory.free_null(),
+            // A block goes back here.
+            Groupinfo::Stack | Groupinfo::Block(_) => {}
+        }
     }
+}
+
+/// Runs a part of a compilation with an array of zeros on the stack. The
+/// array is in a call of its own, so the stack has no array but the one
+/// that the pattern needs.
+#[inline(never)]
+fn with_array<R, const N: usize>(run: impl FnOnce(&mut [u32]) -> R) -> R {
+    let mut array = [0u32; N];
+    run(&mut array)
 }
 
 /// `pcre2_compile()`. Compiles a pattern with the given `PCRE2_` options.
@@ -904,8 +941,10 @@ pub fn compile<U: CodeUnit>(
 /// `pcre2_compile()` with the memory functions of a caller. The compiled
 /// pattern is one block of them with the size that the original asks for,
 /// which is requested when the first run of the code generator has found
-/// the length of the code. A failed request gives the error of the original
-/// for no memory.
+/// the length of the code. The passes before it have the arrays of the
+/// original on the stack and ask for the blocks of the original when a
+/// pattern needs more, which go back when the call ends. A failed request
+/// gives the error of the original for no memory.
 pub fn compile_in<U: CodeUnit, M: Memory>(
     upattern: &[U],
     options: u32,
@@ -914,19 +953,68 @@ pub fn compile_in<U: CodeUnit, M: Memory>(
 ) -> Result<Code<U, M>, CompileError> {
     let default_context = CompileContext::new();
     let ccontext = ccontext.unwrap_or(&default_context);
-
-    let view = byte_view(upattern);
-    let pattern = &view[..];
-    let start = start_of(upattern, pattern, options, ccontext)?;
+    let start = start_of(upattern, options, ccontext)?;
 
     // Put the newline convention into the form that the code tests. A
     // context accepts no other convention.
     let newline = Newline::from_convention(start.newline)
         .ok_or(CompileError::new(ERR56, start.skipatstart))?;
 
+    // The blocks of the passes go back in the order of the original when
+    // the call ends. That is the parsed pattern, which is declared last
+    // here, the groups with names and the lengths of the groups.
+    let mut scratch = Scratch {
+        names: None,
+        groupinfo: Groupinfo::Stack,
+        memory,
+    };
+    let mut parsed_block = None;
+
+    // The parsed pattern needs no more elements than this. The original
+    // has an array on its stack for them, and a pattern that needs more
+    // gets a block. Without memory for it the original gives this error.
+    let no_memory = CompileError::new(ERR21, 0);
+    let real_pattern = upattern.get(start.skipatstart..).unwrap_or(&[]);
+    let extra_options = ccontext.compile_extra_options();
+    let parsed_size = parsed_size_needed(real_pattern, start.utf, start.options, extra_options)
+        .ok_or(no_memory)?;
+    let mut rest = |room: &mut [u32]| {
+        let parsed = Parsed::new(room, parsed_size);
+        compile_parsed(upattern, &start, newline, ccontext, parsed, &mut scratch)
+    };
+    if parsed_size > PARSED_PATTERN_DEFAULT_SIZE {
+        let bytes = parsed_size.checked_mul(size_of::<u32>()).ok_or(no_memory)?;
+        let block = memory.block::<u32>(bytes).ok_or(no_memory)?;
+        rest(parsed_block.insert(block).extend(parsed_size))
+    } else if parsed_size > SHORT_PARSED_PATTERN_SIZE {
+        with_array::<_, PARSED_PATTERN_DEFAULT_SIZE>(rest)
+    } else {
+        // An array is set to zeros before its use, which the original does
+        // without. So a short pattern, as most are, has a short array.
+        with_array::<_, SHORT_PARSED_PATTERN_SIZE>(rest)
+    }
+}
+
+/// `pcre2_compile()` from its first pass on, which writes the parsed
+/// pattern to the room that it is given.
+fn compile_parsed<U: CodeUnit, M: Memory>(
+    upattern: &[U],
+    start: &Start,
+    newline: Newline,
+    ccontext: &CompileContext,
+    parsed: Parsed,
+    scratch: &mut Scratch<M>,
+) -> Result<Code<U, M>, CompileError> {
+    let memory = scratch.memory;
+    let mut named_groups = [cgroup::NamedGroup::default(); NAMED_GROUP_LIST_SIZE];
+    let parse_memory = ParseMemory {
+        parsed,
+        names: NameList::new(&mut named_groups, &mut scratch.names, memory),
+    };
+
     let tables = ccontext.character_tables();
     let mut cb = CompileBlock {
-        pattern,
+        pattern: ByteView::new(upattern),
         upattern,
         ctypes: &tables[CTYPES_OFFSET..],
         fcc: &tables[FCC_OFFSET..],
@@ -950,10 +1038,10 @@ pub fn compile_in<U: CodeUnit, M: Memory>(
         had_accept: false,
         had_pruneorskip: false,
         had_recurse: false,
-        named_groups: Vec::new(),
+        named_groups: &[],
         name_entry_size: 0,
         dupnames: false,
-        parsed_pattern: Vec::new(),
+        parsed_pattern: &mut [],
         recurse_args: Default::default(),
         class_ranges: std::collections::VecDeque::new(),
         char_lists_size: 0,
@@ -966,6 +1054,7 @@ pub fn compile_in<U: CodeUnit, M: Memory>(
         start.external_options,
         start.xoptions,
         &mut cb,
+        parse_memory,
     ) {
         return Err(CompileError::new(code, cb.erroroffset));
     }
@@ -973,10 +1062,13 @@ pub fn compile_in<U: CodeUnit, M: Memory>(
     // The check of the lookbehinds and the code generator take no stack
     // for the depth of the pattern. They run on the stack of the caller,
     // and so does the stack guard of the caller.
-    let sizes = measure_code(&mut cb, &start, ccontext)?;
+    if cb.has_lookbehind {
+        measure_lookbehinds(&mut cb, &mut scratch.groupinfo, memory)?;
+    }
+    let sizes = measure_code(&mut cb, start, ccontext)?;
 
     // The block of the pattern, the one request that stays after the call.
-    // An error from here on gives it back.
+    // An error from here on gives it back before the blocks of the passes.
     let units = sizes.blocksize::<U>() / unit_bytes::<U>();
     let no_memory = CompileError::new(ERR21, 0);
     let mut block = memory.block::<U>(sizes.blocksize::<U>()).ok_or(no_memory)?;
@@ -986,7 +1078,7 @@ pub fn compile_in<U: CodeUnit, M: Memory>(
     // The scans of the code after it for the anchoring, the first code
     // unit and the study work in the block and take no stack for the depth
     // of the pattern either.
-    let header = write_code(&mut cb, &start, ccontext, &sizes, parts)?;
+    let header = write_code(&mut cb, start, ccontext, &sizes, parts)?;
     Code::in_block(header, tables, block, memory).ok_or(CompileError::new(ERR23, 0))
 }
 
@@ -1010,22 +1102,42 @@ impl Sizes {
     }
 }
 
+/// The part of `pcre2_compile()` that sets the lengths of the branches of
+/// the lookbehinds. A reference or a call inside one is measured by the
+/// group it refers to, and the check keeps the lengths of the groups that
+/// it has measured, two values for each group. They are in an array on the
+/// stack, as in the original, or in a block of the caller for a pattern
+/// with more groups than the array has room for.
+fn measure_lookbehinds<U: CodeUnit, M: Memory>(
+    cb: &mut CompileBlock<U>,
+    block: &mut Groupinfo<M>,
+    memory: &M,
+) -> Result<(), CompileError> {
+    let mut stack_groupinfo = [0u32; GROUPINFO_DEFAULT_SIZE];
+    let groups = cb.bracount as usize;
+    let groupinfo = if groups >= GROUPINFO_DEFAULT_SIZE / 2 {
+        let count = 2 * (groups + 1);
+        let got = memory.block::<u32>(count * size_of::<u32>());
+        *block = got.map_or(Groupinfo::Refused, Groupinfo::Block);
+        match block {
+            Groupinfo::Block(block) if block.capacity() >= count => block.extend(count),
+            _ => return Err(CompileError::new(ERR21, 0)),
+        }
+    } else {
+        &mut stack_groupinfo[..]
+    };
+    lookbehind::check_lookbehinds(cb, groupinfo)
+        .map_err(|code| CompileError::new(code, cb.erroroffset))
+}
+
 /// The part of `pcre2_compile()` after the first pass that finds the size
-/// of the compiled pattern. It sets the lengths of the lookbehinds and
-/// runs the code generator for the first time, in a workspace.
+/// of the compiled pattern. It runs the code generator for the first time,
+/// in a workspace.
 fn measure_code<U: CodeUnit>(
     cb: &mut CompileBlock<U>,
     start: &Start,
     ccontext: &CompileContext,
 ) -> Result<Sizes, CompileError> {
-    // The branches of the lookbehinds get their lengths. A reference or a
-    // call inside one is measured by the group it refers to.
-    if cb.has_lookbehind {
-        if let Err(code) = lookbehind::check_lookbehinds(cb) {
-            return Err(CompileError::new(code, cb.erroroffset));
-        }
-    }
-
     // The first run of the code generator finds the length of the code.
     // An error that sets no offset of its own is at the end of the pattern.
     cb.erroroffset = cb.upattern.len();
@@ -1099,7 +1211,7 @@ fn write_code<U: CodeUnit>(
         if cb.named_groups[index].length > 0 {
             tablecount = cgroup::add_name_to_table(
                 cb.upattern,
-                &cb.named_groups,
+                cb.named_groups,
                 index,
                 name_table,
                 entry_size,
@@ -2183,6 +2295,33 @@ mod tests {
         );
     }
 
+    // The results are the ones of the 16-bit and 32-bit libraries of the
+    // original, in which a newline is a code unit of any value.
+    #[test]
+    fn wide_newline_ends_a_comment_in_extended_mode() {
+        fn code_of<U: CodeUnit>(units: &[u32], options: u32) -> Vec<U> {
+            let units: Vec<U> = units.iter().map(|&unit| U::from_u32(unit)).collect();
+            let mut context = CompileContext::new();
+            context.set_newline(PCRE2_NEWLINE_ANY);
+            let code = compile(&units, options | PCRE2_EXTENDED, Some(&context));
+            code.expect("a pattern").real_code().code.to_vec()
+        }
+        fn check<U: CodeUnit>() {
+            let (a, b, hash, x) = (0x61, 0x62, 0x23, 0x78);
+            for options in [0, PCRE2_UTF] {
+                let plain = code_of::<U>(&[a, b], options);
+                for newline in [0x0a, 0x85, 0x2028, 0x2029] {
+                    let commented = code_of::<U>(&[a, hash, x, newline, b], options);
+                    assert_eq!(commented, plain, "{newline:#x} in {} bits", U::WIDTH);
+                }
+                let commented = code_of::<U>(&[a, hash, x, 0x100, b], options);
+                assert_eq!(commented, code_of::<U>(&[a], options));
+            }
+        }
+        check::<u16>();
+        check::<u32>();
+    }
+
     /// Compiles a pattern of 8-bit text in a width with the memory
     /// functions of a test.
     fn recorded<U: CodeUnit>(
@@ -2194,9 +2333,10 @@ mod tests {
         compile_in(&pattern, options, None, memory)
     }
 
-    // The workspaces of the compiler are still memory of Rust, so the
-    // memory functions see the block of the pattern alone. Its sizes are
-    // the ones of the original in tests/original_memory.txt.
+    // The lists of the code generator are still memory of Rust, so for
+    // these patterns the memory functions see the block of the pattern
+    // alone. Its sizes are the ones of the original in
+    // tests/original_memory.txt.
     #[test]
     fn pattern_is_one_block_of_the_size_of_the_original() {
         let memory = Recorder::default();
@@ -2226,9 +2366,8 @@ mod tests {
         let utf = PCRE2_UTF;
         let cases = [
             (names(20), 0, 479),
-            (names(21), 0, 495),
             ("a".repeat(1023), 0, 2205),
-            ("(a)".repeat(128) + "(?<=b)", 0, 1450),
+            ("(a)".repeat(127) + "(?<=b)", 0, 1440),
             ("[a-z\\d]+[^x]".to_string(), 0, 195),
             ("[a-z]".to_string(), utf, 192),
             ("[a-c\\x{100}-\\x{200}x]".to_string(), utf, 201),
@@ -2282,7 +2421,7 @@ mod tests {
     fn code_generator_stops_when_its_room_is_too_small() {
         let run = |room: usize, lengthrun: bool| {
             let mut cb = test_support::block(b"abc(d|e)+f", test_support::LF);
-            parse::parse_regex(0, 0, 0, &mut cb).expect("a parsed pattern");
+            test_support::parse_regex(0, 0, 0, &mut cb).expect("a parsed pattern");
             let mut room = vec![0u8; room];
             let mut generator = Generator::new(&mut cb, &mut room, lengthrun);
             generator.put(0, OP_BRA);

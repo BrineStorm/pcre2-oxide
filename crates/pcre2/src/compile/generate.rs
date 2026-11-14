@@ -267,7 +267,7 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
     /// The element of the parsed pattern at an index. Past the end it is
     /// the code that ends a parsed pattern.
     pub(super) fn at(&self, index: usize) -> u32 {
-        parsed_at(&self.cb.parsed_pattern, index)
+        parsed_at(self.cb.parsed_pattern, index)
     }
 
     /// Writes a code unit. The first run keeps inside its workspace by
@@ -1246,7 +1246,7 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
         let pattern = self.cb.upattern;
         let name = pattern.get(offset..offset.saturating_add(length));
         let found = name
-            .and_then(|name| find_named_group(pattern, &self.cb.named_groups, name))
+            .and_then(|name| find_named_group(pattern, self.cb.named_groups, name))
             .copied();
         let (Some(name), Some(ng)) = (name, found) else {
             self.cb.erroroffset = offset;
@@ -1342,7 +1342,7 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
     /// The offset into the pattern that is stored after an element of
     /// the parsed pattern.
     pub(super) fn offset_after(&self, index: usize) -> usize {
-        parsed_offset_after(&self.cb.parsed_pattern, index)
+        parsed_offset_after(self.cb.parsed_pattern, index)
     }
 
     /// Changes an element of the parsed pattern.
@@ -1405,7 +1405,7 @@ impl<'a, 'b, U: CodeUnit> Generator<'a, 'b, U> {
         let pattern = self.cb.upattern;
         let name = pattern.get(offset..offset.saturating_add(length));
         let found = name
-            .and_then(|name| find_named_group(pattern, &self.cb.named_groups, name))
+            .and_then(|name| find_named_group(pattern, self.cb.named_groups, name))
             .copied();
 
         let Some(ng) = found else {

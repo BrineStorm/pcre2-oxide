@@ -160,7 +160,7 @@ struct Checker<'a, 'b, U: CodeUnit = u8> {
     cb: &'b mut CompileBlock<'a, U>,
     /// Two elements for each capture group. The first has the flags and
     /// the greatest length of the group, the second its least length.
-    groupinfo: Vec<u32>,
+    groupinfo: &'b mut [u32],
     /// The count of branches measured so far.
     loopcount: u32,
     /// The groups that are being measured through a reference or a call,
@@ -172,17 +172,18 @@ struct Checker<'a, 'b, U: CodeUnit = u8> {
 }
 
 /// Sets the lengths of all lookbehinds of the parsed pattern. On an error
-/// its number is returned and `cb.erroroffset` is set.
-pub(crate) fn check_lookbehinds<U: CodeUnit>(cb: &mut CompileBlock<U>) -> Result<(), i32> {
-    // Without memory for the lengths of the groups the original gives
-    // this error, in `pcre2_compile()`.
-    let size = 2 * (cb.bracount as usize + 1);
-    let mut groupinfo = Vec::new();
-    if groupinfo.try_reserve_exact(size).is_err() {
+/// its number is returned and `cb.erroroffset` is set. `groupinfo` is the
+/// memory of `pcre2_compile()` for the lengths of the groups, zeros with
+/// two elements for each capture group and for the whole pattern.
+pub(crate) fn check_lookbehinds<U: CodeUnit>(
+    cb: &mut CompileBlock<U>,
+    groupinfo: &mut [u32],
+) -> Result<(), i32> {
+    // The original has this error without memory for the lengths.
+    if groupinfo.len() < 2 * (cb.bracount as usize + 1) {
         cb.erroroffset = 0;
         return Err(ERR21);
     }
-    groupinfo.resize(size, 0);
     let mut checker = Checker {
         cb,
         groupinfo,
@@ -196,12 +197,12 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
     /// The element of the parsed pattern at an index. Past the end it is
     /// the code that ends a parsed pattern.
     fn at(&self, index: usize) -> u32 {
-        parsed_at(&self.cb.parsed_pattern, index)
+        parsed_at(self.cb.parsed_pattern, index)
     }
 
     /// The offset into the pattern that is stored after an element.
     fn offset_after(&self, index: usize) -> usize {
-        parsed_offset_after(&self.cb.parsed_pattern, index)
+        parsed_offset_after(self.cb.parsed_pattern, index)
     }
 
     /// Runs `check_lookbehinds()` for the whole parsed pattern. A function
@@ -287,7 +288,7 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
                 if groupinfo & GI_SET_FIXED_LENGTH != 0 {
                     let mut end = group.pptr;
                     if group.isinline {
-                        end = parsed_skip(&self.cb.parsed_pattern, end, Skip::Ket).ok_or(ERR90)?;
+                        end = parsed_skip(self.cb.parsed_pattern, end, Skip::Ket).ok_or(ERR90)?;
                     }
                     return Ok(Action::Return(Returned {
                         end,
@@ -353,7 +354,7 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
         // The search for the end starts inside the group. A reference from
         // inside the group is a recursion, and so is a group that is being
         // measured already.
-        let gptrend = parsed_skip(&self.cb.parsed_pattern, gptr + 1, Skip::Ket).ok_or(ERR90)?;
+        let gptrend = parsed_skip(self.cb.parsed_pattern, gptr + 1, Skip::Ket).ok_or(ERR90)?;
         if branch.pptr > gptr && branch.pptr < gptrend {
             return Err(ERR25);
         }
@@ -474,7 +475,7 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
                     // still to find.
                     META_ACCEPT | META_FAIL => {
                         b.pptr =
-                            parsed_skip(&self.cb.parsed_pattern, b.pptr, Skip::Alt).ok_or(ERR90)?;
+                            parsed_skip(self.cb.parsed_pattern, b.pptr, Skip::Alt).ok_or(ERR90)?;
                         break;
                     }
 
@@ -495,7 +496,7 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
                     META_CLASS | META_CLASS_NOT => {
                         itemlength = 1;
                         itemminlength = 1;
-                        b.pptr = parsed_skip(&self.cb.parsed_pattern, b.pptr, Skip::Class)
+                        b.pptr = parsed_skip(self.cb.parsed_pattern, b.pptr, Skip::Class)
                             .ok_or(ERR90)?;
                     }
 
@@ -569,7 +570,7 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
                         let name = self.cb.upattern.get(offset..offset.saturating_add(length));
                         let found = name
                             .and_then(|name| {
-                                find_named_group(self.cb.upattern, &self.cb.named_groups, name)
+                                find_named_group(self.cb.upattern, self.cb.named_groups, name)
                             })
                             .map(|ng| (ng.number, ng.hash_dup & NAMED_GROUP_IS_DUPNAME != 0));
                         let Some((number, is_dupname)) = found else {
@@ -611,7 +612,7 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
                     // A DEFINE group is never run in place, so it adds no
                     // length.
                     META_COND_DEFINE => {
-                        b.pptr = parsed_skip(&self.cb.parsed_pattern, b.pptr + 1, Skip::Ket)
+                        b.pptr = parsed_skip(self.cb.parsed_pattern, b.pptr + 1, Skip::Ket)
                             .ok_or(ERR90)?;
                     }
 
@@ -865,7 +866,6 @@ impl<U: CodeUnit> Checker<'_, '_, U> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::parse::parse_regex;
     use super::super::test_support::*;
     use super::*;
     use crate::consts::*;
@@ -881,16 +881,23 @@ mod tests {
         cb.external_options = options;
         parse_regex(0, options, 0, &mut cb).map_err(|code| (code, cb.erroroffset))?;
         assert!(cb.has_lookbehind, "the pattern has no lookbehind");
-        check_lookbehinds(&mut cb).map_err(|code| (code, cb.erroroffset))?;
+        check(&mut cb).map_err(|code| (code, cb.erroroffset))?;
         Ok(cb)
+    }
+
+    /// Sets the lengths of the lookbehinds with memory of the test for the
+    /// lengths of the groups.
+    fn check(cb: &mut CompileBlock<'_>) -> Result<(), i32> {
+        let mut groupinfo = vec![0; 2 * (cb.bracount as usize + 1)];
+        check_lookbehinds(cb, &mut groupinfo)
     }
 
     /// The parsed pattern with the lengths of its lookbehinds, without the
     /// final `META_END`.
     fn checked_with(pattern: &[u8], options: u32) -> Result<Vec<u32>, (i32, usize)> {
-        let mut cb = checked_block(pattern, options)?;
-        assert_eq!(cb.parsed_pattern.pop(), Some(META_END));
-        Ok(cb.parsed_pattern)
+        let mut parsed = checked_block(pattern, options)?.parsed_pattern.to_vec();
+        assert_eq!(parsed.pop(), Some(META_END));
+        Ok(parsed)
     }
 
     fn checked(pattern: &[u8]) -> Result<Vec<u32>, (i32, usize)> {
@@ -1315,7 +1322,7 @@ mod tests {
         let mut cb = block(b"(?<=ab?)", LF);
         cb.max_varlookbehind = 1;
         parse_regex(0, 0, 0, &mut cb).unwrap();
-        assert_eq!(check_lookbehinds(&mut cb), Err(ERR100));
+        assert_eq!(check(&mut cb), Err(ERR100));
         assert_eq!(cb.erroroffset, 0);
     }
 
@@ -1343,7 +1350,7 @@ mod tests {
         let mut cb = block(pattern, LF);
         cb.parens_nest_limit = 5000;
         parse_regex(0, 0, 0, &mut cb).map_err(|code| (code, cb.erroroffset))?;
-        let result = with_small_stack(|| check_lookbehinds(&mut cb));
+        let result = with_small_stack(|| check(&mut cb));
         match result {
             Ok(()) => Ok(cb.max_lookbehind),
             Err(code) => Err((code, cb.erroroffset)),

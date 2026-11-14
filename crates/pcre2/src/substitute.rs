@@ -12,7 +12,7 @@
 
 use crate::code_unit::CodeUnit;
 use crate::code_unit::{forward_char, get_char_inc, get_char_len, ord2utf};
-use crate::compile::byte_view;
+use crate::compile::byte_view::ByteView;
 use crate::compile::escape::{check_escape, ESC_b, ESC_g, ESC_v, ESC_E, ESC_Q};
 use crate::compile::Code;
 use crate::config::MAX_NAME_SIZE;
@@ -413,13 +413,8 @@ impl<U: CodeUnit> Output<'_, U> {
 /// is set for the last text, which only `}` ends. The position moves to
 /// the end character, or to where an error was found. `text` is the
 /// replacement up to its current end. Returns 0 or an error code.
-fn find_text_end<U: CodeUnit>(
-    code: &Code<U>,
-    view: &[u8],
-    text: &[U],
-    ptrptr: &mut usize,
-    last: bool,
-) -> i32 {
+fn find_text_end<U: CodeUnit>(code: &Code<U>, text: &[U], ptrptr: &mut usize, last: bool) -> i32 {
+    let view = ByteView::new(text);
     let end = text.len();
     let mut nestlevel = 0u32;
     let mut literal = false;
@@ -455,7 +450,6 @@ fn find_text_end<U: CodeUnit>(
             ptr += 1;
             let re = code.real_code();
             let escape = check_escape(
-                &view[..end],
                 text,
                 &mut ptr,
                 re.overall_options,
@@ -521,7 +515,7 @@ struct Substitution<'a, U: CodeUnit> {
     replacement: &'a [U],
     /// The replacement as code units below 256 for the comparisons with
     /// ASCII characters, as the compiler has its pattern.
-    rview: &'a [u8],
+    rview: ByteView<'a, U>,
     /// The options of the substitution without the ones of the match.
     suboptions: u32,
     partial: bool,
@@ -857,10 +851,10 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
                 if special != b'+' && special != b'-' {
                     return Err(at(PCRE2_ERROR_BADSUBSTITUTION, *ptr));
                 }
-                let (view, text) = (&replacement[..repend], &units[..repend]);
+                let text = &units[..repend];
                 *ptr += 1;
                 let start = *ptr;
-                let rc = find_text_end(code, view, text, ptr, special == b'-');
+                let rc = find_text_end(code, text, ptr, special == b'-');
                 if rc != 0 {
                     return Err(at(rc, *ptr));
                 }
@@ -869,7 +863,7 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
                 if special == b'+' && replacement[*ptr] == b':' {
                     *ptr += 1;
                     let start = *ptr;
-                    let rc = find_text_end(code, view, text, ptr, true);
+                    let rc = find_text_end(code, text, ptr, true);
                     if rc != 0 {
                         return Err(at(rc, *ptr));
                     }
@@ -963,7 +957,6 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
         *ptr += 1;
         let re = code.real_code();
         let escape = check_escape(
-            &replacement[..repend],
             text,
             ptr,
             re.overall_options,
@@ -1444,12 +1437,11 @@ fn substitute_in<U: CodeUnit>(
     }
 
     let suboptions = options & SUBSTITUTE_OPTIONS;
-    let rview = byte_view(replacement);
     let mut substitution = Substitution {
         code,
         subject,
         replacement,
-        rview: &rview,
+        rview: ByteView::new(replacement),
         suboptions,
         partial,
         utf: code.real_code().overall_options & PCRE2_UTF != 0,

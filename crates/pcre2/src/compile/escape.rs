@@ -6,6 +6,7 @@
 // of the last letter is the case of the escape.
 #![allow(non_upper_case_globals)]
 
+use super::byte_view::ByteView;
 use super::errors::*;
 use crate::code_unit::CodeUnit;
 use crate::code_unit::{forward_char, get_char_inc};
@@ -73,7 +74,7 @@ fn is_blank(c: u8) -> bool {
 }
 
 /// Moves a position over spaces and tabs.
-pub(crate) fn skip_blanks(pattern: &[u8], mut ptr: usize) -> usize {
+pub(crate) fn skip_blanks<U: CodeUnit>(pattern: ByteView<U>, mut ptr: usize) -> usize {
     while ptr < pattern.len() && is_blank(pattern[ptr]) {
         ptr += 1;
     }
@@ -98,8 +99,8 @@ pub(crate) enum Number {
 /// first digit. With `allow_sign` of zero or more, a sign is allowed and
 /// makes the number relative to that value, which is the count of capture
 /// groups so far. `max_value` must be no more than `i32::MAX / 10 - 1`.
-pub(crate) fn read_number(
-    pattern: &[u8],
+pub(crate) fn read_number<U: CodeUnit>(
+    pattern: ByteView<U>,
     ptrptr: &mut usize,
     allow_sign: i32,
     mut max_value: u32,
@@ -171,7 +172,7 @@ pub(crate) enum Repeat {
 /// Reads an item of the form `{n,m}`. The position must be after the
 /// opening brace. Either number may be absent, but not both, and spaces and
 /// tabs are allowed around the numbers, as in Perl.
-pub(crate) fn read_repeat_counts(pattern: &[u8], ptrptr: &mut usize) -> Repeat {
+pub(crate) fn read_repeat_counts<U: CodeUnit>(pattern: ByteView<U>, ptrptr: &mut usize) -> Repeat {
     let end = pattern.len();
     let mut p = skip_blanks(pattern, *ptrptr);
 
@@ -316,8 +317,8 @@ struct Braced {
 /// brace. The position is after the opening brace or after `U+`.
 /// `max_non_utf` is the highest character outside UTF mode, which depends on
 /// the width of the code units.
-fn braced_hex(
-    pattern: &[u8],
+fn braced_hex<U: CodeUnit>(
+    pattern: ByteView<U>,
     mut ptr: usize,
     utf: bool,
     max_non_utf: u32,
@@ -393,9 +394,7 @@ fn braced_hex(
 /// them the call is for a replacement string, in which only the escapes
 /// that give a data character and `\g<...>` are recognized. `bracount` is
 /// the count of capture groups so far.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn check_escape<U: CodeUnit>(
-    pattern: &[u8],
     upattern: &[U],
     ptrptr: &mut usize,
     options: u32,
@@ -404,6 +403,7 @@ pub(crate) fn check_escape<U: CodeUnit>(
     isclass: bool,
     external_flags: Option<&mut u32>,
 ) -> Result<(i32, u32), i32> {
+    let pattern = ByteView::new(upattern);
     let end = pattern.len();
     let utf = options & PCRE2_UTF != 0;
     let in_pattern = external_flags.is_some();
@@ -553,7 +553,8 @@ pub(crate) fn check_escape<U: CodeUnit>(
                             break 'further;
                         }
                         let mut cc: u32 = 0;
-                        for &digit in &pattern[ptr..ptr + 4] {
+                        for index in ptr..ptr + 4 {
+                            let digit = pattern[index];
                             if xdigit(digit) == 0xff {
                                 break 'further;
                             }
@@ -898,7 +899,6 @@ mod tests {
         let mut flags = 0;
         let result = check_escape(
             text,
-            text,
             &mut ptr,
             options,
             xoptions,
@@ -925,7 +925,7 @@ mod tests {
     fn numbers_are_read_up_to_a_maximum() {
         let read = |text: &[u8], allow_sign, max| {
             let mut ptr = 0;
-            let number = read_number(text, &mut ptr, allow_sign, max, ERR61);
+            let number = read_number(ByteView::new(text), &mut ptr, allow_sign, max, ERR61);
             (number, ptr)
         };
         assert_eq!(read(b"123x", -1, 65535), (Number::Found(123), 3));
@@ -942,7 +942,7 @@ mod tests {
     fn signed_numbers_are_relative_to_the_group_count() {
         let read = |text: &[u8], groups| {
             let mut ptr = 0;
-            let number = read_number(text, &mut ptr, groups, 65535, ERR61);
+            let number = read_number(ByteView::new(text), &mut ptr, groups, 65535, ERR61);
             (number, ptr)
         };
         assert_eq!(read(b"+2", 3), (Number::Found(5), 2));
@@ -961,7 +961,7 @@ mod tests {
     fn repeat_counts_are_read_in_all_forms() {
         let read = |text: &[u8]| {
             let mut ptr = 0;
-            let repeat = read_repeat_counts(text, &mut ptr);
+            let repeat = read_repeat_counts(ByteView::new(text), &mut ptr);
             (repeat, ptr)
         };
         let counts = |min, max, ptr| (Repeat::Counts { min, max }, ptr);
@@ -990,7 +990,10 @@ mod tests {
             b" , }",
         ] {
             let mut ptr = 0;
-            assert_eq!(read_repeat_counts(text, &mut ptr), Repeat::NotQuantifier);
+            assert_eq!(
+                read_repeat_counts(ByteView::new(text), &mut ptr),
+                Repeat::NotQuantifier
+            );
             assert_eq!(ptr, 0);
         }
     }
@@ -999,7 +1002,7 @@ mod tests {
     fn bad_repeat_counts_are_errors_at_their_place() {
         let read = |text: &[u8]| {
             let mut ptr = 0;
-            let repeat = read_repeat_counts(text, &mut ptr);
+            let repeat = read_repeat_counts(ByteView::new(text), &mut ptr);
             (repeat, ptr)
         };
         assert_eq!(read(b"65536}"), (Repeat::Error(ERR5), 5));
@@ -1055,7 +1058,7 @@ mod tests {
         for (text, noted) in [(&b"p"[..], true), (b"P", true), (b"X", true), (b"d", false)] {
             let mut ptr = 0;
             let mut flags = 0;
-            check_escape(text, text, &mut ptr, 0, 0, 0, false, Some(&mut flags)).unwrap();
+            check_escape(text, &mut ptr, 0, 0, 0, false, Some(&mut flags)).unwrap();
             assert_eq!(flags == PCRE2_HASBKPORX, noted);
         }
     }
@@ -1411,7 +1414,7 @@ mod tests {
     fn replacement_strings_take_few_escapes() {
         let in_replacement = |text: &[u8]| {
             let mut ptr = 0;
-            let result = check_escape(text, text, &mut ptr, 0, 0, 0, false, None);
+            let result = check_escape(text, &mut ptr, 0, 0, 0, false, None);
             (result, ptr)
         };
         let g = u32::from(b'g');
@@ -1451,7 +1454,7 @@ mod tests {
     fn replacement_strings_ignore_the_javascript_option_and_signs() {
         let in_replacement = |text: &[u8], options, bracount| {
             let mut ptr = 0;
-            let result = check_escape(text, text, &mut ptr, options, 0, bracount, false, None);
+            let result = check_escape(text, &mut ptr, options, 0, bracount, false, None);
             (result, ptr)
         };
         assert_eq!(in_replacement(b"x4", PCRE2_ALT_BSUX, 0), data(4, 2));

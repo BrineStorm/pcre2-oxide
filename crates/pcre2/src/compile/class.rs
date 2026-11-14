@@ -265,7 +265,7 @@ impl<U: CodeUnit> Generator<'_, '_, U> {
         // which meets the classes in the same order.
         let cranges = if self.lengthrun {
             compile_optimize_class(
-                &self.cb.parsed_pattern,
+                self.cb.parsed_pattern,
                 start_ptr,
                 options,
                 xoptions,

@@ -12,8 +12,9 @@ use crate::code_unit::{get_char_inc, CodeUnit};
 use crate::config::{MAX_NAME_COUNT, MAX_NAME_SIZE};
 use crate::consts::*;
 use crate::internal::{ucd_chartype, CTYPE_WORD, UCP_GENTYPE, UCP_L, UCP_ND};
+use crate::memory::Memory;
 
-impl<U: CodeUnit> Parser<'_, '_, U> {
+impl<U: CodeUnit, M: Memory> Parser<'_, '_, '_, U, M> {
     /// Reads the name of a group, a verb or an assertion. `read_name()` of
     /// the original.
     ///
@@ -126,7 +127,7 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
         self.parsed.push(META_CAPTURE | number);
         self.enter_group();
 
-        let count = self.cb.named_groups.len();
+        let count = self.names.len();
         if count >= MAX_NAME_COUNT {
             return Err(ERR49);
         }
@@ -142,9 +143,10 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
         let mut hash = get_hash_from_name(text);
         let mut stored_length = length as u16;
         let mut is_dupname = false;
+        let groups = self.names.groups_mut();
         let mut i = 0;
         while i < count {
-            let group = &mut self.cb.named_groups[i];
+            let group = &mut groups[i];
             if usize::from(group.length) == length
                 && hash == group.hash_dup & NAMED_GROUP_HASH_MASK
                 && pattern[group.name..group.name + length] == *text
@@ -167,7 +169,7 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
 
                 // A duplicate may be there already for the same number.
                 while i < count {
-                    let group = &self.cb.named_groups[i];
+                    let group = &groups[i];
                     if group.name == name && group.number == number {
                         break;
                     }
@@ -188,19 +190,20 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
         if is_dupname {
             hash |= NAMED_GROUP_IS_DUPNAME;
         }
-        self.cb.named_groups.push(NamedGroup {
+        // A list that has outgrown its room moves to a larger block of the
+        // caller, and the original gives this error without memory for it.
+        let group = NamedGroup {
             name,
             number,
             length: stored_length,
             hash_dup: hash,
-        });
-        Ok(())
+        };
+        self.names.push(group).map_err(|_| ERR21)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::parse::parse_regex;
     use super::super::test_support::*;
     use super::*;
 

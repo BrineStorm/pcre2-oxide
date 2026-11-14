@@ -8,6 +8,7 @@ use super::meta::*;
 use super::parse::{Parser, NSF_ATOMICSR, NSF_CONDASSERT};
 use crate::code_unit::forward_char;
 use crate::code_unit::CodeUnit;
+use crate::memory::Memory;
 
 /// The alphabetic assertions, `alasnames` and `alasmeta` of the original.
 const ALPHA_ASSERTIONS: [(&[u8], u32); 19] = [
@@ -32,7 +33,7 @@ const ALPHA_ASSERTIONS: [(&[u8], u32); 19] = [
     (b"atomic_script_run", META_ATOMIC_SCRIPT_RUN),
 ];
 
-impl<U: CodeUnit> Parser<'_, '_, U> {
+impl<U: CodeUnit, M: Memory> Parser<'_, '_, '_, U, M> {
     /// Starts an atomic group. The position is at the last character of
     /// what introduces it.
     pub(super) fn atomic_group(&mut self) -> Result<(), i32> {
@@ -87,10 +88,9 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
             self.ptr = forward_char(self.upattern, self.ptr + 1, self.utf);
             return Err(ERR95);
         }
-        let name = &pattern[name..name + length];
         let &(_, meta) = ALPHA_ASSERTIONS
             .iter()
-            .find(|(known, _)| *known == name)
+            .find(|(known, _)| pattern.is(name, length, known))
             .ok_or(ERR95)?;
 
         // The condition of a group can only be an atomic lookaround.
@@ -203,7 +203,6 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::parse::parse_regex;
     use super::super::test_support::*;
     use super::*;
     use crate::consts::*;

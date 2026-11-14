@@ -91,6 +91,20 @@ impl<T: Copy + Default, M: Memory, const N: usize> Levels<'_, T, M, N> {
         }
     }
 
+    /// The level at an index, counted from the first one.
+    pub(crate) fn get(&self, at: usize) -> Option<&T> {
+        if at >= self.len {
+            None
+        } else if at < self.on_stack() {
+            self.arrays
+                .get(at / N)?
+                .as_ref()
+                .map(|array| &array[at % N])
+        } else {
+            self.far.as_ref()?.ready().get(at - self.on_stack())
+        }
+    }
+
     /// Takes the top level off.
     pub(crate) fn pop(&mut self) -> Option<T> {
         let item = *self.last_mut()?;
@@ -102,7 +116,7 @@ impl<T: Copy + Default, M: Memory, const N: usize> Levels<'_, T, M, N> {
 /// Runs a pass with a list whose arrays have room for `levels` levels, as
 /// far as `MAX_ARRAYS` arrays go. Each array is set up by a call of its
 /// own, so the machine stack that the list takes follows the depth that
-/// the pass expects.
+/// the pass expects. A pass that expects no level gets no array.
 pub(crate) fn with_levels<T, M, R, const N: usize>(
     levels: usize,
     memory: &M,
@@ -112,15 +126,19 @@ where
     T: Copy + Default,
     M: Memory,
 {
-    let arrays = levels.div_ceil(N.max(1)).clamp(1, MAX_ARRAYS);
-    let list = Levels {
+    let arrays = levels.div_ceil(N.max(1)).min(MAX_ARRAYS);
+    let mut list = Levels {
         arrays: [const { None }; MAX_ARRAYS],
         ready: 0,
         len: 0,
         far: None,
         memory,
     };
-    more(list, arrays, run)
+    if arrays == 0 {
+        run(&mut list)
+    } else {
+        more(list, arrays, run)
+    }
 }
 
 /// Sets up one more array and runs the pass when there are enough. The
@@ -159,6 +177,9 @@ mod tests {
                 list.push(item).expect("memory");
                 assert_eq!(list.last_mut().copied(), Some(item));
             }
+            // Every level is there to be read, and none past the top.
+            assert!((0..count).all(|item| list.get(item as usize) == Some(&item)));
+            assert_eq!(list.get(count as usize), None);
             assert_eq!(list.len(), count as usize);
             assert_eq!(list.is_empty(), count == 0);
             std::iter::from_fn(|| list.pop()).collect()
@@ -189,9 +210,12 @@ mod tests {
         let memory = Recorder::default();
         round_trip::<_, 4>(10, 12 + 256 + 1, &memory);
         assert_eq!(memory.take(), "+1024 +2048 -1024 -2048");
-        // A list that expects too little takes one array and then blocks.
-        round_trip::<_, 4>(0, 5, &memory);
+        // A list that expects too little takes its arrays and then blocks.
+        round_trip::<_, 4>(3, 5, &memory);
         assert_eq!(memory.take(), "+1024 -1024");
+        // A list that expects nothing has blocks alone.
+        round_trip::<_, 4>(0, 257, &memory);
+        assert_eq!(memory.take(), "+1024 +2048 -1024 -2048");
     }
 
     #[test]

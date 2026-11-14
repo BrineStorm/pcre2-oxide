@@ -1,10 +1,18 @@
 //! Helpers that the tests of the parser share.
 
+use super::byte_view::ByteView;
+use super::cgroup::NamedGroup;
 use super::meta::{META_END, META_ESCAPE};
-use super::parse::parse_regex;
+use super::parse::{new_parser, Nests, Parser};
+use super::parse_memory::{
+    parsed_size_needed, NameList, ParseMemory, Parsed, NAMED_GROUP_LIST_SIZE,
+    PARSED_PATTERN_DEFAULT_SIZE,
+};
 use super::CompileBlock;
 use crate::consts::PCRE2_UNSET;
 use crate::internal::{CBITS_OFFSET, CTYPES_OFFSET, DEFAULT_TABLES, FCC_OFFSET};
+use crate::levels::with_levels;
+use crate::memory::Heap;
 use crate::newline::{Newline, NLTYPE_FIXED};
 
 /// The newline convention LF.
@@ -20,9 +28,8 @@ pub(super) const C: u32 = b'c' as u32;
 
 /// A compile block for a pattern with the default settings.
 pub(super) fn block(pattern: &[u8], newline: Newline) -> CompileBlock<'_> {
-    // For 8-bit code units the pattern is its own view.
     CompileBlock {
-        pattern,
+        pattern: ByteView::new(pattern),
         upattern: pattern,
         ctypes: &DEFAULT_TABLES[CTYPES_OFFSET..],
         fcc: &DEFAULT_TABLES[FCC_OFFSET..],
@@ -46,14 +53,53 @@ pub(super) fn block(pattern: &[u8], newline: Newline) -> CompileBlock<'_> {
         had_accept: false,
         had_pruneorskip: false,
         had_recurse: false,
-        named_groups: Vec::new(),
+        named_groups: &[],
         name_entry_size: 0,
         dupnames: false,
-        parsed_pattern: Vec::new(),
+        parsed_pattern: &mut [],
         recurse_args: Default::default(),
         class_ranges: std::collections::VecDeque::new(),
         char_lists_size: 0,
     }
+}
+
+/// The memory of a first pass over a pattern, with the sizes that
+/// `pcre2_compile()` gives it. A test never gives it back, because the
+/// compile block of a test keeps what the pass leaves there.
+fn parse_memory<'a>(pattern: &[u8], options: u32, xoptions: u32) -> ParseMemory<'a, Heap> {
+    let parsed_size = parsed_size_needed(pattern, false, options, xoptions).expect("a size");
+    let room = parsed_size.max(PARSED_PATTERN_DEFAULT_SIZE);
+    let first = Box::new([NamedGroup::default(); NAMED_GROUP_LIST_SIZE]);
+    ParseMemory {
+        parsed: Parsed::new(Box::leak(vec![0; room].into_boxed_slice()), parsed_size),
+        names: NameList::new(Box::leak(first), Box::leak(Box::new(None)), &Heap),
+    }
+}
+
+/// Parses the pattern of a compile block from a position, in memory of
+/// the test.
+pub(super) fn parse_regex(
+    ptr: usize,
+    options: u32,
+    xoptions: u32,
+    cb: &mut CompileBlock<'_>,
+) -> Result<(), i32> {
+    let memory = parse_memory(&cb.upattern[ptr..], options, xoptions);
+    super::parse::parse_regex(ptr, options, xoptions, cb, memory)
+}
+
+/// Runs a test with the state of a pass at the start of the pattern of a
+/// compile block.
+pub(super) fn with_parser<'a, R>(
+    options: u32,
+    xoptions: u32,
+    cb: &mut CompileBlock<'a>,
+    run: impl FnOnce(&mut Parser<'a, '_, '_>) -> R,
+) -> R {
+    let memory = parse_memory(cb.upattern, options, xoptions);
+    with_levels(1, &Heap, |nests: &mut Nests<'_, Heap>| {
+        run(&mut new_parser(0, options, xoptions, cb, memory, nests))
+    })
 }
 
 /// Parses a pattern with options, which are also the options of the caller.
@@ -68,8 +114,9 @@ pub(super) fn parse_with(
     cb.external_options = options;
     match parse_regex(0, options, xoptions, &mut cb) {
         Ok(()) => {
-            assert_eq!(cb.parsed_pattern.pop(), Some(META_END));
-            Ok(cb.parsed_pattern)
+            let mut parsed = cb.parsed_pattern.to_vec();
+            assert_eq!(parsed.pop(), Some(META_END));
+            Ok(parsed)
         }
         Err(code) => Err((code, cb.erroroffset)),
     }

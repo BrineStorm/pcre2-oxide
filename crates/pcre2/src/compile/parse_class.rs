@@ -5,6 +5,7 @@
 // letter is the case of the escape.
 #![allow(non_upper_case_globals)]
 
+use super::byte_view::ByteView;
 use super::errors::*;
 use super::escape::{
     check_escape, ESC_b, ESC_d, ESC_h, ESC_k, ESC_p, ESC_s, ESC_v, ESC_w, ESC_D, ESC_E, ESC_H,
@@ -17,6 +18,7 @@ use crate::code_unit::get_char_inc;
 use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::internal::PT_WORD;
+use crate::memory::Memory;
 
 // The states of a class for the analysis of ranges. The two OK values are
 // the last ones.
@@ -74,7 +76,7 @@ const PC_XDIGIT: usize = 13;
 /// Checks for the syntax of a POSIX item, `[:name:]`, `[.name.]` or
 /// `[=name=]`, at the character after the opening bracket. Returns the
 /// position of the terminator before the closing bracket.
-fn check_posix_syntax(pattern: &[u8], ptr: usize) -> Option<usize> {
+fn check_posix_syntax<U: CodeUnit>(pattern: ByteView<U>, ptr: usize) -> Option<usize> {
     let end = pattern.len();
     let terminator = pattern[ptr];
     let mut p = ptr + 1;
@@ -91,9 +93,13 @@ fn check_posix_syntax(pattern: &[u8], ptr: usize) -> Option<usize> {
     None
 }
 
-/// Finds the number of a POSIX class by its name.
-fn check_posix_name(name: &[u8]) -> Option<usize> {
-    POSIX_NAMES.iter().position(|&known| known == name)
+/// Finds the number of a POSIX class by its name, which stands in the
+/// pattern from `start` up to `end`.
+fn check_posix_name<U: CodeUnit>(pattern: ByteView<U>, start: usize, end: usize) -> Option<usize> {
+    let length = end.checked_sub(start)?;
+    POSIX_NAMES
+        .iter()
+        .position(|&known| pattern.is(start, length, known))
 }
 
 /// The state of the pass over a class and the classes nested in it.
@@ -114,7 +120,7 @@ struct ClassState {
     op_used: [u8; ECLASS_NEST_LIMIT],
 }
 
-impl<U: CodeUnit> Parser<'_, '_, U> {
+impl<U: CodeUnit, M: Memory> Parser<'_, '_, '_, U, M> {
     /// Marks the class that is being read as an extended class.
     fn mark_eclass(&mut self, state: &mut ClassState) {
         if let Some(start) = state.class_start.take() {
@@ -185,10 +191,10 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
         // Another regex library uses the ugly syntax [[:<:]] and [[:>:]]
         // for the start and the end of a word. They are illegal otherwise,
         // so they are recognized and stand for \b(?=\w) and \b(?<=\w).
-        let rest = &pattern[self.ptr..];
-        if rest.starts_with(b"[:<:]]") || rest.starts_with(b"[:>:]]") {
+        let word_start = pattern.has_at(self.ptr, b"[:<:]]");
+        if word_start || pattern.has_at(self.ptr, b"[:>:]]") {
             self.parsed.push(META_ESCAPE + ESC_b as u32);
-            if rest[2] == b'<' {
+            if word_start {
                 self.parsed.push(META_LOOKAHEAD);
             } else {
                 self.parsed.push(META_LOOKBEHIND);
@@ -349,7 +355,7 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
             if posix_negate {
                 self.ptr += 1;
             }
-            let posix_class = check_posix_name(&pattern[self.ptr..terminator]);
+            let posix_class = check_posix_name(pattern, self.ptr, terminator);
             self.ptr = terminator + 2;
             let Some(posix_class) = posix_class else {
                 return Err(ERR30);
@@ -434,7 +440,7 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
                 } else if is(c, b'\\') {
                     if pattern.get(self.ptr) == Some(&b'E') {
                         self.ptr += 1;
-                    } else if pattern[self.ptr..].starts_with(b"Q\\E") {
+                    } else if pattern.has_at(self.ptr, b"Q\\E") {
                         self.ptr += 3;
                     } else {
                         break;
@@ -621,7 +627,6 @@ impl<U: CodeUnit> Parser<'_, '_, U> {
         if is(c, b'\\') {
             let after_backslash = self.ptr;
             let (escape, c) = match check_escape(
-                pattern,
                 self.upattern,
                 &mut self.ptr,
                 self.options,
@@ -747,7 +752,6 @@ enum ClassStep {
 #[cfg(test)]
 mod tests {
     use super::super::escape::ESC_d;
-    use super::super::parse::parse_regex;
     use super::super::test_support::*;
     use super::*;
 
@@ -1204,17 +1208,17 @@ mod tests {
 
     #[test]
     fn posix_syntax_is_checked_up_to_the_closing_bracket() {
-        assert_eq!(check_posix_syntax(b":alpha:]", 0), Some(6));
-        assert_eq!(check_posix_syntax(b".a.]", 0), Some(2));
-        assert_eq!(check_posix_syntax(b":a\\]b:]", 0), Some(5));
-        assert_eq!(check_posix_syntax(b":a]:]", 0), None);
-        assert_eq!(check_posix_syntax(b":a[:b:]", 0), None);
-        assert_eq!(check_posix_syntax(b":a:", 0), None);
-        assert_eq!(check_posix_syntax(b":", 0), None);
-        assert_eq!(check_posix_name(b"word"), Some(12));
-        assert_eq!(check_posix_name(b"xdigit"), Some(13));
-        assert_eq!(check_posix_name(b"alph"), None);
-        assert_eq!(check_posix_name(b""), None);
+        assert_eq!(check_posix_syntax(ByteView::new(b":alpha:]"), 0), Some(6));
+        assert_eq!(check_posix_syntax(ByteView::new(b".a.]"), 0), Some(2));
+        assert_eq!(check_posix_syntax(ByteView::new(b":a\\]b:]"), 0), Some(5));
+        assert_eq!(check_posix_syntax(ByteView::new(b":a]:]"), 0), None);
+        assert_eq!(check_posix_syntax(ByteView::new(b":a[:b:]"), 0), None);
+        assert_eq!(check_posix_syntax(ByteView::new(b":a:"), 0), None);
+        assert_eq!(check_posix_syntax(ByteView::new(b":"), 0), None);
+        assert_eq!(check_posix_name(ByteView::new(b"word"), 0, 4), Some(12));
+        assert_eq!(check_posix_name(ByteView::new(b"xdigit"), 0, 6), Some(13));
+        assert_eq!(check_posix_name(ByteView::new(b"alph"), 0, 4), None);
+        assert_eq!(check_posix_name(ByteView::new(b""), 0, 0), None);
     }
 
     fn alt_empty(pattern: &[u8]) -> Result<Vec<u32>, (i32, usize)> {
@@ -1248,7 +1252,7 @@ mod tests {
         );
         // A bracket at the end of the pattern is no POSIX item.
         assert_eq!(parse(b"[a["), Err((ERR6, 3)));
-        assert_eq!(check_posix_syntax(b":a\\\\]:]", 0), None);
+        assert_eq!(check_posix_syntax(ByteView::new(b":a\\\\]:]"), 0), None);
     }
 
     #[test]
