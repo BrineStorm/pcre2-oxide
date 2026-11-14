@@ -34,7 +34,7 @@ pub(crate) struct Levels<'a, T: Copy + Default, M: Memory, const N: usize> {
     memory: &'a M,
 }
 
-impl<T: Copy + Default, M: Memory, const N: usize> Levels<'_, T, M, N> {
+impl<'a, T: Copy + Default, M: Memory, const N: usize> Levels<'a, T, M, N> {
     /// The count of levels in the arrays.
     fn on_stack(&self) -> usize {
         self.ready * N
@@ -107,6 +107,31 @@ impl<T: Copy + Default, M: Memory, const N: usize> Levels<'_, T, M, N> {
         let item = *self.last_mut()?;
         self.len -= 1;
         Some(item)
+    }
+
+    /// A list without arrays, which gets them one by one from
+    /// `add_array()`.
+    pub(crate) fn empty(memory: &'a M) -> Self {
+        Levels {
+            arrays: [const { None }; MAX_ARRAYS],
+            ready: 0,
+            len: 0,
+            far: None,
+            memory,
+        }
+    }
+
+    /// Tells whether the next level needs an array that is not there yet.
+    pub(crate) fn needs_array(&self) -> bool {
+        self.len >= self.on_stack() && self.ready < MAX_ARRAYS
+    }
+
+    /// Adds an array for `N` more levels on the stack.
+    pub(crate) fn add_array(&mut self, array: &'a mut [Option<T>; N]) {
+        if let Some(place) = self.arrays.get_mut(self.ready) {
+            *place = Some(array);
+            self.ready += 1;
+        }
     }
 
     /// Takes every level off.

@@ -8,6 +8,7 @@ mod groups;
 mod internal;
 mod repeats;
 mod single;
+mod space;
 #[cfg(test)]
 mod tests;
 
@@ -18,11 +19,14 @@ use crate::consts::*;
 use crate::context::MatchContext;
 use crate::internal::*;
 use crate::match_data::MatchData;
+use crate::memory::{Heap, Memory};
 use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF};
 use crate::r#match::callout::CalloutFn;
 use crate::r#match::{StartSubject, StartUnits};
-use frame::Frame;
-use groups::{RecursionInfo, RwsBlock};
+use frame::{Frame, Store};
+use groups::RwsBlocks;
+pub(crate) use space::Waiting;
+use space::{Caller, Calls, Need, Run, Space, BASE_VALUES, FRAME_ARRAY};
 
 /// The options that a DFA match accepts, `PUBLIC_DFA_MATCH_OPTIONS`.
 pub const PUBLIC_DFA_MATCH_OPTIONS: u32 = PCRE2_ANCHORED
@@ -72,16 +76,12 @@ pub(crate) struct MatchBlock<'a, U: CodeUnit = u8> {
     /// can match an empty string.
     allowemptypartial: bool,
     callout: Option<&'a CalloutFn<U>>,
-    /// The calls of groups that are running, the innermost one last.
-    recursive: Vec<RecursionInfo>,
-    /// The blocks of workspace for nested calls, as the original chains
-    /// them. Only their sizes are kept, for the heap limit.
-    rws: Vec<RwsBlock>,
-    /// The workspaces and the vectors of offsets of nested calls.
-    nested_workspace: Vec<i32>,
-    nested_offsets: Vec<usize>,
-    /// The frames of the calls that wait for a nested one.
-    frames: Vec<Frame>,
+    /// The sizes of the blocks of workspace for nested calls, and what is
+    /// free in them, as the original chains them.
+    rws: RwsBlocks,
+    /// The size in bytes of a block that a nested call asked for, which
+    /// the loop of the calls gets from the memory functions next.
+    new_block: Option<usize>,
     /// A nested call that an opcode asks for.
     call: Option<Frame>,
 }
@@ -103,6 +103,32 @@ pub fn dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized>(
     mcontext: Option<&MatchContext<U>>,
     workspace: &mut [i32],
 ) -> i32 {
+    let memory = Heap;
+    dfa_match_in(
+        code,
+        subject,
+        start_offset,
+        options,
+        match_data,
+        mcontext,
+        workspace,
+        &memory,
+    )
+}
+
+/// `dfa_match()` with the memory functions for the blocks of workspace of
+/// nested calls that do not fit into the first one, which is on the stack.
+#[allow(clippy::too_many_arguments)]
+pub fn dfa_match_in<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
+    code: &P,
+    subject: &[U],
+    start_offset: usize,
+    options: u32,
+    match_data: &mut MatchData<U>,
+    mcontext: Option<&MatchContext<U>>,
+    workspace: &mut [i32],
+    memory: &M,
+) -> i32 {
     let rc = run_dfa_match(
         code,
         subject,
@@ -111,6 +137,7 @@ pub fn dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized>(
         match_data,
         mcontext,
         workspace,
+        memory,
     );
     match_data.rc = rc;
     rc
@@ -118,7 +145,8 @@ pub fn dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized>(
 
 /// The body of `pcre2_dfa_match()`. Every result goes into the match data
 /// as its return code.
-fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized>(
+#[allow(clippy::too_many_arguments)]
+fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
     code: &P,
     subject: &[U],
     start_offset: usize,
@@ -126,6 +154,7 @@ fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized>(
     match_data: &mut MatchData<U>,
     mcontext: Option<&MatchContext<U>>,
     workspace: &mut [i32],
+    memory: &M,
 ) -> i32 {
     let re = code.real_code();
     let original_options = options;
@@ -176,7 +205,7 @@ fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized>(
 
     let utf = re.overall_options & PCRE2_UTF != 0;
     let ucp = re.overall_options & PCRE2_UCP != 0;
-    let mut start_match = start_offset;
+    let start_match = start_offset;
     let end_subject = length;
     let anchored = options & (PCRE2_ANCHORED | PCRE2_DFA_RESTART) != 0
         || re.overall_options & PCRE2_ANCHORED != 0;
@@ -244,100 +273,232 @@ fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized>(
         last_used_ptr: start_match,
         allowemptypartial: re.max_lookbehind > 0 || re.flags & PCRE2_MATCH_EMPTY != 0,
         callout: mcontext.callout(),
-        recursive: Vec::new(),
-        rws: vec![RwsBlock::base()],
-        nested_workspace: Vec::new(),
-        nested_offsets: Vec::new(),
-        frames: Vec::new(),
+        rws: RwsBlocks::new(),
+        new_block: None,
         call: None,
     };
-    let at = StartSubject {
-        re: re.header,
-        subject,
-        end_subject,
-        utf,
-        partial,
-        newline,
+    let search = Search {
+        units,
+        at: StartSubject {
+            re: re.header,
+            subject,
+            end_subject,
+            utf,
+            partial,
+            newline,
+        },
+        anchored,
+        firstline,
+        bumpalong_limit,
+        workspace_size: workspace.len().min(i32::MAX as usize),
+    };
+    let mut run = Run {
+        f: Frame::default(),
+        result: None,
+        child: None,
+        running: false,
+        start_match,
+        req_cu_ptr: None,
     };
     let offsetcount = 2 * usize::from(match_data.oveccount);
+    let mut caller = Caller {
+        ws: workspace,
+        ov: &mut match_data.ovector[..offsetcount],
+    };
+    let rc = run_dfa(&mut mb, &search, &mut run, &mut caller, Space::new(memory));
 
-    // The start positions are tried one after another. The optimizations
-    // of the start skip the ones where no match can begin. A restart has
-    // none of them.
-    let mut req_cu_ptr = None;
-    loop {
-        if re.optimization_flags & PCRE2_OPTIM_START_OPTIMIZE != 0
-            && options & PCRE2_DFA_RESTART == 0
-        {
-            match units.skip(&at, start_match, start_offset, anchored, firstline) {
-                Some(next) => start_match = next,
-                None => break,
-            }
-            if !partial && !units.may_match(&at, start_match, anchored, &mut req_cu_ptr) {
-                break;
-            }
-        }
-        if start_match > bumpalong_limit {
-            break;
-        }
-
-        mb.start_used_ptr = start_match;
-        mb.last_used_ptr = start_match;
-        mb.recursive.clear();
-        let rc = mb.internal_dfa_match(
-            start_match,
-            start_offset,
-            &mut match_data.ovector[..offsetcount],
-            workspace,
-        );
-
-        // Anything but a failure ends the search, and so does a failure
-        // of an anchored match.
-        if rc != PCRE2_ERROR_NOMATCH || anchored {
-            if rc == PCRE2_ERROR_NOMATCH {
-                break;
-            }
-            if rc == PCRE2_ERROR_PARTIAL {
-                match_data.ovector[0] = start_match;
-                match_data.ovector[1] = end_subject;
-            }
-            if rc >= 0 || rc == PCRE2_ERROR_PARTIAL {
-                match_data.subject_length = length;
-                match_data.start_offset = start_offset;
-                match_data.leftchar = mb.start_used_ptr;
-                match_data.rightchar = mb.last_used_ptr;
-                match_data.startchar = start_match;
-            }
-            return rc;
-        }
-
-        // With PCRE2_FIRSTLINE a match must start in the first line.
-        if firstline && newline.at(subject, start_match, utf).is_some() {
-            break;
-        }
-        start_match += 1;
-        if utf {
-            start_match = skip_continuation(subject, start_match, end_subject);
-        }
-        if start_match > end_subject {
-            break;
-        }
-
-        // A start after CR goes past the LF of a CRLF, unless the pattern
-        // has an explicit CR or LF.
-        if subject[start_match - 1].to_u32() == 0x0d
-            && start_match < end_subject
-            && subject[start_match].to_u32() == 0x0a
-            && re.flags & PCRE2_HASCRORLF == 0
-            && (newline.nltype == NLTYPE_ANY
-                || newline.nltype == NLTYPE_ANYCRLF
-                || newline.nllen == 2)
-        {
-            start_match += 1;
-        }
+    if rc >= 0 || rc == PCRE2_ERROR_PARTIAL {
+        match_data.leftchar = mb.start_used_ptr;
+        match_data.rightchar = mb.last_used_ptr;
+        match_data.startchar = run.start_match;
+    } else if rc != PCRE2_ERROR_NOMATCH {
+        return rc;
     }
-
     match_data.subject_length = length;
     match_data.start_offset = start_offset;
-    PCRE2_ERROR_NOMATCH
+    rc
+}
+
+/// What the search over the start positions keeps from the start.
+struct Search<'a, U: CodeUnit> {
+    units: StartUnits,
+    at: StartSubject<'a, U>,
+    anchored: bool,
+    firstline: bool,
+    bumpalong_limit: usize,
+    workspace_size: usize,
+}
+
+/// Runs the match with the memory of its nested calls in `space`. When a
+/// nested call needs more room on the stack, a call with that room in its
+/// frame runs the rest of the match, so the room lasts to its end.
+fn run_dfa<U: CodeUnit, M: Memory>(
+    mb: &mut MatchBlock<'_, U>,
+    search: &Search<'_, U>,
+    run: &mut Run,
+    caller: &mut Caller<'_>,
+    space: Space<'_, M>,
+) -> i32 {
+    let mut space = space;
+    match drive(mb, search, run, caller, &mut space) {
+        Ok(rc) => rc,
+        Err(Need::Frames) => more_frames(mb, search, run, caller, space),
+        Err(Need::Base) => with_base(mb, search, run, caller, space),
+    }
+}
+
+/// `run_dfa()` with one more array of the list of calls that wait.
+#[inline(never)]
+fn more_frames<U: CodeUnit, M: Memory>(
+    mb: &mut MatchBlock<'_, U>,
+    search: &Search<'_, U>,
+    run: &mut Run,
+    caller: &mut Caller<'_>,
+    have: Space<'_, M>,
+) -> i32 {
+    let mut array: [Option<Frame>; FRAME_ARRAY] = std::array::from_fn(|_| None);
+    let mut space = have;
+    space.frames.add_array(&mut array);
+    run_dfa(mb, search, run, caller, space)
+}
+
+/// `run_dfa()` with the first block of workspace for nested calls, which
+/// the original has on its stack.
+#[inline(never)]
+fn with_base<U: CodeUnit, M: Memory>(
+    mb: &mut MatchBlock<'_, U>,
+    search: &Search<'_, U>,
+    run: &mut Run,
+    caller: &mut Caller<'_>,
+    have: Space<'_, M>,
+) -> i32 {
+    let mut base = [0i32; BASE_VALUES];
+    let mut space = have;
+    space.base = Some(&mut base);
+    run_dfa(mb, search, run, caller, space)
+}
+
+/// The loop of `pcre2_dfa_match()` over the start positions, from where
+/// `run` is. Gives the result, or what a nested call needs on the stack.
+fn drive<U: CodeUnit, M: Memory>(
+    mb: &mut MatchBlock<'_, U>,
+    search: &Search<'_, U>,
+    run: &mut Run,
+    caller: &mut Caller<'_>,
+    space: &mut Space<'_, M>,
+) -> Result<i32, Need> {
+    loop {
+        if !run.running {
+            if let Some(rc) = next_start(mb, search, run) {
+                return Ok(rc);
+            }
+            run.f = Frame::new(
+                0,
+                run.start_match,
+                mb.start_offset,
+                caller.ov.len(),
+                search.workspace_size,
+                Store::Caller,
+            );
+            run.result = None;
+            run.child = None;
+            mb.start_used_ptr = run.start_match;
+            mb.last_used_ptr = run.start_match;
+            run.running = true;
+        }
+        match mb.run_calls(run, caller, space) {
+            Calls::Need(need) => return Err(need),
+            Calls::Ended(rc) => {
+                run.running = false;
+                if let Some(rc) = after_start(mb, search, run, caller, rc) {
+                    return Ok(rc);
+                }
+            }
+        }
+    }
+}
+
+/// Finds the next position from which a match may start. Gives
+/// `PCRE2_ERROR_NOMATCH` when there is none. The optimizations of the start
+/// skip the ones where no match can begin. A restart has none of them.
+fn next_start<U: CodeUnit>(
+    mb: &MatchBlock<'_, U>,
+    search: &Search<'_, U>,
+    run: &mut Run,
+) -> Option<i32> {
+    let re = mb.re;
+    let partial = mb.moptions & (PCRE2_PARTIAL_HARD | PCRE2_PARTIAL_SOFT) != 0;
+    if re.optimization_flags & PCRE2_OPTIM_START_OPTIMIZE != 0
+        && mb.moptions & PCRE2_DFA_RESTART == 0
+    {
+        let at = &search.at;
+        match search.units.skip(
+            at,
+            run.start_match,
+            mb.start_offset,
+            search.anchored,
+            search.firstline,
+        ) {
+            Some(next) => run.start_match = next,
+            None => return Some(PCRE2_ERROR_NOMATCH),
+        }
+        if !partial
+            && !search
+                .units
+                .may_match(at, run.start_match, search.anchored, &mut run.req_cu_ptr)
+        {
+            return Some(PCRE2_ERROR_NOMATCH);
+        }
+    }
+    if run.start_match > search.bumpalong_limit {
+        return Some(PCRE2_ERROR_NOMATCH);
+    }
+    None
+}
+
+/// Takes the result of a match from a start position. Anything but a
+/// failure ends the search, and so does a failure of an anchored match.
+/// Otherwise the next start position follows and nothing is given.
+fn after_start<U: CodeUnit>(
+    mb: &MatchBlock<'_, U>,
+    search: &Search<'_, U>,
+    run: &mut Run,
+    caller: &mut Caller<'_>,
+    rc: i32,
+) -> Option<i32> {
+    if rc != PCRE2_ERROR_NOMATCH || search.anchored {
+        if rc == PCRE2_ERROR_PARTIAL {
+            if let Some(pair) = caller.ov.get_mut(..2) {
+                pair.copy_from_slice(&[run.start_match, mb.end_subject]);
+            }
+        }
+        return Some(rc);
+    }
+
+    // With PCRE2_FIRSTLINE a match must start in the first line.
+    let (subject, end_subject) = (mb.subject, mb.end_subject);
+    if search.firstline && mb.newline.at(subject, run.start_match, mb.utf).is_some() {
+        return Some(PCRE2_ERROR_NOMATCH);
+    }
+    run.start_match += 1;
+    if mb.utf {
+        run.start_match = skip_continuation(subject, run.start_match, end_subject);
+    }
+    if run.start_match > end_subject {
+        return Some(PCRE2_ERROR_NOMATCH);
+    }
+
+    // A start after CR goes past the LF of a CRLF, unless the pattern has
+    // an explicit CR or LF.
+    let start = run.start_match;
+    let newline = mb.newline;
+    if subject[start - 1].to_u32() == 0x0d
+        && start < end_subject
+        && subject[start].to_u32() == 0x0a
+        && mb.re.flags & PCRE2_HASCRORLF == 0
+        && (newline.nltype == NLTYPE_ANY || newline.nltype == NLTYPE_ANYCRLF || newline.nllen == 2)
+    {
+        run.start_match += 1;
+    }
+    None
 }

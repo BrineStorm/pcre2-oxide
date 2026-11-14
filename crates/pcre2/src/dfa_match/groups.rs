@@ -3,11 +3,13 @@
 //! atomic groups. With them are callouts and the workspace for the nested
 //! calls, `more_workspace()` and `do_callout_dfa()` of pcre2_dfa_match.c.
 
-use super::frame::{Flow, Frame, Pending, Res, Store, RWS_RSIZE};
-use super::MatchBlock;
+use super::frame::RWS_RSIZE;
+use super::frame::{nested_offset, Flow, Frame, Offsets, Pending, RecursionInfo, Res, Store};
+use super::{MatchBlock, Waiting};
 use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::internal::*;
+use crate::memory::Memory;
 use crate::r#match::callout::CalloutBlock;
 
 /// The integers that an offset takes in a 64-bit build of the original,
@@ -15,39 +17,46 @@ use crate::r#match::callout::CalloutBlock;
 const OVEC_UNIT: u32 = 2;
 /// The size of the first block of workspace for nested calls, which the
 /// original has on the stack, `RWS_BASE_SIZE`.
-const RWS_BASE_SIZE: u32 = 30720 / 4;
+pub(super) const RWS_BASE_SIZE: u32 = 30720 / 4;
 /// The size of the vector of offsets for a call of a group,
 /// `RWS_OVEC_RSIZE`, and for the other nested calls, `RWS_OVEC_OSIZE`.
 const RWS_OVEC_RSIZE: u32 = 1000 * OVEC_UNIT;
 const RWS_OVEC_OSIZE: u32 = 2 * OVEC_UNIT;
-/// The size of the head of a block, `RWS_ANCHOR_SIZE`.
-const RWS_ANCHOR_SIZE: u32 = 4;
+/// The size of the head of a block, `RWS_ANCHOR_SIZE`. A block of the
+/// memory functions has its link and its size there.
+pub(super) const RWS_ANCHOR_SIZE: u32 = 4;
+
+/// The most blocks of workspace for nested calls. Each one is twice as
+/// large as the one before it, so the heap limit ends a match long before.
+pub(super) const RWS_BLOCKS: usize = 40;
 
 /// A block of workspace for nested calls, `RWS_anchor` of the original.
-/// The sizes are numbers of integers. The port keeps the workspaces
-/// elsewhere and counts here what the original would take, so that the
-/// heap limit ends a match at the same point.
+/// The sizes are numbers of integers. The first block is on the stack, the
+/// others come from the memory functions, and their values follow the
+/// head. The values of a nested call are taken from the start of the free
+/// part.
+#[derive(Clone, Copy, Default)]
 pub(crate) struct RwsBlock {
     size: u32,
     free: u32,
 }
 
-impl RwsBlock {
-    /// The first block.
-    pub(super) fn base() -> Self {
-        RwsBlock {
-            size: RWS_BASE_SIZE,
-            free: RWS_BASE_SIZE - RWS_ANCHOR_SIZE,
-        }
-    }
+/// The blocks of workspace for nested calls, the first one first.
+pub(crate) struct RwsBlocks {
+    blocks: [RwsBlock; RWS_BLOCKS],
+    count: usize,
 }
 
-/// A call of a group that is running, `dfa_recursion_info` of the
-/// original. A call of the same group at the same place is a loop.
-pub(crate) struct RecursionInfo {
-    group_num: u32,
-    subject_position: usize,
-    last_used_ptr: usize,
+impl RwsBlocks {
+    /// The first block alone.
+    pub(super) fn new() -> Self {
+        let mut blocks = [RwsBlock::default(); RWS_BLOCKS];
+        blocks[0] = RwsBlock {
+            size: RWS_BASE_SIZE,
+            free: RWS_BASE_SIZE - RWS_ANCHOR_SIZE,
+        };
+        RwsBlocks { blocks, count: 1 }
+    }
 }
 
 impl<U: CodeUnit> MatchBlock<'_, U> {
@@ -57,13 +66,14 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
     fn more_workspace(&mut self, rws: usize, ovecsize: u32) -> Res<usize> {
         let requested = RWS_RSIZE as u32 + ovecsize + RWS_ANCHOR_SIZE;
         let new = rws + 1;
-        if let Some(next) = self.rws.get(new) {
+        if new < self.rws.count {
+            let next = self.rws.blocks[new];
             // A block that the heap limit has cut cannot grow.
             if next.size < requested {
                 return Err(PCRE2_ERROR_HEAPLIMIT);
             }
         } else {
-            let size = self.rws[rws].size;
+            let size = self.rws.blocks[rws].size;
             let most = u32::MAX / 4;
             let mut newsize = if size >= most / 2 { most } else { size * 2 };
             let mut newsize_k = (newsize / (1024 / 4)) as usize;
@@ -81,13 +91,23 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
             if newsize < requested {
                 return Err(PCRE2_ERROR_HEAPLIMIT);
             }
+            if new >= RWS_BLOCKS {
+                return Err(PCRE2_ERROR_HEAPLIMIT);
+            }
             self.heap_used += newsize_k;
-            self.rws.push(RwsBlock {
+            self.rws.blocks[new] = RwsBlock {
                 size: newsize,
                 free: 0,
-            });
+            };
+            self.rws.count = new + 1;
+            // The block is asked for when this opcode is done and before
+            // anything else happens, which keeps the order of the
+            // original. The workspace of the running call may be in
+            // another block of the list then.
+            self.new_block = Some(newsize as usize * 4);
         }
-        self.rws[new].free = self.rws[new].size - RWS_ANCHOR_SIZE;
+        let block = &mut self.rws.blocks[new];
+        block.free = block.size - RWS_ANCHOR_SIZE;
         Ok(new)
     }
 
@@ -97,10 +117,12 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
     fn reserve(&mut self, f: &mut Frame, ovecsize: u32) -> Res<()> {
         let needed = RWS_RSIZE as u32 + ovecsize;
         if f.reserved == 0 {
-            if self.rws[f.rws].free < needed {
+            if self.rws.blocks[f.rws].free < needed {
                 f.rws = self.more_workspace(f.rws, ovecsize)?;
             }
-            self.rws[f.rws].free -= needed;
+            let block = &mut self.rws.blocks[f.rws];
+            f.reserved_at = (block.size - RWS_ANCHOR_SIZE - block.free) as usize;
+            block.free -= needed;
             f.reserved = needed;
         }
         Ok(())
@@ -116,15 +138,9 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
         ovecsize: u32,
     ) -> Res<Flow> {
         self.reserve(f, ovecsize)?;
-        let store = match f.store {
-            Store::Caller => Store::Nested {
-                workspace: 0,
-                offsets: 0,
-            },
-            Store::Nested { workspace, offsets } => Store::Nested {
-                workspace: workspace + RWS_RSIZE,
-                offsets: offsets + f.offsetcount,
-            },
+        let store = Store::Nested {
+            block: f.rws,
+            at: f.reserved_at,
         };
         let mut child = Frame::new(
             this_start_code,
@@ -142,7 +158,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
 
     /// Gives back the workspace of the nested call that has ended.
     fn release(&mut self, f: &mut Frame) {
-        self.rws[f.rws].free += f.reserved;
+        self.rws.blocks[f.rws].free += f.reserved;
         f.reserved = 0;
     }
 
@@ -161,12 +177,13 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
 
     /// `OP_COND` and `OP_SCOND`. The conditions by a back reference and
     /// by a call of one group are not supported.
-    pub(super) fn condition(
+    pub(super) fn condition<M: Memory>(
         &mut self,
         f: &mut Frame,
         ws: &mut [i32],
-        ov: &[usize],
+        ov: &Offsets,
         code: usize,
+        waiting: &Waiting<'_, M>,
     ) -> Res<Flow> {
         let state_offset = code as i32;
         let codelink = self.link(code + 1) as i32;
@@ -204,7 +221,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                 if self.imm2(code + U::LINK_SIZE + 2) != RREF_ANY as i32 {
                     return Err(PCRE2_ERROR_DFA_UCOND);
                 }
-                if self.recursive.is_empty() {
+                if !in_recursion(waiting) {
                     f.add_active(ws, no_branch, 0)?;
                 } else {
                     f.add_active(
@@ -232,7 +249,12 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
 
     /// `OP_RECURSE`, a call of a group or of the whole pattern. A call
     /// with a list of groups to give back is not supported.
-    pub(super) fn recurse(&mut self, f: &mut Frame, code: usize) -> Res<Flow> {
+    pub(super) fn recurse<M: Memory>(
+        &mut self,
+        f: &mut Frame,
+        code: usize,
+        waiting: &Waiting<'_, M>,
+    ) -> Res<Flow> {
         let callpat = self.link(code + 1);
         let recno = if callpat == 0 {
             0
@@ -249,21 +271,21 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
 
         // A call of the same group at the same place, with nothing more
         // of the subject looked at, would go on for ever.
-        let again = |ri: &RecursionInfo| {
+        let again = |ri: RecursionInfo| {
             recno == ri.group_num
                 && f.ptr == ri.subject_position
                 && self.last_used_ptr == ri.last_used_ptr
         };
-        if self.recursive.iter().any(again) {
+        if recursions(waiting).any(again) {
             return Err(PCRE2_ERROR_RECURSELOOP);
         }
-        self.recursive.push(RecursionInfo {
-            group_num: recno,
-            subject_position: f.ptr,
-            last_used_ptr: self.last_used_ptr,
-        });
         f.pending = Pending::Recurse {
             state_offset: code as i32,
+            info: RecursionInfo {
+                group_num: recno,
+                subject_position: f.ptr,
+                last_used_ptr: self.last_used_ptr,
+            },
         };
         self.call(f, callpat, f.ptr, RWS_OVEC_RSIZE)
     }
@@ -302,14 +324,16 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
     }
 
     /// Goes on with the opcode that waited for a nested call, which has
-    /// ended with `rc` and with its matches in `offsets`.
+    /// ended with `rc` and with its matches in `offsets`, two integers for
+    /// each.
     pub(super) fn after_call(
         &mut self,
         f: &mut Frame,
         ws: &mut [i32],
-        offsets: &[usize],
+        offsets: &[i32],
         rc: i32,
     ) -> Res<Flow> {
+        let offset = |index| nested_offset(offsets, index);
         match std::mem::replace(&mut f.pending, Pending::None) {
             Pending::None => return Err(PCRE2_ERROR_INTERNAL),
 
@@ -329,9 +353,8 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                 }
             }
 
-            Pending::Recurse { state_offset } => {
+            Pending::Recurse { state_offset, .. } => {
                 self.release(f);
-                self.recursive.pop();
                 // The call ran out of room for its matches.
                 if rc == 0 {
                     return Err(PCRE2_ERROR_DFA_RECURSE);
@@ -345,8 +368,8 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                 // Each match gives a state that waits for the characters
                 // of the match to pass, the shortest match first.
                 let next = state_offset + U::LINK_SIZE as i32 + 1;
-                for pair in offsets[..2 * rc as usize].chunks(2).rev() {
-                    let charcount = self.characters(pair[0], pair[1]);
+                for pair in (0..rc as usize).rev() {
+                    let charcount = self.characters(offset(2 * pair), offset(2 * pair + 1));
                     if charcount > 0 {
                         f.add_new_data(ws, -next, 0, charcount - 1)?;
                     } else {
@@ -367,8 +390,8 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                     if rc != PCRE2_ERROR_NOMATCH {
                         return Err(rc);
                     }
-                } else if offsets[1] != offsets[0] {
-                    local_ptr += offsets[1].saturating_sub(offsets[0]);
+                } else if offset(1) != offset(0) {
+                    local_ptr += offset(1).saturating_sub(offset(0));
                     local_ptr = local_ptr.min(self.end_subject);
                     matched_count += 1;
                     f.pending = Pending::BraPos {
@@ -406,7 +429,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                     }
                     return Ok(Flow::Next);
                 }
-                let (start, end) = (offsets[0], offsets[1]);
+                let (start, end) = (offset(0), offset(1));
                 let end_subpattern = self.end_of_group(code)?;
                 let next_state_offset = (end_subpattern + U::LINK_SIZE + 1) as i32;
 
@@ -451,7 +474,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
     pub(super) fn do_callout(
         &self,
         f: &Frame,
-        offsets: &[usize],
+        offsets: &Offsets,
         code: usize,
         extracode: usize,
     ) -> (i32, usize) {
@@ -478,7 +501,17 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                 self.op(start),
             )
         };
-        // This matcher has no captures and no marks.
+        // This matcher has no captures and no marks. A nested call has its
+        // offsets in a block of workspace, and the callout gets the first
+        // two of them, the ones it sees.
+        let pair;
+        let offsets: &[usize] = match offsets {
+            Offsets::Caller(offsets) => offsets,
+            Offsets::Nested(_) => {
+                pair = offsets.first_pair();
+                &pair
+            }
+        };
         let block = CalloutBlock {
             version: 2,
             callout_number,
@@ -499,4 +532,22 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
         };
         (callout(&block), length)
     }
+}
+
+/// The calls of groups that wait for the nested calls that run, from the
+/// outermost one.
+fn recursions<'w, M: Memory>(
+    waiting: &'w Waiting<'_, M>,
+) -> impl Iterator<Item = RecursionInfo> + 'w {
+    (0..waiting.len())
+        .filter_map(|at| waiting.get(at))
+        .filter_map(|frame| match frame.pending {
+            Pending::Recurse { info, .. } => Some(info),
+            _ => None,
+        })
+}
+
+/// Tells whether a call of a group is running.
+fn in_recursion<M: Memory>(waiting: &Waiting<'_, M>) -> bool {
+    recursions(waiting).next().is_some()
 }

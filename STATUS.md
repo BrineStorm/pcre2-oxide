@@ -237,8 +237,9 @@ The queue closes the known gaps below, in this order.
 
 - A DFA restart with a count of states that ends past the workspace is refused as a bad
   restart. The original accepts the count and reads past the workspace.
-- A DFA match takes no stack for nested assertions and calls of groups. Their memory is
-  on the heap, within the heap limit, where the original also uses its stack.
+- A DFA match keeps the nested calls of assertions and groups that wait in a list. The
+  first 256 are on the stack, and deeper ones take blocks of the memory functions, where
+  the original takes more of its stack. Their workspaces take the blocks of the original.
 - `testinput3`, the test of a French locale, passes 26 of its 28 tests on Windows. The
   universal C runtime counts the superscript digits as alphanumeric, unlike the systems of
   the expected outputs. The test program of the original, built with MinGW, gives the same

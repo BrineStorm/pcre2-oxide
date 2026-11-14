@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use pcre2_rs::internal::{PUBLIC_DFA_MATCH_OPTIONS, PUBLIC_MATCH_OPTIONS};
 use pcre2_rs::{
-    dfa_match, match_pattern, Callout, CalloutBlock, CodeUnit, MatchData, PCRE2_ERROR_BADOFFSET,
+    dfa_match_in, match_pattern, Callout, CalloutBlock, CodeUnit, MatchData, PCRE2_ERROR_BADOFFSET,
     PCRE2_ERROR_BADOPTION, PCRE2_ERROR_DFA_WSSIZE, PCRE2_ERROR_JIT_BADOPTION, PCRE2_ERROR_NOMEMORY,
     PCRE2_ERROR_NULL,
 };
@@ -198,7 +198,7 @@ pub unsafe fn dfa_match_<U: CodeUnit>(
             mcontext,
             memctl,
             |data, context| {
-                dfa_match(
+                dfa_match_in(
                     &code,
                     subject,
                     start_offset,
@@ -206,6 +206,7 @@ pub unsafe fn dfa_match_<U: CodeUnit>(
                     data,
                     context,
                     workspace,
+                    &memctl,
                 )
             },
         )

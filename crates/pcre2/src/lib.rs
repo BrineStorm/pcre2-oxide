@@ -50,7 +50,7 @@ pub use compile::{compile, compile_in, Code, CompileError, Compiled};
 pub use consts::*;
 pub use context::{CompileContext, ConvertContext, MatchContext, StackGuard};
 pub use convert::{pattern_convert, pattern_convert_into, ConvertError};
-pub use dfa_match::dfa_match;
+pub use dfa_match::{dfa_match, dfa_match_in};
 pub use error::{error_message, get_error_message};
 pub use match_data::MatchData;
 pub use match_next::next_match;

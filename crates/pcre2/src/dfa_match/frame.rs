@@ -28,9 +28,20 @@ pub(super) struct State {
     pub data: i32,
 }
 
+/// A call of a group that is running, `dfa_recursion_info` of the
+/// original. A call of the same group at the same place is a loop.
+#[derive(Clone, Copy)]
+pub(super) struct RecursionInfo {
+    pub group_num: u32,
+    pub subject_position: usize,
+    pub last_used_ptr: usize,
+}
+
 /// What a frame does with the result of the nested call that it waits
 /// for.
+#[derive(Clone, Copy, Default)]
 pub(super) enum Pending {
+    #[default]
     None,
     /// An assertion, alone or as the condition of a group. A result that
     /// is as wanted goes on at `matched`, another one at `failed`.
@@ -39,9 +50,11 @@ pub(super) enum Pending {
         matched: i32,
         failed: Option<i32>,
     },
-    /// A call of a group from the state at an offset.
+    /// A call of a group from the state at an offset. The original keeps
+    /// the call in a list of the match block while it runs.
     Recurse {
         state_offset: i32,
+        info: RecursionInfo,
     },
     /// A possessive group at a place in the code, which has matched a
     /// number of times up to a place in the subject.
@@ -52,22 +65,77 @@ pub(super) enum Pending {
         allow_zero: bool,
     },
     /// An atomic group at a place in the code.
-    Once {
-        code: usize,
-    },
+    Once { code: usize },
 }
 
 /// Where a frame has its workspace and its vector of offsets.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Store {
     /// The ones of the caller of `dfa_match()`.
+    #[default]
     Caller,
-    /// The ones for nested calls in the match block, from these indexes.
-    Nested { workspace: usize, offsets: usize },
+    /// The ones in a block of workspace for nested calls, which has the
+    /// vector of offsets from this index and the workspace after it.
+    Nested { block: usize, at: usize },
+}
+
+/// The vector of offsets of a call. A nested call has it in a block of
+/// workspace, where an offset takes two integers as in the original.
+pub(super) enum Offsets<'a> {
+    Caller(&'a mut [usize]),
+    Nested(&'a mut [i32]),
+}
+
+/// The offset at an index of a vector in a block of workspace.
+pub(super) fn nested_offset(ints: &[i32], index: usize) -> usize {
+    let low = ints.get(2 * index).copied().unwrap_or(0) as u32;
+    let high = ints.get(2 * index + 1).copied().unwrap_or(0) as u32;
+    ((u64::from(high) << 32) | u64::from(low)) as usize
+}
+
+impl Offsets<'_> {
+    /// The first two offsets, which are all that a callout of this
+    /// matcher sees.
+    pub(super) fn first_pair(&self) -> [usize; 2] {
+        match self {
+            Offsets::Caller(offsets) => [
+                offsets.first().copied().unwrap_or(0),
+                offsets.get(1).copied().unwrap_or(0),
+            ],
+            Offsets::Nested(ints) => [nested_offset(ints, 0), nested_offset(ints, 1)],
+        }
+    }
+
+    /// Moves the first `count` offsets up by two places.
+    pub(super) fn shift(&mut self, count: usize) {
+        match self {
+            Offsets::Caller(offsets) => offsets.copy_within(0..count, 2),
+            Offsets::Nested(ints) => ints.copy_within(0..2 * count, 4),
+        }
+    }
+
+    /// Sets the offset at an index.
+    pub(super) fn set(&mut self, index: usize, value: usize) {
+        match self {
+            Offsets::Caller(offsets) => {
+                if let Some(place) = offsets.get_mut(index) {
+                    *place = value;
+                }
+            }
+            Offsets::Nested(ints) => {
+                let value = value as u64;
+                if let Some(pair) = ints.get_mut(2 * index..2 * index + 2) {
+                    pair[0] = value as u32 as i32;
+                    pair[1] = (value >> 32) as u32 as i32;
+                }
+            }
+        }
+    }
 }
 
 /// The arguments and the local variables of one call of
 /// `internal_dfa_match()`.
+#[derive(Clone, Copy, Default)]
 pub(crate) struct Frame {
     pub(super) this_start_code: usize,
     pub(super) current_subject: usize,
@@ -104,8 +172,10 @@ pub(crate) struct Frame {
     /// The scan is between two characters of the subject.
     pub(super) between: bool,
     pub(super) pending: Pending,
-    /// The workspace that the nested call took, to give back.
+    /// The workspace that the nested call took, to give back, and its
+    /// index in the block of workspace of this call.
     pub(super) reserved: u32,
+    pub(super) reserved_at: usize,
 }
 
 impl Frame {
@@ -149,6 +219,7 @@ impl Frame {
             between: true,
             pending: Pending::None,
             reserved: 0,
+            reserved_at: 0,
         }
     }
 

@@ -3,19 +3,20 @@
 //!
 //! The function of the original calls itself for assertions, atomic
 //! groups, possessive groups and calls of groups. The port keeps the calls
-//! that wait in a vector of frames, so that a deep nesting takes heap
-//! memory, which the heap limit bounds, and no stack.
+//! that wait in a list of frames, whose memory `space` describes.
 //!
 //! The states live in the workspace as in the original: two integers of
 //! bookkeeping, then two lists of states of three integers each. That
 //! keeps the size checks and the restart after a partial match the same.
 
-use super::frame::{Flow, Frame, Res, Store, RWS_RSIZE};
+use super::frame::{Flow, Frame, Offsets, Res, Store};
+use super::space::{area, with_child_offsets, Caller, Calls, Need, Run, Space, Waiting};
 use super::{MatchBlock, INTS_PER_STATEBLOCK};
 use crate::code_unit::CodeUnit;
 use crate::code_unit::{back_char, get_char_len};
 use crate::consts::*;
 use crate::internal::*;
+use crate::memory::{Chain, Memory};
 use crate::newline::NLTYPE_FIXED;
 use crate::reader;
 
@@ -96,47 +97,62 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
             && f.c == u32::from(self.newline.nl[0])
     }
 
-    /// Runs the pattern from a position of the subject, the outermost
-    /// call of `internal_dfa_match()`. The nested calls run in the loop
-    /// of this function.
-    pub(super) fn internal_dfa_match(
+    /// Runs the calls of `internal_dfa_match()` that `run` has, the
+    /// outermost one from a position of the subject and the nested ones in
+    /// the loop of this function, until the outermost one ends. A nested
+    /// call that needs an array of the list of calls that wait, or the
+    /// first block of workspace for nested calls, stops the loop, and the
+    /// caller goes on with it when it has them.
+    pub(super) fn run_calls<M: Memory>(
         &mut self,
-        current_subject: usize,
-        start_offset: usize,
-        offsets: &mut [usize],
-        workspace: &mut [i32],
-    ) -> i32 {
-        let workspace_size = workspace.len().min(i32::MAX as usize);
-        let mut f = Frame::new(
-            0,
-            current_subject,
-            start_offset,
-            offsets.len(),
-            workspace_size,
-            Store::Caller,
-        );
-        self.frames.clear();
-        let mut nested_ws = std::mem::take(&mut self.nested_workspace);
-        let mut nested_ov = std::mem::take(&mut self.nested_offsets);
-
-        // The result of a nested call that has ended, for the frame that
-        // waits for it, with the place of its vector of offsets.
-        let mut result: Option<(i32, usize)> = None;
-        let rc = loop {
-            let ws: &mut [i32] = match f.store {
-                Store::Caller => &mut *workspace,
-                Store::Nested { workspace: at, .. } => &mut nested_ws[at..at + RWS_RSIZE],
-            };
-            let flow = match result.take() {
-                None => {
-                    let ov: &mut [usize] = match f.store {
-                        Store::Caller => &mut *offsets,
-                        Store::Nested { offsets: at, .. } => &mut nested_ov[at..at + f.offsetcount],
-                    };
-                    self.scan(&mut f, ws, ov)
+        run: &mut Run,
+        caller: &mut Caller<'_>,
+        space: &mut Space<'_, M>,
+    ) -> Calls {
+        loop {
+            // A nested call that waits for room starts.
+            if let Some(child) = run.child {
+                if space.frames.needs_array() {
+                    return Calls::Need(Need::Frames);
                 }
-                Some((rc, child_offsets)) => {
-                    match self.after_call(&mut f, ws, &nested_ov[child_offsets..], rc) {
+                if matches!(child.store, Store::Nested { block: 0, .. }) && space.base.is_none() {
+                    return Calls::Need(Need::Base);
+                }
+                run.child = None;
+                let parent = std::mem::replace(&mut run.f, child);
+                if space.frames.push(parent).is_err() {
+                    // Without memory for the list the nested call fails
+                    // at once.
+                    let child = std::mem::replace(&mut run.f, parent);
+                    run.result = Some((PCRE2_ERROR_NOMEMORY, child.store, child.offsetcount));
+                }
+                continue;
+            }
+
+            let f = &mut run.f;
+            let (store, offsetcount) = (f.store, f.offsetcount);
+            let flow = match run.result.take() {
+                None => {
+                    let (ws, mut ov) = area::<M>(
+                        &mut space.base,
+                        &mut space.blocks,
+                        store,
+                        offsetcount,
+                        caller,
+                    );
+                    self.scan(f, ws, &mut ov, &space.frames)
+                }
+                Some((rc, child, child_count)) => {
+                    let own = (store, offsetcount);
+                    let flow = with_child_offsets::<M, _>(
+                        &mut space.base,
+                        &mut space.blocks,
+                        own,
+                        (child, child_count),
+                        caller,
+                        |ws, offsets| self.after_call(f, ws, offsets, rc),
+                    );
+                    match flow {
                         Ok(Flow::Next) => {
                             f.step();
                             continue;
@@ -145,46 +161,45 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                     }
                 }
             };
-            match flow {
-                // A nested call starts. Its workspace and its offsets
-                // follow the ones of this frame.
-                Ok(None) => {
-                    let Some(child) = self.call.take() else {
-                        break PCRE2_ERROR_INTERNAL;
-                    };
-                    if let Store::Nested { workspace, offsets } = child.store {
-                        if nested_ws.len() < workspace + RWS_RSIZE {
-                            nested_ws.resize(workspace + RWS_RSIZE, 0);
-                        }
-                        if nested_ov.len() < offsets + child.offsetcount {
-                            nested_ov.resize(offsets + child.offsetcount, 0);
-                        }
-                    }
-                    self.frames.push(std::mem::replace(&mut f, child));
+
+            // A block that a nested call asked for comes before anything
+            // else that the call does.
+            let flow = match self.new_block.take() {
+                Some(bytes) if !space.blocks.push(bytes) => {
+                    self.call = None;
+                    Err(PCRE2_ERROR_NOMEMORY)
                 }
-                // This call ends. Its result goes to the frame that waits
-                // for it, or it is the result of the whole match.
+                _ => flow,
+            };
+
+            match flow {
+                // A nested call starts when it has room.
+                Ok(None) => match self.call.take() {
+                    Some(child) => run.child = Some(child),
+                    None => return Calls::Ended(PCRE2_ERROR_INTERNAL),
+                },
+                // This call ends. Its result goes to the call that waits
+                // for it, or it is the result of the outermost one.
                 Ok(Some(rc)) | Err(rc) => {
-                    let Some(parent) = self.frames.pop() else {
-                        break rc;
+                    let Some(parent) = space.frames.pop() else {
+                        return Calls::Ended(rc);
                     };
-                    let child_offsets = match f.store {
-                        Store::Nested { offsets, .. } => offsets,
-                        Store::Caller => 0,
-                    };
-                    f = parent;
-                    result = Some((rc, child_offsets));
+                    let ended = std::mem::replace(&mut run.f, parent);
+                    run.result = Some((rc, ended.store, ended.offsetcount));
                 }
             }
-        };
-        self.nested_workspace = nested_ws;
-        self.nested_offsets = nested_ov;
-        rc
+        }
     }
 
     /// Runs a call up to its end, which gives its result, or up to a
     /// nested call, which gives nothing. It goes on where it stopped.
-    fn scan(&mut self, f: &mut Frame, ws: &mut [i32], ov: &mut [usize]) -> Res<Option<i32>> {
+    fn scan<M: Memory>(
+        &mut self,
+        f: &mut Frame,
+        ws: &mut [i32],
+        ov: &mut Offsets,
+        waiting: &Waiting<'_, M>,
+    ) -> Res<Option<i32>> {
         if !f.started {
             self.enter(f, ws)?;
             f.started = true;
@@ -195,7 +210,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                 f.between = false;
             }
             while f.i < f.active_count {
-                if let Flow::Call = self.state(f, ws, ov)? {
+                if let Flow::Call = self.state(f, ws, ov, waiting)? {
                     return Ok(None);
                 }
                 f.step();
@@ -359,7 +374,13 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
 
     /// Acts on the state that the scan is at. It can add states for the
     /// current character, as at a parenthesis, or for the next one.
-    fn state(&mut self, f: &mut Frame, ws: &mut [i32], ov: &mut [usize]) -> Res<Flow> {
+    fn state<M: Memory>(
+        &mut self,
+        f: &mut Frame,
+        ws: &mut [i32],
+        ov: &mut Offsets,
+        waiting: &Waiting<'_, M>,
+    ) -> Res<Flow> {
         let current = f.active(ws, f.i);
         let mut state_offset = current.offset;
 
@@ -452,11 +473,11 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                         f.match_count as usize * 2
                     };
                     if filled > 2 {
-                        ov.copy_within(0..filled - 2, 2);
+                        ov.shift(filled - 2);
                     }
                     if f.offsetcount >= 2 {
-                        ov[0] = f.current_subject;
-                        ov[1] = ptr;
+                        ov.set(0, f.current_subject);
+                        ov.set(1, ptr);
                     }
                     if self.moptions & PCRE2_DFA_SHORTEST != 0 {
                         return Err(f.match_count);
@@ -594,9 +615,9 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                 return self.assertion(f, op, code);
             }
 
-            OP_COND | OP_SCOND => return self.condition(f, ws, ov, code),
+            OP_COND | OP_SCOND => return self.condition(f, ws, ov, code, waiting),
 
-            OP_RECURSE => return self.recurse(f, code),
+            OP_RECURSE => return self.recurse(f, code, waiting),
 
             OP_BRAPOS | OP_SBRAPOS | OP_CBRAPOS | OP_SCBRAPOS | OP_BRAPOSZERO => {
                 return self.possessive_group(f, op, code);
