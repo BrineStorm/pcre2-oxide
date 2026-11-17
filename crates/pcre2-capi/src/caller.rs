@@ -134,6 +134,14 @@ impl<T: Copy + Default> Block<T> for CallerBlock<T> {
         }
         self.ready_mut()
     }
+
+    fn extend_from(&mut self, values: &[T]) {
+        for &value in values.iter().take(self.capacity - self.ready) {
+            // SAFETY: the place is inside the block.
+            unsafe { self.start.add(self.ready).write(value) };
+            self.ready += 1;
+        }
+    }
 }
 
 impl<T> Drop for CallerBlock<T> {

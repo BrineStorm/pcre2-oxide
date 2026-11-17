@@ -384,7 +384,7 @@ impl<'a, U: CodeUnit> Hot<'a, U> {
     }
 }
 
-impl<'a, U: CodeUnit> Matcher<'a, U> {
+impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
     /// The parts of the match that the simple opcodes read.
     #[inline(always)]
     pub(super) fn hot(&self) -> Hot<'a, U> {
@@ -413,7 +413,7 @@ impl<'a, U: CodeUnit> Matcher<'a, U> {
     /// is the position of the frame when it returns.
     #[inline(always)]
     pub(super) fn virtual_frame(&mut self, after: usize) -> Result<(), i32> {
-        let n = self.f + 1;
+        let n = self.f + self.frame_words;
         if n >= self.frames_ready {
             self.make_room(n)?;
         }

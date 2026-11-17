@@ -26,7 +26,7 @@ pub mod internal;
 #[cfg_attr(not(test), allow(dead_code))]
 mod levels;
 mod r#match;
-mod match_data;
+pub mod match_data;
 mod match_next;
 pub mod memory;
 mod name_table;
@@ -55,8 +55,8 @@ pub use error::{error_message, get_error_message};
 pub use match_data::MatchData;
 pub use match_next::next_match;
 pub use pattern_info::{callout_enumerate, pattern_info, CalloutEnumerateBlock, PatternInfo};
-pub use r#match::callout::{Callout, CalloutBlock};
-pub use r#match::match_pattern;
+pub use r#match::callout::{Callout, CalloutBlock, OffsetVector};
+pub use r#match::{match_in, match_pattern};
 pub use serialize::{
     serialize_decode, serialize_decode_in, serialize_encode, serialize_get_number_of_codes,
 };

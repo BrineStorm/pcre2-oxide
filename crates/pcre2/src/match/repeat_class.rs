@@ -14,7 +14,7 @@ use crate::code_unit::{back_char, get_char_len};
 use crate::internal::*;
 use crate::xclass::class_matches;
 
-impl<U: CodeUnit> Matcher<'_, U> {
+impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Tells whether a character is in the class of the current frame,
     /// which has the start of the data of the class and its length. The
     /// lists of characters of an extended class end where the code starts,

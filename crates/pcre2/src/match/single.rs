@@ -3,7 +3,7 @@
 //! `OP_NOTI`, from `OP_NOT_DIGIT` to `OP_VSPACE`, `OP_CLASS` and the
 //! assertions from `OP_CIRC` to the word boundaries.
 
-use super::engine::{Matcher, Outcome, Step, MATCH_NOMATCH};
+use super::engine::{Frames, Matcher, Outcome, Results, Step, MATCH_NOMATCH};
 use crate::code_unit::skip_continuation;
 use crate::code_unit::CodeUnit;
 use crate::code_unit::{back_char, get_char_inc, get_char_len};
@@ -15,7 +15,7 @@ use crate::xclass::{is_hspace, is_vspace};
 /// A failure that backtracks.
 const NOMATCH: Outcome = Ok(Step::Return(MATCH_NOMATCH));
 
-impl<U: CodeUnit> Matcher<'_, U> {
+impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Moves a position past the bytes that continue a UTF character,
     /// `ACROSSCHAR`.
     pub(super) fn across_char(&self, ptr: usize) -> usize {

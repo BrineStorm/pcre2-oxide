@@ -82,7 +82,7 @@ fn run(
 ) -> (i32, String) {
     let mut data = MatchData::from_pattern(code);
     let rc = match_pattern(code, subject, offset, options, &mut data, context);
-    let mark = data.mark().map_or("-".to_string(), hex);
+    let mark = data.mark(code).map_or("-".to_string(), hex);
     if rc < 0 && rc != PCRE2_ERROR_PARTIAL {
         return (rc, format!("R {rc} {mark}"));
     }

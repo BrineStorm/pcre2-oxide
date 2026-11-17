@@ -8,6 +8,7 @@ use crate::code_unit::CodeUnit;
 use crate::compile::Compiled;
 use crate::consts::*;
 use crate::match_data::MatchData;
+use crate::memory::Memory;
 use crate::name_table::NameTable;
 
 /// The entries of the name table with a name, as the indexes of the first
@@ -57,8 +58,8 @@ pub fn substring_number_from_name<U: CodeUnit, P: Compiled<U> + ?Sized>(
 /// The length of a captured string, `pcre2_substring_length_bynumber()`.
 /// The start of a match can be after its end through `\K` in an
 /// assertion, which counts as an empty string.
-pub fn substring_length_bynumber<U: CodeUnit, P: Compiled<U> + ?Sized>(
-    match_data: &MatchData<U>,
+pub fn substring_length_bynumber<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
+    match_data: &MatchData<U, M>,
     code: &P,
     number: u32,
 ) -> Result<usize, i32> {
@@ -78,8 +79,8 @@ pub fn substring_length_bynumber<U: CodeUnit, P: Compiled<U> + ?Sized>(
     if number >= u32::from(match_data.oveccount) {
         return Err(PCRE2_ERROR_UNAVAILABLE);
     }
-    let left = match_data.ovector[2 * number as usize];
-    let right = match_data.ovector[2 * number as usize + 1];
+    let left = match_data.ovector()[2 * number as usize];
+    let right = match_data.ovector()[2 * number as usize + 1];
     let unset = if match_data.matched_by_dfa {
         rc > 0 && number >= rc as u32
     } else {
@@ -95,14 +96,14 @@ pub fn substring_length_bynumber<U: CodeUnit, P: Compiled<U> + ?Sized>(
 }
 
 /// A captured string as a part of the subject, which takes no memory.
-pub fn substring_ref_bynumber<'s, U: CodeUnit, P: Compiled<U> + ?Sized>(
-    match_data: &MatchData<U>,
+pub fn substring_ref_bynumber<'s, U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
+    match_data: &MatchData<U, M>,
     code: &P,
     subject: &'s [U],
     number: u32,
 ) -> Result<&'s [U], i32> {
     let size = substring_length_bynumber(match_data, code, number)?;
-    let left = match_data.ovector[2 * number as usize];
+    let left = match_data.ovector()[2 * number as usize];
     subject
         .get(left..left + size)
         .ok_or(PCRE2_ERROR_INVALIDOFFSET)
@@ -110,8 +111,8 @@ pub fn substring_ref_bynumber<'s, U: CodeUnit, P: Compiled<U> + ?Sized>(
 
 /// Copies a captured string into a buffer, with a zero after it,
 /// `pcre2_substring_copy_bynumber()`. Gives its length.
-pub fn substring_copy_bynumber<U: CodeUnit, P: Compiled<U> + ?Sized>(
-    match_data: &MatchData<U>,
+pub fn substring_copy_bynumber<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
+    match_data: &MatchData<U, M>,
     code: &P,
     subject: &[U],
     number: u32,
@@ -127,8 +128,8 @@ pub fn substring_copy_bynumber<U: CodeUnit, P: Compiled<U> + ?Sized>(
 }
 
 /// A captured string in new memory, `pcre2_substring_get_bynumber()`.
-pub fn substring_get_bynumber<U: CodeUnit, P: Compiled<U> + ?Sized>(
-    match_data: &MatchData<U>,
+pub fn substring_get_bynumber<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
+    match_data: &MatchData<U, M>,
     code: &P,
     subject: &[U],
     number: u32,
@@ -139,8 +140,8 @@ pub fn substring_get_bynumber<U: CodeUnit, P: Compiled<U> + ?Sized>(
 /// The number of the first group with a name that is set. Gives
 /// `PCRE2_ERROR_UNSET` when the ones in the vector of offsets are unset.
 /// A DFA match has no groups to find by name.
-fn first_set_number<U: CodeUnit, P: Compiled<U> + ?Sized>(
-    match_data: &MatchData<U>,
+fn first_set_number<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
+    match_data: &MatchData<U, M>,
     code: &P,
     name: &[U],
 ) -> Result<u32, i32> {
@@ -151,7 +152,7 @@ fn first_set_number<U: CodeUnit, P: Compiled<U> + ?Sized>(
     let mut failure = PCRE2_ERROR_UNAVAILABLE;
     for number in NameTable::of(code.real_code()).numbers(first, last - first + 1) {
         if number < u32::from(match_data.oveccount) {
-            if match_data.ovector[2 * number as usize] != PCRE2_UNSET {
+            if match_data.ovector()[2 * number as usize] != PCRE2_UNSET {
                 return Ok(number);
             }
             failure = PCRE2_ERROR_UNSET;
@@ -162,8 +163,8 @@ fn first_set_number<U: CodeUnit, P: Compiled<U> + ?Sized>(
 
 /// `pcre2_substring_length_byname()`. With duplicate names the first group
 /// that is set counts.
-pub fn substring_length_byname<U: CodeUnit, P: Compiled<U> + ?Sized>(
-    match_data: &MatchData<U>,
+pub fn substring_length_byname<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
+    match_data: &MatchData<U, M>,
     code: &P,
     name: &[U],
 ) -> Result<usize, i32> {
@@ -172,8 +173,8 @@ pub fn substring_length_byname<U: CodeUnit, P: Compiled<U> + ?Sized>(
 }
 
 /// `pcre2_substring_copy_byname()`.
-pub fn substring_copy_byname<U: CodeUnit, P: Compiled<U> + ?Sized>(
-    match_data: &MatchData<U>,
+pub fn substring_copy_byname<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
+    match_data: &MatchData<U, M>,
     code: &P,
     subject: &[U],
     name: &[U],
@@ -184,8 +185,8 @@ pub fn substring_copy_byname<U: CodeUnit, P: Compiled<U> + ?Sized>(
 }
 
 /// `pcre2_substring_get_byname()`.
-pub fn substring_get_byname<U: CodeUnit, P: Compiled<U> + ?Sized>(
-    match_data: &MatchData<U>,
+pub fn substring_get_byname<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
+    match_data: &MatchData<U, M>,
     code: &P,
     subject: &[U],
     name: &[U],
@@ -195,8 +196,8 @@ pub fn substring_get_byname<U: CodeUnit, P: Compiled<U> + ?Sized>(
 
 /// A captured string by name as a part of the subject, which takes no
 /// memory.
-pub fn substring_ref_byname<'s, U: CodeUnit, P: Compiled<U> + ?Sized>(
-    match_data: &MatchData<U>,
+pub fn substring_ref_byname<'s, U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
+    match_data: &MatchData<U, M>,
     code: &P,
     subject: &'s [U],
     name: &[U],
@@ -208,8 +209,8 @@ pub fn substring_ref_byname<'s, U: CodeUnit, P: Compiled<U> + ?Sized>(
 /// All captured strings, `pcre2_substring_list_get()`. An unset group gives
 /// an empty string. When the vector of offsets was too small, it gives as
 /// many as the vector has.
-pub fn substring_list_get<U: CodeUnit>(
-    match_data: &MatchData<U>,
+pub fn substring_list_get<U: CodeUnit, M: Memory>(
+    match_data: &MatchData<U, M>,
     subject: &[U],
 ) -> Result<Vec<Vec<U>>, i32> {
     Ok(substring_list_ref(match_data, subject)?
@@ -219,8 +220,8 @@ pub fn substring_list_get<U: CodeUnit>(
 
 /// The strings of `substring_list_get()` as parts of the subject, which
 /// take no memory.
-pub fn substring_list_ref<'a, U: CodeUnit>(
-    match_data: &'a MatchData<U>,
+pub fn substring_list_ref<'a, U: CodeUnit, M: Memory>(
+    match_data: &'a MatchData<U, M>,
     subject: &'a [U],
 ) -> Result<impl ExactSizeIterator<Item = &'a [U]> + Clone + 'a, i32> {
     let rc = match_data.rc;
@@ -232,7 +233,7 @@ pub fn substring_list_ref<'a, U: CodeUnit>(
     } else {
         rc as usize
     };
-    let pairs = match_data.ovector.get(..2 * count).unwrap_or_default();
+    let pairs = match_data.ovector().get(..2 * count).unwrap_or_default();
     Ok(pairs.chunks(2).map(move |pair| {
         let size = pair[1].saturating_sub(pair[0]);
         if size == 0 {

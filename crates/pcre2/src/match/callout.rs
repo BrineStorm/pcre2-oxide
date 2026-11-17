@@ -3,11 +3,89 @@
 //! of pcre2.h.
 
 use crate::code_unit::CodeUnit;
+use std::fmt;
 use std::sync::Arc;
 
 use super::engine::*;
-use crate::consts::*;
 use crate::internal::*;
+use crate::match_data::Word;
+
+/// The vector of offsets that a callout sees, `offset_vector` of
+/// `pcre2_callout_block`. During a match it is a part of the current
+/// backtracking frame, as in the original, which a callout reads in place.
+#[derive(Clone, Copy)]
+pub struct OffsetVector<'a>(Source<'a>);
+
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    /// Words of a backtracking frame.
+    Frame(&'a [Word]),
+    Offsets(&'a [usize]),
+}
+
+impl<'a> OffsetVector<'a> {
+    pub(crate) fn of_frame(words: &'a [Word]) -> Self {
+        OffsetVector(Source::Frame(words))
+    }
+
+    /// The count of offsets, two for each group.
+    pub fn len(&self) -> usize {
+        match self.0 {
+            Source::Frame(words) => words.len(),
+            Source::Offsets(offsets) => offsets.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The offset at an index, or nothing after the end of the vector.
+    pub fn get(&self, index: usize) -> Option<usize> {
+        match self.0 {
+            Source::Frame(words) => words.get(index).map(Word::whole),
+            Source::Offsets(offsets) => offsets.get(index).copied(),
+        }
+    }
+
+    /// The offsets from the first one on.
+    pub fn iter(&self) -> impl Iterator<Item = usize> + 'a {
+        let (words, offsets): (&[Word], &[usize]) = match self.0 {
+            Source::Frame(words) => (words, &[]),
+            Source::Offsets(offsets) => (&[], offsets),
+        };
+        words.iter().map(Word::whole).chain(offsets.iter().copied())
+    }
+
+    /// A copy of the offsets.
+    pub fn to_vec(&self) -> Vec<usize> {
+        self.iter().collect()
+    }
+
+    /// The address of the first offset, for a C program that reads the
+    /// vector as `PCRE2_SIZE` values. A word of a frame is such a value
+    /// where a size has eight bytes.
+    #[cfg(target_pointer_width = "64")]
+    #[doc(hidden)]
+    pub fn as_ptr(&self) -> *const usize {
+        match self.0 {
+            Source::Frame(words) => words.as_ptr().cast(),
+            Source::Offsets(offsets) => offsets.as_ptr(),
+        }
+    }
+}
+
+impl<'a> From<&'a [usize]> for OffsetVector<'a> {
+    fn from(offsets: &'a [usize]) -> Self {
+        OffsetVector(Source::Offsets(offsets))
+    }
+}
+
+impl fmt::Debug for OffsetVector<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
 
 /// What a callout function gets, `pcre2_callout_block` of the original.
 #[derive(Debug, Clone, Copy)]
@@ -24,7 +102,7 @@ pub struct CalloutBlock<'a, U: CodeUnit = u8> {
     pub capture_last: u32,
     /// The offsets of the groups, two for each, from group 0. The pair of
     /// group 0 is unset, as the match is not complete.
-    pub offset_vector: &'a [usize],
+    pub offset_vector: OffsetVector<'a>,
     /// The most recent mark, if any.
     pub mark: Option<&'a [U]>,
     /// The subject of the match.
@@ -61,7 +139,7 @@ pub type Callout<U = u8> = Arc<CalloutFn<U>>;
 /// The function behind a `Callout`.
 pub type CalloutFn<U = u8> = dyn Fn(&CalloutBlock<U>) -> i32 + Send + Sync;
 
-impl<U: CodeUnit> Matcher<'_, U> {
+impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Calls the callout function for the callout at the code position,
     /// `do_callout()`. Gives its result, or 0 without a function, and the
     /// length of the callout item.
@@ -79,16 +157,14 @@ impl<U: CodeUnit> Matcher<'_, U> {
             return (0, length);
         };
 
-        // The offsets start with an unset pair for the whole match, as the
-        // original passes its vector of offsets from two places before the
-        // vector of the frame.
-        let mut offsets = std::mem::take(&mut self.callout_offsets);
-        offsets.clear();
-        offsets.extend_from_slice(&[PCRE2_UNSET; 2]);
-        offsets.extend_from_slice(self.offsets());
         let frame = self.fr();
         let (offset_top, capture_last, eptr) =
             (frame.offset_top(), frame.capture_last(), frame.eptr());
+        // The offsets start with an unset pair for the whole match. The
+        // original passes its vector of offsets from two places before the
+        // vector of the frame, where the last two fields of the frame are.
+        // They are unset for the call and put back after it.
+        let saved = self.swap_callout_pair([Word::UNSET; 2]);
         let mark = self
             .mb
             .nomatch_mark
@@ -110,7 +186,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             callout_number,
             capture_top: (offset_top / 2 + 1) as u32,
             capture_last,
-            offset_vector: &offsets,
+            offset_vector: OffsetVector::of_frame(self.callout_words()),
             mark,
             subject: &self.subject[..self.callout_subject_length],
             start_match: self.callout_start_match,
@@ -125,7 +201,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         };
         let rc = callout(&block);
         self.mb.callout_flags = 0;
-        self.callout_offsets = offsets;
+        self.swap_callout_pair(saved);
         (rc, length)
     }
 
@@ -148,6 +224,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
 mod tests {
     use super::*;
     use crate::compile::compile;
+    use crate::consts::*;
     use crate::context::MatchContext;
     use crate::match_data::MatchData;
     use crate::r#match::match_pattern;
@@ -161,6 +238,7 @@ mod tests {
             record.lock().unwrap().push((
                 block.callout_number,
                 block.offset_vector.to_vec(),
+                block.offset_vector.len(),
                 block.capture_top,
                 block.callout_flags,
             ));
@@ -184,16 +262,21 @@ mod tests {
                 (
                     1,
                     vec![unset, unset, 0, 1, unset, unset],
+                    6,
                     2,
                     PCRE2_CALLOUT_STARTMATCH
                 ),
                 (
                     2,
                     vec![unset, unset, unset, unset, 0, 1],
+                    6,
                     3,
                     PCRE2_CALLOUT_BACKTRACK
                 ),
             ]
         );
+        // The fields of the frame that the callouts saw as the unset pair
+        // are back, and the match has its captures.
+        assert_eq!(data.ovector(), [0, 2, unset, unset, 0, 1]);
     }
 }

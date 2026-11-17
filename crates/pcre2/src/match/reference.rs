@@ -22,7 +22,7 @@ enum Reference {
     Partial,
 }
 
-impl<U: CodeUnit> Matcher<'_, U> {
+impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Tells whether two characters are the same without case in UTF or
     /// UCP mode, with the sets of characters that have more than two cases.
     fn same_without_case(c: u32, d: u32, caseopts: u8) -> bool {
@@ -55,7 +55,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// `PCRE2_MATCH_UNSET_BACKREF`.
     fn match_ref(&self, offset: usize, caseless: bool, caseopts: u8) -> Reference {
         let ovector = self.offsets();
-        if offset >= self.fr().offset_top() || ovector[offset] == PCRE2_UNSET {
+        if offset >= self.fr().offset_top() || ovector[offset].whole() == PCRE2_UNSET {
             return if self.mb.poptions & PCRE2_MATCH_UNSET_BACKREF != 0 {
                 Reference::Match(0)
             } else {
@@ -64,8 +64,8 @@ impl<U: CodeUnit> Matcher<'_, U> {
         }
         let start = self.fr().eptr();
         let mut eptr = start;
-        let mut p = ovector[offset];
-        let end_ref = ovector[offset + 1];
+        let mut p = ovector[offset].whole();
+        let end_ref = ovector[offset + 1].whole();
         let end = self.mb.end_subject;
 
         // After \C in UTF mode a repeat can back off to before its start,
@@ -169,7 +169,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             let mut found = 0;
             for number in NameTable::of(*self.re).numbers(first, count) {
                 found = (2 * number as usize).wrapping_sub(2);
-                if found < self.fr().offset_top() && self.offsets()[found] != PCRE2_UNSET {
+                if found < self.fr().offset_top() && self.offset(found) != PCRE2_UNSET {
                     break;
                 }
             }
@@ -222,13 +222,13 @@ impl<U: CodeUnit> Matcher<'_, U> {
         // An empty group matches however many times. So does an unset one
         // that may be repeated zero times or that matches as empty.
         let ovector = self.offsets();
-        if offset < self.fr().offset_top() && ovector[offset] != PCRE2_UNSET {
-            if ovector[offset] == ovector[offset + 1] {
+        if offset < self.fr().offset_top() && ovector[offset].whole() != PCRE2_UNSET {
+            if ovector[offset].whole() == ovector[offset + 1].whole() {
                 return Ok(Step::Next);
             }
             // A group that ends before it starts, after \C in UTF mode,
             // matches nothing, so only a count of zero passes.
-            if ovector[offset + 1] < ovector[offset] {
+            if ovector[offset + 1].whole() < ovector[offset].whole() {
                 return Ok(if min == 0 {
                     Step::Next
                 } else {
@@ -255,7 +255,9 @@ impl<U: CodeUnit> Matcher<'_, U> {
         // match had other lengths than the group, it counts again for each
         // try. The group is set here, or the least count failed above.
         let ovector = self.offsets();
-        let length = ovector[offset + 1].saturating_sub(ovector[offset]);
+        let length = ovector[offset + 1]
+            .whole()
+            .saturating_sub(ovector[offset].whole());
         let start = self.fr().eptr();
         let mut repeat = self.fm().ref_repeat();
         repeat.set_start(start);

@@ -102,6 +102,7 @@ pub unsafe fn substitute_<U: CodeUnit>(
                 replacement,
                 buffer,
                 blength,
+                &pcre2_rs::memory::Heap,
             )
         };
         // Each reference to the block ends within its statement, so that

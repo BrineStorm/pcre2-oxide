@@ -25,7 +25,7 @@ fn type_bit(ctype: u8) -> u8 {
     }
 }
 
-impl<U: CodeUnit> Matcher<'_, U> {
+impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Tells whether a character has a type that the tables or the lists of
     /// spaces define, from `OP_NOT_DIGIT` to `OP_VSPACE` without `OP_ANY`
     /// to `OP_ANYNL`. Another opcode gives nothing, and the original

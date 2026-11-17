@@ -12,10 +12,13 @@ use crate::code_unit::CodeUnit;
 use crate::compile::RealCode;
 use crate::consts::*;
 use crate::internal::*;
+use crate::match_data::WORD_BYTES;
+use crate::memory::Block;
 use crate::newline::{Newline, NLTYPE_FIXED};
 use crate::reader;
 
-pub(crate) use super::frame::{Frame, FrameMut};
+pub(crate) use super::frame::{FrameMut, HEADER_WORDS};
+pub(crate) use crate::match_data::{Frames, Results};
 
 /// The results of `match()` and of its inner steps. The negative ones pass
 /// a backtracking verb up to the level that handles it.
@@ -112,14 +115,13 @@ pub(crate) const RM222: u8 = 222;
 pub(crate) const RM223: u8 = 223;
 pub(crate) const RM224: u8 = 224;
 
-/// The size of a frame in the 64-bit build of the original before its
-/// vector of offsets, `offsetof(heapframe, ovector)`, as the library of the
-/// original for Windows reports it. The heap limit counts frames with the
-/// sizes of the original. The output of the heap test, which depends on
-/// the environment, has 128.
-pub(crate) const FRAME_HEADER_SIZE: usize = 120;
-/// The least size of the vector of frames, `START_FRAMES_SIZE`.
+/// The least size of the buffer of frames in bytes, `START_FRAMES_SIZE`.
 pub(crate) const START_FRAMES_SIZE: usize = 20480;
+/// The count of words that are made ready in one step when the frames
+/// reach a part of their buffer for the first time. The original uses the
+/// memory as it comes. The port writes zeros to it first, and a part of a
+/// large buffer that no match reaches is left alone.
+pub(crate) const READY_STEP: usize = 512;
 
 /// What an opcode leaves for the engine to do. `Err` returns from the
 /// match at once with its code, which is a result or an error, as a direct
@@ -210,7 +212,7 @@ pub(crate) struct MatchBlock {
 
 /// One match of a pattern against a subject. It keeps the frames and the
 /// match block over the attempts at all start positions.
-pub(crate) struct Matcher<'a, U: CodeUnit = u8> {
+pub(crate) struct Matcher<'a, U: CodeUnit, D: Frames + Results<U>> {
     /// The pattern. A copy of the view here makes the start of each match
     /// slower by a few nanoseconds.
     pub re: &'a RealCode<'a, U>,
@@ -220,23 +222,25 @@ pub(crate) struct Matcher<'a, U: CodeUnit = u8> {
     pub mb: MatchBlock,
     pub utf: bool,
     pub ucp: bool,
-    /// The vector of frames and the vectors of offsets of the frames, of
-    /// `ovec_len` entries each.
-    pub frames: Vec<Frame>,
-    pub ovectors: Vec<usize>,
+    /// The buffer of the frames, `match_data->heapframes`, which the match
+    /// took out of the block of results. The frames lie in it one after
+    /// another, each `frame_words` words long.
+    pub frames: D::Buffer,
+    /// The block of results, which gets a larger buffer when the frames
+    /// need one and the offsets of a match.
+    pub data: &'a mut D,
+    /// The count of words of a frame, `frame_size` of the original in
+    /// words: the fields and the vector of offsets.
+    pub frame_words: usize,
+    /// The count of offsets in the vector of a frame.
     pub ovec_len: usize,
-    /// The index of the current frame.
+    /// The offset of the current frame in the buffer, in words.
     pub f: usize,
-    /// The size of a frame in the original, in bytes.
-    pub frame_size: usize,
-    /// The size of the vector of frames in the original, in bytes.
+    /// The size of the buffer in bytes, `match_data->heapframes_size`.
     pub heapframes_size: usize,
-    /// The frames below this index have room in the heap of the original
-    /// and in the vectors of the port, so that a new frame below it needs
-    /// one test. `make_room()` moves it up.
+    /// A new frame at an offset below this one has its room in the buffer,
+    /// so that a new frame needs one test. `make_room()` moves it up.
     pub frames_ready: usize,
-    /// The offsets that a match passes back to the caller.
-    pub ovector: &'a mut [usize],
     /// The frame of an (*ACCEPT) in an assertion, with its captures.
     pub assert_accept_frame: Option<usize>,
     /// The end of the branch before the closing of a group.
@@ -248,12 +252,9 @@ pub(crate) struct Matcher<'a, U: CodeUnit = u8> {
     pub callout: Option<&'a super::callout::CalloutFn<U>>,
     pub callout_subject_length: usize,
     pub callout_start_match: usize,
-    /// The offsets that a callout gets, kept from one callout to the next
-    /// so that a callout allocates nothing.
-    pub callout_offsets: Vec<usize>,
 }
 
-impl<U: CodeUnit> Matcher<'_, U> {
+impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// `RMATCH`. A new frame goes on at `ecode`, with a group frame type
     /// or 0, and the current frame resumes at `rm` when it returns.
     #[inline(always)]
@@ -407,9 +408,6 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// Runs the pattern at one start position. Returns `MATCH_MATCH`,
     /// `MATCH_NOMATCH`, a verb that reached the top or an error.
     pub fn run(&mut self, start_eptr: usize) -> i32 {
-        if self.frames.is_empty() {
-            self.frames.push(Frame::default());
-        }
         let mut first = self.frame_mut(0);
         first.set_rdepth(0);
         first.set_capture_last(0);
@@ -473,7 +471,8 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// original. The current frame resumes at `rm`.
     #[inline(always)]
     fn recurse(&mut self, ecode: usize, rm: u8, group: u32) -> Result<(), i32> {
-        let n = self.f + 1;
+        let words = self.frame_words;
+        let n = self.f + words;
         if n >= self.frames_ready {
             self.make_room(n)?;
         }
@@ -485,53 +484,56 @@ impl<U: CodeUnit> Matcher<'_, U> {
         parent.set_return_id(rm);
         let rdepth = parent.rdepth() + 1;
         frame.set_rdepth(rdepth);
-        Self::start_frame(&mut frame, n, ecode, group);
+        Self::start_frame(&mut frame, (n, words), ecode, group);
         self.f = n;
         self.count_frame(rdepth)
     }
 
-    /// Makes room for frame `n` and those after it, as far as the frames of
-    /// the original have room. The heap of the original grows when frame
-    /// `n` does not fit into it, and the vectors of the port grow when they
-    /// are short. Afterwards the frames below `frames_ready` need no check.
+    /// Makes the room for a new frame at the offset `n`, and for the ones
+    /// after it as far as the buffer goes. The buffer grows when the frame
+    /// does not fit into it, pcre2_match.c 753, and its words up to the
+    /// end of the frame are made ready. Afterwards a new frame below
+    /// `frames_ready` needs no check.
     #[cold]
     #[inline(never)]
     pub(super) fn make_room(&mut self, n: usize) -> Result<(), i32> {
-        if (n + 1).saturating_mul(self.frame_size) >= self.heapframes_size {
+        let end = n.saturating_add(self.frame_words);
+        if end.saturating_mul(WORD_BYTES) >= self.heapframes_size {
             self.grow(n)?;
         }
-        // The frames below `limit` fit into the heap of the original.
-        let limit = self
-            .heapframes_size
-            .div_ceil(self.frame_size)
-            .saturating_sub(1);
-        if self.frames.len() <= n {
-            let wanted = (n + 1).max(2 * self.frames.len()).min(limit.max(n + 1));
-            self.frames
-                .try_reserve(wanted - self.frames.len())
-                .map_err(|_| PCRE2_ERROR_NOMEMORY)?;
-            self.frames.resize(wanted, Frame::default());
+        self.frames.extend(end.saturating_add(READY_STEP));
+        // Only a buffer smaller than its size would lack the words.
+        if self.frames.ready().len() < end {
+            return Err(PCRE2_ERROR_INTERNAL);
         }
-        let needed = self.frames.len() * self.ovec_len;
-        if self.ovectors.len() < needed {
-            self.ovectors
-                .try_reserve(needed - self.ovectors.len())
-                .map_err(|_| PCRE2_ERROR_NOMEMORY)?;
-            self.ovectors.resize(needed, PCRE2_UNSET);
-        }
-        // Frame `n` is ready even where the heap of the original has just
-        // the room for it.
-        self.frames_ready = limit.min(self.frames.len()).max(n + 1);
+        // The frame at `n` is ready even where the buffer has just the
+        // room for it, which a heap limit can lead to.
+        self.frames_ready = self.room_for_frames().max(n + 1);
         Ok(())
     }
 
+    /// The offset below which a new frame has its room in the buffer. Its
+    /// end is before the end of the buffer, as the original wants it
+    /// before it makes the buffer larger, and its words are ready.
+    pub(super) fn room_for_frames(&self) -> usize {
+        let size = self.heapframes_size.div_ceil(WORD_BYTES);
+        let ready = self.frames.ready().len().saturating_add(1);
+        size.min(ready).saturating_sub(self.frame_words)
+    }
+
     /// Sets up a frame to go on at `ecode`, `NEW_FRAME` of the original.
-    /// `index` is the place of the frame.
+    /// `place` is the offset of the frame in the buffer and the count of
+    /// words of a frame.
     #[inline(always)]
-    fn start_frame(frame: &mut FrameMut<'_>, index: usize, ecode: usize, group: u32) {
+    fn start_frame(
+        frame: &mut FrameMut<'_>,
+        (index, words): (usize, usize),
+        ecode: usize,
+        group: u32,
+    ) {
         frame.set_group_frame_type(group);
         frame.set_ecode(ecode);
-        frame.set_back_frame(1);
+        frame.set_back_frame(words);
         if group != 0 {
             frame.set_last_group_offset(index);
             if group & GF_IDMASK == GF_RECURSE {
@@ -556,18 +558,20 @@ impl<U: CodeUnit> Matcher<'_, U> {
 
     /// Sets up the current frame to go on at `ecode` and counts it.
     fn new_frame(&mut self, ecode: usize, group: u32) -> Result<(), i32> {
-        let index = self.f;
+        let place = (self.f, self.frame_words);
         let mut frame = self.fm();
-        Self::start_frame(&mut frame, index, ecode, group);
+        Self::start_frame(&mut frame, place, ecode, group);
         let rdepth = frame.rdepth();
         self.count_frame(rdepth)
     }
 
-    /// Doubles the size of the vector of frames as the original counts it,
-    /// within the heap limit, which is in KiB. `n` frames are in use.
+    /// Gets a buffer of twice the size for the frames, within the heap
+    /// limit, which is in KiB, pcre2_match.c 755-793. The words before the
+    /// offset `n` are in use and move to the new buffer.
     fn grow(&mut self, n: usize) -> Result<(), i32> {
         let size = self.heapframes_size;
-        let usedsize = n * self.frame_size;
+        let usedsize = n.saturating_mul(WORD_BYTES);
+        let frame_size = self.frame_words.saturating_mul(WORD_BYTES);
         let mut newsize = if size >= usize::MAX / 2 {
             if size == usize::MAX - 1 {
                 return Err(PCRE2_ERROR_NOMEMORY);
@@ -592,8 +596,11 @@ impl<U: CodeUnit> Matcher<'_, U> {
         }
 
         // With a heap limit the room may be too small for another frame.
-        if newsize.saturating_sub(usedsize) < self.frame_size {
+        if newsize.saturating_sub(usedsize) < frame_size {
             return Err(PCRE2_ERROR_HEAPLIMIT);
+        }
+        if !self.data.grow(&mut self.frames, newsize, n) {
+            return Err(PCRE2_ERROR_NOMEMORY);
         }
         self.heapframes_size = newsize;
         Ok(())

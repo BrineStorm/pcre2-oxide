@@ -7,7 +7,8 @@ use crate::compile::Compiled;
 use crate::consts::*;
 use crate::internal::*;
 
-use crate::r#match::engine::FRAME_HEADER_SIZE;
+use crate::match_data::WORD_BYTES;
+use crate::r#match::engine::HEADER_WORDS;
 use crate::reader::{link, next_item, op};
 
 /// A piece of information about a pattern, from `pattern_info`.
@@ -63,9 +64,7 @@ pub fn pattern_info<U: CodeUnit, P: Compiled<U> + ?Sized>(
         PCRE2_INFO_FIRSTBITMAP => PatternInfo::Bitmap(
             (re.flags & PCRE2_FIRSTMAPSET != 0).then_some(&re.header.start_bitmap),
         ),
-        PCRE2_INFO_FRAMESIZE => {
-            Size(FRAME_HEADER_SIZE + usize::from(re.top_bracket) * 2 * size_of::<usize>())
-        }
+        PCRE2_INFO_FRAMESIZE => Size((HEADER_WORDS + 2 * usize::from(re.top_bracket)) * WORD_BYTES),
         PCRE2_INFO_HASBACKSLASHC => Number(flag(PCRE2_HASBKC)),
         PCRE2_INFO_HASCRORLF => Number(flag(PCRE2_HASCRORLF)),
         PCRE2_INFO_HEAPLIMIT => limit(re.limit_heap),

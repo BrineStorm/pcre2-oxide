@@ -9,6 +9,7 @@ use crate::code_unit::CodeUnit;
 use crate::compile::{Compiled, RealCode};
 use crate::consts::*;
 use crate::match_data::MatchData;
+use crate::memory::Memory;
 
 /// Moves an offset on by one character, and past a CRLF when CRLF can be a
 /// newline. The offset is before the end of the subject.
@@ -35,8 +36,8 @@ fn bumpalong<U: CodeUnit>(re: RealCode<'_, U>, subject: &[U], offset: usize) -> 
 /// one, `pcre2_next_match()`. Gives nothing after a failed match or at the
 /// end of the subject. After an empty match the next one starts at the
 /// same place and must not be empty there.
-pub fn next_match<U: CodeUnit, P: Compiled<U> + ?Sized>(
-    match_data: &MatchData<U>,
+pub fn next_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
+    match_data: &MatchData<U, M>,
     code: &P,
     subject: &[U],
 ) -> Option<(usize, u32)> {
@@ -44,7 +45,7 @@ pub fn next_match<U: CodeUnit, P: Compiled<U> + ?Sized>(
         return None;
     }
     let start_offset = match_data.start_offset;
-    let (start, end) = (match_data.ovector[0], match_data.ovector[1]);
+    let (start, end) = (match_data.ovector()[0], match_data.ovector()[1]);
     let length = match_data.subject_length.min(subject.len());
 
     // `\K` in a lookaround can give a match that ends at the start offset

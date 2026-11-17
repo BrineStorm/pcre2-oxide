@@ -94,12 +94,12 @@ pub(crate) struct MatchBlock<'a, U: CodeUnit = u8> {
 ///
 /// The workspace takes the states of the match. After a partial match it
 /// has what a later call with `PCRE2_DFA_RESTART` goes on from.
-pub fn dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized>(
+pub fn dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, D: Memory>(
     code: &P,
     subject: &[U],
     start_offset: usize,
     options: u32,
-    match_data: &mut MatchData<U>,
+    match_data: &mut MatchData<U, D>,
     mcontext: Option<&MatchContext<U>>,
     workspace: &mut [i32],
 ) -> i32 {
@@ -119,12 +119,12 @@ pub fn dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized>(
 /// `dfa_match()` with the memory functions for the blocks of workspace of
 /// nested calls that do not fit into the first one, which is on the stack.
 #[allow(clippy::too_many_arguments)]
-pub fn dfa_match_in<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
+pub fn dfa_match_in<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory, D: Memory>(
     code: &P,
     subject: &[U],
     start_offset: usize,
     options: u32,
-    match_data: &mut MatchData<U>,
+    match_data: &mut MatchData<U, D>,
     mcontext: Option<&MatchContext<U>>,
     workspace: &mut [i32],
     memory: &M,
@@ -146,12 +146,12 @@ pub fn dfa_match_in<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
 /// The body of `pcre2_dfa_match()`. Every result goes into the match data
 /// as its return code.
 #[allow(clippy::too_many_arguments)]
-fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
+fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory, D: Memory>(
     code: &P,
     subject: &[U],
     start_offset: usize,
     options: u32,
-    match_data: &mut MatchData<U>,
+    match_data: &mut MatchData<U, D>,
     mcontext: Option<&MatchContext<U>>,
     workspace: &mut [i32],
     memory: &M,
@@ -247,7 +247,6 @@ fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
     }
 
     let units = StartUnits::of(re, utf, ucp);
-    match_data.mark = None;
     match_data.mark_at = None;
     match_data.matched_by_dfa = true;
     match_data.options = original_options;
@@ -303,7 +302,7 @@ fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
     let offsetcount = 2 * usize::from(match_data.oveccount);
     let mut caller = Caller {
         ws: workspace,
-        ov: &mut match_data.ovector[..offsetcount],
+        ov: &mut match_data.ovector_mut()[..offsetcount],
     };
     let rc = run_dfa(&mut mb, &search, &mut run, &mut caller, Space::new(memory));
 

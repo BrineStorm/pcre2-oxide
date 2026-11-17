@@ -41,7 +41,7 @@ pub(crate) const REP_TYP: [u8; 12] = [
     REPTYPE_POS,
 ];
 
-impl<U: CodeUnit> Matcher<'_, U> {
+impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// The least and the greatest count and the kind of a repeat of one
     /// character, with the code position after the opcode and its count.
     /// `first` is the first opcode of its family. All families of single

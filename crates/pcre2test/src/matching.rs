@@ -290,14 +290,23 @@ impl<U: CodeUnit> Session<'_, U> {
                         return Outcome::Abend;
                     }
                     ovecsave = (base + start, base + end);
-                    let shown = self.show_match(text, &ovector, capcount, maxcapcount, utf);
+                    let mark = self.match_data.mark(&code).map(<[U]>::to_vec);
+                    let shown = self.show_match(
+                        text,
+                        &ovector,
+                        capcount,
+                        maxcapcount,
+                        utf,
+                        mark.as_deref(),
+                    );
                     if !self.copy_and_get(&code, matched_text, utf, shown) {
                         return Outcome::Abend;
                     }
                 }
             } else if capcount == PCRE2_ERROR_PARTIAL {
                 let ovector = self.match_data.ovector().to_vec();
-                self.show_partial(text, &ovector, utf);
+                let mark = self.match_data.mark(&code).map(<[U]>::to_vec);
+                self.show_partial(text, &ovector, utf, mark.as_deref());
                 if !self.copy_and_get(&code, matched_text, utf, 1) {
                     return Outcome::Abend;
                 }
@@ -306,7 +315,8 @@ impl<U: CodeUnit> Session<'_, U> {
                 }
                 break;
             } else {
-                if !self.show_failure(capcount, gmatched, utf) {
+                let mark = self.match_data.mark(&code).map(<[U]>::to_vec);
+                if !self.show_failure(capcount, gmatched, utf, mark.as_deref()) {
                     return Outcome::Abend;
                 }
                 break;
@@ -467,6 +477,7 @@ impl<U: CodeUnit> Session<'_, U> {
         capcount: i32,
         maxcapcount: usize,
         utf: bool,
+        mark: Option<&[U]>,
     ) -> usize {
         let control = self.dat_datctl.shared.control;
         let control2 = self.dat_datctl.shared.control2;
@@ -524,9 +535,9 @@ impl<U: CodeUnit> Session<'_, U> {
         }
 
         if control & CTL_MARK != 0 {
-            if let Some(mark) = self.match_data.mark().map(<[U]>::to_vec) {
+            if let Some(mark) = mark {
                 self.print("MK: ");
-                pchars(&mut self.out, &mark, utf);
+                pchars(&mut self.out, mark, utf);
                 self.print("\n");
             }
         }
@@ -750,7 +761,7 @@ impl<U: CodeUnit> Session<'_, U> {
     /// Shows a partial match. The start is where the match started, before
     /// any `\K`. With allusedtext the characters before it that the match
     /// looked at are shown too.
-    fn show_partial(&mut self, text: &[U], ovector: &[usize], utf: bool) {
+    fn show_partial(&mut self, text: &[U], ovector: &[usize], utf: bool, mark: Option<&[U]>) {
         let control = self.dat_datctl.shared.control;
         let leftchar = if control & CTL_ALLUSEDTEXT != 0 {
             self.match_data.leftchar()
@@ -760,9 +771,9 @@ impl<U: CodeUnit> Session<'_, U> {
         self.cprint(Clr::ApiError, "Partial match");
         let mut rubric = 0;
         if control & CTL_MARK != 0 {
-            if let Some(mark) = self.match_data.mark().map(<[U]>::to_vec) {
+            if let Some(mark) = mark {
                 self.print(", mark=");
-                rubric = pchars(&mut self.out, &mark, utf) + 7;
+                rubric = pchars(&mut self.out, mark, utf) + 7;
             }
         }
         self.print(": ");
@@ -798,7 +809,7 @@ impl<U: CodeUnit> Session<'_, U> {
     }
 
     /// Shows a failed match. Returns false when the error has no message.
-    fn show_failure(&mut self, rc: i32, gmatched: usize, utf: bool) -> bool {
+    fn show_failure(&mut self, rc: i32, gmatched: usize, utf: bool, mark: Option<&[U]>) -> bool {
         let control = self.dat_datctl.shared.control;
         match rc {
             PCRE2_ERROR_NOMATCH => {
@@ -806,9 +817,9 @@ impl<U: CodeUnit> Session<'_, U> {
                 if gmatched == 0 {
                     self.cprint(Clr::ApiError, "No match");
                     if control & CTL_MARK != 0 {
-                        if let Some(mark) = self.match_data.mark().map(<[U]>::to_vec) {
+                        if let Some(mark) = mark {
                             self.print(", mark = ");
-                            pchars(&mut self.out, &mark, utf);
+                            pchars(&mut self.out, mark, utf);
                         }
                     }
                     self.print("\n");

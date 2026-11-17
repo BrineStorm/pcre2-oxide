@@ -8,14 +8,14 @@ use crate::consts::*;
 use crate::internal::*;
 use crate::reader;
 
-impl<U: CodeUnit> Matcher<'_, U> {
+impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// The frame before the frame that started the innermost open group.
-    /// `n` is the index of that frame, from `last_group_offset`.
-    pub(super) fn group_start(n: usize) -> Result<usize, i32> {
+    /// `n` is the offset of that frame, from `last_group_offset`.
+    pub(super) fn group_start(&self, n: usize) -> Result<usize, i32> {
         if n == PCRE2_UNSET {
             return Err(PCRE2_ERROR_INTERNAL);
         }
-        n.checked_sub(1).ok_or(PCRE2_ERROR_INTERNAL)
+        n.checked_sub(self.frame_words).ok_or(PCRE2_ERROR_INTERNAL)
     }
 
     /// Walks the open groups from the innermost one, whose frame is at
@@ -28,7 +28,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         test: impl Fn(u32) -> bool,
     ) -> Result<Option<usize>, i32> {
         while offset != PCRE2_UNSET {
-            let p = Self::group_start(offset)?;
+            let p = self.group_start(offset)?;
             if test(self.frame(offset).group_frame_type()) {
                 return Ok(Some(p));
             }
@@ -120,15 +120,17 @@ impl<U: CodeUnit> Matcher<'_, U> {
         if eptr > self.mb.last_used_ptr {
             self.mb.last_used_ptr = eptr;
         }
-        self.ovector[0] = start_match;
-        self.ovector[1] = eptr;
-
         // The pairs after the highest capture are unset, as far as both
         // vectors reach.
-        let count = 2 * (usize::from(self.re.top_bracket) + 1).min(self.ovector.len() / 2);
-        self.give_offsets(count - 2);
-        for slot in self.ovector[..count].iter_mut().skip(offset_top + 2) {
-            *slot = PCRE2_UNSET;
+        self.give_offsets();
+        let ovector = self.data.offsets();
+        let count = 2 * (usize::from(self.re.top_bracket) + 1).min(ovector.len() / 2);
+        if let [start, end, ..] = ovector {
+            start.set(start_match);
+            end.set(eptr);
+        }
+        for slot in ovector[..count].iter().skip(offset_top + 2) {
+            slot.set(PCRE2_UNSET);
         }
         Err(MATCH_MATCH)
     }
@@ -429,7 +431,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         let mut p = None;
         if bra != OP_BRA && bra != OP_COND {
             let n = self.fr().last_group_offset();
-            let start = Self::group_start(n)?;
+            let start = self.group_start(n)?;
             let outer = self.frame(start).last_group_offset();
             self.fm().set_last_group_offset(outer);
 
@@ -462,7 +464,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
             // closing before `OP_END`.
             OP_BRA => {
                 if self.fr().current_recurse() == 0 && self.op(ecode + 1 + U::LINK_SIZE) == OP_END {
-                    let start = Self::group_start(self.fr().last_group_offset())?;
+                    let start = self.group_start(self.fr().last_group_offset())?;
                     let outer = self.frame(start).last_group_offset();
                     self.fm().set_last_group_offset(outer);
                     self.recursion_end(start);

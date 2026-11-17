@@ -5,52 +5,45 @@
 //! original reaches it through its `F` and `L` macros. Where the frames
 //! and their vectors of offsets live is the business of this file.
 //!
+//! The frames lie one after another in one buffer of words of eight
+//! bytes, with the layout of the 64-bit build of the original. A frame is
+//! fifteen words of fields and then its vector of offsets, two words for
+//! each capture group. A frame is known by the offset of its first word in
+//! the buffer, as the original knows it by its offset in bytes.
+//!
 //! The state that an opcode keeps over `RMATCH` is the union `fields` of
-//! the original, four words of eight bytes. Each opcode sees them through
-//! an overlay with the name and the order of fields of its member of the
-//! union. A pair of `uint32_t` shares a word, the first one in its low
-//! half. The halves are kept as two numbers, so that a count or a
-//! character is read and written on its own, without the other half.
+//! the original, four words. Each opcode sees them through an overlay
+//! with the name and the order of fields of its member of the union. A
+//! pair of `uint32_t` shares a word, each in its half, so that a count or
+//! a character is read and written on its own, without the other half.
 
 use super::engine::Matcher;
 use crate::code_unit::CodeUnit;
+use crate::match_data::{Frames, Results, Word};
+use crate::memory::Block;
 use std::ops::{Deref, DerefMut, Range};
 
-/// The count of words in the union `fields`, the size of its largest
-/// members `char_repeat`, `eclass_repeat`, `ref_repeat` and
-/// `op_assert_scs`.
-const FIELD_WORDS: usize = 4;
+/// The count of words of a frame before its vector of offsets,
+/// `offsetof(heapframe, ovector)` in words.
+pub(crate) const HEADER_WORDS: usize = 15;
+/// The first word of the union `fields`.
+const FIELDS: usize = 4;
+/// The first word of the part that a new frame starts with as a copy,
+/// `offsetof(heapframe, eptr)` in words. The fields from `eptr` on and the
+/// vector of offsets lie together and are copied as one block, as the
+/// original copies them.
+const TAIL: usize = 8;
+/// The word of the mark, a position in the code. No mark is zero, the
+/// null pointer of the original, where no name can start.
+const MARK: usize = 10;
 
-/// A backtracking frame, `heapframe` of the original without its vector of
-/// offsets.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct Frame {
-    ecode: usize,
-    back_frame: usize,
-    rdepth: u32,
-    group_frame_type: u32,
-    return_id: u8,
-    op: u8,
-    byte1: u8,
-    byte2: u8,
-    fields: [Word; FIELD_WORDS],
-    tail: Tail,
-}
-
-/// The fields of a frame from `eptr` on. A new frame starts with a copy of
-/// them and of the vector of offsets, so they lie together and are copied
-/// as one block, as the original copies them.
-#[derive(Debug, Clone, Copy, Default)]
-struct Tail {
-    eptr: usize,
-    start_match: usize,
-    mark: Option<usize>,
-    recurse_last_used: usize,
-    current_recurse: u32,
-    capture_last: u32,
-    last_group_offset: usize,
-    offset_top: usize,
-}
+/// The words of a backtracking frame before its vector of offsets: 0
+/// `ecode`, 1 `back_frame`, 2 `rdepth` and `group_frame_type`, 3
+/// `return_id`, `op`, `byte1` and `byte2`, 4 to 7 the union `fields`, 8
+/// `eptr`, 9 `start_match`, 10 `mark`, 11 `recurse_last_used`, 12
+/// `current_recurse` and `capture_last`, 13 `last_group_offset`, 14
+/// `offset_top`.
+pub(crate) type Frame = [Word; HEADER_WORDS];
 
 /// A view of a frame. `F` is a shared borrow for reading or a unique one
 /// for writing as well.
@@ -63,15 +56,16 @@ pub(crate) type FrameRef<'a> = View<&'a Frame>;
 pub(crate) type FrameMut<'a> = View<&'a mut Frame>;
 
 /// Makes the methods that read and write the fields of a frame outside the
-/// union. `[tail]` marks a field of the tail.
+/// union. A field is the number of its word, its part of the word and the
+/// names of the two methods.
 macro_rules! frame_fields {
-    ($($(#[$doc:meta])* $([$part:ident])? $get:ident, $set:ident: $type:ty;)*) => {
+    ($($(#[$doc:meta])* $word:literal $part:ty, $get:ident, $set:ident;)*) => {
         impl<F: Deref<Target = Frame>> View<F> {
             $(
                 $(#[$doc])*
                 #[inline(always)]
-                pub(crate) fn $get(&self) -> $type {
-                    self.0.$($part.)?$get
+                pub(crate) fn $get(&self) -> <$part as Part>::Value {
+                    <$part as Part>::get(&self.0[$word])
                 }
             )*
         }
@@ -79,8 +73,8 @@ macro_rules! frame_fields {
         impl<F: DerefMut<Target = Frame>> View<F> {
             $(
                 #[inline(always)]
-                pub(crate) fn $set(&mut self, value: $type) {
-                    self.0.$($part.)?$get = value;
+                pub(crate) fn $set(&mut self, value: <$part as Part>::Value) {
+                    <$part as Part>::put(&mut self.0[$word], value);
                 }
             )*
         }
@@ -89,70 +83,78 @@ macro_rules! frame_fields {
 
 frame_fields! {
     /// The position in the code.
-    ecode, set_ecode: usize;
-    /// The number of frames to go back on `RRETURN`.
-    back_frame, set_back_frame: usize;
-    /// The index of this frame in the vector.
-    rdepth, set_rdepth: u32;
+    0 Whole, ecode, set_ecode;
+    /// The distance to the frame to go back to on `RRETURN`, in words.
+    1 Whole, back_frame, set_back_frame;
+    /// The count of frames before this one.
+    2 Low, rdepth, set_rdepth;
     /// The kind of group that this frame starts, or 0.
-    group_frame_type, set_group_frame_type: u32;
+    2 High, group_frame_type, set_group_frame_type;
     /// Where this frame resumes after `RMATCH`.
-    return_id, set_return_id: u8;
+    3 Byte<0>, return_id, set_return_id;
     /// The opcode that this frame works on.
-    op, set_op: u8;
+    3 Byte<1>, op, set_op;
     /// A small value of an opcode, such as the length of a character.
-    byte1, set_byte1: u8;
+    3 Byte<2>, byte1, set_byte1;
     /// Another small value, such as the length of the other case.
-    byte2, set_byte2: u8;
+    3 Byte<3>, byte2, set_byte2;
     /// The position in the subject.
-    [tail] eptr, set_eptr: usize;
+    8 Whole, eptr, set_eptr;
     /// The start of the match, which `\K` can move.
-    [tail] start_match, set_start_match: usize;
-    /// The position of the name of the most recent mark in the code.
-    [tail] mark, set_mark: Option<usize>;
+    9 Whole, start_match, set_start_match;
     /// The last character used when a recursion started.
-    [tail] recurse_last_used, set_recurse_last_used: usize;
+    11 Whole, recurse_last_used, set_recurse_last_used;
     /// The number of the group of the innermost recursion.
-    [tail] current_recurse, set_current_recurse: u32;
+    12 Low, current_recurse, set_current_recurse;
     /// The number of the most recent capture.
-    [tail] capture_last, set_capture_last: u32;
-    /// The index of the frame that started the innermost open group, or
-    /// `PCRE2_UNSET`.
-    [tail] last_group_offset, set_last_group_offset: usize;
+    12 High, capture_last, set_capture_last;
+    /// The offset of the frame that started the innermost open group in
+    /// the buffer, or `PCRE2_UNSET`.
+    13 Whole, last_group_offset, set_last_group_offset;
     /// The count of offsets in the vector of this frame that are in use.
-    [tail] offset_top, set_offset_top: usize;
+    14 Whole, offset_top, set_offset_top;
+}
+
+impl<F: Deref<Target = Frame>> View<F> {
+    /// The position of the name of the most recent mark in the code.
+    #[inline(always)]
+    pub(crate) fn mark(&self) -> Option<usize> {
+        match self.0[MARK].whole() {
+            0 => None,
+            at => Some(at),
+        }
+    }
 }
 
 impl<F: DerefMut<Target = Frame>> View<F> {
+    #[inline(always)]
+    pub(crate) fn set_mark(&mut self, mark: Option<usize>) {
+        self.0[MARK].set_whole(mark.unwrap_or(0));
+    }
+
     /// Moves the code position forward.
     #[inline(always)]
     pub(crate) fn add_ecode(&mut self, count: usize) {
-        self.0.ecode += count;
+        let ecode = self.ecode();
+        self.set_ecode(ecode + count);
     }
 
     /// Moves the subject position forward.
     #[inline(always)]
     pub(crate) fn add_eptr(&mut self, count: usize) {
-        self.0.tail.eptr += count;
+        let eptr = self.eptr();
+        self.set_eptr(eptr + count);
     }
 
     /// Moves the subject position back.
     #[inline(always)]
     pub(crate) fn sub_eptr(&mut self, count: usize) {
-        self.0.tail.eptr -= count;
+        let eptr = self.eptr();
+        self.set_eptr(eptr - count);
     }
 }
 
-/// A word of the union, eight bytes. A pair of `uint32_t` of the original
-/// is its two halves, and a pointer or a size takes both.
-#[derive(Debug, Clone, Copy, Default)]
-#[repr(C, align(8))]
-pub(crate) struct Word {
-    low: u32,
-    high: u32,
-}
-
-/// A place in a word of the union.
+/// A place in a word of a frame.
 pub(crate) trait Part {
     type Value;
     fn get(word: &Word) -> Self::Value;
@@ -161,24 +163,24 @@ pub(crate) trait Part {
 
 /// A whole word, a position or a length.
 pub(crate) struct Whole;
-/// The low half of a word, the first `uint32_t` of a pair.
+/// The first `uint32_t` of a pair in a word.
 pub(crate) struct Low;
-/// The high half of a word, the second `uint32_t` of a pair.
+/// The second `uint32_t` of a pair in a word.
 pub(crate) struct High;
+/// One of the first four bytes of a word.
+pub(crate) struct Byte<const N: usize>;
 
 impl Part for Whole {
     type Value = usize;
 
-    // The compiler reads and writes the two halves as one number.
     #[inline(always)]
     fn get(word: &Word) -> usize {
-        (u64::from(word.low) | u64::from(word.high) << 32) as usize
+        word.whole()
     }
 
     #[inline(always)]
     fn put(word: &mut Word, value: usize) {
-        word.low = value as u32;
-        word.high = (value as u64 >> 32) as u32;
+        word.set_whole(value);
     }
 }
 
@@ -187,12 +189,12 @@ impl Part for Low {
 
     #[inline(always)]
     fn get(word: &Word) -> u32 {
-        word.low
+        word.low()
     }
 
     #[inline(always)]
     fn put(word: &mut Word, value: u32) {
-        word.low = value;
+        word.set_low(value);
     }
 }
 
@@ -201,12 +203,26 @@ impl Part for High {
 
     #[inline(always)]
     fn get(word: &Word) -> u32 {
-        word.high
+        word.high()
     }
 
     #[inline(always)]
     fn put(word: &mut Word, value: u32) {
-        word.high = value;
+        word.set_high(value);
+    }
+}
+
+impl<const N: usize> Part for Byte<N> {
+    type Value = u8;
+
+    #[inline(always)]
+    fn get(word: &Word) -> u8 {
+        word.byte::<N>()
+    }
+
+    #[inline(always)]
+    fn put(word: &mut Word, value: u8) {
+        word.set_byte::<N>(value);
     }
 }
 
@@ -240,7 +256,7 @@ macro_rules! overlay {
                 $(#[$field_doc])*
                 #[inline(always)]
                 pub(crate) fn $get(&self) -> <$part as Part>::Value {
-                    <$part as Part>::get(&self.0.fields[$word])
+                    <$part as Part>::get(&self.0[FIELDS + $word])
                 }
             )*
         }
@@ -249,7 +265,7 @@ macro_rules! overlay {
             $(
                 #[inline(always)]
                 pub(crate) fn $set(&mut self, value: <$part as Part>::Value) {
-                    <$part as Part>::put(&mut self.0.fields[$word], value);
+                    <$part as Part>::put(&mut self.0[FIELDS + $word], value);
                 }
             )*
         }
@@ -287,11 +303,12 @@ macro_rules! count_up {
                 /// reached.
                 #[inline(always)]
                 pub(crate) fn count_up(&mut self) -> bool {
-                    let word = &mut self.0.fields[$word];
-                    if word.low >= word.high {
+                    let word = &mut self.0[FIELDS + $word];
+                    let count = word.low();
+                    if count >= word.high() {
                         return false;
                     }
-                    word.low += 1;
+                    word.set_low(count + 1);
                     true
                 }
             }
@@ -448,91 +465,155 @@ overlay! {
     }
 }
 
-impl<U: CodeUnit> Matcher<'_, U> {
+/// The fields of the frame at an offset in the buffer.
+#[inline(always)]
+fn header(words: &[Word], at: usize) -> &Frame {
+    match words.get(at..).and_then(<[Word]>::first_chunk) {
+        Some(frame) => frame,
+        None => no_frame(),
+    }
+}
+
+#[inline(always)]
+fn header_mut(words: &mut [Word], at: usize) -> &mut Frame {
+    match words.get_mut(at..).and_then(<[Word]>::first_chunk_mut) {
+        Some(frame) => frame,
+        None => no_frame(),
+    }
+}
+
+/// The engine makes the room for a frame before it goes to it.
+#[cold]
+#[inline(never)]
+fn no_frame() -> ! {
+    panic!("a frame outside the buffer of frames")
+}
+
+impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// The current frame, for reading.
     #[inline(always)]
     pub fn fr(&self) -> FrameRef<'_> {
-        View(&self.frames[self.f])
+        View(header(self.frames.ready(), self.f))
     }
 
     /// The current frame, for writing.
     #[inline(always)]
     pub fn fm(&mut self) -> FrameMut<'_> {
-        View(&mut self.frames[self.f])
+        View(header_mut(self.frames.ready_mut(), self.f))
     }
 
-    /// The frame at an index, for reading.
+    /// The frame at an offset in the buffer, for reading.
     #[inline(always)]
-    pub fn frame(&self, index: usize) -> FrameRef<'_> {
-        View(&self.frames[index])
+    pub fn frame(&self, at: usize) -> FrameRef<'_> {
+        View(header(self.frames.ready(), at))
     }
 
-    /// The frame at an index, for writing.
+    /// The frame at an offset in the buffer, for writing.
     #[inline(always)]
-    pub fn frame_mut(&mut self, index: usize) -> FrameMut<'_> {
-        View(&mut self.frames[index])
+    pub fn frame_mut(&mut self, at: usize) -> FrameMut<'_> {
+        View(header_mut(self.frames.ready_mut(), at))
     }
 
-    /// The range of the vector of offsets of a frame.
+    /// The place of the vector of offsets of a frame in the buffer.
     #[inline(always)]
     fn ovec(&self, frame: usize) -> Range<usize> {
-        frame * self.ovec_len..(frame + 1) * self.ovec_len
+        frame + HEADER_WORDS..frame + self.frame_words
     }
 
     /// The vector of offsets of the current frame, `Fovector`.
     #[inline(always)]
-    pub fn offsets(&self) -> &[usize] {
-        &self.ovectors[self.ovec(self.f)]
+    pub fn offsets(&self) -> &[Word] {
+        &self.frames.ready()[self.ovec(self.f)]
+    }
+
+    /// The offset at an index of the vector of the current frame.
+    #[inline(always)]
+    pub fn offset(&self, index: usize) -> usize {
+        self.offsets()[index].whole()
     }
 
     /// Sets the pair of offsets at `at` in the vector of the current
     /// frame, which the caller has checked to be inside the vector.
     #[inline(always)]
     pub fn set_offset_pair(&mut self, at: usize, start: usize, end: usize) {
-        let base = self.ovec(self.f).start;
-        self.ovectors[base + at] = start;
-        self.ovectors[base + at + 1] = end;
+        let place = self.ovec(self.f);
+        let offsets = &mut self.frames.ready_mut()[place];
+        offsets[at].set_whole(start);
+        offsets[at + 1].set_whole(end);
     }
 
     /// Copies the offsets in `range` from the vector of one frame to the
     /// same places in the vector of another.
     pub fn copy_offsets(&mut self, from: usize, to: usize, range: Range<usize>) {
         let (from, to) = (self.ovec(from).start, self.ovec(to).start);
-        self.ovectors
+        self.frames
+            .ready_mut()
             .copy_within(from + range.start..from + range.end, to + range.start);
     }
 
-    /// Copies the first `count` offsets of the current frame into the
-    /// vector of the caller, after its pair for the whole match.
-    pub fn give_offsets(&mut self, count: usize) {
-        let from = self.ovec(self.f).start;
-        self.ovector[2..count + 2].copy_from_slice(&self.ovectors[from..from + count]);
+    /// Copies the offsets of the current frame into the vector of the
+    /// caller, after its pair for the whole match, as far as both vectors
+    /// go.
+    pub fn give_offsets(&mut self) {
+        let place = self.ovec(self.f);
+        let offsets = &self.frames.ready()[place];
+        for (to, from) in self.data.offsets().iter().skip(2).zip(offsets) {
+            to.set(from.whole());
+        }
     }
 
     /// Copies the part of a frame that a new frame takes over, the fields
     /// from `eptr` on and the vector of offsets, from the current frame to
     /// an earlier one.
     pub fn copy_tail_back(&mut self, to: usize) {
-        self.frames[to].tail = self.frames[self.f].tail;
-        self.copy_offsets(self.f, to, 0..self.ovec_len);
+        let tail = self.f + TAIL..self.f + self.frame_words;
+        self.frames.ready_mut().copy_within(tail, to + TAIL);
     }
 
-    /// Gives the current frame and frame `n` after it, a new frame. The
-    /// new one starts with the part of the current one that the original
-    /// copies in `RMATCH`, the fields from `eptr` on and the vector of
-    /// offsets.
+    /// The words that a callout gets as its vector of offsets. They start
+    /// two words before the vector of the current frame, where the pair of
+    /// the whole match would be, as in `do_callout()` of the original.
+    /// Those two words are the last fields of the frame.
+    pub(super) fn callout_words(&self) -> &[Word] {
+        let place = self.ovec(self.f);
+        &self.frames.ready()[place.start - 2..place.end]
+    }
+
+    /// Puts a pair of words in front of the vector of offsets of the
+    /// current frame and gives the pair that was there, the last two
+    /// fields of the frame. The original keeps them over a callout in
+    /// `save0` and `save1`.
+    pub(super) fn swap_callout_pair(&mut self, pair: [Word; 2]) -> [Word; 2] {
+        let place = self.ovec(self.f).start - 2;
+        let words = &mut self.frames.ready_mut()[place..place + 2];
+        let before = [words[0], words[1]];
+        words.copy_from_slice(&pair);
+        before
+    }
+
+    /// Gives the current frame and the frame after it at `n`, a new frame.
+    /// The new one starts with the part of the current one that the
+    /// original copies in `RMATCH`, the fields from `eptr` on and the
+    /// vector of offsets.
     #[inline(always)]
     pub(super) fn frame_and_new(&mut self, n: usize) -> (FrameMut<'_>, FrameMut<'_>) {
-        // The vectors are short, and a loop saves the call of memmove().
-        let length = self.ovec_len;
-        let (before, after) = self.ovectors.split_at_mut(n * length);
-        let from = &before[self.f * length..][..length];
-        for (to, &value) in after[..length].iter_mut().zip(from) {
-            *to = value;
+        let (before, after) = self.frames.ready_mut().split_at_mut(n);
+        let parent = before
+            .get_mut(self.f..)
+            .and_then(<[Word]>::split_first_chunk_mut::<HEADER_WORDS>);
+        let frame = after.split_first_chunk_mut::<HEADER_WORDS>();
+        let (Some((parent, offsets)), Some((frame, room))) = (parent, frame) else {
+            no_frame()
+        };
+        for (to, from) in frame[TAIL..].iter_mut().zip(&parent[TAIL..]) {
+            *to = *from;
         }
-        let (before, after) = self.frames.split_at_mut(n);
-        let (parent, frame) = (&mut before[self.f], &mut after[0]);
-        frame.tail = parent.tail;
+        // The vectors are short, and a loop saves the call of memmove().
+        // The room after the fields of the new frame is as long as a
+        // vector, which `make_room()` saw to.
+        for (to, from) in room.iter_mut().zip(offsets.iter()) {
+            *to = *from;
+        }
         (View(parent), View(frame))
     }
 }
@@ -556,6 +637,15 @@ mod tests {
         OpVreverse::check_fields();
     }
 
+    /// A pair of `uint32_t` as the word that has them in the order of
+    /// their addresses.
+    fn pair(first: u32, second: u32) -> u64 {
+        let mut bytes = [0; 8];
+        bytes[..4].copy_from_slice(&first.to_ne_bytes());
+        bytes[4..].copy_from_slice(&second.to_ne_bytes());
+        u64::from_ne_bytes(bytes)
+    }
+
     #[test]
     fn an_overlay_has_the_words_of_the_original() {
         // `char_repeat` of pcre2_intmodedep.h: two pointers, then `min`
@@ -568,13 +658,15 @@ mod tests {
         repeat.set_max(u32::MAX);
         repeat.set_c(0x10ffff);
         repeat.set_oc(3);
-        // The union is four words of eight bytes for every size of pointer.
-        assert_eq!(size_of_val(&frame.fields), 32);
-        let words = |frame: &Frame| frame.fields.map(|word| Whole::get(&word) as u64);
-        assert_eq!(
-            words(&frame),
-            [7, 8, 0xffff_ffff_0000_0001, 0x0000_0003_0010_ffff]
-        );
+        // The union is the four words before the part that a new frame
+        // copies.
+        let words = |frame: &Frame| -> Vec<u64> {
+            frame[FIELDS..TAIL]
+                .iter()
+                .map(|word| word.whole() as u64)
+                .collect()
+        };
+        assert_eq!(words(&frame), [7, 8, pair(1, u32::MAX), pair(0x10ffff, 3)]);
 
         // `type_repeat`: one pointer, then the counts and the type with
         // the value of a property.
@@ -583,10 +675,7 @@ mod tests {
         repeat.set_max(5);
         repeat.set_ctype(9);
         repeat.set_propvalue(4);
-        assert_eq!(
-            words(&frame)[1..3],
-            [0x0000_0005_0000_0002, 0x0000_0004_0000_0009]
-        );
+        assert_eq!(words(&frame)[1..3], [pair(2, 5), pair(9, 4)]);
 
         // The halves of a word do not disturb each other.
         let mut counts = View(&mut frame).op_vreverse();
@@ -594,6 +683,48 @@ mod tests {
         counts.set_min(u32::MAX);
         counts.set_max(0);
         assert_eq!((counts.min(), counts.max()), (u32::MAX, 0));
+    }
+
+    #[test]
+    fn the_fields_of_a_frame_have_the_words_of_the_original() {
+        // `heapframe` of pcre2_intmodedep.h in the 64-bit build. Each
+        // field gets a value of its own, and the words show their places.
+        let mut frame = Frame::default();
+        let mut view = View(&mut frame);
+        view.set_ecode(1);
+        view.set_back_frame(2);
+        view.set_rdepth(3);
+        view.set_group_frame_type(4);
+        view.set_return_id(5);
+        view.set_op(6);
+        view.set_byte1(7);
+        view.set_byte2(8);
+        view.set_eptr(9);
+        view.set_start_match(10);
+        view.set_mark(Some(11));
+        view.set_recurse_last_used(12);
+        view.set_current_recurse(13);
+        view.set_capture_last(14);
+        view.set_last_group_offset(15);
+        view.set_offset_top(16);
+        let words: Vec<u64> = frame.iter().map(|word| word.whole() as u64).collect();
+        let bytes = u64::from(u32::from_ne_bytes([5, 6, 7, 8]));
+        assert_eq!(words[..FIELDS], [1, 2, pair(3, 4), pair(bytes as u32, 0)]);
+        assert_eq!(words[FIELDS..TAIL], [0; 4]);
+        assert_eq!(words[TAIL..], [9, 10, 11, 12, pair(13, 14), 15, 16]);
+
+        let view = View(&frame);
+        assert_eq!(
+            (view.return_id(), view.op(), view.byte1(), view.byte2()),
+            (5, 6, 7, 8)
+        );
+        assert_eq!((view.rdepth(), view.group_frame_type()), (3, 4));
+        assert_eq!((view.current_recurse(), view.capture_last()), (13, 14));
+
+        // A frame without a mark has the null pointer of the original.
+        assert_eq!(view.mark(), Some(11));
+        View(&mut frame).set_mark(None);
+        assert_eq!((View(&frame).mark(), frame[MARK].whole()), (None, 0));
     }
 
     #[test]

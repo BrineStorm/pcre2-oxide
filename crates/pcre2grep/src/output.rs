@@ -462,7 +462,7 @@ pub fn callout(style: Style) -> Callout {
                     text,
                     true,
                     block.subject,
-                    block.offset_vector,
+                    &block.offset_vector.to_vec(),
                     capture_top,
                 );
             }
@@ -472,7 +472,7 @@ pub fn callout(style: Style) -> Callout {
             &style,
             string,
             block.subject,
-            block.offset_vector,
+            &block.offset_vector.to_vec(),
             capture_top,
         ) {
             Some(arguments) => i32::from(run_program(&arguments)),

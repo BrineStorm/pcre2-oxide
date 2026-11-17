@@ -1,31 +1,117 @@
 //! The block that a match fills in. After pcre2_match_data.c.
 //!
-//! Besides the results, the block keeps the vector of backtracking frames
-//! between matches, so that a block used again needs no new memory unless
-//! the vector has to grow.
+//! The block takes its memory from the memory functions it was made with,
+//! with the requests of the original. These are the block itself with its
+//! vector of offsets, the buffer of the backtracking frames, which stays
+//! for the next match, and the copy of the subject that a match can keep.
+//!
+//! A match sees the block through `Frames` and `Results`, so that the C
+//! interface can give it a block in the layout of the original.
+
+mod frames;
+
+use std::cell::Cell;
+use std::fmt;
 
 use crate::code_unit::CodeUnit;
-use crate::compile::{Compiled, RealCode};
-use crate::consts::{PCRE2_COPY_MATCHED_SUBJECT, PCRE2_ERROR_NOMATCH, PCRE2_ERROR_PARTIAL};
-use crate::r#match::engine::Frame;
+use crate::compile::Compiled;
+use crate::consts::{PCRE2_ERROR_NOMATCH, PCRE2_ERROR_PARTIAL};
+use crate::memory::{Block, Heap, Memory};
+
+pub use frames::{Frames, Word, WORD_BYTES};
+
+/// The size of `pcre2_match_data` before its vector of offsets in the
+/// 64-bit build of the original, `offsetof(pcre2_match_data, ovector)`.
+const HEADER_SIZE: usize = 120;
+
+/// What a match writes to the block of its results at its end,
+/// pcre2_match.c 8143-8220.
+#[derive(Debug, Clone, Copy)]
+pub struct Outcome<'a, U: CodeUnit = u8> {
+    /// The return code.
+    pub rc: i32,
+    /// The address of the code of the pattern.
+    pub code_id: usize,
+    /// Where the name of the mark starts in the code of the pattern.
+    pub mark: Option<usize>,
+    /// The options of the match.
+    pub options: u32,
+    /// The subject, which a block notes for a match, a partial match and a
+    /// failure to match.
+    pub subject: &'a [U],
+    pub start_offset: usize,
+    /// The offset at which the match started, or of a bad UTF character.
+    pub startchar: usize,
+    /// The offsets of the leftmost code unit that a match or a partial
+    /// match looked at and after the rightmost one. Any other result
+    /// leaves them as they are.
+    pub used: Option<(usize, usize)>,
+}
+
+/// The results of a match in a block, as `pcre2_match()` writes them.
+pub trait Results<U: CodeUnit> {
+    /// Gives back the copy of the subject that an earlier match kept and
+    /// forgets the subject, pcre2_match.c 7110-7116.
+    fn release_subject(&mut self);
+
+    /// Keeps a copy of the subject of a match, pcre2_match.c 8165-8179.
+    /// False when there is no memory for it.
+    fn keep_subject(&mut self, subject: &[U]) -> bool;
+
+    /// The vector of offsets, two for each pair that a match may set. A
+    /// callout of a C program can read the vector while a match runs, so
+    /// a match writes it through cells.
+    fn offsets(&mut self) -> &[Cell<usize>];
+
+    /// Notes the offset of a bad UTF character in the subject.
+    fn set_startchar(&mut self, offset: usize);
+
+    /// Notes the return code of a match that ended with an error before
+    /// it started.
+    fn set_rc(&mut self, rc: i32);
+
+    /// Notes the result of a match at its end.
+    fn set(&mut self, outcome: &Outcome<'_, U>);
+}
+
+/// The copy of the subject of a block.
+enum Kept<U: CodeUnit, M: Memory> {
+    No,
+    /// The copy of an empty subject, which takes no memory. The original
+    /// gives it back as a null pointer.
+    Empty,
+    Copy(M::Block<U>),
+}
 
 /// The results of a match, `pcre2_match_data` of the original, for a
-/// subject of 8-bit code units unless `U` says otherwise.
-#[derive(Debug)]
-pub struct MatchData<U: CodeUnit = u8> {
-    /// The number of pairs in the vector of offsets that a match uses.
+/// subject of 8-bit code units unless `U` says otherwise. `M` is the
+/// memory of the block, the memory of Rust unless the block is made with
+/// `new_in()`.
+pub struct MatchData<U: CodeUnit = u8, M: Memory = Heap> {
+    // The first three fields are dropped in this order, in which
+    // `pcre2_match_data_free()` gives their blocks back.
+    /// The buffer of the frames of the last match, kept for the next one.
+    frames: Option<M::Block<Word>>,
+    /// The copy of the subject that `PCRE2_COPY_MATCHED_SUBJECT` asks for
+    /// after a match.
+    kept: Kept<U, M>,
+    /// The block of the size of `pcre2_match_data`. The original has its
+    /// fields in the first 120 bytes and the vector of offsets after
+    /// them. The port has the fields here, and the offsets of the match
+    /// and of the captured strings, two for each, at the start of the
+    /// block.
+    block: M::Block<usize>,
+    memory: M,
+    /// The size of the buffer of frames in bytes.
+    heapframes_size: usize,
+    /// The number of pairs in the vector of offsets that a match uses,
+    /// which is at most the number that the block has room for.
     pub(crate) oveccount: u16,
-    /// The offsets of the match and of the captured strings, two for each.
-    /// It may have room for more than `oveccount` pairs.
-    pub(crate) ovector: Vec<usize>,
     /// The return code of the last match.
     pub(crate) rc: i32,
-    /// The mark that the last match passed back, as the name without its
-    /// length.
-    pub(crate) mark: Option<Vec<U>>,
-    /// Where the name of the mark starts in the code of the pattern. The
-    /// original passes a pointer to it, with the length of the name in the
-    /// code unit before it and a zero after it.
+    /// Where the name of the mark of the last match starts in the code of
+    /// the pattern. The original passes a pointer to it, with the length
+    /// of the name in the code unit before it and a zero after it.
     pub(crate) mark_at: Option<usize>,
     pub(crate) subject_length: usize,
     pub(crate) start_offset: usize,
@@ -45,34 +131,22 @@ pub struct MatchData<U: CodeUnit = u8> {
     /// failure to match that kept no copy. The original keeps the pointer,
     /// which a substitution compares with its own.
     pub(crate) subject_id: Option<usize>,
-    /// The copy of the subject that `PCRE2_COPY_MATCHED_SUBJECT` asks for
-    /// after a match.
-    pub(crate) copied_subject: Option<Vec<U>>,
     /// The last match was made by the DFA interpreter, whose results a
     /// substitution cannot use.
     pub(crate) matched_by_dfa: bool,
-    /// The size that the frames would take in the original, in bytes. The
-    /// heap limit applies to it.
-    pub(crate) heapframes_size: usize,
-    /// The frames of the last match, kept for the next one.
-    pub(crate) frames: Vec<Frame>,
-    /// The vectors of offsets of the frames, one after another.
-    pub(crate) frame_ovectors: Vec<usize>,
 }
 
-impl<U: CodeUnit> Clone for MatchData<U> {
-    /// A copy of the results. The frames of the last match are working
-    /// memory, which can be large, and the copy starts without them.
-    fn clone(&self) -> Self {
-        MatchData {
-            ovector: self.ovector.clone(),
-            mark: self.mark.clone(),
-            copied_subject: self.copied_subject.clone(),
-            heapframes_size: 0,
-            frames: Vec::new(),
-            frame_ovectors: Vec::new(),
-            ..*self
-        }
+impl<U: CodeUnit, M: Memory> fmt::Debug for MatchData<U, M> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MatchData")
+            .field("rc", &self.rc)
+            .field("ovector", &self.ovector())
+            .field("mark_at", &self.mark_at)
+            .field("startchar", &self.startchar)
+            .field("leftchar", &self.leftchar)
+            .field("rightchar", &self.rightchar)
+            .field("heapframes_size", &self.heapframes_size)
+            .finish_non_exhaustive()
     }
 }
 
@@ -81,12 +155,43 @@ impl<U: CodeUnit> MatchData<U> {
     /// `pcre2_match_data_create()`. The count is at least 1 and at most
     /// 65535.
     pub fn new(oveccount: u32) -> Self {
+        Self::new_in(oveccount, Heap).expect("memory for the results of a match")
+    }
+
+    /// A block with a pair for the whole match and for each capture group
+    /// of a pattern, `pcre2_match_data_create_from_pattern()`.
+    pub fn from_pattern<P: Compiled<U> + ?Sized>(code: &P) -> Self {
+        Self::new(u32::from(code.real_code().top_bracket) + 1)
+    }
+}
+
+impl<U: CodeUnit> Clone for MatchData<U> {
+    /// A copy of the results. The frames of the last match are working
+    /// memory, which can be large, and the copy starts without them.
+    fn clone(&self) -> Self {
+        self.try_clone().expect("memory for the results of a match")
+    }
+}
+
+impl<U: CodeUnit, M: Memory> MatchData<U, M> {
+    /// `new()` with the memory functions of the block, which get the one
+    /// request of `pcre2_match_data_create()`. Gives nothing when the
+    /// request fails.
+    pub fn new_in(oveccount: u32, memory: M) -> Option<Self> {
         let oveccount = oveccount.clamp(1, u32::from(u16::MAX)) as u16;
-        MatchData {
+        let offsets = 2 * usize::from(oveccount);
+        let mut block = memory.block::<usize>(HEADER_SIZE + offsets * size_of::<usize>())?;
+        if block.extend(offsets).len() < offsets {
+            return None;
+        }
+        Some(MatchData {
+            frames: None,
+            kept: Kept::No,
+            block,
+            memory,
+            heapframes_size: 0,
             oveccount,
-            ovector: vec![0; 2 * usize::from(oveccount)],
             rc: 0,
-            mark: None,
             mark_at: None,
             subject_length: 0,
             start_offset: 0,
@@ -96,42 +201,65 @@ impl<U: CodeUnit> MatchData<U> {
             options: 0,
             code_id: 0,
             subject_id: None,
-            copied_subject: None,
             matched_by_dfa: false,
-            heapframes_size: 0,
-            frames: Vec::new(),
-            frame_ovectors: Vec::new(),
-        }
+        })
     }
 
-    /// A block with a pair for the whole match and for each capture group
-    /// of a pattern, `pcre2_match_data_create_from_pattern()`.
-    pub fn from_pattern<P: Compiled<U> + ?Sized>(code: &P) -> Self {
-        Self::new(u32::from(code.real_code().top_bracket) + 1)
+    /// `from_pattern()` with the memory functions of the block.
+    pub fn from_pattern_in<P: Compiled<U> + ?Sized>(code: &P, memory: M) -> Option<Self> {
+        Self::new_in(u32::from(code.real_code().top_bracket) + 1, memory)
     }
 
-    /// Notes the pattern and the subject of a match that `pcre2_match()`
-    /// made, as the end of that function does. A match keeps a copy of the
-    /// subject when the options ask for one. A match and a failure to
-    /// match keep the address of the subject, any other result keeps
-    /// nothing.
-    pub(crate) fn record_match(&mut self, re: RealCode<'_, U>, subject: &[U], options: u32) {
-        self.code_id = re.id();
-        self.matched_by_dfa = false;
-        self.subject_id = None;
-        self.copied_subject = None;
-        if self.rc >= 0 && options & PCRE2_COPY_MATCHED_SUBJECT != 0 {
-            self.copied_subject = Some(subject.to_vec());
-        } else if self.rc >= 0 || matches!(self.rc, PCRE2_ERROR_NOMATCH | PCRE2_ERROR_PARTIAL) {
-            self.subject_id = Some(subject.as_ptr().addr());
+    /// A copy of the results in a block of the same memory functions,
+    /// with the copy of the subject when `subject` asks for it and without
+    /// the frames. Gives nothing when a request fails.
+    fn copy(&self, subject: bool) -> Option<Self> {
+        let mut copy = Self::new_in((self.room() / 2) as u32, self.memory.clone())?;
+        copy.block.ready_mut().copy_from_slice(self.block.ready());
+        if subject {
+            if let Some(kept) = self.copied_subject() {
+                if !copy.keep_subject(kept) {
+                    return None;
+                }
+            }
         }
+        copy.oveccount = self.oveccount;
+        copy.rc = self.rc;
+        copy.mark_at = self.mark_at;
+        copy.subject_length = self.subject_length;
+        copy.start_offset = self.start_offset;
+        copy.leftchar = self.leftchar;
+        copy.rightchar = self.rightchar;
+        copy.startchar = self.startchar;
+        copy.options = self.options;
+        copy.code_id = self.code_id;
+        copy.subject_id = self.subject_id;
+        copy.matched_by_dfa = self.matched_by_dfa;
+        Some(copy)
+    }
+
+    /// A copy of the results, as `clone()`, for a block of any memory
+    /// functions. Gives nothing when they have no memory for it.
+    pub fn try_clone(&self) -> Option<Self> {
+        self.copy(true)
+    }
+
+    /// A copy of the results without the copy of the subject, for the
+    /// work of a substitution on a match that the caller made.
+    pub(crate) fn copy_of_results(&self) -> Option<Self> {
+        self.copy(false)
+    }
+
+    /// The count of offsets that the block has room for.
+    fn room(&self) -> usize {
+        self.block.ready().len()
     }
 
     /// The offsets of the match and of the captured strings,
     /// `pcre2_get_ovector_pointer()`. An unset pair has `PCRE2_UNSET`
     /// twice.
     pub fn ovector(&self) -> &[usize] {
-        &self.ovector[..2 * usize::from(self.oveccount)]
+        &self.block.ready()[..2 * usize::from(self.oveccount)]
     }
 
     /// The number of pairs in the vector of offsets,
@@ -145,7 +273,7 @@ impl<U: CodeUnit> MatchData<U> {
     /// within 1 and the room of the vector.
     #[doc(hidden)]
     pub fn set_ovector_count(&mut self, count: u32) {
-        let room = (self.ovector.len() / 2) as u32;
+        let room = (self.room() / 2) as u32;
         self.oveccount = count.clamp(1, room) as u16;
     }
 
@@ -153,14 +281,14 @@ impl<U: CodeUnit> MatchData<U> {
     /// driver uses to see the offsets that a match leaves alone.
     #[doc(hidden)]
     pub fn fill_ovector(&mut self, value: usize) {
-        let count = 2 * usize::from(self.oveccount);
-        self.ovector[..count].fill(value);
+        self.ovector_mut().fill(value);
     }
 
     /// The offsets for a caller that may change them, such as a C program
     /// with the pointer of `pcre2_get_ovector_pointer()`.
     pub fn ovector_mut(&mut self) -> &mut [usize] {
-        &mut self.ovector[..2 * usize::from(self.oveccount)]
+        let count = 2 * usize::from(self.oveccount);
+        &mut self.block.ready_mut()[..count]
     }
 
     /// The return code of the last match.
@@ -178,7 +306,11 @@ impl<U: CodeUnit> MatchData<U> {
     /// The copy of the subject that `PCRE2_COPY_MATCHED_SUBJECT` asked the
     /// last match to keep.
     pub fn copied_subject(&self) -> Option<&[U]> {
-        self.copied_subject.as_deref()
+        match &self.kept {
+            Kept::No => None,
+            Kept::Empty => Some(&[]),
+            Kept::Copy(block) => Some(block.ready()),
+        }
     }
 
     /// Where the last mark of the match starts in the code of the pattern,
@@ -202,9 +334,15 @@ impl<U: CodeUnit> MatchData<U> {
         self.subject_id
     }
 
-    /// The last mark of the match, `pcre2_get_mark()`.
-    pub fn mark(&self) -> Option<&[U]> {
-        self.mark.as_deref()
+    /// The last mark of the match, `pcre2_get_mark()`. The name is a part
+    /// of the code of the pattern of the match, as in the original, so
+    /// the block keeps no copy of it. Another pattern gives nothing or a
+    /// part of its own code.
+    pub fn mark<'a, P: Compiled<U> + ?Sized>(&self, code: &'a P) -> Option<&'a [U]> {
+        let code = code.real_code().code;
+        let at = self.mark_at?;
+        let length = code.get(at.checked_sub(1)?)?.to_u32() as usize;
+        code.get(at..at.checked_add(length)?)
     }
 
     /// The offset at which the match started, or the offset of a bad UTF
@@ -223,8 +361,8 @@ impl<U: CodeUnit> MatchData<U> {
         self.rightchar
     }
 
-    /// The size that the backtracking frames of the last match take in the
-    /// original, `pcre2_get_match_data_heapframes_size()`.
+    /// The size of the buffer of the backtracking frames of the block,
+    /// `pcre2_get_match_data_heapframes_size()`.
     pub fn heapframes_size(&self) -> usize {
         self.heapframes_size
     }
@@ -234,15 +372,120 @@ impl<U: CodeUnit> MatchData<U> {
     /// limit.
     #[doc(hidden)]
     pub fn reset_heapframes(&mut self) {
-        self.frames = Vec::new();
-        self.frame_ovectors = Vec::new();
+        self.clear();
+    }
+}
+
+impl<U: CodeUnit, M: Memory> Frames for MatchData<U, M> {
+    type Buffer = M::Block<Word>;
+
+    fn size(&self) -> usize {
+        self.heapframes_size
+    }
+
+    fn renew(&mut self, bytes: usize) -> bool {
+        self.clear();
+        self.frames = self.memory.block(bytes);
+        if self.frames.is_some() {
+            self.heapframes_size = bytes;
+        }
+        self.frames.is_some()
+    }
+
+    fn take(&mut self) -> Option<Self::Buffer> {
+        // A match that does not come back, as after a panic of a callout,
+        // leaves a block without a buffer.
         self.heapframes_size = 0;
+        self.frames.take()
+    }
+
+    fn put(&mut self, buffer: Self::Buffer, bytes: usize) {
+        self.frames = Some(buffer);
+        self.heapframes_size = bytes;
+    }
+
+    fn grow(&self, buffer: &mut Self::Buffer, bytes: usize, used: usize) -> bool {
+        let Some(mut larger) = self.memory.block::<Word>(bytes) else {
+            return false;
+        };
+        let ready = buffer.ready();
+        larger.extend_from(ready.get(..used).unwrap_or(ready));
+        // The old buffer goes back after the new one is there.
+        drop(std::mem::replace(buffer, larger));
+        true
+    }
+
+    fn clear(&mut self) {
+        self.heapframes_size = 0;
+        match self.frames.take() {
+            Some(buffer) => drop(buffer),
+            None => self.memory.free_null(),
+        }
+    }
+}
+
+impl<U: CodeUnit, M: Memory> Results<U> for MatchData<U, M> {
+    fn release_subject(&mut self) {
+        match std::mem::replace(&mut self.kept, Kept::No) {
+            Kept::No => {}
+            Kept::Empty => self.memory.free_null(),
+            Kept::Copy(copy) => drop(copy),
+        }
+        self.subject_id = None;
+    }
+
+    fn keep_subject(&mut self, subject: &[U]) -> bool {
+        if subject.is_empty() {
+            self.kept = Kept::Empty;
+            return true;
+        }
+        let Some(mut copy) = self.memory.block::<U>(size_of_val(subject)) else {
+            return false;
+        };
+        copy.extend_from(subject);
+        self.kept = Kept::Copy(copy);
+        true
+    }
+
+    fn offsets(&mut self) -> &[Cell<usize>] {
+        Cell::from_mut(self.ovector_mut()).as_slice_of_cells()
+    }
+
+    fn set_startchar(&mut self, offset: usize) {
+        self.startchar = offset;
+    }
+
+    fn set_rc(&mut self, rc: i32) {
+        self.rc = rc;
+    }
+
+    fn set(&mut self, outcome: &Outcome<'_, U>) {
+        self.rc = outcome.rc;
+        self.code_id = outcome.code_id;
+        self.mark_at = outcome.mark;
+        self.options = outcome.options;
+        self.matched_by_dfa = false;
+        self.subject_length = outcome.subject.len();
+        self.start_offset = outcome.start_offset;
+        self.startchar = outcome.startchar;
+        if let Some((leftchar, rightchar)) = outcome.used {
+            self.leftchar = leftchar;
+            self.rightchar = rightchar;
+        }
+        // A match that kept a copy of the subject points to the copy. A
+        // match and a failure to match point to the subject, and any
+        // other result points to nothing.
+        let noted =
+            outcome.rc >= 0 || matches!(outcome.rc, PCRE2_ERROR_NOMATCH | PCRE2_ERROR_PARTIAL);
+        self.subject_id =
+            (noted && matches!(self.kept, Kept::No)).then(|| outcome.subject.as_ptr().addr());
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::memory::tests::Recorder;
 
     #[test]
     fn count_of_pairs_is_kept_in_its_limits() {
@@ -254,5 +497,150 @@ mod tests {
         assert_eq!(data.ovector().len(), 4);
         data.set_ovector_count(9);
         assert_eq!(data.ovector_count(), 4);
+    }
+
+    #[test]
+    fn a_block_makes_the_requests_of_the_original() {
+        // `pcre2_match_data_create()` asks for 120 bytes and 16 for each
+        // pair, and `pcre2_match_data_free()` gives the frames, the copy
+        // of the subject and the block back in this order.
+        let memory = Recorder::default();
+        let mut data = MatchData::<u8, _>::new_in(3, memory.clone()).unwrap();
+        assert_eq!(memory.take(), "+168");
+        assert!(data.renew(20480));
+        assert!(data.keep_subject(b"abc"));
+        assert_eq!(memory.take(), "-null +20480 +3");
+        assert_eq!(data.copied_subject(), Some(&b"abc"[..]));
+        drop(data);
+        assert_eq!(memory.take(), "-20480 -3 -168");
+
+        for (pairs, request) in [(0, "+136"), (70_000, "+1048680")] {
+            let data = MatchData::<u8, _>::new_in(pairs, memory.clone());
+            assert_eq!(memory.take(), request);
+            drop(data);
+            memory.take();
+        }
+        let none = Recorder {
+            budget: Some(0),
+            ..Recorder::default()
+        };
+        assert!(MatchData::<u8, _>::new_in(1, none.clone()).is_none());
+        assert_eq!(none.take(), "+136!");
+    }
+
+    #[test]
+    fn the_buffer_of_frames_is_renewed_and_grows_like_the_original() {
+        let memory = Recorder::default();
+        let mut data = MatchData::<u8, _>::new_in(1, memory.clone()).unwrap();
+        memory.take();
+
+        // A block without a buffer frees a null pointer before the
+        // request, pcre2_match.c 7506.
+        assert!(data.renew(20480));
+        assert_eq!(
+            (memory.take().as_str(), data.size()),
+            ("-null +20480", 20480)
+        );
+        assert!(data.renew(49200));
+        assert_eq!(
+            (memory.take().as_str(), data.size()),
+            ("-20480 +49200", 49200)
+        );
+
+        // A larger buffer is there before the old one goes back, and has
+        // the words that are in use.
+        let mut buffer = data.take().unwrap();
+        assert_eq!(data.size(), 0);
+        buffer.extend(4)[3].set_whole(7);
+        assert!(data.grow(&mut buffer, 98400, 4));
+        assert_eq!(memory.take(), "+98400 -49200");
+        assert_eq!((buffer.capacity(), buffer.ready().len()), (12300, 4));
+        assert_eq!(buffer.ready()[3].whole(), 7);
+        data.put(buffer, 98400);
+        assert_eq!(data.heapframes_size(), 98400);
+
+        // The driver drops the buffer, and drops nothing as a null
+        // pointer.
+        data.reset_heapframes();
+        data.reset_heapframes();
+        assert_eq!((memory.take().as_str(), data.size()), ("-98400 -null", 0));
+
+        // A request that fails leaves the block without a buffer, and a
+        // failed growth leaves the buffer as it is.
+        let memory = Recorder {
+            budget: Some(2),
+            ..Recorder::default()
+        };
+        let mut data = MatchData::<u8, _>::new_in(1, memory.clone()).unwrap();
+        assert!(data.renew(20480));
+        let mut buffer = data.take().unwrap();
+        assert!(!data.grow(&mut buffer, 40960, 0));
+        assert_eq!(buffer.capacity(), 2560);
+        data.put(buffer, 20480);
+        assert!(!data.renew(40960));
+        assert_eq!(data.size(), 0);
+        assert_eq!(memory.take(), "+136 -null +20480 +40960! -20480 +40960!");
+    }
+
+    #[test]
+    fn the_copy_of_a_subject_goes_back_before_the_next_match() {
+        let memory = Recorder::default();
+        let mut data = MatchData::<u8, _>::new_in(1, memory.clone()).unwrap();
+        memory.take();
+        data.release_subject();
+        assert_eq!(memory.take(), "");
+
+        // The copy of an empty subject is a null pointer in the original,
+        // which it frees like any copy.
+        assert!(data.keep_subject(b""));
+        assert_eq!(data.copied_subject(), Some(&b""[..]));
+        data.release_subject();
+        assert_eq!(
+            (memory.take().as_str(), data.copied_subject()),
+            ("-null", None)
+        );
+
+        assert!(data.keep_subject(b"abcd"));
+        data.release_subject();
+        assert_eq!(memory.take(), "+4 -4");
+
+        let none = Recorder {
+            budget: Some(1),
+            ..Recorder::default()
+        };
+        let mut data = MatchData::<u16, _>::new_in(1, none.clone()).unwrap();
+        assert!(!data.keep_subject(&[1, 2]));
+        assert_eq!(
+            (none.take().as_str(), data.copied_subject()),
+            ("+136 +4!", None)
+        );
+    }
+
+    #[test]
+    fn a_copy_of_a_block_has_its_results_and_no_frames() {
+        let memory = Recorder::default();
+        let mut data = MatchData::<u8, _>::new_in(2, memory.clone()).unwrap();
+        data.ovector_mut().copy_from_slice(&[1, 2, 3, 4]);
+        data.set_ovector_count(1);
+        data.rc = 5;
+        assert!(data.renew(20480));
+        assert!(data.keep_subject(b"ab"));
+        memory.take();
+
+        let copy = data.try_clone().unwrap();
+        assert_eq!(memory.take(), "+152 +2");
+        assert_eq!(
+            (copy.rc(), copy.ovector(), copy.size()),
+            (5, &[1, 2][..], 0)
+        );
+        assert_eq!(copy.copied_subject(), Some(&b"ab"[..]));
+        drop(copy);
+        assert_eq!(memory.take(), "-2 -152");
+
+        let copy = data.copy_of_results().unwrap();
+        assert_eq!(
+            (memory.take().as_str(), copy.copied_subject()),
+            ("+152", None)
+        );
     }
 }

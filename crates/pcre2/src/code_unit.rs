@@ -663,7 +663,7 @@ mod tests {
             crate::match_pattern(&code, &units::<u16>("a"), 0, 0, &mut data, None),
             1
         );
-        assert_eq!(data.mark().map(<[u16]>::len), Some(300));
+        assert_eq!(data.mark(&code).map(<[u16]>::len), Some(300));
 
         // UTF-16 has no surrogates of their own.
         let surrogates = PCRE2_EXTRA_ALLOW_SURROGATE_ESCAPES;

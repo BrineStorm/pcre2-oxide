@@ -23,6 +23,7 @@ use crate::internal::{
 };
 use crate::match_data::MatchData;
 use crate::match_next::next_match;
+use crate::memory::{Heap, Memory};
 use crate::name_table::NameTable;
 use crate::r#match::match_pattern;
 use crate::substring::{substring_length_bynumber, substring_nametable_scan};
@@ -631,15 +632,15 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
     /// Appends the string of a group, or selects the text of a condition
     /// on the group, `GROUP_SUBSTITUTE`. `ptr` is the position after the
     /// reference, which an error passes back.
-    fn group_substitute(
+    fn group_substitute<M: Memory>(
         &mut self,
-        match_data: &MatchData<U>,
+        match_data: &MatchData<U, M>,
         group: &Group<U>,
         condition: Option<&Condition>,
         ptr: usize,
     ) -> Result<Next, Failure> {
         let code = self.code;
-        let ovector = &match_data.ovector;
+        let ovector = match_data.ovector();
         let unknown_unset = self.option(PCRE2_SUBSTITUTE_UNKNOWN_UNSET);
 
         // Of the groups with one name the first one that is set is taken.
@@ -714,9 +715,9 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
     /// Handles a dollar sign in the replacement. The position is at the
     /// sign and moves after the item. Gives the group that the item refers
     /// to, or nothing when the item is done.
-    fn dollar(
+    fn dollar<M: Memory>(
         &mut self,
-        match_data: &MatchData<U>,
+        match_data: &MatchData<U, M>,
         ptr: &mut usize,
         repend: usize,
     ) -> Result<Reference<'a, U>, Failure> {
@@ -746,12 +747,12 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
             *ptr += 1;
             substring_length_bynumber(match_data, code, 0).map_err(|rc| at(rc, *ptr))?;
             let text = if next == b'`' {
-                span(subject, 0, match_data.ovector[0])
+                span(subject, 0, match_data.ovector()[0])
             } else {
                 if self.partial {
                     return Err(at(PCRE2_ERROR_PARTIALSUBS, *ptr));
                 }
-                span(subject, match_data.ovector[1], subject.len())
+                span(subject, match_data.ovector()[1], subject.len())
             };
             self.put(text)?;
             return Ok(None);
@@ -780,7 +781,7 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
                     return Err(at(PCRE2_ERROR_UNAVAILABLE, *ptr));
                 }
                 group = top_bracket;
-                while group > 0 && match_data.ovector[2 * group as usize] == PCRE2_UNSET {
+                while group > 0 && match_data.ovector()[2 * group as usize] == PCRE2_UNSET {
                     group -= 1;
                 }
             }
@@ -903,7 +904,7 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
             if !is_mark {
                 return Err(bad(*ptr));
             }
-            if let Some(mark) = match_data.mark() {
+            if let Some(mark) = match_data.mark(self.code) {
                 self.put(mark)?;
             }
             return Ok(None);
@@ -1026,7 +1027,7 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
     /// Appends the replacement for the match in the match data. An
     /// extended replacement can have nested texts, which are processed
     /// like the replacement itself.
-    fn expand(&mut self, match_data: &MatchData<U>) -> Result<(), Failure> {
+    fn expand<M: Memory>(&mut self, match_data: &MatchData<U, M>) -> Result<(), Failure> {
         let replacement = self.rview;
         self.forcecase = NO_CASE;
         if self.option(PCRE2_SUBSTITUTE_LITERAL) {
@@ -1086,12 +1087,12 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
 
     /// Matches and replaces, once or for every match. Gives the number of
     /// substitutions and the length of the result.
-    fn run(
+    fn run<M: Memory>(
         &mut self,
         mut start_offset: usize,
         mut options: u32,
         mut use_existing_match: bool,
-        match_data: &mut MatchData<U>,
+        match_data: &mut MatchData<U, M>,
         contexts: Contexts<'_, U>,
     ) -> Result<(i32, usize), Failure> {
         let code = self.code;
@@ -1147,7 +1148,7 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
 
             // A match that `\K` makes end before its start, or start
             // before the start offset, is not supported.
-            let (start, end) = (match_data.ovector[0], match_data.ovector[1]);
+            let (start, end) = (match_data.ovector()[0], match_data.ovector()[1]);
             if end < start || start < start_offset {
                 return Err(PCRE2_ERROR_BADSUBSPATTERN.into());
             }
@@ -1261,12 +1262,12 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
 /// subject, start offset and options as the substitution has. The subject
 /// can be compared by its text only when the match kept a copy of it.
 /// Otherwise the address and the length must be the same.
-fn check_existing_match<U: CodeUnit>(
+fn check_existing_match<U: CodeUnit, M: Memory>(
     code: &RealCode<'_, U>,
     subject: &[U],
     start_offset: usize,
     options: u32,
-    match_data: &MatchData<U>,
+    match_data: &MatchData<U, M>,
 ) -> Result<(), i32> {
     // A failed match may have left the rest of the match data unset.
     if match_data.rc < 0 && match_data.rc != PCRE2_ERROR_NOMATCH {
@@ -1279,7 +1280,7 @@ fn check_existing_match<U: CodeUnit>(
         return Err(PCRE2_ERROR_DIFFSUBSPATTERN);
     }
     let same_subject = match_data.subject_id == Some(subject.as_ptr().addr())
-        || match_data.copied_subject.as_deref() == Some(subject);
+        || match_data.copied_subject() == Some(subject);
     if subject.len() != match_data.subject_length || !same_subject {
         return Err(PCRE2_ERROR_DIFFSUBSSUBJECT);
     }
@@ -1333,24 +1334,28 @@ pub fn substitute<U: CodeUnit, P: Compiled<U> + ?Sized>(
         replacement,
         buffer,
         blength,
+        &Heap,
     )
 }
 
 /// `substitute()` with a match context that `context` gives at each use, as
 /// the original reads the context of the caller for each match and before
 /// each substitute callout. A callout may change the context meanwhile.
+/// The block of results that a substitution without one works in comes
+/// from `memory`, with the request of the original.
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
-pub fn substitute_live<U: CodeUnit, P: Compiled<U> + ?Sized>(
+pub fn substitute_live<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
     code: &P,
     subject: &[U],
     start_offset: usize,
     options: u32,
-    match_data: Option<&mut MatchData<U>>,
+    match_data: Option<&mut MatchData<U, M>>,
     context: &dyn Fn() -> Option<MatchContext<U>>,
     replacement: &[U],
     buffer: &mut [U],
     blength: &mut usize,
+    memory: &M,
 ) -> i32 {
     let contexts = Contexts::Live(context);
     substitute_in(
@@ -1363,6 +1368,7 @@ pub fn substitute_live<U: CodeUnit, P: Compiled<U> + ?Sized>(
         replacement,
         buffer,
         blength,
+        memory,
     )
 }
 
@@ -1391,16 +1397,17 @@ impl<'a, U: CodeUnit> Contexts<'a, U> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn substitute_in<U: CodeUnit>(
+fn substitute_in<U: CodeUnit, M: Memory>(
     code: &RealCode<'_, U>,
     subject: &[U],
     start_offset: usize,
     options: u32,
-    match_data: Option<&mut MatchData<U>>,
+    match_data: Option<&mut MatchData<U, M>>,
     contexts: Contexts<'_, U>,
     replacement: &[U],
     buffer: &mut [U],
     blength: &mut usize,
+    memory: &M,
 ) -> i32 {
     *blength = PCRE2_UNSET;
     // The case callout is read once at the start, as in the original.
@@ -1426,13 +1433,18 @@ fn substitute_in<U: CodeUnit>(
             if let Err(rc) = check_existing_match(code, subject, start_offset, options, external) {
                 return rc;
             }
-            internal = external.clone();
-            internal.copied_subject = None;
+            match external.copy_of_results() {
+                Some(copy) => internal = copy,
+                None => return PCRE2_ERROR_NOMEMORY,
+            }
             (&mut internal, false)
         }
         None if use_existing_match => return PCRE2_ERROR_NULL,
         None => {
-            internal = MatchData::from_pattern(code);
+            match MatchData::from_pattern_in(code, memory.clone()) {
+                Some(block) => internal = block,
+                None => return PCRE2_ERROR_NOMEMORY,
+            }
             (&mut internal, false)
         }
     };

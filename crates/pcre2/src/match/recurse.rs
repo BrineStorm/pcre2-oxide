@@ -12,7 +12,7 @@ use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::internal::*;
 
-impl<U: CodeUnit> Matcher<'_, U> {
+impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// `OP_RECURSE`. The called group is found by its offset in the code,
     /// which works for groups with the same number. The whole pattern has
     /// the number zero.

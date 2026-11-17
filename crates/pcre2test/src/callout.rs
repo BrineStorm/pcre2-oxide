@@ -158,7 +158,8 @@ fn show<U: CodeUnit>(
         let top = 2 * cb.capture_top as usize;
         for i in (2..top.min(cb.offset_vector.len())).step_by(2) {
             out.extend_from_slice(format!("{:2}: ", i / 2).as_bytes());
-            let (start, end) = (cb.offset_vector[i], cb.offset_vector[i + 1]);
+            let offset = |at| cb.offset_vector.get(at).unwrap_or(PCRE2_UNSET);
+            let (start, end) = (offset(i), offset(i + 1));
             if start == PCRE2_UNSET {
                 out.extend_from_slice(b"<unset>");
             } else if print_subject {

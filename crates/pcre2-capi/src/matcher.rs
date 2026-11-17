@@ -98,11 +98,18 @@ unsafe fn run_match<U: CodeUnit>(
     // within its statement.
     unsafe {
         let before = (*match_data).last();
+        let frames = (*match_data).data.heapframes_size();
         let (rc, no_memory) = with_memctl_checked(memctl, || {
             run_on(match_data, callouts, |data| run(data, context.as_ref()))
         });
         (*match_data).record(before, code, subject);
         if no_memory {
+            // A buffer of frames that the functions of the caller had no
+            // memory for came from the system. The original is left
+            // without a buffer then, and asks for one at the next match.
+            if (*match_data).data.heapframes_size() != frames {
+                (*match_data).data.reset_heapframes();
+            }
             (*match_data).data.set_rc(PCRE2_ERROR_NOMEMORY);
             return PCRE2_ERROR_NOMEMORY;
         }

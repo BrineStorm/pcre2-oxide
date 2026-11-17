@@ -40,6 +40,9 @@ pub trait Block<T> {
     /// Makes the first `count` values ready, as far as the block goes, with
     /// default values for new ones, and gives the ready values.
     fn extend(&mut self, count: usize) -> &mut [T];
+    /// Makes values ready after the ready ones, as copies of `values`, as
+    /// far as the block goes.
+    fn extend_from(&mut self, values: &[T]);
 }
 
 /// A list of blocks, which gives its blocks back from the first one when it
@@ -103,6 +106,13 @@ impl<T: Copy + Default> Block<T> for HeapBlock<T> {
             self.values.resize(count, T::default());
         }
         &mut self.values
+    }
+
+    fn extend_from(&mut self, values: &[T]) {
+        let room = self.capacity - self.values.len();
+        // The room was reserved with the block.
+        self.values
+            .extend_from_slice(&values[..values.len().min(room)]);
     }
 }
 
@@ -212,6 +222,9 @@ pub(crate) mod tests {
         fn extend(&mut self, count: usize) -> &mut [T] {
             self.block.extend(count)
         }
+        fn extend_from(&mut self, values: &[T]) {
+            self.block.extend_from(values);
+        }
     }
 
     impl<T> Drop for RecordedBlock<T> {
@@ -294,6 +307,11 @@ pub(crate) mod tests {
         assert_eq!(block.extend(20).len(), 10);
         assert_eq!(block.ready()[3], 7);
         assert!(Heap.block::<u8>(usize::MAX).is_none());
+
+        let mut block = Heap.block::<u32>(16).expect("a block");
+        block.extend_from(&[1, 2]);
+        block.extend_from(&[3, 4, 5]);
+        assert_eq!(block.ready(), [1, 2, 3, 4]);
     }
 
     #[test]

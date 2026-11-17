@@ -13,7 +13,7 @@ use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::internal::*;
 
-impl<U: CodeUnit> Matcher<'_, U> {
+impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Takes the captures of the frame of an (*ACCEPT) in an assertion into
     /// the current frame.
     fn take_accepted_captures(&mut self) -> Result<(), i32> {
@@ -118,7 +118,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
         };
 
         let at = 2 * number as usize - 2;
-        let (start, end) = (self.offsets()[at], self.offsets()[at + 1]);
+        let (start, end) = (self.offset(at), self.offset(at + 1));
         // A capture never ends before its start or after the subject.
         // Damaged code alone could lead here with one that does.
         if start > end || end > self.subject.len() {
@@ -197,7 +197,7 @@ impl<U: CodeUnit> Matcher<'_, U> {
     /// Tells whether a capture group is set in the current frame.
     fn is_set(&self, number: u32) -> bool {
         let offset = (2 * number as usize).wrapping_sub(2);
-        offset < self.fr().offset_top() && self.offsets()[offset] != PCRE2_UNSET
+        offset < self.fr().offset_top() && self.offset(offset) != PCRE2_UNSET
     }
 
     /// The numbers of the groups of a duplicated name, from the entry of

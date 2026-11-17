@@ -37,7 +37,7 @@ fn prop_min_resume_point(ptype: u8) -> Option<u8> {
     })
 }
 
-impl<U: CodeUnit> Matcher<'_, U> {
+impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Tells whether a character passes the property test of the repeat in
     /// the current frame. The frame has the opcode of the test in `ctype`,
     /// the type of the property in `byte1` and its value in `propvalue`.

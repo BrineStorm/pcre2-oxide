@@ -25,7 +25,8 @@ use crate::consts::*;
 use crate::context::MatchContext;
 use crate::find::find_unit;
 use crate::internal::*;
-use crate::match_data::MatchData;
+use crate::match_data::{MatchData, Outcome, Word, WORD_BYTES};
+use crate::memory::{Block, Memory};
 use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF};
 use engine::*;
 
@@ -47,39 +48,57 @@ pub const PUBLIC_MATCH_OPTIONS: u32 = PCRE2_ANCHORED
 /// `pcre2_match()`. Returns the number of pairs set in the vector of
 /// offsets of `match_data`, 0 when they do not all fit, or a negative
 /// error code such as `PCRE2_ERROR_NOMATCH`.
-pub fn match_pattern<U: CodeUnit, P: Compiled<U> + ?Sized>(
+pub fn match_pattern<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
     code: &P,
     subject: &[U],
     start_offset: usize,
     options: u32,
-    match_data: &mut MatchData<U>,
+    match_data: &mut MatchData<U, M>,
     mcontext: Option<&MatchContext<U>>,
 ) -> i32 {
-    let rc = run_match(code, subject, start_offset, options, match_data, mcontext);
-    match_data.rc = rc;
-    match_data.record_match(code.real_code(), subject, options);
-    rc
+    match_in(code, subject, start_offset, options, mcontext, match_data)
 }
 
-/// The body of `pcre2_match()`. Every result goes into the match data as
-/// its return code.
-fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized>(
+/// `match_pattern()` on a block of results of the caller, which gives the
+/// match the buffer of its frames and takes the results. The requests for
+/// the buffer and for a copy of the subject are those of the original.
+pub fn match_in<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     code: &P,
     subject: &[U],
     start_offset: usize,
     options: u32,
-    match_data: &mut MatchData<U>,
     mcontext: Option<&MatchContext<U>>,
+    data: &mut D,
 ) -> i32 {
+    match run_match(code, subject, start_offset, options, mcontext, data) {
+        Ok(rc) => rc,
+        Err(rc) => {
+            data.set_rc(rc);
+            rc
+        }
+    }
+}
+
+/// The body of `pcre2_match()`. An error that ends the call before the
+/// match comes back as `Err`, and the block of results gets nothing but
+/// the code. A match that ran writes its result to the block.
+fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
+    code: &P,
+    subject: &[U],
+    start_offset: usize,
+    options: u32,
+    mcontext: Option<&MatchContext<U>>,
+    data: &mut D,
+) -> Result<i32, i32> {
     let re = code.real_code();
     let original_options = options;
     let mut options = options;
     if options & !PUBLIC_MATCH_OPTIONS != 0 {
-        return PCRE2_ERROR_BADOPTION;
+        return Err(PCRE2_ERROR_BADOPTION);
     }
     let length = subject.len();
     if start_offset > length {
-        return PCRE2_ERROR_BADOFFSET;
+        return Err(PCRE2_ERROR_BADOFFSET);
     }
 
     // (*NOTEMPTY) and (*NOTEMPTY_ATSTART) in the pattern set the match
@@ -100,15 +119,21 @@ fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized>(
         0
     };
     if partial != 0 && (re.overall_options | options) & PCRE2_ENDANCHORED != 0 {
-        return PCRE2_ERROR_BADOPTION;
+        return Err(PCRE2_ERROR_BADOPTION);
     }
 
     let default_context = MatchContext::default();
     let mcontext = mcontext.unwrap_or(&default_context);
     if mcontext.offset_limit() != PCRE2_UNSET && re.overall_options & PCRE2_USE_OFFSET_LIMIT == 0 {
-        return PCRE2_ERROR_BADOFFSETLIMIT;
+        return Err(PCRE2_ERROR_BADOFFSETLIMIT);
     }
-    match_data.startchar = 0;
+
+    // The copy of the subject of an earlier match goes back. The offset
+    // of a bad UTF character starts as zero, in case the first code unit
+    // is one.
+    data.release_subject();
+    let mut startchar = 0;
+    data.set_startchar(0);
 
     let mut start_match = start_offset;
     let true_end_subject = length;
@@ -128,14 +153,14 @@ fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized>(
             start_match = next;
         } else if start_match < end_subject && U::not_first_cu(subject[start_match]) {
             if start_offset > 0 {
-                return PCRE2_ERROR_BADUTFOFFSET;
+                return Err(PCRE2_ERROR_BADUTFOFFSET);
             }
             // An isolated continuation byte, or a low surrogate in 16 bits.
-            return if U::WIDTH == 8 {
+            return Err(if U::WIDTH == 8 {
                 PCRE2_ERROR_UTF8_ERR20
             } else {
                 PCRE2_ERROR_UTF16_ERR3
-            };
+            });
         }
         check_subject = start_match;
         if !skipped_bad_start {
@@ -147,11 +172,12 @@ fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized>(
             }
         }
         while let Err(error) = U::valid_utf(&subject[check_subject..]) {
-            match_data.startchar = check_subject + error.offset;
+            startchar = check_subject + error.offset;
+            data.set_startchar(startchar);
             if !allow_invalid {
-                return error.code;
+                return Err(error.code);
             }
-            end_subject = match_data.startchar;
+            end_subject = startchar;
             if end_subject >= start_match {
                 fragment_options = PCRE2_NOTEOL;
                 break;
@@ -171,13 +197,15 @@ fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized>(
     };
 
     let Some(newline) = Newline::from_convention(u32::from(re.newline_convention)) else {
-        return PCRE2_ERROR_INTERNAL;
+        return Err(PCRE2_ERROR_INTERNAL);
     };
 
-    // The frames have a fixed part and a vector of offsets, and the vector
-    // of frames has room for ten of them at least. The heap limit counts
-    // them with the sizes of the original.
-    let frame_size = FRAME_HEADER_SIZE + usize::from(re.top_bracket) * 16;
+    // A frame has its fields and a vector of offsets, and the buffer of
+    // the frames has room for ten of them at least. With a heap limit
+    // below that, the buffer is as large as the limit lets it be.
+    let ovec_len = 2 * usize::from(re.top_bracket);
+    let frame_words = HEADER_WORDS + ovec_len;
+    let frame_size = frame_words * WORD_BYTES;
     let heap_limit = mcontext.heap_limit().min(re.limit_heap);
     let match_limit = mcontext.match_limit().min(re.limit_match);
     let match_limit_depth = mcontext.depth_limit().min(re.limit_depth);
@@ -185,21 +213,33 @@ fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized>(
     let max_size = (heap_limit as usize).saturating_mul(1024);
     if heapframes_size / 1024 > heap_limit as usize {
         if max_size < frame_size {
-            return PCRE2_ERROR_HEAPLIMIT;
+            return Err(PCRE2_ERROR_HEAPLIMIT);
         }
         heapframes_size = max_size;
     }
-    if match_data.heapframes_size < heapframes_size {
-        match_data.heapframes_size = heapframes_size;
-    }
 
-    // The captures of the first frame are unset.
-    let ovec_len = 2 * usize::from(re.top_bracket);
-    let mut ovectors = std::mem::take(&mut match_data.frame_ovectors);
-    if ovectors.len() < ovec_len {
-        ovectors.resize(ovec_len, PCRE2_UNSET);
+    // A buffer of the block that is large enough is used again. Any other
+    // goes back, and the block asks for a new one.
+    if data.size() < heapframes_size && !data.renew(heapframes_size) {
+        return Err(PCRE2_ERROR_NOMEMORY);
     }
-    ovectors[..ovec_len].fill(PCRE2_UNSET);
+    let heapframes_size = data.size();
+    let Some(mut frames) = data.take() else {
+        return Err(PCRE2_ERROR_INTERNAL);
+    };
+
+    // The captures of the first frame are unset, which the frames after
+    // it start with.
+    match frames
+        .extend(READY_STEP.max(frame_words))
+        .get_mut(..frame_words)
+    {
+        Some(first) => first[HEADER_WORDS..].fill(Word::UNSET),
+        None => {
+            data.put(frames, heapframes_size);
+            return Err(PCRE2_ERROR_INTERNAL);
+        }
+    }
 
     let mut matcher = Matcher {
         re: &re,
@@ -239,22 +279,21 @@ fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized>(
         },
         utf,
         ucp,
-        frames: std::mem::take(&mut match_data.frames),
-        ovectors,
+        frames,
+        data,
+        frame_words,
         ovec_len,
         f: 0,
-        frame_size,
-        heapframes_size: match_data.heapframes_size,
+        heapframes_size,
         frames_ready: 0,
-        ovector: &mut match_data.ovector[..2 * usize::from(match_data.oveccount)],
         assert_accept_frame: None,
         branch_end: None,
         rmatch: Default::default(),
         callout: mcontext.callout(),
         callout_subject_length: end_subject,
         callout_start_match: 0,
-        callout_offsets: Vec::new(),
     };
+    matcher.frames_ready = matcher.room_for_frames();
 
     // The start positions are tried one after another. The optimizations
     // of the start skip the ones where no match can begin.
@@ -391,8 +430,8 @@ fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized>(
                         fragment_options = PCRE2_NOTBOL;
                     }
                     Err(error) => {
-                        match_data.startchar = start_match + error.offset;
-                        end_subject = match_data.startchar;
+                        startchar = start_match + error.offset;
+                        end_subject = startchar;
                         if end_subject <= start_match {
                             continue;
                         }
@@ -406,49 +445,56 @@ fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized>(
         break;
     }
 
-    let mb = matcher.mb.clone();
-    match_data.frames = matcher.frames;
-    match_data.frame_ovectors = matcher.ovectors;
-    match_data.heapframes_size = matcher.heapframes_size;
-    match_data.options = original_options;
-    match_data.matched_by_dfa = false;
-    match_data.subject_length = length;
-    match_data.start_offset = start_offset;
-    let mark_name = |mark: Option<usize>| {
-        mark.map(|at| {
-            let length = crate::reader::unit(re.code, at - 1) as usize;
-            re.code.get(at..at + length).unwrap_or_default().to_vec()
-        })
-    };
+    // The buffer of the frames goes back to the block for the next match.
+    let Matcher {
+        mb,
+        frames,
+        data,
+        heapframes_size,
+        ..
+    } = matcher;
+    data.put(frames, heapframes_size);
 
+    let mut outcome = Outcome {
+        rc,
+        code_id: re.id(),
+        // A failed match passes back the mark of the failure.
+        mark: mb.nomatch_mark,
+        options: original_options,
+        subject,
+        start_offset,
+        startchar,
+        used: None,
+    };
     if rc == MATCH_MATCH {
-        match_data.mark = mark_name(mb.mark);
-        match_data.mark_at = mb.mark;
-        match_data.startchar = start_match;
-        match_data.leftchar = mb.start_used_ptr;
-        match_data.rightchar = mb.last_used_ptr.max(mb.end_match_ptr);
-        return if mb.end_offset_top >= 2 * usize::from(match_data.oveccount) {
+        // The return code is the count of the pairs that are set, or zero
+        // when the vector has no room for them all. A match keeps a copy
+        // of the subject when the options ask for one.
+        outcome.rc = if mb.end_offset_top >= data.offsets().len() {
             0
         } else {
             (mb.end_offset_top / 2 + 1) as i32
         };
+        outcome.mark = mb.mark;
+        outcome.startchar = start_match;
+        outcome.used = Some((mb.start_used_ptr, mb.last_used_ptr.max(mb.end_match_ptr)));
+        if options & PCRE2_COPY_MATCHED_SUBJECT != 0 && !data.keep_subject(subject) {
+            outcome.rc = PCRE2_ERROR_NOMEMORY;
+        }
+    } else if rc == MATCH_NOMATCH || rc == PCRE2_ERROR_PARTIAL {
+        outcome.rc = PCRE2_ERROR_NOMATCH;
+        if let (Some(start), Some(left)) = (match_partial, start_partial) {
+            if let [first, second, ..] = data.offsets() {
+                first.set(start);
+                second.set(end_subject);
+            }
+            outcome.rc = PCRE2_ERROR_PARTIAL;
+            outcome.startchar = start;
+            outcome.used = Some((left, end_subject));
+        }
     }
-
-    // A failed match passes back the mark of the failure.
-    match_data.mark = mark_name(mb.nomatch_mark);
-    match_data.mark_at = mb.nomatch_mark;
-    if rc != MATCH_NOMATCH && rc != PCRE2_ERROR_PARTIAL {
-        return rc;
-    }
-    if let (Some(start), Some(left)) = (match_partial, start_partial) {
-        match_data.ovector[0] = start;
-        match_data.ovector[1] = end_subject;
-        match_data.startchar = start;
-        match_data.leftchar = left;
-        match_data.rightchar = end_subject;
-        return PCRE2_ERROR_PARTIAL;
-    }
-    PCRE2_ERROR_NOMATCH
+    data.set(&outcome);
+    Ok(outcome.rc)
 }
 
 /// What the optimizations of the start read from a match: the header of
@@ -901,7 +947,7 @@ mod tests {
             let code = compile(pattern, 0, None).unwrap();
             let mut data = MatchData::from_pattern(&code);
             let rc = match_pattern(&code, subject, 0, 0, &mut data, None);
-            (rc, data.mark().map(<[u8]>::to_vec))
+            (rc, data.mark(&code).map(<[u8]>::to_vec))
         };
         assert_eq!(mark(b"(*MARK:X)a|b", b"a"), (1, Some(b"X".to_vec())));
         assert_eq!(mark(b"(*MARK:X)a|b", b"b"), (1, None));
@@ -1111,7 +1157,7 @@ mod tests {
         let code = compile(b"^(?1)c(?(DEFINE)(a(*MARK:m)(*ACCEPT)x))", 0, None).unwrap();
         let mut data = MatchData::from_pattern(&code);
         assert_eq!(match_pattern(&code, b"ac", 0, 0, &mut data, None), 1);
-        assert_eq!(data.mark(), Some(&b"m"[..]));
+        assert_eq!(data.mark(&code), Some(&b"m"[..]));
 
         // A verb in a call fails the call and nothing more.
         assert_eq!(
@@ -1170,7 +1216,11 @@ mod tests {
             let code = compile(pattern, options, None).unwrap();
             let mut data = MatchData::from_pattern(&code);
             let rc = match_pattern(&code, subject, 0, 0, &mut data, None);
-            (rc, data.ovector().to_vec(), data.mark().map(<[u8]>::to_vec))
+            (
+                rc,
+                data.ovector().to_vec(),
+                data.mark(&code).map(<[u8]>::to_vec),
+            )
         };
 
         // (*COMMIT) acts only where the first code unit is.
@@ -1839,5 +1889,95 @@ mod tests {
         );
         // A callout before a condition runs before it.
         assert_eq!(run(b"(?(?C3)(?=a)a|b)", b"b", &[]).1, vec![(3, 0, 0, None)]);
+    }
+
+    #[test]
+    fn a_match_takes_the_memory_of_the_original() {
+        use crate::memory::tests::Recorder;
+        // The traces are those of the original in tests/original_memory.txt,
+        // without the request for the block of results.
+        let fresh = |code: &Code, memory: &Recorder| {
+            let data = MatchData::from_pattern_in(code, memory.clone()).unwrap();
+            memory.take();
+            data
+        };
+        let memory = Recorder::default();
+        let abc = compile(b"abc", 0, None).unwrap();
+        let mut data = fresh(&abc, &memory);
+        let run = |code: &Code, subject: &[u8], options, data: &mut MatchData<u8, Recorder>| {
+            let rc = match_in(code, subject, 0, options, None, data);
+            (memory.take(), rc)
+        };
+        let copy = PCRE2_COPY_MATCHED_SUBJECT;
+        assert_eq!(run(&abc, b"abc", 0, &mut data), ("-null +20480".into(), 1));
+        assert_eq!(run(&abc, b"abc", 0, &mut data), ("".into(), 1));
+        assert_eq!(run(&abc, b"abc", copy, &mut data), ("+3".into(), 1));
+        assert_eq!(run(&abc, b"abc", copy, &mut data), ("-3 +3".into(), 1));
+        assert_eq!(run(&abc, b"abc", 0, &mut data), ("-3".into(), 1));
+        assert_eq!(run(&abc, b"xyz", copy, &mut data), ("".into(), -1));
+        assert_eq!(run(&abc, b"", copy, &mut data), ("".into(), -1));
+
+        let star = compile(b"a*", 0, None).unwrap();
+        assert_eq!(run(&star, b"", copy, &mut data), ("".into(), 1));
+        assert_eq!(run(&abc, b"abc", 0, &mut data), ("-null".into(), 1));
+
+        // The buffer of frames doubles and the old one goes back after the
+        // new one is there.
+        let looped = compile(b"(?:a|b)+c", 0, None).unwrap();
+        let subject = [b"ab".repeat(3000), b"c".to_vec()].concat();
+        let mut data = fresh(&looped, &memory);
+        assert_eq!(
+            run(&looped, &subject, 0, &mut data),
+            (
+                "-null +20480 +40960 -20480 +81920 -40960 +163840 -81920 +327680 -163840 +655360 -327680 +1310720 -655360"
+                    .into(),
+                1
+            )
+        );
+        drop(data);
+        assert_eq!(memory.take(), "-1310720 -136");
+
+        let groups = compile("(a)".repeat(300).as_bytes(), 0, None).unwrap();
+        let mut data = fresh(&groups, &memory);
+        assert_eq!(
+            run(&groups, &[b'a'; 300], 0, &mut data),
+            (
+                "-null +49200 +98400 -49200 +196800 -98400 +393600 -196800 +787200 -393600 +1574400 -787200"
+                    .into(),
+                301
+            )
+        );
+
+        // A heap limit stops the growth, and below one buffer it makes the
+        // first buffer smaller.
+        let mut context = MatchContext::new();
+        for (limit, trace) in [
+            (
+                100,
+                "-null +20480 +40960 -20480 +81920 -40960 +102400 -81920",
+            ),
+            (10, "-null +10240"),
+            (0, ""),
+        ] {
+            context.set_heap_limit(limit);
+            let mut data = fresh(&looped, &memory);
+            let rc = match_in(&looped, &subject, 0, 0, Some(&context), &mut data);
+            assert_eq!((memory.take().as_str(), rc), (trace, PCRE2_ERROR_HEAPLIMIT));
+        }
+
+        // A request that fails ends the match.
+        for (budget, trace) in [
+            (0, "-null +20480!"),
+            (1, "-null +20480 +40960!"),
+            (2, "-null +20480 +40960 -20480 +81920!"),
+        ] {
+            let memory = Recorder {
+                budget: Some(budget + 1),
+                ..Recorder::default()
+            };
+            let mut data = fresh(&looped, &memory);
+            let rc = match_in(&looped, &subject, 0, 0, None, &mut data);
+            assert_eq!((memory.take().as_str(), rc), (trace, PCRE2_ERROR_NOMEMORY));
+        }
     }
 }

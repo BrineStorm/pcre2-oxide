@@ -517,7 +517,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
             callout_number,
             capture_top: 1,
             capture_last: 0,
-            offset_vector: offsets,
+            offset_vector: offsets.into(),
             mark: None,
             subject: &self.subject[..self.end_subject],
             start_match: f.current_subject,
