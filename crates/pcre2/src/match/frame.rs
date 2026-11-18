@@ -17,7 +17,7 @@
 //! pair of `uint32_t` shares a word, each in its half, so that a count or
 //! a character is read and written on its own, without the other half.
 
-use super::engine::Matcher;
+use super::engine::{Core, Matcher};
 use crate::code_unit::CodeUnit;
 use crate::match_data::{Frames, Results, Word};
 use crate::memory::Block;
@@ -564,6 +564,18 @@ impl<'b> Stack<'b> {
             *to = *from;
         }
         Some(View(head))
+    }
+}
+
+impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
+    /// The core and a view of the frames at the current frame, for a
+    /// helper that works on a view when an opcode without one calls it.
+    #[inline(always)]
+    pub fn view(&mut self) -> (&mut Core<'a, U, D>, Stack<'_>) {
+        match Stack::at(self.frames.ready_mut(), self.f, self.core.frame_words) {
+            Some(st) => (&mut self.core, st),
+            None => no_frame(),
+        }
     }
 }
 

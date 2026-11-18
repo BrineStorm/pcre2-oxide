@@ -175,6 +175,14 @@ pub(crate) type Flow = Result<(), Stop>;
 /// A failure that backtracks.
 pub(crate) const FAIL: Flow = Err(Stop::Return(MATCH_NOMATCH));
 
+impl From<i32> for Stop {
+    /// An error of a helper ends the match.
+    #[inline(always)]
+    fn from(rc: i32) -> Self {
+        Stop::Exit(rc)
+    }
+}
+
 /// The arguments of `RMATCH`. A new frame goes on at `ecode`, with a group
 /// frame type or 0, and the current frame resumes at `rm` when it returns.
 #[derive(Debug, Clone, Copy, Default)]
@@ -439,14 +447,12 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
             && self.subject[ptr - nl.nllen].to_u32() == u32::from(nl.nl[0])
             && (nl.nllen == 1 || self.subject[ptr - nl.nllen + 1].to_u32() == u32::from(nl.nl[1]))
     }
-}
 
-impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Notes a partial match at the end of the subject, `SCHECK_PARTIAL`.
     /// A hard partial match ends the match.
-    pub fn scheck_partial(&mut self) -> Result<(), i32> {
+    pub fn scheck_partial(&mut self, st: &Stack<'_>) -> Result<(), i32> {
         if self.mb.partial != 0
-            && (self.fr().eptr() > self.mb.start_used_ptr || self.mb.allowemptypartial)
+            && (st.fr().eptr() > self.mb.start_used_ptr || self.mb.allowemptypartial)
         {
             self.mb.hitend = true;
             if self.mb.partial > 1 {
@@ -457,15 +463,13 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     }
 
     /// `CHECK_PARTIAL`, for a position that may be before the end.
-    pub fn check_partial(&mut self) -> Result<(), i32> {
-        if self.fr().eptr() >= self.mb.end_subject {
-            self.scheck_partial()?;
+    pub fn check_partial(&mut self, st: &Stack<'_>) -> Result<(), i32> {
+        if st.fr().eptr() >= self.mb.end_subject {
+            self.scheck_partial(st)?;
         }
         Ok(())
     }
-}
 
-impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
     /// Notes the end of the subject for a partial match, which a hard
     /// partial match returns at once.
     pub fn hit_end(&mut self) -> Result<(), i32> {
@@ -767,17 +771,31 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
     fn execute(&mut self, st: &mut Stack<'_>, op: u8) -> Flow {
         match op {
             OP_ASSERT_ACCEPT | OP_ACCEPT | OP_END => self.end(st, op),
+            OP_ANY | OP_ALLANY | OP_ANYBYTE => flow(self.any(st, op)),
+            OP_CHAR => self.char(st),
+            OP_CHARI => flow(self.chari(st)),
+            OP_NOT | OP_NOTI => flow(self.not(st, op)),
+            OP_NOT_DIGIT..=OP_WORDCHAR => self.char_type(st, op),
+            OP_ANYNL => flow(self.anynl(st)),
+            OP_NOT_HSPACE..=OP_VSPACE => flow(self.space(st, op)),
             // The list of groups after a call is read at the end of the
             // call. (*ACCEPT) in the call goes on at the list instead, for
             // which the original has no case.
             OP_CREF => Err(Stop::Exit(PCRE2_ERROR_INTERNAL)),
             OP_FAIL => FAIL,
+            OP_CIRC | OP_SOD | OP_DOLL | OP_EOD | OP_EODN | OP_CIRCM | OP_DOLLM | OP_SOM => {
+                self.anchor(st, op)
+            }
             OP_SET_SOM => {
                 let mut frame = st.fm();
                 frame.set_start_match(frame.eptr());
                 frame.add_ecode(1);
                 Ok(())
             }
+            OP_NOT_WORD_BOUNDARY
+            | OP_WORD_BOUNDARY
+            | OP_NOT_UCP_WORD_BOUNDARY
+            | OP_UCP_WORD_BOUNDARY => self.word_boundary(st, op),
             _ => Err(Stop::Old(op)),
         }
     }
@@ -796,19 +814,12 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     fn execute_old(&mut self, op: u8) -> StepResult {
         match op {
             OP_CLOSE => self.close(),
-            OP_ANY | OP_ALLANY | OP_ANYBYTE => self.any(op),
-            OP_CHAR => self.char(),
-            OP_CHARI => self.chari(),
-            OP_NOT | OP_NOTI => self.not(op),
             OP_STAR..=OP_POSUPTOI => self.char_repeat(op),
             OP_NOTSTAR..=OP_NOTPOSUPTOI => self.not_repeat(op),
             OP_TYPESTAR..=OP_TYPEPOSUPTO => self.type_repeat(op),
             OP_CLASS | OP_NCLASS | OP_XCLASS | OP_ECLASS => self.class(),
             OP_PROP | OP_NOTPROP => self.prop(op),
             OP_EXTUNI => self.extuni(),
-            OP_NOT_DIGIT..=OP_WORDCHAR => self.char_type(op),
-            OP_ANYNL => self.anynl(),
-            OP_NOT_HSPACE..=OP_VSPACE => self.space(op),
             OP_BRA => self.bra(),
             OP_CBRA | OP_SCBRA => {
                 let number = self.imm2(self.fr().ecode() + 1 + U::LINK_SIZE);
@@ -834,13 +845,6 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 Ok(self.brapos(op))
             }
             OP_KET | OP_KETRMIN | OP_KETRMAX | OP_KETRPOS => self.ket(op),
-            OP_CIRC | OP_SOD | OP_DOLL | OP_EOD | OP_EODN | OP_CIRCM | OP_DOLLM | OP_SOM => {
-                self.anchor(op)
-            }
-            OP_NOT_WORD_BOUNDARY
-            | OP_WORD_BOUNDARY
-            | OP_NOT_UCP_WORD_BOUNDARY
-            | OP_UCP_WORD_BOUNDARY => self.word_boundary(op),
             // The compiler writes no other opcode.
             _ => Err(PCRE2_ERROR_INTERNAL),
         }
@@ -884,5 +888,19 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             RM219 => Ok(self.extuni_max_resume(rrc)),
             _ => Err(PCRE2_ERROR_INTERNAL),
         }
+    }
+}
+
+/// The helpers above for the opcodes that still reach the frames through
+/// the matcher.
+impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
+    pub fn check_partial(&mut self) -> Result<(), i32> {
+        let (core, st) = self.view();
+        core.check_partial(&st)
+    }
+
+    pub fn scheck_partial(&mut self) -> Result<(), i32> {
+        let (core, st) = self.view();
+        core.scheck_partial(&st)
     }
 }
