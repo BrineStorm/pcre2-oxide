@@ -230,7 +230,11 @@ The queue closes the known gaps below, in this order.
    test program of the original with `-malloc` in all three widths, and so does the heap
    test.
 
-## Known gaps
+## Deliberate differences
+
+In these places the original reads past its data, trusts its input, grows its stack
+without a bound or leaves memory as it was. The port fixes them on purpose, and tests
+check the fixes.
 
 - A deserialized pattern is checked before a matcher sees it, where the original trusts
   its code. Data with a header, a table of names or code that no compiler writes is refused
@@ -248,6 +252,14 @@ The queue closes the known gaps below, in this order.
   their levels in lists. The first levels are on the stack, and deeper ones take blocks of
   the memory functions, where the original takes more of its stack. The check of a
   deserialized pattern, which the original lacks, does the same past 64 levels.
+- In an expanded pattern on the last line of a file without a newline, which ends with `]{`
+  or a repeat count, the original scans on into what a longer line before left in its
+  buffer. The driver stops at the end of the line.
+- The bytes of padding between the names and the lists of characters are zero. The
+  original leaves them as the memory had them.
+
+## Known gaps
+
 - `testinput3`, the test of a French locale, passes 26 of its 28 tests on Windows. The
   universal C runtime counts the superscript digits as alphanumeric, unlike the systems of
   the expected outputs. The test program of the original, built with MinGW, gives the same
@@ -267,11 +279,6 @@ The queue closes the known gaps below, in this order.
   every width. `tests/original_driver.txt`, written by
   `maint/original_driver.py`, checks the other options against the test program of the
   original.
-- In an expanded pattern on the last line of a file without a newline, which ends with `]{`
-  or a repeat count, the original scans on into what a longer line before left in its
-  buffer. The driver stops at the end of the line.
-- The bytes of padding between the names and the lists of characters are zero. The
-  original leaves them as the memory had them.
 - `pcre2_maketables()` of the C interface reads the locale of the universal C runtime on
   Windows, which programs of current compilers use. A program on the older `msvcrt.dll`
   gets the tables of the locale that the universal C runtime has.
