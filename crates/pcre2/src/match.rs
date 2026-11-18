@@ -1158,6 +1158,10 @@ mod tests {
         let mut data = MatchData::from_pattern(&code);
         assert_eq!(match_pattern(&code, b"ac", 0, 0, &mut data, None), 1);
         assert_eq!(data.mark(&code), Some(&b"m"[..]));
+        // The mark is a part of the code of the pattern of the match, so
+        // another pattern, even a copy, has none of it.
+        let copy = code.copy().unwrap();
+        assert_eq!(data.mark(&copy), None);
 
         // A verb in a call fails the call and nothing more.
         assert_eq!(

@@ -404,9 +404,11 @@ impl<U: CodeUnit, M: Memory> MatchData<U, M> {
 
     /// The last mark of the match, `pcre2_get_mark()`. The name is a part
     /// of the code of the pattern of the match, as in the original, so
-    /// the block keeps no copy of it. Another pattern gives nothing or a
-    /// part of its own code.
+    /// the block keeps no copy of it. Another pattern gives nothing.
     pub fn mark<'a, P: Compiled<U> + ?Sized>(&self, code: &'a P) -> Option<&'a [U]> {
+        if code.real_code().id() != self.code_id {
+            return None;
+        }
         mark_name(code, self.mark_at)
     }
 
@@ -584,8 +586,6 @@ impl<U: CodeUnit, M: Memory> Results<U> for MatchData<U, M> {
         self.mark_at = outcome.mark;
         self.options = outcome.options;
         self.matched_by_dfa = outcome.dfa;
-        self.subject_length = outcome.subject.len();
-        self.start_offset = outcome.start_offset;
         self.startchar = outcome.startchar;
         if let Some((leftchar, rightchar)) = outcome.used {
             self.leftchar = leftchar;
@@ -596,6 +596,12 @@ impl<U: CodeUnit, M: Memory> Results<U> for MatchData<U, M> {
         // other result points to nothing.
         let noted =
             outcome.rc >= 0 || matches!(outcome.rc, PCRE2_ERROR_NOMATCH | PCRE2_ERROR_PARTIAL);
+        // The original writes the length of the subject and the start
+        // offset with these results only, pcre2_match.c 8160-8218.
+        if noted {
+            self.subject_length = outcome.subject.len();
+            self.start_offset = outcome.start_offset;
+        }
         self.subject_id =
             (noted && matches!(self.kept, Kept::No)).then(|| outcome.subject.as_ptr().addr());
     }

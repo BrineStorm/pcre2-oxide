@@ -378,10 +378,11 @@ impl<'a, 'b, U: CodeUnit, M: Memory> Generator<'a, 'b, U, M> {
     /// In the original `compile_branch()` calls this function for a group
     /// inside the branch, as deep as the pattern nests. Here the groups
     /// that are open are on a list of their own, whose first levels are
-    /// arrays on the stack for the depth that the parser found. A pattern that nests deeper than the arrays go takes memory
-    /// for the list from the caller and no more stack of the thread. The
-    /// order of the work is the one of the original, and so is the depth
-    /// that the guard of the caller sees.
+    /// arrays on the stack for the depth that the parser found. A pattern
+    /// that nests deeper than the arrays go takes memory for the list from
+    /// the caller and no more stack of the thread. The order of the work
+    /// is the one of the original, and so is the depth that the guard of
+    /// the caller sees.
     ///
     /// The outermost group starts at the start of the code and of the
     /// parsed pattern. `length` is the length that the first run counts
