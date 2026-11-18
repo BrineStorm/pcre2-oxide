@@ -1421,17 +1421,19 @@ mod tests {
         let found = found_as(b"\\C([^a]+)(?=\\x{2028})", PCRE2_UTF, separator, 0);
         assert_eq!((found.0, &found.1[2..]), (2, &[1, 0][..]));
 
-        // References to such a group match nothing. The original reads past
-        // the subject for them.
+        // A reference to such a group matches nothing. A maximizing repeat
+        // of it moves forward until the limit on the count of frames, as in
+        // the original. Past the end of the subject the original reads
+        // outside it and may find a match there.
         let reference = |pattern: &[u8], subject: &[u8]| found_as(pattern, PCRE2_UTF, subject, 0).0;
         assert_eq!(reference(b"\\C([^a]+)(?=\\x{2028})\\1", separator), -1);
         assert_eq!(
             reference(b"a\\C([^a]+)(?=\\x{2028})\\1*\\1", b"a\xe2\x80\xa8"),
-            -1
+            PCRE2_ERROR_MATCHLIMIT
         );
         assert_eq!(
             reference(b"a\\C([^a]+)(?=\\x{2028})\\1*(?=a)", b"a\xe2\x80\xa8"),
-            -1
+            PCRE2_ERROR_MATCHLIMIT
         );
         let caseless = b"a\\C([^a]+)(?=\\x{2028})\\1*";
         assert_eq!(

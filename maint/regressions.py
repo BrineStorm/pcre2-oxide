@@ -47,6 +47,13 @@ CASES = [
     (UTF, rb"\C([^a]+)(?=\x{2028})\1", 0, " ".encode()),
     (UTF | CASELESS, rb"a\C([^a]+)(?=\x{2028})\1*", 0, "a ".encode()),
     (UTF, rb"\C(*sr:[^a]+)(?=\x{2028})", 0, " ".encode()),
+    # A repeated reference to such a group steps forward until the limit.
+    (UTF, rb"(?:(\C{1,3})+?)?\1?^", 0, "\U0001f600\U0001f600".encode()),
+    (UTF, rb"(?:(\C{1,3})+?)?\1?^", PARTIAL_HARD, "\U0001f600\U0001f600".encode()),
+    (UTF | CASELESS, rb"(?:(\C{1,3})+?)?\1?^", 0, "\U0001f600\U0001f600".encode()),
+    (UTF | CASELESS, rb"(?:(\C{1,3})+?)?\1*^", 0, "\U0001f600\U0001f600".encode()),
+    (UTF, rb"(?:(\C{1,3})+?)?\1*?^", 0, "\U0001f600\U0001f600".encode()),
+    (UTF | 0x10, rb"(?:(\C{1,3})+?)?\1?$", 0, "\U0001f600\U0001f600".encode()),
     (UTF, rb"a\C\x{100}", 0, "aĀ".encode()),
     (UTF, rb"a\C\x{100}", 0, "abĀ".encode()),
     # Deep nesting for the study.
@@ -89,7 +96,12 @@ CASES = [
     ("W", 32, 0, [ord("\\"), ord("W"), ord("*"), 0xFFFFFFFF], 0, [ord("x"), 0xFFFFFFFF]),
 ]
 
-RAW = []
+RAW = [
+    # A reference to a group that ends before it starts, from the fuzzing.
+    "80010 282a73723a283f3c6e3e5c437b312c337d622a2b7c5c787b65397d7b327d292b3f622a2b7c5c787b"
+    "31663630307d2a5c787b31663630307d2a3f293f5c313f5e282a5052554e4529 2 "
+    "2020f09f9880ceb1635f78785fc3a9f09f9880cc81",
+]
 
 
 def main():

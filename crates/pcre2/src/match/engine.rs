@@ -696,7 +696,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             RM12 => Ok(self.mark_resume(rrc)),
             RM13..=RM19 | RM36 => Ok(self.verb_resume(rm, rrc)),
             RM20 => self.ref_min_resume(rrc),
-            RM21 => Ok(self.ref_max_resume(rrc)),
+            RM21 => self.ref_max_resume(rrc),
             RM22 => Ok(self.ref_lengths_resume(rrc)),
             RM23 | RM100 | RM102 | RM200 => self.class_min_resume(rrc),
             RM24 | RM101 | RM103 | RM201 => self.class_max_resume(rm, rrc),

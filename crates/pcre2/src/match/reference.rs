@@ -67,13 +67,12 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let mut p = ovector[offset].whole();
         let end_ref = ovector[offset + 1].whole();
         let end = self.mb.end_subject;
-
         // After \C in UTF mode a repeat can back off to before its start,
-        // and a group can end before it starts. The original reads past
-        // the subject for such a group. Here it matches nothing.
-        if end_ref < p {
-            return Reference::NoMatch;
-        }
+        // and a group can end before it starts. Its length wraps in the
+        // original. A caseless match in UTF or UCP mode then compares
+        // nothing, and a match unit by unit has no end. Where the original
+        // reads past the subject, the reference matches nothing here.
+        let inverted = end_ref < p;
 
         if caseless {
             if self.utf || self.mb.poptions & PCRE2_UCP != 0 {
@@ -90,9 +89,12 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                     }
                 }
             } else {
-                while p < end_ref {
+                while inverted || p < end_ref {
                     if eptr >= end {
                         return Reference::Partial;
+                    }
+                    if p >= end {
+                        return Reference::NoMatch;
                     }
                     if self.lcc(self.subject[p].to_u32()) != self.lcc(self.subject[eptr].to_u32()) {
                         return Reference::NoMatch;
@@ -102,9 +104,12 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 }
             }
         } else if self.mb.partial != 0 {
-            while p < end_ref {
+            while inverted || p < end_ref {
                 if eptr >= end {
                     return Reference::Partial;
+                }
+                if p >= end {
+                    return Reference::NoMatch;
                 }
                 if self.subject[p] != self.subject[eptr] {
                     return Reference::NoMatch;
@@ -113,6 +118,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 eptr += 1;
             }
         } else {
+            if inverted {
+                return Reference::NoMatch;
+            }
             let length = end_ref - p;
             if end - eptr < length || self.subject[p..end_ref] != self.subject[eptr..eptr + length]
             {
@@ -226,15 +234,6 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             if ovector[offset].whole() == ovector[offset + 1].whole() {
                 return Ok(Step::Next);
             }
-            // A group that ends before it starts, after \C in UTF mode,
-            // matches nothing, so only a count of zero passes.
-            if ovector[offset + 1].whole() < ovector[offset].whole() {
-                return Ok(if min == 0 {
-                    Step::Next
-                } else {
-                    Step::Return(MATCH_NOMATCH)
-                });
-            }
         } else if min == 0 || self.mb.poptions & PCRE2_MATCH_UNSET_BACKREF != 0 {
             return Ok(Step::Next);
         }
@@ -253,11 +252,13 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
         // A maximizing repeat takes as many as it can. When a caseless
         // match had other lengths than the group, it counts again for each
-        // try. The group is set here, or the least count failed above.
+        // try. The group is set here, or the least count failed above. The
+        // length wraps for a group that ends before it starts, as in the
+        // original.
         let ovector = self.offsets();
         let length = ovector[offset + 1]
             .whole()
-            .saturating_sub(ovector[offset].whole());
+            .wrapping_sub(ovector[offset].whole());
         let start = self.fr().eptr();
         let mut repeat = self.fm().ref_repeat();
         repeat.set_start(start);
@@ -269,6 +270,13 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 Reference::Match(slength) => {
                     if slength != length {
                         samelengths = false;
+                    }
+                    if slength == 0 {
+                        // Only a group that ends before it starts matches
+                        // as empty here. It does so every time, so the
+                        // original counts on to the greatest count.
+                        count = max;
+                        break;
                     }
                     self.fm().add_eptr(slength);
                 }
@@ -311,18 +319,30 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// `RM21`, after a try of a maximizing repeat whose matches all had the
     /// length of the group. The position goes back by one match.
-    pub(super) fn ref_max_resume(&mut self, rrc: i32) -> Step {
+    pub(super) fn ref_max_resume(&mut self, rrc: i32) -> Outcome {
         if rrc != MATCH_NOMATCH {
-            return Step::Return(rrc);
+            return Ok(Step::Return(rrc));
         }
         let repeat = self.fr().ref_repeat();
         let (start, length) = (repeat.start(), repeat.length());
         let eptr = self.fr().eptr();
-        if eptr < start + length {
-            return Step::Return(MATCH_NOMATCH);
+        if length <= eptr - start {
+            self.fm().set_eptr(eptr - length);
+        } else if length <= isize::MAX as usize {
+            return Ok(Step::Return(MATCH_NOMATCH));
+        } else {
+            // The wrapped length of a group that ends before it starts moves
+            // the position forward, past the end of the subject in the end.
+            // The original then tries the rest at each position until the
+            // count of frames reaches its limit. Past the end it reads
+            // outside the subject, so here the limit is reached at once.
+            let next = eptr + length.wrapping_neg();
+            if next > self.mb.end_subject {
+                return Err(PCRE2_ERROR_MATCHLIMIT);
+            }
+            self.fm().set_eptr(next);
         }
-        self.fm().set_eptr(eptr - length);
-        self.try_rest(RM21)
+        Ok(self.try_rest(RM21))
     }
 
     /// `RM22`, after a try of a maximizing repeat whose matches had other
