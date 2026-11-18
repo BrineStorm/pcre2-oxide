@@ -546,6 +546,7 @@ impl StartUnits {
     /// of a character are cut to a code unit, as in the original. The other
     /// case of a code unit above 127 comes from Unicode in UCP mode, and in
     /// 16 and 32 bits also in UTF mode, where such a unit is a character.
+    #[inline(always)]
     pub(crate) fn of<U: CodeUnit>(re: RealCode<'_, U>, utf: bool, ucp: bool) -> Self {
         let unit_of = |value: u32| U::from_u32(value).to_u32();
         let unicode_case = U::unicode_case(utf, ucp);
@@ -587,9 +588,18 @@ impl StartUnits {
         bits[(c / 8) as usize] & (1 << (c & 7)) != 0
     }
 
+    /// The first code unit of a text that is in the map of the start. The
+    /// scan is a function of its own, so that its loop has the registers
+    /// for itself where `skip()` is part of the loop over the starts.
+    #[inline(never)]
+    fn find_in_bits<U: CodeUnit>(text: &[U], bits: &[u8; 32]) -> Option<usize> {
+        text.iter().position(|&c| Self::in_bits(bits, c.to_u32()))
+    }
+
     /// Moves the start of a match to a place where a match can begin, C
     /// 7604-7820. Gives nothing when no match can begin. With
     /// PCRE2_FIRSTLINE the search stops at the end of the first line.
+    #[inline(always)]
     pub(crate) fn skip<U: CodeUnit>(
         &self,
         matcher: &StartSubject<U>,
@@ -651,9 +661,7 @@ impl StartUnits {
                 }
             }
         } else if let Some(bits) = &self.start_bits {
-            start_match = subject[start_match..end]
-                .iter()
-                .position(|&c| Self::in_bits(bits, c.to_u32()))
+            start_match = Self::find_in_bits(&subject[start_match..end], bits)
                 .map_or(end, |found| start_match + found);
             if !matcher.partial && start_match >= matcher.end_subject {
                 return None;
@@ -666,6 +674,7 @@ impl StartUnits {
     /// required code unit, C 7824-7920. The search for the code unit is
     /// remembered, and a long subject is not searched. It is not used for
     /// partial matching.
+    #[inline(always)]
     pub(crate) fn may_match<U: CodeUnit>(
         &self,
         matcher: &StartSubject<U>,

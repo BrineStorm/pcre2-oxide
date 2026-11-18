@@ -469,6 +469,7 @@ impl<U: CodeUnit> Results<U> for View<'_, U> {
         fields.options = options;
     }
 
+    #[inline(always)]
     fn set(&mut self, outcome: &Outcome<'_, U>) {
         let code = self.pattern.block();
         let mark = match outcome.mark {

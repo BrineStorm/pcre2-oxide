@@ -30,6 +30,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// spaces define, from `OP_NOT_DIGIT` to `OP_VSPACE` without `OP_ANY`
     /// to `OP_ANYNL`. Another opcode gives nothing, and the original
     /// reports an internal error for it.
+    #[inline(always)]
     fn has_type(&self, ctype: u8, fc: u32) -> Option<bool> {
         let table = |bit: u8| fc <= 255 && self.ctypes(fc) & bit != 0;
         Some(match ctype {
@@ -231,6 +232,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// Takes one more character for a minimizing type repeat after a try
     /// of the rest that failed. False when the repeat can take no more.
+    #[inline(always)]
     fn type_min_next(&mut self) -> Result<bool, i32> {
         if !self.fm().type_repeat().count_up() {
             return Ok(false);

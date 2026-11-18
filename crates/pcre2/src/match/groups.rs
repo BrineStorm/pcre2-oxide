@@ -413,20 +413,23 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             .ok_or(PCRE2_ERROR_INTERNAL)?;
         let bra = self.op(bracode);
 
-        // The start of the branch that ends here.
+        // The start of the branch that ends here tells a lookbehind of
+        // varying length, which only the closing of a lookbehind asks for.
         let branch_end = self.branch_end.take().unwrap_or(ecode);
-        let mut branch_start = bracode;
-        loop {
-            let next = branch_start + self.link(branch_start + 1);
-            if next == branch_end {
-                break;
+        let variable_lookbehind = |m: &Self| -> Result<bool, i32> {
+            let mut branch_start = bracode;
+            loop {
+                let next = branch_start + m.link(branch_start + 1);
+                if next == branch_end {
+                    break;
+                }
+                if next <= branch_start || next > branch_end {
+                    return Err(PCRE2_ERROR_INTERNAL);
+                }
+                branch_start = next;
             }
-            if next <= branch_start || next > branch_end {
-                return Err(PCRE2_ERROR_INTERNAL);
-            }
-            branch_start = next;
-        }
-        let variable_lookbehind = self.op(branch_start + 1 + U::LINK_SIZE) == OP_VREVERSE;
+            Ok(m.op(branch_start + 1 + U::LINK_SIZE) == OP_VREVERSE)
+        };
 
         let mut p = None;
         if bra != OP_BRA && bra != OP_COND {
@@ -440,7 +443,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             // lookbehind must end at the current position.
             if self.frame(n).group_frame_type() == GF_CONDASSERT {
                 if (bra == OP_ASSERTBACK || bra == OP_ASSERTBACK_NOT)
-                    && variable_lookbehind
+                    && variable_lookbehind(self)?
                     && eptr != self.frame(start).eptr()
                 {
                     return Ok(Step::Return(MATCH_NOMATCH));
@@ -474,7 +477,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             OP_ASSERT_NA | OP_ASSERTBACK_NA | OP_ASSERT | OP_ASSERTBACK | OP_ONCE => {
                 let start = p.ok_or(PCRE2_ERROR_INTERNAL)?;
                 if (bra == OP_ASSERTBACK_NA || bra == OP_ASSERTBACK)
-                    && variable_lookbehind
+                    && variable_lookbehind(self)?
                     && eptr != self.frame(start).eptr()
                 {
                     return Ok(Step::Return(MATCH_NOMATCH));
@@ -506,7 +509,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             OP_ASSERT_NOT | OP_ASSERTBACK_NOT => {
                 let start = p.ok_or(PCRE2_ERROR_INTERNAL)?;
                 if bra == OP_ASSERTBACK_NOT
-                    && variable_lookbehind
+                    && variable_lookbehind(self)?
                     && eptr != self.frame(start).eptr()
                 {
                     return Ok(Step::Return(MATCH_NOMATCH));
