@@ -23,7 +23,6 @@ mod find_bracket;
 // step, until then the lists serve their tests alone.
 #[doc(hidden)]
 pub mod internal;
-#[cfg_attr(not(test), allow(dead_code))]
 mod levels;
 mod r#match;
 pub mod match_data;
