@@ -5,7 +5,7 @@ use crate::code_unit::get_char_inc;
 use crate::code_unit::CodeUnit;
 use crate::internal::*;
 use crate::levels::NoMemory;
-use crate::levels::{all_levels, with_levels, Levels, NoBlocks};
+use crate::levels::{on_demand, Levels, NoBlocks};
 use crate::reader;
 use crate::xclass::{is_hspace, is_vspace};
 
@@ -188,6 +188,20 @@ enum Resume {
     Branch { end: usize },
     /// The inside of an optional group, which starts at the index.
     Inside { code: usize, entered: bool },
+}
+
+/// Where a look at what follows a repeat is, the variables of the loop of
+/// `compare_opcodes` of the original. A look that stops for an array of
+/// its list goes on from them.
+#[derive(Clone, Copy)]
+struct Look {
+    code: usize,
+    entered: bool,
+    /// The end of the branch before the one to check next, inside a group
+    /// whose branches are being checked.
+    branch: Option<usize>,
+    /// The item after the optional group whose inside starts at `code`.
+    skipped: Option<usize>,
 }
 
 /// The value of the free places of the list.
@@ -819,59 +833,55 @@ impl<U: CodeUnit> Scan<'_, U> {
     }
 
     /// Tells whether the repeated item can become possessive, by a look at
-    /// everything that can follow it from `code` on. `compare_opcodes` of
-    /// the original. The checks that wait go on `pending`, and a list that
-    /// is full ends the look.
+    /// everything that can follow it, from where `look` is. The loop of
+    /// `compare_opcodes` of the original. The checks that wait go on
+    /// `pending`. A check that the list has no room for ends the look
+    /// without memory, and it goes on from `look` when the list has room.
     fn compare_opcodes(
         &self,
-        mut code: usize,
+        look: &mut Look,
         base: &Item,
         base_end: usize,
         rec_limit: &mut i32,
         pending: &mut Pending<'_>,
     ) -> Result<bool, NoMemory> {
-        pending.clear();
-        let mut entered = false;
-        // The end of the branch before the one to check next, inside a
-        // group whose branches are being checked.
-        let mut branch: Option<usize> = None;
-
-        *rec_limit -= 1;
-        if *rec_limit <= 0 {
-            return Ok(false); // The check has gone too deep.
-        }
-
         loop {
-            if let Some(end) = branch.take() {
+            if let Some(end) = look.branch {
                 if self.op(end) == OP_ALT {
                     // All but the last branch are checked apart from the
                     // rest, like a call in the original.
-                    pending.push(Resume::Branch { end })?;
+                    pending.try_push(Resume::Branch { end })?;
                     *rec_limit -= 1;
                     if *rec_limit <= 0 {
                         return Ok(false);
                     }
-                    entered = false;
+                    look.entered = false;
                 } else {
-                    entered = true;
+                    look.entered = true;
                 }
+                look.branch = None;
+            }
+            if let Some(after) = look.skipped {
+                // What follows the group is checked first, then the inside
+                // of the group.
+                pending.try_push(Resume::Inside {
+                    code: look.code,
+                    entered: look.entered,
+                })?;
+                *rec_limit -= 1;
+                if *rec_limit <= 0 {
+                    return Ok(false);
+                }
+                look.code = after;
+                look.entered = false;
+                look.skipped = None;
             }
 
-            match self.inspect(&mut code, entered, base, base_end) {
+            match self.inspect(&mut look.code, look.entered, base, base_end) {
                 Step::Fail => return Ok(false),
                 Step::Next => {}
-                Step::Branches(end) => branch = Some(end),
-                Step::Skipped(after) => {
-                    // What follows the group is checked first, then the
-                    // inside of the group.
-                    pending.push(Resume::Inside { code, entered })?;
-                    *rec_limit -= 1;
-                    if *rec_limit <= 0 {
-                        return Ok(false);
-                    }
-                    code = after;
-                    entered = false;
-                }
+                Step::Branches(end) => look.branch = Some(end),
+                Step::Skipped(after) => look.skipped = Some(after),
                 Step::Pass => match pending.pop() {
                     None => return Ok(true),
                     Some(Resume::Branch { end }) => {
@@ -879,15 +889,12 @@ impl<U: CodeUnit> Scan<'_, U> {
                         if link == 0 {
                             return Ok(false);
                         }
-                        code = end + 1 + U::LINK_SIZE;
-                        branch = Some(end + link);
+                        look.code = end + 1 + U::LINK_SIZE;
+                        look.branch = Some(end + link);
                     }
-                    Some(Resume::Inside {
-                        code: inside,
-                        entered: before,
-                    }) => {
-                        code = inside;
-                        entered = before;
+                    Some(Resume::Inside { code, entered }) => {
+                        look.code = code;
+                        look.entered = entered;
                     }
                 },
             }
@@ -899,30 +906,23 @@ impl<U: CodeUnit> Scan<'_, U> {
 /// with their possessive forms where that changes nothing in what the
 /// pattern matches. `_pcre2_auto_possessify()` of the original.
 ///
-/// The checks that wait are on a list on the stack with room for `levels`
-/// of them. When a check needs more, the work goes on from its repeat with
-/// room for as many checks as the limit on them lets wait.
+/// The checks that wait are on a list on the stack, which gets an array
+/// for more of them when a check needs one, so the stack grows with the
+/// depth of the checks as it does in the original.
 ///
 /// The result is 0, or -1 for code with an opcode that does not exist.
-pub(crate) fn auto_possessify<U: CodeUnit>(
-    code: &mut [U],
-    cb: &AutoPossess<U>,
-    levels: usize,
-) -> i32 {
+pub(crate) fn auto_possessify<U: CodeUnit>(code: &mut [U], cb: &AutoPossess<U>) -> i32 {
     let mut progress = Progress {
         pos: 0,
         rec_limit: REC_LIMIT,
+        look: None,
     };
-    let all = all_levels::<PENDING_ARRAY>();
-    let done = with_levels(levels, &NoBlocks, |pending: &mut Pending<'_>| {
-        possessify(code, cb, &mut progress, pending, levels >= all)
+    let done = on_demand(&NoBlocks, &Err(NoMemory), &mut |pending: &mut Pending<
+        '_,
+    >| {
+        possessify(code, cb, &mut progress, pending)
     });
-    match done {
-        Ok(result) => result,
-        Err(NoMemory) => with_levels(all, &NoBlocks, |pending: &mut Pending<'_>| {
-            possessify(code, cb, &mut progress, pending, true).unwrap_or(-1)
-        }),
-    }
+    done.unwrap_or(-1)
 }
 
 /// Where `auto_possessify()` is in the code.
@@ -932,29 +932,50 @@ struct Progress {
     /// What is left of the depth that the checks may go to, which the
     /// original counts for the whole code.
     rec_limit: i32,
+    /// The look at what follows the repeat at `pos`, when it stopped for
+    /// an array of its list.
+    look: Option<Look>,
 }
 
 /// The loop of `auto_possessify()` from the item of `progress`. A check
-/// that fills `pending` ends it with the error and leaves `progress` at its
-/// repeat, unless `last` says that the list has all its room. Then the
-/// repeat stays as it is, as when the check goes too deep.
+/// that `pending` has no room for ends it with the error and leaves
+/// `progress` at its repeat and its look, unless the list has all its
+/// arrays. Then the repeat stays as it is, as when the check goes too deep.
+/// The function is not inlined, which keeps its variables out of the calls
+/// that set up the arrays of the list.
+#[inline(never)]
 fn possessify<U: CodeUnit>(
     code: &mut [U],
     cb: &AutoPossess<U>,
     progress: &mut Progress,
     pending: &mut Pending<'_>,
-    last: bool,
 ) -> Result<i32, NoMemory> {
     let mut pos = progress.pos;
-    // A look at what follows a repeat, which tells whether it can become
-    // possessive.
+    // A look at what follows a repeat from `end` on, which tells whether
+    // it can become possessive. The start of `compare_opcodes` of the
+    // original, unless the look stopped for an array and goes on.
     let mut compare = |scan: &Scan<U>, pos: usize, end: usize, item: &Item| {
-        let rec_limit = progress.rec_limit;
-        match scan.compare_opcodes(end, item, end, &mut progress.rec_limit, pending) {
+        let mut look = match progress.look.take() {
+            Some(look) => look,
+            None => {
+                pending.clear();
+                progress.rec_limit -= 1;
+                if progress.rec_limit <= 0 {
+                    return Ok(false); // The check has gone too deep.
+                }
+                Look {
+                    code: end,
+                    entered: false,
+                    branch: None,
+                    skipped: None,
+                }
+            }
+        };
+        match scan.compare_opcodes(&mut look, item, end, &mut progress.rec_limit, pending) {
             Ok(possessive) => Ok(possessive),
-            Err(NoMemory) if last => Ok(false),
+            Err(NoMemory) if !pending.needs_array() => Ok(false),
             Err(NoMemory) => {
-                (progress.pos, progress.rec_limit) = (pos, rec_limit);
+                (progress.pos, progress.look) = (pos, Some(look));
                 Err(NoMemory)
             }
         }

@@ -9,6 +9,11 @@
 //! less than in the original. Levels beyond the arrays go to a block of the
 //! memory of the caller, which the original never asks for, as it uses
 //! more of the machine stack there instead.
+//!
+//! A pass whose depth the pattern does not tell beforehand, which follows
+//! the calls and the references of the pattern, gets its arrays one by one
+//! from `on_demand()` when its list is full. It takes the stack that its
+//! depth needs, as the function of the original that calls itself does.
 
 use crate::memory::{Block, Heap, HeapBlock, HeapChain, Memory};
 
@@ -78,6 +83,17 @@ impl<'a, T: Copy + Default, M: Memory, const N: usize> Levels<'a, T, M, N> {
         }
         self.len += 1;
         Ok(())
+    }
+
+    /// Adds a level on top unless it needs an array that is not there yet.
+    /// A pass that runs under `on_demand()` gets the array then and adds
+    /// the level again.
+    #[inline]
+    pub(crate) fn try_push(&mut self, item: T) -> Result<(), NoMemory> {
+        if self.needs_array() {
+            return Err(NoMemory);
+        }
+        self.push(item)
     }
 
     /// The top level.
@@ -186,9 +202,8 @@ impl<T, const N: usize> Below<'_, T, N> {
 }
 
 /// Memory that refuses every request, for a pass that keeps all of its
-/// levels on the stack, as the original does. When the arrays that the pass
-/// expected are full, it runs once more with all arrays, which have room
-/// for more levels than the limits of such passes let them have.
+/// levels on the stack, as the original does. All arrays of its list have
+/// room for more levels than the limits of such passes let them have.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct NoBlocks;
 
@@ -206,10 +221,97 @@ impl Memory for NoBlocks {
     }
 }
 
-/// The count of levels that all arrays of a list with `N` levels in an
-/// array have room for.
-pub(crate) const fn all_levels<const N: usize>() -> usize {
-    N * MAX_ARRAYS
+/// The call of a function of a pass that waits for room on the list, for
+/// a pass whose functions call one another through a list. It is outside
+/// of the loop of the pass, which goes on from it after the list got an
+/// array.
+pub(crate) struct Handover<T> {
+    called: Option<T>,
+}
+
+impl<T: Copy + Default> Handover<T> {
+    /// The start of a pass, which calls its first function.
+    pub(crate) fn start(first: T) -> Self {
+        Handover {
+            called: Some(first),
+        }
+    }
+
+    /// Puts the function that is called on top of the list. Without room
+    /// for it the call waits here, and the pass ends without memory.
+    #[inline]
+    pub(crate) fn call<M: Memory, const N: usize>(
+        &mut self,
+        called: T,
+        list: &mut Levels<'_, T, M, N>,
+    ) -> Result<(), NoMemory> {
+        let pushed = list.try_push(called);
+        if pushed.is_err() {
+            self.called = Some(called);
+        }
+        pushed
+    }
+
+    /// Makes the call that waits, at the start of a run of the pass.
+    pub(crate) fn resume<M: Memory, const N: usize>(
+        &mut self,
+        list: &mut Levels<'_, T, M, N>,
+    ) -> Result<(), NoMemory> {
+        match self.called.take() {
+            Some(called) => self.call(called, list),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Runs a pass with a list that gets its arrays one by one. `pass` runs
+/// until it is complete or a level needs an array that is not there, which
+/// it reports with the result `full`. A call with one more array in its
+/// frame runs `pass` again then, which goes on from where it stopped, so
+/// the pass keeps its place outside of its own variables. With all arrays
+/// set up `full` is the result. The model is the list of the calls that
+/// wait in `dfa_match`.
+///
+/// The first array is set up here, so the usual pass, which needs no
+/// other, runs once and without a call for its list.
+pub(crate) fn on_demand<T, M, R, F, const N: usize>(memory: &M, full: &R, pass: &mut F) -> R
+where
+    T: Copy + Default,
+    M: Memory,
+    R: PartialEq,
+    F: FnMut(&mut Levels<'_, T, M, N>) -> R,
+{
+    let mut array: [Option<T>; N] = std::array::from_fn(|_| None);
+    let mut list = Levels::empty(memory);
+    list.add_array(&mut array);
+    let result = pass(&mut list);
+    if result == *full && list.needs_array() {
+        one_more(list, full, pass)
+    } else {
+        result
+    }
+}
+
+/// Goes on with a pass whose list is full, with one more array. The list
+/// moves into the call, which shortens the life of its arrays to that of
+/// the call.
+#[inline(never)]
+fn one_more<T, M, R, F, const N: usize>(have: Levels<'_, T, M, N>, full: &R, pass: &mut F) -> R
+where
+    T: Copy + Default,
+    M: Memory,
+    R: PartialEq,
+    F: FnMut(&mut Levels<'_, T, M, N>) -> R,
+{
+    let mut array: [Option<T>; N] = std::array::from_fn(|_| None);
+    let mut list = have;
+    list.add_array(&mut array);
+    let result = pass(&mut list);
+    if result == *full && list.needs_array() {
+        one_more(list, full, pass)
+    } else {
+        result
+    }
 }
 
 /// Runs a pass with a list whose arrays have room for `levels` levels, as
@@ -367,11 +469,47 @@ mod tests {
             (0..9).try_for_each(|item| list.push(item))
         });
         assert_eq!(result, Err(NoMemory));
-        let all = all_levels::<4>();
+        let all = 4 * MAX_ARRAYS;
         let result = with_levels::<u32, _, _, 4>(all, &NoBlocks, |list| {
             (0..all as u32).try_for_each(|item| list.push(item))
         });
         assert_eq!(result, Ok(()));
+    }
+
+    /// A list with four levels in an array.
+    type Fours<'a, M> = Levels<'a, u32, M, 4>;
+
+    /// Pushes the numbers below `count` on a list that gets its arrays on
+    /// demand, and tells how many arrays the list had at the end.
+    fn pushed_on_demand<M: Memory>(count: u32, memory: &M) -> (Result<(), NoMemory>, usize) {
+        let mut next = 0;
+        let mut arrays = 0;
+        let result = on_demand(memory, &Err(NoMemory), &mut |list: &mut Fours<'_, M>| {
+            arrays = list.ready;
+            while next < count {
+                list.try_push(next)?;
+                next += 1;
+            }
+            assert!((0..count).all(|item| list.get(item as usize) == Some(&item)));
+            Ok(())
+        });
+        (result, arrays)
+    }
+
+    #[test]
+    fn a_list_on_demand_has_the_arrays_that_its_depth_needs() {
+        let memory = Recorder::default();
+        assert_eq!(pushed_on_demand(0, &memory), (Ok(()), 1));
+        assert_eq!(pushed_on_demand(4, &memory), (Ok(()), 1));
+        assert_eq!(pushed_on_demand(5, &memory), (Ok(()), 2));
+        assert_eq!(pushed_on_demand(128, &memory), (Ok(()), 32));
+        assert_eq!(memory.take(), "");
+        // Past all arrays the levels go to the memory of the caller.
+        assert_eq!(pushed_on_demand(129, &memory), (Ok(()), 32));
+        assert_eq!(memory.take(), "+1024 -1024");
+        // Without it the pass ends when all arrays are full.
+        assert_eq!(pushed_on_demand(128, &NoBlocks), (Ok(()), 32));
+        assert_eq!(pushed_on_demand(129, &NoBlocks), (Err(NoMemory), 32));
     }
 
     #[test]

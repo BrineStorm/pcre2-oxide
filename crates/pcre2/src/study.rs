@@ -7,7 +7,7 @@ use crate::consts::{PCRE2_MATCH_UNSET_BACKREF, PCRE2_UCP, PCRE2_UTF};
 use crate::find_bracket::find_bracket;
 use crate::internal::*;
 use crate::levels::NoMemory;
-use crate::levels::{all_levels, with_levels, Below, Levels, NoBlocks};
+use crate::levels::{on_demand, Below, Handover, Levels, NoBlocks};
 use crate::reader::{self, imm2, link, op as at};
 
 mod start_bits;
@@ -336,37 +336,40 @@ impl<U: CodeUnit> MinLength<'_, U> {
     /// complete. The order of the scans is the one of the calls in the
     /// original.
     ///
-    /// The scans are on a list on the stack with room for `levels` of
-    /// them. When that is not enough, the search runs once more with room
-    /// for as many scans as the limit on them lets wait.
-    fn find_minlength(&mut self, code: usize, levels: usize) -> Result<i32, NoLength> {
-        let found = with_levels(levels, &NoBlocks, |scans: &mut Scans<'_>| {
-            self.minlength_scans(code, scans)
-        });
-        if !matches!(found, Err(NoLength::NoMemory)) || levels >= all_levels::<SCAN_ARRAY>() {
-            return found;
-        }
-        self.count = 0;
-        self.backref_cache = [0; MAX_CACHE_BACKREF + 1];
-        with_levels(
-            all_levels::<SCAN_ARRAY>(),
-            &NoBlocks,
-            |scans: &mut Scans<'_>| self.minlength_scans(code, scans),
-        )
-    }
-
-    /// The scans of `find_minlength()` on a list.
-    fn minlength_scans(&mut self, code: usize, scans: &mut Scans<'_>) -> Result<i32, NoLength> {
+    /// The scans are on a list on the stack, which gets an array for more
+    /// of them when a scan needs one, so the stack grows with the depth of
+    /// the scans as it does in the original.
+    fn find_minlength(&mut self, code: usize) -> Result<i32, NoLength> {
         let Some(whole) = self.open(code, false)? else {
             return Ok(0);
         };
-        scans.push(whole)?;
-        // The length of the group whose scan was complete last.
+        let mut calls = Handover::start(whole);
+        on_demand(
+            &NoBlocks,
+            &Err(NoLength::NoMemory),
+            &mut |scans: &mut Scans<'_>| self.minlength_scans(&mut calls, scans),
+        )
+    }
+
+    /// The scans of `find_minlength()` on a list, from where `calls` is.
+    /// A scan that the list has no room for ends them without memory, and
+    /// they go on from it when the list has room. The function is not
+    /// inlined, which keeps its variables out of the calls that set up the
+    /// arrays of the list.
+    #[inline(never)]
+    fn minlength_scans(
+        &mut self,
+        calls: &mut Handover<Frame>,
+        scans: &mut Scans<'_>,
+    ) -> Result<i32, NoLength> {
+        calls.resume(scans)?;
+        // The length of the group whose scan was complete last. A scan
+        // that waits for room on the list follows no such scan.
         let mut returned = None;
         while let Some((frame, callers)) = scans.split_top() {
             match self.scan(frame, &callers, returned.take())? {
                 Step::Call { code, referred } => match self.open(code, referred)? {
-                    Some(inner) => scans.push(inner)?,
+                    Some(inner) => calls.call(inner, scans)?,
                     None => returned = Some(0),
                 },
                 Step::Return(length) => {
@@ -734,11 +737,7 @@ pub(crate) const STUDY_NO_MEMORY: i32 = 4;
 /// Returns the header of the pattern with what it found. An error is the
 /// internal code of the original for a pattern whose code is broken, or
 /// `STUDY_NO_MEMORY`. `_pcre2_study()` of the original.
-///
-/// `levels` is the count of groups inside one another that the scans are
-/// expected to go through, which their lists have room for on the stack at
-/// first.
-pub(crate) fn study<U: CodeUnit>(re: RealCode<'_, U>, levels: usize) -> Result<Header, i32> {
+pub(crate) fn study<U: CodeUnit>(re: RealCode<'_, U>) -> Result<Header, i32> {
     let mut header = *re.header;
     let utf = re.overall_options & PCRE2_UTF != 0;
     let ucp = re.overall_options & PCRE2_UCP != 0;
@@ -755,7 +754,7 @@ pub(crate) fn study<U: CodeUnit>(re: RealCode<'_, U>, levels: usize) -> Result<H
             map: [0; 32],
             calls: 0,
         };
-        let found = scan.set_start_bits(0, levels);
+        let found = scan.set_start_bits(0);
         header.start_bitmap = scan.map;
         match found {
             start_bits::Found::Unknown => return Err(1),
@@ -779,7 +778,7 @@ pub(crate) fn study<U: CodeUnit>(re: RealCode<'_, U>, levels: usize) -> Result<H
             count: 0,
             backref_cache: [0; MAX_CACHE_BACKREF + 1],
         };
-        match scan.find_minlength(0, levels) {
+        match scan.find_minlength(0) {
             Ok(min) => header.minlength = min.min(MAX_LENGTH) as u16,
             // The length stays zero.
             Err(NoLength::Unknown) => {}

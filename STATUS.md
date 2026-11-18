@@ -186,13 +186,13 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   the depth of the pattern, so compiling makes the memory requests of the original and no
   others, which a test checks for every pattern of the test files. The code generator, the
   lengths of lookbehinds and the checks of the anchoring take blocks of the memory functions
-  for levels beyond their arrays, where the original takes more of its stack. The study and
-  the possessive repeats run again with all their arrays when the ones they expected are
-  full. The compile recursion guard is called with the depths of the original.
-
-The driver prints a `** Not implemented` line only for the `memory` modifier on a subject
-line, which shows the memory that a match takes in the original. Among the test files only
-`testinputheap` uses it, and the RunTest script runs that file on request.
+  for levels beyond their arrays, where the original takes more of its stack. The lengths
+  of lookbehinds, the study and the possessive repeats follow calls and references, so they
+  add an array when their list is full, and their stack grows with their depth as in the
+  original. `tests/original_deep.txt` has patterns that go deep in these passes, written by
+  `maint/original_deep.py`. A test compiles them on a stack of 128 KiB and compares the
+  result with the original. The compile recursion guard is called with the depths of the
+  original.
 
 ## Next
 

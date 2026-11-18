@@ -1,0 +1,116 @@
+//! Deep patterns against the original, on a small stack.
+//!
+//! `tests/original_deep.txt` has patterns in which the passes after the
+//! parser go deep, each with what the original compiles it to with its
+//! default optimizations. In the original these passes are functions that
+//! call themselves, and the port keeps their levels in arrays that it adds
+//! as the depth grows. The patterns need several arrays, and two pairs of
+//! them are at the two sides of a limit that the original counts over the
+//! whole pass. The file is written by `maint/original_deep.py`, which
+//! describes its format.
+
+use std::path::Path;
+
+use pcre2_rs::compile;
+
+/// The flag of a pattern with a map of the code units that can start a
+/// match.
+const FIRSTMAPSET: u32 = 0x0000_0040;
+
+/// The stack of the thread that compiles a pattern. The original compiles
+/// every pattern of the file on a thread with half of it. An unoptimized
+/// build takes about twice the stack of an optimized one, and on Windows
+/// the handler of a stack overflow has 20 KiB of the stack of a thread for
+/// itself. A pass that sets up all arrays of its list at once does not fit.
+const STACK_SIZE: usize = 128 << 10;
+
+fn hex(data: &[u8]) -> String {
+    data.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// What the port gives for a pattern, in the form of the file.
+fn result_of(options: u32, pattern: &[u8]) -> String {
+    match compile(pattern, options, None) {
+        Err(error) => format!("E {} {}", error.code, error.offset),
+        Ok(code) => {
+            let re = code.real_code();
+            let bitmap = if re.flags & FIRSTMAPSET != 0 {
+                hex(&re.start_bitmap)
+            } else {
+                "-".to_string()
+            };
+            format!(
+                "C {:08x} {:08x} {} {} {} {} {:x} {:x} {bitmap} {}",
+                re.flags,
+                re.overall_options,
+                re.top_bracket,
+                re.top_backref,
+                re.max_lookbehind,
+                re.minlength,
+                re.first_codeunit,
+                re.last_codeunit,
+                hex(re.code)
+            )
+        }
+    }
+}
+
+#[test]
+fn deep_patterns_compile_on_a_small_stack_as_in_the_original() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let text = std::fs::read_to_string(root.join("tests/original_deep.txt"))
+        .expect("tests/original_deep.txt is missing");
+
+    let mut same = 0;
+    let mut different = Vec::new();
+    for line in text.lines() {
+        let (options, rest) = line.split_once(' ').expect("options");
+        let (pattern, result) = rest.split_once(' ').expect("a pattern");
+        let options = u32::from_str_radix(options, 16).expect("hex options");
+        let pattern: Vec<u8> = (0..pattern.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&pattern[i..i + 2], 16).expect("hex digits"))
+            .collect();
+
+        let ours = std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(STACK_SIZE)
+                .spawn_scoped(scope, || result_of(options, &pattern))
+                .expect("a thread")
+                .join()
+                .expect("no panic")
+        });
+        if ours == result {
+            same += 1;
+        } else {
+            // The lines are long, so the place of the first difference
+            // tells more than the lines.
+            let at = ours
+                .bytes()
+                .zip(result.bytes())
+                .position(|(ours, theirs)| ours != theirs)
+                .unwrap_or(ours.len().min(result.len()));
+            let part =
+                |text: &str| text[at.saturating_sub(40)..text.len().min(at + 40)].to_string();
+            different.push(format!(
+                "a pattern of {} bytes that starts with {:?} differs at {at}\n  ours:   {}\n  theirs: {}",
+                pattern.len(),
+                String::from_utf8_lossy(&pattern[..pattern.len().min(40)]),
+                part(&ours),
+                part(result)
+            ));
+        }
+    }
+
+    println!(
+        "original deep: {same} of {} patterns are the same",
+        same + different.len()
+    );
+    assert!(same > 0, "the file has no pattern");
+    assert!(
+        different.is_empty(),
+        "{} patterns differ, the first ones:\n{}",
+        different.len(),
+        different[..different.len().min(5)].join("\n")
+    );
+}

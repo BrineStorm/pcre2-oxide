@@ -4,6 +4,7 @@
 mod bytecode;
 mod cli;
 mod code_check;
+mod deep;
 mod dfa;
 mod driver;
 mod header;

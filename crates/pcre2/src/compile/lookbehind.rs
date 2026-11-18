@@ -18,7 +18,7 @@ use super::CompileBlock;
 use crate::code_unit::CodeUnit;
 use crate::consts::{PCRE2_MATCH_UNSET_BACKREF, PCRE2_UNSET, PCRE2_UTF};
 use crate::internal::PCRE2_DUPCAPUSED;
-use crate::levels::{with_levels, Levels};
+use crate::levels::{on_demand, Below, Handover, Levels, NoMemory};
 use crate::memory::Memory;
 
 /// The greatest length of a lookbehind branch, and the mark of a
@@ -36,16 +36,15 @@ const GI_FIXED_LENGTH_MASK: u32 = 0x0000_ffff;
 /// since each branch inside another adds a few of them.
 const LOOP_LIMIT: u32 = 2000;
 
-/// The count of levels in one array of the lists of the check. 32 arrays
-/// have room for 2048 levels, more than the limit on the branches that a
-/// check measures lets the functions call one another.
+/// The count of levels in one array of the list of the check. 32 arrays
+/// have room for 2048 levels.
 const CHECK_ARRAY: usize = 64;
 
 /// The functions that call one another, the innermost on top.
 type Frames<'f, M> = Levels<'f, Frame, M, CHECK_ARRAY>;
 
-/// The groups that are being measured through a reference or a call.
-type Recurses<'r, M> = Levels<'r, usize, M, CHECK_ARRAY>;
+/// The functions that wait for the one that runs.
+type Callers<'c> = Below<'c, Frame, CHECK_ARRAY>;
 
 /// The lengths of a branch or a group, in characters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,19 +178,13 @@ enum Action {
     Return(Returned),
 }
 
-struct Checker<'a, 'b, 'r, U: CodeUnit, M: Memory> {
+struct Checker<'a, 'b, U: CodeUnit> {
     cb: &'b mut CompileBlock<'a, U>,
     /// Two elements for each capture group. The first has the flags and
     /// the greatest length of the group, the second its least length.
     groupinfo: &'b mut [u32],
     /// The count of branches measured so far.
     loopcount: u32,
-    /// The groups that are being measured through a reference or a call,
-    /// by their indexes in the parsed pattern. A reference to one of them
-    /// is a recursion. This is the chain of `parsed_recurse_check` of the
-    /// original, in which every function passes its chain on and a
-    /// reference adds a link for as long as its group is measured.
-    recurses: &'b mut Recurses<'r, M>,
 }
 
 /// Sets the lengths of all lookbehinds of the parsed pattern. On an error
@@ -199,10 +192,11 @@ struct Checker<'a, 'b, 'r, U: CodeUnit, M: Memory> {
 /// memory of `pcre2_compile()` for the lengths of the groups, zeros with
 /// two elements for each capture group and for the whole pattern.
 ///
-/// The functions that call one another and the groups measured through
-/// references are on lists whose first levels are arrays on the stack, for
-/// the depth that the groups of the pattern allow. Deeper levels take
-/// memory of the caller, where the original takes more of its stack.
+/// The functions that call one another are on a list whose first levels
+/// are arrays on the stack. The list gets an array when a call needs one,
+/// so the stack grows with the depth of the calls as it does in the
+/// original. Levels past all arrays take memory of the caller, where the
+/// original takes more of its stack.
 pub(crate) fn check_lookbehinds<U: CodeUnit, M: Memory>(
     cb: &mut CompileBlock<U>,
     groupinfo: &mut [u32],
@@ -213,25 +207,23 @@ pub(crate) fn check_lookbehinds<U: CodeUnit, M: Memory>(
         cb.erroroffset = 0;
         return Err(ERR21);
     }
-    // A group inside another and a reference to a group each add a group
-    // and a branch to the functions that wait. A group is measured through
-    // a reference once at a time.
-    let groups = cb.bracount as usize;
-    let calls = 2 * (usize::from(cb.nest_max) + groups) + 4;
-    with_levels(calls, memory, |frames: &mut Frames<'_, M>| {
-        with_levels(groups + 1, memory, |recurses: &mut Recurses<'_, M>| {
-            let mut checker = Checker {
-                cb,
-                groupinfo,
-                loopcount: 0,
-                recurses,
-            };
-            checker.run(frames)
-        })
-    })
+    let mut checker = Checker {
+        cb,
+        groupinfo,
+        loopcount: 0,
+    };
+    // `check_lookbehinds()` for the whole parsed pattern.
+    let mut calls = Handover::start(Frame::Scan(Scan {
+        pptr: 0,
+        nestlevel: 0,
+    }));
+    let done = on_demand(memory, &Err(NoMemory), &mut |frames: &mut Frames<'_, M>| {
+        checker.run(&mut calls, frames)
+    });
+    done.unwrap_or_else(|NoMemory| Err(checker.no_memory()))
 }
 
-impl<U: CodeUnit, M: Memory> Checker<'_, '_, '_, U, M> {
+impl<U: CodeUnit> Checker<'_, '_, U> {
     /// The element of the parsed pattern at an index. Past the end it is
     /// the code that ends a parsed pattern.
     fn at(&self, index: usize) -> u32 {
@@ -243,30 +235,33 @@ impl<U: CodeUnit, M: Memory> Checker<'_, '_, '_, U, M> {
         parsed_offset_after(self.cb.parsed_pattern, index)
     }
 
-    /// Runs `check_lookbehinds()` for the whole parsed pattern. A function
+    /// Runs the functions of the check from where `calls` is. A function
     /// runs until it calls another one or returns, and this loop passes
     /// the call or the result on. The order of the work is the one of the
-    /// calls in the original.
-    fn run(&mut self, frames: &mut Frames<'_, M>) -> Result<(), i32> {
-        let whole = Frame::Scan(Scan {
-            pptr: 0,
-            nestlevel: 0,
-        });
-        frames.push(whole).map_err(|_| self.no_memory())?;
-        // The result of the function that returned last.
+    /// calls in the original. A call that the list has no room for ends
+    /// the loop without memory, and it goes on from the call when the list
+    /// has room. The function is not inlined, which keeps its variables
+    /// out of the calls that set up the arrays of the list.
+    #[inline(never)]
+    fn run<M: Memory>(
+        &mut self,
+        calls: &mut Handover<Frame>,
+        frames: &mut Frames<'_, M>,
+    ) -> Result<Result<(), i32>, NoMemory> {
+        calls.resume(frames)?;
+        // The result of the function that returned last. A call that
+        // waits for room on the list follows no return.
         let mut returned = None;
-        while let Some(frame) = frames.last_mut() {
+        while let Some((frame, callers)) = frames.split_top() {
             let result = returned.take();
             let action = match frame {
                 Frame::Scan(scan) => self.check(scan, result),
                 Frame::Lookbehind(lookbehind) => self.set_lookbehind_lengths(lookbehind, result),
                 Frame::Group(group) => self.get_grouplength(group, result),
-                Frame::Branch(branch) => self.get_branchlength(branch, result),
+                Frame::Branch(branch) => self.get_branchlength(branch, &callers, result),
             };
             match action {
-                Ok(Action::Call(called)) => {
-                    frames.push(called).map_err(|_| self.no_memory())?;
-                }
+                Ok(Action::Call(called)) => calls.call(called, frames)?,
                 Ok(Action::Return(result)) => {
                     frames.pop();
                     returned = Some(result);
@@ -275,11 +270,11 @@ impl<U: CodeUnit, M: Memory> Checker<'_, '_, '_, U, M> {
                     // The function that failed has no caller to tell.
                     frames.pop();
                     self.fail_callers(frames);
-                    return Err(code);
+                    return Ok(Err(code));
                 }
             }
         }
-        Ok(())
+        Ok(Ok(()))
     }
 
     /// Passes an error through the functions that wait for a call, from
@@ -288,7 +283,7 @@ impl<U: CodeUnit, M: Memory> Checker<'_, '_, '_, U, M> {
     /// further inside or the error itself may have set one. The marks that
     /// the original sets on the groups on the way are not kept, because
     /// the error ends the compilation.
-    fn fail_callers(&mut self, frames: &mut Frames<'_, M>) {
+    fn fail_callers<M: Memory>(&mut self, frames: &mut Frames<'_, M>) {
         while let Some(frame) = frames.pop() {
             if let Frame::Lookbehind(lookbehind) = frame {
                 if self.cb.erroroffset == PCRE2_UNSET {
@@ -298,8 +293,8 @@ impl<U: CodeUnit, M: Memory> Checker<'_, '_, '_, U, M> {
         }
     }
 
-    /// The error for a stack or a list that cannot grow. It is the error
-    /// and the offset that the original has for the memory of this check.
+    /// The error for a list that cannot grow. It is the error and the
+    /// offset that the original has for the memory of this check.
     fn no_memory(&mut self) -> i32 {
         self.cb.erroroffset = 0;
         ERR21
@@ -363,6 +358,7 @@ impl<U: CodeUnit, M: Memory> Checker<'_, '_, '_, U, M> {
     fn call_referenced_group(
         &mut self,
         branch: &mut Branch,
+        callers: &Callers<'_>,
         group: u32,
         offset: usize,
     ) -> Result<Action, i32> {
@@ -390,17 +386,17 @@ impl<U: CodeUnit, M: Memory> Checker<'_, '_, '_, U, M> {
 
         // The search for the end starts inside the group. A reference from
         // inside the group is a recursion, and so is a group that is being
-        // measured already.
+        // measured already through a reference or a call. Those are the
+        // groups that wait and are not in place, which the original has in
+        // the chain of `parsed_recurse_check` that every function passes on.
         let gptrend = parsed_skip(self.cb.parsed_pattern, gptr + 1, Skip::Ket).ok_or(ERR90)?;
         if branch.pptr > gptr && branch.pptr < gptrend {
             return Err(ERR25);
         }
-        let recurses = &*self.recurses;
-        if (0..recurses.len()).any(|at| recurses.get(at) == Some(&gptr)) {
+        let measured =
+            |frame: &Frame| matches!(frame, Frame::Group(g) if !g.isinline && g.pptr == gptr + 1);
+        if callers.iter().any(measured) {
             return Err(ERR25);
-        }
-        if self.recurses.push(gptr).is_err() {
-            return Err(self.no_memory());
         }
 
         branch.site = Some(CallSite::Reference);
@@ -441,6 +437,7 @@ impl<U: CodeUnit, M: Memory> Checker<'_, '_, '_, U, M> {
     fn get_branchlength(
         &mut self,
         b: &mut Branch,
+        callers: &Callers<'_>,
         called: Option<Returned>,
     ) -> Result<Action, i32> {
         match b.site.take().zip(called) {
@@ -478,12 +475,8 @@ impl<U: CodeUnit, M: Memory> Checker<'_, '_, '_, U, M> {
                         b.pptr = called.end;
                         lengths = called.lengths;
                     }
-                    // The group is no longer being measured. The index
-                    // stays at the reference.
-                    CallSite::Reference => {
-                        self.recurses.pop();
-                        lengths = called.lengths;
-                    }
+                    // The index stays at the reference.
+                    CallSite::Reference => lengths = called.lengths,
                 }
                 Self::add_item(b, lengths.max as u32, lengths.min as u32)?;
             }
@@ -622,7 +615,7 @@ impl<U: CodeUnit, M: Memory> Checker<'_, '_, '_, U, M> {
                         {
                             return Err(ERR25);
                         }
-                        return self.call_referenced_group(b, number, offset);
+                        return self.call_referenced_group(b, callers, number, offset);
                     }
 
                     // A reference by number has a length when one group
@@ -643,7 +636,7 @@ impl<U: CodeUnit, M: Memory> Checker<'_, '_, '_, U, M> {
                             b.pptr += SIZEOFFSET;
                             offset
                         };
-                        return self.call_referenced_group(b, number, offset);
+                        return self.call_referenced_group(b, callers, number, offset);
                     }
 
                     // A DEFINE group is never run in place, so it adds no

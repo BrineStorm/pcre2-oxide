@@ -1435,10 +1435,7 @@ fn finish_compile<U: CodeUnit, M: Memory>(
             ctypes: cb.ctypes,
             char_lists,
         };
-        // The checks go into the groups that follow a repeat, as deep as the
-        // parsed pattern nests and a possessive repeat adds.
-        let levels = 2 * usize::from(cb.nest_max) + 2;
-        if crate::auto_possess::auto_possessify(code, &possess, levels) != 0 {
+        if crate::auto_possess::auto_possessify(code, &possess) != 0 {
             return Err(CompileError::new(ERR80, 0));
         }
     }
@@ -1571,10 +1568,7 @@ fn finish_compile<U: CodeUnit, M: Memory>(
             char_lists,
             code,
         };
-        // The scans go into the groups that can start a match, as deep as
-        // the parsed pattern nests and a possessive repeat adds.
-        let levels = 2 * usize::from(cb.nest_max) + 2;
-        header = match crate::study::study(re, levels) {
+        header = match crate::study::study(re) {
             Ok(studied) => studied,
             Err(crate::study::STUDY_NO_MEMORY) => return Err(CompileError::new(ERR21, 0)),
             Err(_) => return Err(CompileError::new(ERR31, 0)),

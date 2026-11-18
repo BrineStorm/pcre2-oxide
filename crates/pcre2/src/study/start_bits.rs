@@ -9,7 +9,7 @@
 use crate::code_unit::get_char_inc;
 use crate::code_unit::CodeUnit;
 use crate::internal::*;
-use crate::levels::{all_levels, with_levels, Levels, NoBlocks};
+use crate::levels::{on_demand, Handover, Levels, NoBlocks};
 use crate::reader;
 use crate::utf::{not_first_cu, ord2utf};
 use crate::xclass::{item as list_item, lists_size};
@@ -395,34 +395,31 @@ impl<U: CodeUnit> StartBits<'_, U> {
     /// scan is complete. The order of the scans is the one of the calls in
     /// the original.
     ///
-    /// The scans are on a list on the stack with room for `levels` of
-    /// them. When that is not enough, the scan runs once more with room for
-    /// as many scans as the limit on them lets wait.
-    pub fn set_start_bits(&mut self, code: usize, levels: usize) -> Found {
-        let found = with_levels(levels, &NoBlocks, |scans: &mut Scans<'_>| {
-            self.start_bits_scans(code, scans)
-        });
-        if found != Found::NoMemory || levels >= all_levels::<SCAN_ARRAY>() {
-            return found;
-        }
-        self.calls = 0;
-        self.map = [0; 32];
-        with_levels(
-            all_levels::<SCAN_ARRAY>(),
-            &NoBlocks,
-            |scans: &mut Scans<'_>| self.start_bits_scans(code, scans),
-        )
-    }
-
-    /// The scans of `set_start_bits()` on a list.
-    fn start_bits_scans(&mut self, code: usize, scans: &mut Scans<'_>) -> Found {
+    /// The scans are on a list on the stack, which gets an array for more
+    /// of them when a scan needs one, so the stack grows with the depth of
+    /// the groups as it does in the original.
+    pub fn set_start_bits(&mut self, code: usize) -> Found {
         let Some(whole) = self.open(code) else {
             return Found::TooDeep;
         };
-        if scans.push(whole).is_err() {
+        let mut calls = Handover::start(whole);
+        on_demand(&NoBlocks, &Found::NoMemory, &mut |scans: &mut Scans<'_>| {
+            self.start_bits_scans(&mut calls, scans)
+        })
+    }
+
+    /// The scans of `set_start_bits()` on a list, from where `calls` is.
+    /// A scan that the list has no room for ends them without memory, and
+    /// they go on from it when the list has room. The function is not
+    /// inlined, which keeps its variables out of the calls that set up the
+    /// arrays of the list.
+    #[inline(never)]
+    fn start_bits_scans(&mut self, calls: &mut Handover<Frame>, scans: &mut Scans<'_>) -> Found {
+        if calls.resume(scans).is_err() {
             return Found::NoMemory;
         }
-        // What the scan that was complete last found.
+        // What the scan that was complete last found. A scan that waits
+        // for room on the list follows no such scan.
         let mut returned = None;
         while let Some(frame) = scans.last_mut() {
             match self.scan(frame, returned.take()) {
@@ -430,7 +427,7 @@ impl<U: CodeUnit> StartBits<'_, U> {
                     let Some(inside) = self.open(group) else {
                         return Found::TooDeep;
                     };
-                    if scans.push(inside).is_err() {
+                    if calls.call(inside, scans).is_err() {
                         return Found::NoMemory;
                     }
                 }
