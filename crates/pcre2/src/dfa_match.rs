@@ -16,7 +16,7 @@ use crate::code_unit::CodeUnit;
 use crate::code_unit::{back_char, skip_continuation};
 use crate::compile::{Compiled, RealCode};
 use crate::consts::*;
-use crate::context::MatchContext;
+use crate::context::{MatchContext, MatchSettings};
 use crate::internal::*;
 use crate::match_data::{MatchData, Outcome, Results};
 use crate::memory::{Heap, Memory};
@@ -110,7 +110,7 @@ pub fn dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, D: Memory>(
         start_offset,
         options,
         match_data,
-        mcontext,
+        &mcontext.map_or_else(MatchSettings::default, MatchContext::settings),
         workspace,
         &memory,
     )
@@ -126,7 +126,7 @@ pub fn dfa_match_in<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory, D: Results<
     start_offset: usize,
     options: u32,
     match_data: &mut D,
-    mcontext: Option<&MatchContext<U>>,
+    settings: &MatchSettings<'_, U>,
     workspace: &mut [i32],
     memory: &M,
 ) -> i32 {
@@ -136,7 +136,7 @@ pub fn dfa_match_in<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory, D: Results<
         start_offset,
         options,
         match_data,
-        mcontext,
+        settings,
         workspace,
         memory,
     );
@@ -153,7 +153,7 @@ fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory, D: Results<U> 
     start_offset: usize,
     options: u32,
     match_data: &mut D,
-    mcontext: Option<&MatchContext<U>>,
+    settings: &MatchSettings<'_, U>,
     workspace: &mut [i32],
     memory: &M,
 ) -> i32 {
@@ -212,9 +212,7 @@ fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory, D: Results<U> 
         || re.overall_options & PCRE2_ANCHORED != 0;
     let firstline = !anchored && re.overall_options & PCRE2_FIRSTLINE != 0;
 
-    let default_context = MatchContext::default();
-    let mcontext = mcontext.unwrap_or(&default_context);
-    let bumpalong_limit = match mcontext.offset_limit() {
+    let bumpalong_limit = match settings.offset_limit {
         PCRE2_UNSET => end_subject,
         _ if re.overall_options & PCRE2_USE_OFFSET_LIMIT == 0 => {
             return PCRE2_ERROR_BADOFFSETLIMIT;
@@ -264,15 +262,15 @@ fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory, D: Results<U> 
         utf_or_ucp: utf || ucp,
         newline,
         bsr_convention: re.bsr_convention,
-        match_limit: mcontext.match_limit().min(re.limit_match),
-        match_limit_depth: mcontext.depth_limit().min(re.limit_depth),
-        heap_limit: mcontext.heap_limit().min(re.limit_heap),
+        match_limit: settings.match_limit.min(re.limit_match),
+        match_limit_depth: settings.depth_limit.min(re.limit_depth),
+        heap_limit: settings.heap_limit.min(re.limit_heap),
         heap_used: 0,
         match_call_count: 0,
         start_used_ptr: start_match,
         last_used_ptr: start_match,
         allowemptypartial: re.max_lookbehind > 0 || re.flags & PCRE2_MATCH_EMPTY != 0,
-        callout: mcontext.callout(),
+        callout: settings.callout,
         rws: RwsBlocks::new(),
         new_block: None,
         call: None,

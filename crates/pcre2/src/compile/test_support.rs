@@ -31,6 +31,7 @@ pub(super) fn block(pattern: &[u8], newline: Newline) -> CompileBlock<'_> {
     CompileBlock {
         pattern: ByteView::new(pattern),
         upattern: pattern,
+        tables: &DEFAULT_TABLES,
         ctypes: &DEFAULT_TABLES[CTYPES_OFFSET..],
         fcc: &DEFAULT_TABLES[FCC_OFFSET..],
         cbits: &DEFAULT_TABLES[CBITS_OFFSET..],

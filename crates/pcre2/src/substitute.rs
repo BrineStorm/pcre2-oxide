@@ -17,7 +17,7 @@ use crate::compile::escape::{check_escape, ESC_b, ESC_g, ESC_v, ESC_E, ESC_Q};
 use crate::compile::{Compiled, RealCode};
 use crate::config::MAX_NAME_SIZE;
 use crate::consts::*;
-use crate::context::MatchContext;
+use crate::context::{MatchContext, MatchSettings};
 use crate::internal::{
     CBITS_OFFSET, CBIT_LOWER, CBIT_UPPER, CTYPES_OFFSET, CTYPE_WORD, FCC_OFFSET,
 };
@@ -28,6 +28,7 @@ use crate::name_table::NameTable;
 use crate::r#match::match_in;
 use crate::substring::{substring_length_bynumber, substring_nametable_scan};
 use crate::ucd::{ucd_chartype, ucd_othercase, UCP_GENTYPE, UCP_L, UCP_LL, UCP_LU, UCP_ND};
+use std::ops::Range;
 use std::sync::Arc;
 
 /// The most texts of `${n:+text}` and its like that can be nested, half of
@@ -77,12 +78,21 @@ pub type SubstituteCalloutFn<U = u8> = dyn Fn(&SubstituteCalloutBlock<U>) -> i32
 /// the text, a buffer for the result and one of the
 /// `PCRE2_SUBSTITUTE_CASE_` values. It returns the length of the result,
 /// which can be more than the buffer has room for, or `usize::MAX` for an
-/// error. The original passes the text and the buffer at one address. Here
-/// the text is a copy.
+/// error. The text often lies in the buffer, where the result overwrites
+/// it, as the original passes the text and the buffer at one address.
 pub type SubstituteCaseCallout<U = u8> = Arc<CaseCalloutFn<U>>;
 
 /// What a case callout is, with the text, the buffer and the wanted case.
-pub(crate) type CaseCalloutFn<U = u8> = dyn Fn(&[U], &mut [U], i32) -> usize + Send + Sync;
+pub type CaseCalloutFn<U = u8> = dyn Fn(CaseText<'_, U>, &mut [U], i32) -> usize + Send + Sync;
+
+/// The text that a case callout changes.
+#[derive(Clone, Debug)]
+pub enum CaseText<'a, U> {
+    /// The text is apart from the buffer.
+    Apart(&'a [U]),
+    /// The text is this range of the buffer.
+    InPlace(Range<usize>),
+}
 
 /// A case callout as the substitution uses it.
 type CaseCallout<'a, U> = &'a CaseCalloutFn<U>;
@@ -215,10 +225,8 @@ fn do_case_copy<U: CodeUnit>(
     utf: bool,
     callout: CaseCallout<U>,
 ) -> usize {
-    // The original changes the text in place. A callout cannot get its
-    // text and its buffer at one address here, so it works from a copy.
-    let input = buffer[..input_len.min(buffer.len())].to_vec();
-    if input.is_empty() {
+    let input_len = input_len.min(buffer.len());
+    if input_len == 0 {
         return 0;
     }
     let (ch1_to_case, rest_to_case) = match state.to_case {
@@ -226,7 +234,7 @@ fn do_case_copy<U: CodeUnit>(
         | PCRE2_SUBSTITUTE_CASE_UPPER
         | PCRE2_SUBSTITUTE_CASE_TITLE_FIRST => {
             if !state.single_char {
-                let length = callout(&input, buffer, state.to_case);
+                let length = callout(CaseText::InPlace(0..input_len), buffer, state.to_case);
                 if state.to_case == PCRE2_SUBSTITUTE_CASE_TITLE_FIRST {
                     state.to_case = PCRE2_SUBSTITUTE_CASE_LOWER;
                 }
@@ -238,18 +246,24 @@ fn do_case_copy<U: CodeUnit>(
         _ => return 0,
     };
 
+    // The first character is a copy, as the callout may overwrite it.
     let mut ch1_len = 0;
-    get_char_inc(&input, &mut ch1_len, utf);
-    let (ch1, rest) = input.split_at(ch1_len);
+    get_char_inc(&buffer[..input_len], &mut ch1_len, utf);
+    let mut ch1 = [U::default(); 6];
+    ch1[..ch1_len].copy_from_slice(&buffer[..ch1_len]);
+    let mut rest_start = ch1_len;
+    let rest_len = input_len - ch1_len;
 
-    // The first character. The first try has the room that the character
-    // takes now. A callout that needs more gets it, as long as the rest
-    // still fits behind. The loop ends, as the room grows each time.
-    let max_ch1_cap = buffer.len() - rest.len();
+    // The first try has the room that the character takes now. A callout
+    // that needs more gets it, and the rest moves to make the room, as
+    // long as it still fits behind. The loop ends, as the room grows each
+    // time.
+    let max_ch1_cap = buffer.len() - rest_len;
     let mut ch1_cap = ch1_len;
     let mut ch1_overflow = false;
     let length1 = loop {
-        let length = callout(ch1, &mut buffer[..ch1_cap], ch1_to_case);
+        let text = CaseText::Apart(&ch1[..ch1_len]);
+        let length = callout(text, &mut buffer[..ch1_cap], ch1_to_case);
         if length == usize::MAX {
             return length;
         }
@@ -260,22 +274,26 @@ fn do_case_copy<U: CodeUnit>(
             ch1_overflow = true;
             break length;
         }
+        buffer.copy_within(rest_start..rest_start + rest_len, length);
+        rest_start = length;
         ch1_cap = length;
     };
 
     let length2 = if rest_to_case == CASE_NONE {
         if !ch1_overflow {
-            buffer[length1..length1 + rest.len()].copy_from_slice(rest);
+            buffer.copy_within(rest_start..rest_start + rest_len, length1);
         }
         state.to_case = CASE_NONE;
-        rest.len()
+        rest_len
     } else {
-        let room: &mut [U] = if ch1_overflow {
-            &mut []
+        let length = if ch1_overflow {
+            let text = CaseText::Apart(&buffer[rest_start..rest_start + rest_len]);
+            callout(text, &mut [], rest_to_case)
         } else {
-            &mut buffer[length1..]
+            let start = rest_start - length1;
+            let text = CaseText::InPlace(start..start + rest_len);
+            callout(text, &mut buffer[length1..], rest_to_case)
         };
-        let length = callout(rest, room, rest_to_case);
         if length == usize::MAX {
             return length;
         }
@@ -283,7 +301,7 @@ fn do_case_copy<U: CodeUnit>(
         // When the first character does not fit, the result must not look
         // as if it fitted, even if the rest gets shorter.
         if ch1_overflow {
-            length.max(rest.len())
+            length.max(rest_len)
         } else {
             length
         }
@@ -1036,15 +1054,17 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
 
         let mut ptr = 0;
         let mut repend = replacement.len();
-        let mut stack: Vec<(usize, usize)> = Vec::new();
+        let mut stack = [(0, 0); MAX_NESTED_TEXTS];
+        let mut depth = 0;
         loop {
             // At the end of a nested text the scan goes back to where the
             // text was asked for.
             if ptr >= repend {
-                match stack.pop() {
-                    Some(outer) => (ptr, repend) = outer,
-                    None => break,
+                if depth == 0 {
+                    break;
                 }
+                depth -= 1;
+                (ptr, repend) = stack[depth];
                 continue;
             }
 
@@ -1073,10 +1093,11 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
             match self.group_substitute(match_data, &group, condition.as_ref(), ptr)? {
                 Next::Continue => {}
                 Next::Nested(start, end) => {
-                    if stack.len() >= MAX_NESTED_TEXTS {
+                    if depth >= MAX_NESTED_TEXTS {
                         return Err(bad(ptr));
                     }
-                    stack.push((ptr, repend));
+                    stack[depth] = (ptr, repend);
+                    depth += 1;
                     (ptr, repend) = (start, end);
                 }
             }
@@ -1087,13 +1108,13 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
 
     /// Matches and replaces, once or for every match. Gives the number of
     /// substitutions and the length of the result.
-    fn run<D: Frames + Results<U>>(
+    fn run<D: Frames + Results<U>, S: LiveContext<U>>(
         &mut self,
         mut start_offset: usize,
         mut options: u32,
         mut use_existing_match: bool,
         match_data: &mut D,
-        contexts: Contexts<'_, U>,
+        contexts: Contexts<'_, U, S>,
     ) -> Result<(i32, usize), Failure> {
         let code = self.code;
         let subject = self.subject;
@@ -1131,7 +1152,7 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
                     subject,
                     start_offset,
                     options | goptions,
-                    mcontext,
+                    &mcontext,
                     match_data,
                 )
             };
@@ -1175,7 +1196,7 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
 
             let mut fresh = None;
             let mcontext = contexts.get(&mut fresh);
-            if let Some(callout) = mcontext.and_then(MatchContext::substitute_callout) {
+            if let Some(callout) = mcontext.substitute_callout {
                 if !self.out.overflowed {
                     let block = SubstituteCalloutBlock {
                         version: 0,
@@ -1322,7 +1343,8 @@ pub fn substitute<U: CodeUnit, P: Compiled<U> + ?Sized>(
     buffer: &mut [U],
     blength: &mut usize,
 ) -> i32 {
-    let contexts = Contexts::Fixed(mcontext);
+    let settings = mcontext.map_or_else(MatchSettings::default, MatchContext::settings);
+    let contexts = Contexts::<U, MatchContext<U>>::Fixed(&settings);
     substitute_in(
         &code.real_code(),
         subject,
@@ -1345,13 +1367,19 @@ pub fn substitute<U: CodeUnit, P: Compiled<U> + ?Sized>(
 /// `memory` with the request of the original.
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
-pub fn substitute_live<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>, M: Memory>(
+pub fn substitute_live<
+    U: CodeUnit,
+    P: Compiled<U> + ?Sized,
+    D: Frames + Results<U>,
+    M: Memory,
+    S: LiveContext<U>,
+>(
     code: &P,
     subject: &[U],
     start_offset: usize,
     options: u32,
     match_data: Option<&mut D>,
-    context: &dyn Fn() -> Option<MatchContext<U>>,
+    context: &dyn Fn() -> Option<S>,
     replacement: &[U],
     buffer: &mut [U],
     blength: &mut usize,
@@ -1372,25 +1400,47 @@ pub fn substitute_live<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results
     )
 }
 
-/// Where a substitution takes its match context from.
-#[derive(Clone, Copy)]
-enum Contexts<'a, U: CodeUnit> {
-    Fixed(Option<&'a MatchContext<U>>),
-    Live(&'a dyn Fn() -> Option<MatchContext<U>>),
+/// A match context that `substitute_live()` reads at each use. The C
+/// interface makes one on the stack from the context of the caller.
+#[doc(hidden)]
+pub trait LiveContext<U: CodeUnit> {
+    /// The settings of the context with its functions.
+    fn settings(&self) -> MatchSettings<'_, U>;
 }
 
-impl<'a, U: CodeUnit> Contexts<'a, U> {
-    /// The context for one use. A context that is made for it stays in
+impl<U: CodeUnit> LiveContext<U> for MatchContext<U> {
+    fn settings(&self) -> MatchSettings<'_, U> {
+        MatchContext::settings(self)
+    }
+}
+
+/// Where a substitution takes its match settings from.
+enum Contexts<'a, U: CodeUnit, S> {
+    Fixed(&'a MatchSettings<'a, U>),
+    Live(&'a dyn Fn() -> Option<S>),
+}
+
+impl<U: CodeUnit, S> Clone for Contexts<'_, U, S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<U: CodeUnit, S> Copy for Contexts<'_, U, S> {}
+
+impl<'a, U: CodeUnit, S: LiveContext<U>> Contexts<'a, U, S> {
+    /// The settings for one use. A context that is made for it stays in
     /// `slot`.
-    fn get<'b>(self, slot: &'b mut Option<MatchContext<U>>) -> Option<&'b MatchContext<U>>
+    fn get<'b>(self, slot: &'b mut Option<S>) -> MatchSettings<'b, U>
     where
         'a: 'b,
     {
         match self {
-            Contexts::Fixed(context) => context,
+            Contexts::Fixed(settings) => *settings,
             Contexts::Live(make) => {
                 *slot = make();
                 slot.as_ref()
+                    .map_or_else(MatchSettings::default, LiveContext::settings)
             }
         }
     }
@@ -1405,13 +1455,13 @@ enum Target<'d, D, B> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn substitute_in<U: CodeUnit, D: Frames + Results<U>, M: Memory>(
+fn substitute_in<U: CodeUnit, D: Frames + Results<U>, M: Memory, S: LiveContext<U>>(
     code: &RealCode<'_, U>,
     subject: &[U],
     start_offset: usize,
     options: u32,
     match_data: Option<&mut D>,
-    contexts: Contexts<'_, U>,
+    contexts: Contexts<'_, U, S>,
     replacement: &[U],
     buffer: &mut [U],
     blength: &mut usize,
@@ -1474,7 +1524,7 @@ fn substitute_in<U: CodeUnit, D: Frames + Results<U>, M: Memory>(
             compute_length: suboptions & PCRE2_SUBSTITUTE_OVERFLOW_LENGTH != 0,
         },
         escaped_literal: false,
-        case_callout: mcontext.and_then(MatchContext::substitute_case_callout),
+        case_callout: mcontext.substitute_case_callout,
         forcecase: NO_CASE,
         casestart_offset: 0,
         casestart_extra_needed: 0,
@@ -1974,10 +2024,14 @@ mod tests {
     /// A case callout for the letters of ASCII. An upper case `s` takes
     /// two letters, so that a text can grow.
     fn ascii_case_callout() -> SubstituteCaseCallout {
-        Arc::new(|input: &[u8], output: &mut [u8], to_case: i32| {
+        Arc::new(|text: CaseText<'_, u8>, output: &mut [u8], to_case: i32| {
+            let input = match text {
+                CaseText::Apart(text) => text.to_vec(),
+                CaseText::InPlace(range) => output[range].to_vec(),
+            };
             let mut result = Vec::new();
             let mut upper = to_case != PCRE2_SUBSTITUTE_CASE_LOWER;
-            for &c in input {
+            for c in input {
                 if c == b'!' {
                     return usize::MAX;
                 }

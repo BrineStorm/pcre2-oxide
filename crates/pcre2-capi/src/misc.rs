@@ -3,6 +3,7 @@
 //! pcre2_maketables.c and the build of pcre2_jit_compile.c without JIT.
 
 use std::ffi::{c_int, c_void};
+use std::io::Write;
 use std::ptr;
 
 use pcre2_rs::config::{
@@ -23,7 +24,7 @@ use crate::locale::locale_tables;
 ///
 /// `field` is null or has room for the value.
 pub unsafe fn config<U: CodeUnit>(what: u32, field: *mut c_void) -> c_int {
-    let version;
+    let mut version;
     let value = match what {
         PCRE2_CONFIG_BSR => BSR_DEFAULT,
         PCRE2_CONFIG_COMPILED_WIDTHS => 0b111,
@@ -38,9 +39,15 @@ pub unsafe fn config<U: CodeUnit>(what: u32, field: *mut c_void) -> c_int {
         PCRE2_CONFIG_TABLES_LENGTH => TABLES_LENGTH as u32,
         PCRE2_CONFIG_UNICODE => 1,
         PCRE2_CONFIG_UNICODE_VERSION | PCRE2_CONFIG_VERSION => {
-            version = format!("{PCRE2_MAJOR}.{PCRE2_MINOR} {PCRE2_DATE}");
+            // The text is made on the stack, as the original asks for no
+            // memory here.
+            version = [0u8; 32];
+            let mut rest = &mut version[..];
+            let _ = write!(rest, "{PCRE2_MAJOR}.{PCRE2_MINOR} {PCRE2_DATE}");
+            let room = rest.len();
+            let written = version.len() - room;
             let text = if what == PCRE2_CONFIG_VERSION {
-                version.as_bytes()
+                &version[..written]
             } else {
                 UNICODE_VERSION.as_bytes()
             };

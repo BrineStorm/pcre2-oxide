@@ -14,7 +14,6 @@
 #[cfg(not(all(target_pointer_width = "64", target_endian = "little")))]
 compile_error!("the C interface follows the 64-bit little-endian build of the original");
 
-mod allocator;
 mod caller;
 mod compile;
 mod context;
@@ -34,7 +33,6 @@ mod substring;
 #[cfg(any(test, feature = "unittest"))]
 mod unittest;
 
-pub use allocator::Allocator;
 pub use libc::{
     ansi_argument, ansi_to_os, c_isatty, c_stdin_line, c_write_stdout, console_attributes,
     find_files, fopen_error, set_console_attribute,

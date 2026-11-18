@@ -1,20 +1,12 @@
-//! Memory for the blocks that the interface hands out. After the memory
-//! control of pcre2_context.c and `pcre2_memctl` of pcre2_intmodedep.h.
+//! The memory functions of the caller. After the memory control of
+//! pcre2_context.c and `pcre2_memctl` of pcre2_intmodedep.h.
 //!
-//! A block of `malloc` starts with a header that has the functions of the
-//! general context it came from and its size, so that it can be freed with
-//! nothing but its address. The caller sees the address after the header.
-//! The objects that do not yet have the layout of the original use it, and
-//! so does the allocator of the library.
-//!
-//! A block of `new_with_memctl` has the functions alone in front of it, as
-//! the strings, the lists of strings and the serialized data of the
-//! original, which `pcre2_substring_free()` and the like free by their
-//! address.
+//! A block of `new_with_memctl` has the functions in front of it, as the
+//! strings, the lists of strings and the serialized data of the original,
+//! which `pcre2_substring_free()` and the like free by their address.
 
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::ffi::c_void;
-use std::mem::{align_of, size_of};
+use std::mem::size_of;
 use std::ptr;
 
 /// A function that gets memory, `void *(*)(size_t, void *)`.
@@ -24,9 +16,8 @@ pub type MallocFn = unsafe extern "C" fn(usize, *mut c_void) -> *mut c_void;
 pub type FreeFn = unsafe extern "C" fn(*mut c_void, *mut c_void);
 
 /// The memory functions of a general context with their data,
-/// `pcre2_memctl`. Without functions of the caller the blocks with a
-/// header come from the system allocator, which the allocator of the
-/// library also uses, and the others from the C library.
+/// `pcre2_memctl`. Without functions of the caller the blocks come from
+/// the C library.
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct Memctl {
@@ -43,110 +34,6 @@ impl Memctl {
         free: None,
         data: ptr::null_mut(),
     };
-}
-
-/// The header in front of every block.
-struct Header {
-    memctl: Memctl,
-    size: usize,
-}
-
-/// The room of the header. It keeps the block after it aligned for any
-/// object of the interface.
-const HEADER_SIZE: usize = 32;
-pub const ALIGN: usize = 16;
-const _: () = assert!(size_of::<Header>() <= HEADER_SIZE && align_of::<Header>() <= ALIGN);
-
-/// Gets a block of `size` bytes with the functions of `memctl`. Returns
-/// null when there is no memory, or when the memory of the caller is not
-/// aligned for the header.
-pub fn malloc(memctl: &Memctl, size: usize) -> *mut u8 {
-    let Some(total) = size.checked_add(HEADER_SIZE) else {
-        return ptr::null_mut();
-    };
-    let base = match memctl.malloc {
-        // SAFETY: the function and its data come from the caller, who
-        // promises a function that behaves like malloc().
-        Some(malloc) => unsafe { malloc(total, memctl.data) }.cast::<u8>(),
-        None => match Layout::from_size_align(total, ALIGN) {
-            // SAFETY: the layout has a size above zero.
-            Ok(layout) => unsafe { System.alloc(layout) },
-            Err(_) => ptr::null_mut(),
-        },
-    };
-    if base.is_null() {
-        return base;
-    }
-    if base.addr() % align_of::<Header>() != 0 {
-        // SAFETY: the block came from the function of the caller.
-        unsafe { release(memctl, base, total) };
-        return ptr::null_mut();
-    }
-    // The header is found again by the address of the block alone, see
-    // `base_of`.
-    let _ = base.expose_provenance();
-    // SAFETY: the block has room for the header and is aligned for it.
-    unsafe {
-        base.cast::<Header>().write(Header {
-            memctl: *memctl,
-            size: total,
-        });
-        base.add(HEADER_SIZE)
-    }
-}
-
-/// The start of a block with its header. The address of the block is
-/// enough. A pointer that comes back to the library, such as one that Rust
-/// made into a reference and passes to the allocator, may have lost the
-/// right to the header, which the start of the block has.
-fn base_of(block: *const u8) -> *mut u8 {
-    ptr::with_exposed_provenance_mut(block.addr() - HEADER_SIZE)
-}
-
-/// Gives a whole block back to the function it came from.
-///
-/// # Safety
-///
-/// `base` and `total` describe a block that `memctl` gave out.
-unsafe fn release(memctl: &Memctl, base: *mut u8, total: usize) {
-    match memctl.free {
-        // SAFETY: the caller of the function promises the block.
-        Some(free) => unsafe { free(base.cast(), memctl.data) },
-        None if memctl.malloc.is_none() => {
-            // SAFETY: the block came from the system allocator with this
-            // layout.
-            unsafe { System.dealloc(base, Layout::from_size_align_unchecked(total, ALIGN)) }
-        }
-        // A general context has both functions of the caller or none.
-        None => unreachable!("memory of the caller without a function to free it"),
-    }
-}
-
-/// Frees a block of `malloc`. Null is ignored.
-///
-/// # Safety
-///
-/// `block` is null or came from `malloc` and was not freed.
-pub unsafe fn free(block: *mut u8) {
-    if block.is_null() {
-        return;
-    }
-    // SAFETY: the header lies in front of the block.
-    unsafe {
-        let base = base_of(block);
-        let Header { memctl, size } = base.cast::<Header>().read();
-        release(&memctl, base, size);
-    }
-}
-
-/// The memory functions that a block came from.
-///
-/// # Safety
-///
-/// `block` came from `malloc` and was not freed.
-pub unsafe fn memctl_of(block: *const u8) -> Memctl {
-    // SAFETY: the header lies in front of the block.
-    unsafe { base_of(block).cast::<Header>().read().memctl }
 }
 
 /// The memory functions in front of a string, a list of strings or
@@ -216,7 +103,7 @@ pub fn new_string<U: Copy + Default>(memctl: &Memctl, units: &[U]) -> *mut U {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::alloc::{alloc, dealloc};
+    use std::alloc::{alloc, dealloc, Layout};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -250,12 +137,15 @@ mod tests {
             free: Some(counting_free),
             data: ptr::without_provenance_mut(7),
         };
-        let block = malloc(&memctl, 3);
+        let block = new_with_memctl(&memctl, 3);
         assert!(!block.is_null());
         // SAFETY: the block is live.
         unsafe {
-            assert_eq!(memctl_of(block).data.addr(), 7);
-            free(block);
+            assert_eq!(
+                block.sub(MEMCTL_SIZE).cast::<Memctl>().read().data.addr(),
+                7
+            );
+            free_with_memctl(block);
         }
         assert_eq!(CALLS.load(Ordering::SeqCst), 2);
     }

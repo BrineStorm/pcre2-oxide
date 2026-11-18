@@ -3,15 +3,13 @@
 //! `pcre2_substitute_callout_block` of pcre2.h.
 
 use std::ffi::{c_int, c_void};
-use std::sync::Arc;
 
 use pcre2_rs::{
-    substitute_live, CodeUnit, SubstituteCallout, SubstituteCalloutBlock, SubstituteCaseCallout,
-    PCRE2_ERROR_BADOFFSET, PCRE2_ERROR_BADOPTION, PCRE2_ERROR_NOMEMORY, PCRE2_ERROR_NULL,
-    PCRE2_PARTIAL_HARD, PCRE2_PARTIAL_SOFT, PCRE2_SUBSTITUTE_REPLACEMENT_ONLY, PCRE2_UNSET,
+    substitute_live, CaseText, CodeUnit, SubstituteCalloutBlock, PCRE2_ERROR_BADOFFSET,
+    PCRE2_ERROR_BADOPTION, PCRE2_ERROR_NULL, PCRE2_PARTIAL_HARD, PCRE2_PARTIAL_SOFT,
+    PCRE2_SUBSTITUTE_REPLACEMENT_ONLY, PCRE2_UNSET,
 };
 
-use crate::allocator::with_memctl_checked;
 use crate::compile::{code_ref, CodeBlock};
 use crate::context::{set, Data, MatchContext};
 use crate::match_data::{MatchDataBlock, View};
@@ -81,7 +79,7 @@ pub unsafe fn substitute_<U: CodeUnit>(
         }
     };
     // SAFETY: the caller promises the strings, the blocks and the room.
-    let (rc, no_memory) = with_memctl_checked(memctl, || unsafe {
+    unsafe {
         let subject = units(subject, length);
         let replacement = units(replacement, rlength);
         let buffer: &mut [U] = if buffer.is_null() || room == 0 {
@@ -91,7 +89,7 @@ pub unsafe fn substitute_<U: CodeUnit>(
         };
         // The context of the caller is read for each match and before each
         // substitute callout, as a callout may change it.
-        let context = || mcontext.as_ref().map(MatchContext::core);
+        let context = || mcontext.as_ref().map(MatchContext::live);
         let mut view = (!match_data.is_null()).then(|| View::new(match_data, code));
         substitute_live(
             &code,
@@ -105,12 +103,7 @@ pub unsafe fn substitute_<U: CodeUnit>(
             blength,
             &memctl,
         )
-    });
-    if no_memory {
-        *blength = PCRE2_UNSET;
-        return PCRE2_ERROR_NOMEMORY;
     }
-    rc
 }
 
 /// `pcre2_substitute_callout_block`.
@@ -161,9 +154,9 @@ pub unsafe fn set_substitute_callout<U: CodeUnit>(
 pub fn substitute_callout_of<U: CodeUnit>(
     callout: SubstituteCalloutFnC<U>,
     data: *mut c_void,
-) -> SubstituteCallout<U> {
+) -> impl Fn(&SubstituteCalloutBlock<U>) -> i32 + Send + Sync {
     let data = Data(data);
-    Arc::new(move |block: &SubstituteCalloutBlock<U>| {
+    move |block: &SubstituteCalloutBlock<U>| {
         let data = data;
         let mut block = SubstituteCalloutBlockC {
             version: block.version,
@@ -176,7 +169,7 @@ pub fn substitute_callout_of<U: CodeUnit>(
         };
         // SAFETY: the caller of the setter promises the function.
         unsafe { callout(&mut block, data.0) }
-    })
+    }
 }
 
 /// `pcre2_set_substitute_case_callout()`. The function gets a copy of the
@@ -206,20 +199,19 @@ pub unsafe fn set_substitute_case_callout<U: CodeUnit>(
 pub fn case_callout_of<U: CodeUnit>(
     callout: CaseCalloutFnC<U>,
     data: *mut c_void,
-) -> SubstituteCaseCallout<U> {
+) -> impl Fn(CaseText<'_, U>, &mut [U], i32) -> usize + Send + Sync {
     let data = Data(data);
-    Arc::new(move |input: &[U], output: &mut [U], to_case: i32| {
+    move |text: CaseText<'_, U>, output: &mut [U], to_case: i32| {
         let data = data;
+        let room = output.len();
+        let out = output.as_mut_ptr();
+        // A text in the buffer goes at its address there, as the original
+        // passes the text and the buffer at one address.
+        let (input, length) = match text {
+            CaseText::Apart(text) => (text.as_ptr(), text.len()),
+            CaseText::InPlace(range) => (out.wrapping_add(range.start).cast_const(), range.len()),
+        };
         // SAFETY: the caller of the setter promises the function.
-        unsafe {
-            callout(
-                input.as_ptr(),
-                input.len(),
-                output.as_mut_ptr(),
-                output.len(),
-                to_case,
-                data.0,
-            )
-        }
-    })
+        unsafe { callout(input, length, out, room, to_case, data.0) }
+    }
 }

@@ -162,8 +162,8 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
 - The C interface. The crate `pcre2-capi` has the functions of
   `pcre2.h` for all three widths and the POSIX functions of `pcre2posix.h`, so that one
   library can stand in for `libpcre2-8`, `-16`, `-32` and `libpcre2-posix`. The crate
-  `pcre2-dll` builds them as `pcre2.dll`, with an allocator that takes the memory of the
-  library from the memory functions of each call, as the original does. It has the
+  `pcre2-dll` builds them as `pcre2.dll`, which takes all memory of the library from the
+  memory functions of each call, as the original does. It has the
   contexts with the memory functions of the caller, compiling, the copies
   of a pattern, the information about it and its callouts, both matchers with callouts,
   the match data, the captured strings, substitution with its callouts, serialization,
@@ -201,9 +201,7 @@ Every test file in scope passes in full, with the POSIX interface of `testinput1
 author.
 
 The tests of the C interface pass under Miri with both borrow models, with
-`cargo +nightly miri test -p pcre2-capi` and `MIRIFLAGS=-Zmiri-tree-borrows`. The
-allocator of `pcre2-dll` frees a block with its header, which the models of Miri refuse
-for any allocator with headers in Rust, so its test runs without Miri.
+`cargo +nightly miri test -p pcre2-capi -p pcre2-dll` and `MIRIFLAGS=-Zmiri-tree-borrows`.
 
 `tests/regressions.txt`, written by `maint/regressions.py`, collects the cases of reviews
 and fuzzing with the answers of the original.
@@ -225,8 +223,9 @@ The queue closes the known gaps below, in this order.
    tables make the requests of the original, which the commit checks compare. So do the
    blocks of workspace of a DFA match, the match data of the C interface in the layout of
    the original with its frames and its copy of the subject, matching and substitution.
-   Next are a library without its own allocator, and `\=memory` and `-malloc` in the
-   driver.
+   The library has no allocator of its own. Tests check that compiling, matching, DFA
+   matching, substitution and serialization through the C interface take no memory of
+   Rust. Next are `\=memory` and `-malloc` in the driver.
 
 ## Known gaps
 
@@ -242,9 +241,10 @@ The queue closes the known gaps below, in this order.
 
 - A DFA restart with a count of states that ends past the workspace is refused as a bad
   restart. The original accepts the count and reads past the workspace.
-- A DFA match keeps the nested calls of assertions and groups that wait in a list. The
-  first 256 are on the stack, and deeper ones take blocks of the memory functions, where
-  the original takes more of its stack. Their workspaces take the blocks of the original.
+- The passes of the compiler over nested groups and the nested calls of a DFA match keep
+  their levels in lists. The first levels are on the stack, and deeper ones take blocks of
+  the memory functions, where the original takes more of its stack. The check of a
+  deserialized pattern, which the original lacks, does the same past 64 levels.
 - `testinput3`, the test of a French locale, passes 26 of its 28 tests on Windows. The
   universal C runtime counts the superscript digits as alphanumeric, unlike the systems of
   the expected outputs. The test program of the original, built with MinGW, gives the same
@@ -263,9 +263,6 @@ The queue closes the known gaps below, in this order.
   buffer. The driver stops at the end of the line.
 - The bytes of padding between the names and the lists of characters are zero. The
   original leaves them as the memory had them.
-- When a memory function of the caller has no memory for the work of the library, the
-  call goes on with memory from the system and then reports the error of the original.
-  Callouts of that call have run by then.
 - `pcre2_maketables()` of the C interface reads the locale of the universal C runtime on
   Windows, which programs of current compilers use. A program on the older `msvcrt.dll`
   gets the tables of the locale that the universal C runtime has.

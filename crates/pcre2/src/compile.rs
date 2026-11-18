@@ -35,7 +35,7 @@ use self::parse_memory::{
 };
 use crate::code_unit::CodeUnit;
 use crate::consts::*;
-use crate::context::CompileContext;
+use crate::context::{CompileContext, CompileParts, GuardFn};
 use crate::find_bracket::{find_bracket, find_recurse};
 use crate::internal::{
     CBITS_OFFSET, CTYPES_OFFSET, FCC_OFFSET, MAGIC_NUMBER, MAX_UTF_CODE_POINT, OP_BRA, OP_END,
@@ -576,6 +576,8 @@ pub(crate) struct CompileBlock<'a, U: CodeUnit = u8> {
     pub pattern: ByteView<'a, U>,
     /// The pattern itself, from which the characters are read.
     pub upattern: &'a [U],
+    /// The character tables.
+    pub tables: &'a [u8; TABLES_LENGTH],
     /// The table of character types.
     pub ctypes: &'a [u8],
     /// The table that flips the case of a character.
@@ -621,7 +623,7 @@ pub(crate) struct CompileBlock<'a, U: CodeUnit = u8> {
     pub nest_max: u16,
     /// The guard of the caller, which can stop the compilation of a deeply
     /// nested pattern.
-    pub stack_guard: Option<&'a (dyn Fn(u32) -> bool + Send + Sync)>,
+    pub stack_guard: Option<&'a GuardFn>,
     /// The pattern has (*ACCEPT).
     pub had_accept: bool,
     /// The pattern has (*PRUNE) or (*SKIP).
@@ -995,6 +997,22 @@ pub fn compile_in<U: CodeUnit, M: Memory>(
 ) -> Result<Code<U, M>, CompileError> {
     let default_context = CompileContext::new();
     let ccontext = ccontext.unwrap_or(&default_context);
+    let (header, block) = compile_parts(upattern, options, ccontext, ccontext.parts(), memory)?;
+    Code::in_block(header, ccontext.character_tables(), block, memory)
+        .ok_or(CompileError::new(ERR23, 0))
+}
+
+/// `compile_in()` with the character tables and the stack guard apart from
+/// the numbers of the context. Gives the header and the block of the
+/// pattern, which the C interface makes its pattern of. The tables are
+/// not copied.
+pub fn compile_parts<U: CodeUnit, M: Memory>(
+    upattern: &[U],
+    options: u32,
+    ccontext: &CompileContext,
+    parts: CompileParts<'_>,
+    memory: &M,
+) -> Result<(Header, M::Block<U>), CompileError> {
     let start = start_of(upattern, options, ccontext)?;
 
     // Put the newline convention into the form that the code tests. A
@@ -1022,7 +1040,15 @@ pub fn compile_in<U: CodeUnit, M: Memory>(
         .ok_or(no_memory)?;
     let mut rest = |room: &mut [u32]| {
         let parsed = Parsed::new(room, parsed_size);
-        compile_parsed(upattern, &start, newline, ccontext, parsed, &mut scratch)
+        compile_parsed(
+            upattern,
+            &start,
+            newline,
+            ccontext,
+            parts,
+            parsed,
+            &mut scratch,
+        )
     };
     if parsed_size > PARSED_PATTERN_DEFAULT_SIZE {
         let bytes = parsed_size.checked_mul(size_of::<u32>()).ok_or(no_memory)?;
@@ -1044,9 +1070,10 @@ fn compile_parsed<U: CodeUnit, M: Memory>(
     start: &Start,
     newline: Newline,
     ccontext: &CompileContext,
+    parts: CompileParts<'_>,
     parsed: Parsed,
     scratch: &mut Scratch<M>,
-) -> Result<Code<U, M>, CompileError> {
+) -> Result<(Header, M::Block<U>), CompileError> {
     let memory = scratch.memory;
     let mut named_groups = [cgroup::NamedGroup::default(); NAMED_GROUP_LIST_SIZE];
     let parse_memory = ParseMemory {
@@ -1054,10 +1081,11 @@ fn compile_parsed<U: CodeUnit, M: Memory>(
         names: NameList::new(&mut named_groups, &mut scratch.names, memory),
     };
 
-    let tables = ccontext.character_tables();
+    let tables = parts.tables;
     let mut cb = CompileBlock {
         pattern: ByteView::new(upattern),
         upattern,
+        tables,
         ctypes: &tables[CTYPES_OFFSET..],
         fcc: &tables[FCC_OFFSET..],
         cbits: &tables[CBITS_OFFSET..],
@@ -1077,7 +1105,7 @@ fn compile_parsed<U: CodeUnit, M: Memory>(
         assert_depth: 0,
         parens_depth: 0,
         nest_max: 0,
-        stack_guard: ccontext.stack_guard(),
+        stack_guard: parts.stack_guard,
         had_accept: false,
         had_pruneorskip: false,
         had_recurse: false,
@@ -1119,14 +1147,15 @@ fn compile_parsed<U: CodeUnit, M: Memory>(
     let units = sizes.blocksize::<U>() / unit_bytes::<U>();
     let no_memory = CompileError::new(ERR21, 0);
     let mut block = memory.block::<U>(sizes.blocksize::<U>()).ok_or(no_memory)?;
-    let parts = block.extend(units).get_mut(..units).ok_or(no_memory)?;
+    let room = block.extend(units).get_mut(..units).ok_or(no_memory)?;
 
     // The second run of the code generator writes the code into the block.
     // The scans of the code after it for the anchoring, the first code
     // unit and the study work in the block and take no stack for the depth
     // of the pattern either.
-    let header = write_code(&mut cb, start, ccontext, &sizes, parts, &mut data, memory)?;
-    Code::in_block(header, tables, block, memory).ok_or(CompileError::new(ERR23, 0))
+    let header = write_code(&mut cb, start, &sizes, room, &mut data, memory)?;
+    Layout::of::<U>(&header, block.ready().len()).ok_or(CompileError::new(ERR23, 0))?;
+    Ok((header, block))
 }
 
 /// The sizes of the parts of the block of a pattern, which the first run
@@ -1261,7 +1290,6 @@ fn measure_code<U: CodeUnit, M: Memory>(
 fn write_code<U: CodeUnit, M: Memory>(
     cb: &mut CompileBlock<U>,
     start: &Start,
-    ccontext: &CompileContext,
     sizes: &Sizes,
     block: &mut [U],
     data: &mut M::Chain<u32>,
@@ -1327,7 +1355,7 @@ fn write_code<U: CodeUnit, M: Memory>(
         nonempty,
         units,
     };
-    let mut header = finish_compile(cb, start, ccontext, generated, memory)?;
+    let mut header = finish_compile(cb, start, generated, memory)?;
     header.magic_number = MAGIC_NUMBER;
     header.code_start = code_start as u64;
     header.blocksize = (code_start + usedlength * unit_bytes) as u64;
@@ -1354,7 +1382,6 @@ struct Generated<'a, U: CodeUnit> {
 fn finish_compile<U: CodeUnit, M: Memory>(
     cb: &CompileBlock<U>,
     start: &Start,
-    ccontext: &CompileContext,
     generated: Generated<U>,
     memory: &M,
 ) -> Result<Header, CompileError> {
@@ -1526,7 +1553,7 @@ fn finish_compile<U: CodeUnit, M: Memory>(
         // are inside gives the error of the other lists of the compiler.
         let re = RealCode {
             header: &header,
-            tables: &ccontext.character_tables(),
+            tables: cb.tables,
             name_table,
             char_lists,
             code,

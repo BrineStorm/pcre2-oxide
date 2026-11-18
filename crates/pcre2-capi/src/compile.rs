@@ -12,13 +12,13 @@ use pcre2_rs::internal::{
     TABLES_LENGTH,
 };
 use pcre2_rs::{
-    callout_enumerate, compile_in, pattern_info, Code, CodeUnit, Compiled, PatternInfo,
-    PCRE2_ERROR_BADMAGIC, PCRE2_ERROR_BADMODE, PCRE2_ERROR_BADOPTION, PCRE2_ERROR_NULL,
-    PCRE2_ERROR_UNSET, PCRE2_INFO_ALLOPTIONS, PCRE2_INFO_EXTRAOPTIONS, PCRE2_INFO_FIRSTBITMAP,
-    PCRE2_INFO_FRAMESIZE, PCRE2_INFO_JITSIZE, PCRE2_INFO_NAMETABLE, PCRE2_INFO_SIZE,
+    callout_enumerate, compile_parts, pattern_info, CodeUnit, CompileParts, Compiled, GuardFn,
+    PatternInfo, PCRE2_ERROR_BADMAGIC, PCRE2_ERROR_BADMODE, PCRE2_ERROR_BADOPTION,
+    PCRE2_ERROR_NULL, PCRE2_ERROR_UNSET, PCRE2_INFO_ALLOPTIONS, PCRE2_INFO_EXTRAOPTIONS,
+    PCRE2_INFO_FIRSTBITMAP, PCRE2_INFO_FRAMESIZE, PCRE2_INFO_JITSIZE, PCRE2_INFO_NAMETABLE,
+    PCRE2_INFO_SIZE,
 };
 
-use crate::allocator::with_memctl_checked;
 use crate::context::CompileContext;
 use crate::memctl::Memctl;
 use crate::strings::{units, within};
@@ -226,24 +226,21 @@ pub unsafe fn compile_pattern<U: CodeUnit>(
         .map(|context| context.tables)
         .filter(|tables| !tables.is_null())
         .unwrap_or(DEFAULT_TABLES.as_ptr());
-    let (compiled, no_memory) = with_memctl_checked(memctl, || {
-        // The compiler works with a copy of the context, so that its guard
-        // may change the context, and with a copy of the tables.
-        // SAFETY: the caller promises the tables of the context.
-        let inner = context.map(|context| unsafe { context.core() });
-        compile_in(pattern, options, inner.as_ref(), &memctl).map(Code::into_parts)
-    });
-    let (header, block) = match compiled {
-        Ok(parts) if !no_memory => parts,
-        Err(error) if !no_memory => {
+    // The compiler works with a copy of the context on the stack, so that
+    // its guard may change the context, and with a copy of the tables.
+    let numbers = context.map_or_else(pcre2_rs::CompileContext::new, CompileContext::numbers);
+    let guard = context.and_then(CompileContext::guard);
+    // SAFETY: the caller promises the tables of the context.
+    let copy = unsafe { tables.cast::<[u8; TABLES_LENGTH]>().read_unaligned() };
+    let parts = CompileParts {
+        tables: &copy,
+        stack_guard: guard.as_ref().map(|guard| guard as &GuardFn),
+    };
+    let (header, block) = match compile_parts(pattern, options, &numbers, parts, &memctl) {
+        Ok(parts) => parts,
+        Err(error) => {
             *errorcode = error.code;
             *erroroffset = error.offset;
-            return ptr::null_mut();
-        }
-        // A part of the work did not fit into the memory of the caller.
-        // The block of a pattern that was compiled goes back here.
-        _ => {
-            *errorcode = COMPILE_ERROR_BASE + 21;
             return ptr::null_mut();
         }
     };

@@ -4,20 +4,17 @@
 
 use std::ffi::{c_int, c_void};
 use std::ptr;
-use std::sync::Arc;
 
 use pcre2_rs::internal::{PUBLIC_DFA_MATCH_OPTIONS, PUBLIC_MATCH_OPTIONS};
 use pcre2_rs::{
-    dfa_match_in, match_in, Callout, CalloutBlock, CodeUnit, PCRE2_ERROR_BADOFFSET,
-    PCRE2_ERROR_BADOPTION, PCRE2_ERROR_DFA_WSSIZE, PCRE2_ERROR_JIT_BADOPTION, PCRE2_ERROR_NOMEMORY,
-    PCRE2_ERROR_NULL,
+    dfa_match_in, match_in, CalloutBlock, CodeUnit, LiveContext, MatchSettings,
+    PCRE2_ERROR_BADOFFSET, PCRE2_ERROR_BADOPTION, PCRE2_ERROR_DFA_WSSIZE,
+    PCRE2_ERROR_JIT_BADOPTION, PCRE2_ERROR_NULL,
 };
 
-use crate::allocator::with_memctl_checked;
 use crate::compile::{code_ref, CodeBlock, Pattern};
 use crate::context::{set, Data, MatchContext};
 use crate::match_data::{MatchDataBlock, View};
-use crate::memctl::Memctl;
 use crate::strings::{units, within};
 
 /// The pattern and the subject of a match.
@@ -74,8 +71,7 @@ unsafe fn arguments<'a, U: CodeUnit>(
     })
 }
 
-/// Runs a match on a block, with the memory functions of the original for
-/// the memory of the library during the match.
+/// Runs a match on a block with the settings of the context.
 ///
 /// # Safety
 ///
@@ -84,22 +80,18 @@ unsafe fn run_match<'p, U: CodeUnit>(
     code: Pattern<'p, U>,
     match_data: *mut MatchDataBlock<U>,
     mcontext: *const MatchContext<U>,
-    memctl: Memctl,
-    run: impl FnOnce(&mut View<'p, U>, Option<&pcre2_rs::MatchContext<U>>) -> c_int,
+    run: impl FnOnce(&mut View<'p, U>, &MatchSettings<'_, U>) -> c_int,
 ) -> c_int {
     // The match works with a copy of the context, as the original copies
     // what it needs at the start. A callout may change or free the context.
     // SAFETY: the caller promises a live context or null.
-    let context = unsafe { mcontext.as_ref() }.map(MatchContext::core);
+    let live = unsafe { mcontext.as_ref() }.map(MatchContext::live);
+    let settings = live
+        .as_ref()
+        .map_or_else(MatchSettings::default, LiveContext::settings);
     // SAFETY: the caller promises the block.
     let mut view = unsafe { View::new(match_data, code) };
-    let (rc, no_memory) = with_memctl_checked(memctl, || run(&mut view, context.as_ref()));
-    if no_memory {
-        // SAFETY: as above.
-        unsafe { (*match_data).rc = PCRE2_ERROR_NOMEMORY };
-        return PCRE2_ERROR_NOMEMORY;
-    }
-    rc
+    run(&mut view, &settings)
 }
 
 /// `pcre2_match()`.
@@ -131,9 +123,8 @@ pub unsafe fn match_<U: CodeUnit>(
     // The frames of the match come from the memory functions of the block.
     // SAFETY: as above.
     unsafe {
-        let memctl = (*match_data).memctl;
-        run_match(code, match_data, mcontext, memctl, |data, context| {
-            match_in(&code, subject, start_offset, options, context, data)
+        run_match(code, match_data, mcontext, |data, settings| {
+            match_in(&code, subject, start_offset, options, settings, data)
         })
     }
 }
@@ -180,14 +171,14 @@ pub unsafe fn dfa_match_<U: CodeUnit>(
             Some(context) => context.memctl,
             None => (*code.block()).memctl,
         };
-        run_match(code, match_data, mcontext, memctl, |data, context| {
+        run_match(code, match_data, mcontext, |data, settings| {
             dfa_match_in(
                 &code,
                 subject,
                 start_offset,
                 options,
                 data,
-                context,
+                settings,
                 workspace,
                 &memctl,
             )
@@ -249,9 +240,12 @@ pub unsafe fn set_callout<U: CodeUnit>(
 
 /// The callout of the library that calls a callout function of the caller
 /// with its data.
-pub fn callout_of<U: CodeUnit>(callout: CalloutFnC<U>, data: *mut c_void) -> Callout<U> {
+pub fn callout_of<U: CodeUnit>(
+    callout: CalloutFnC<U>,
+    data: *mut c_void,
+) -> impl Fn(&CalloutBlock<U>) -> i32 + Send + Sync {
     let data = Data(data);
-    Arc::new(move |block: &CalloutBlock<U>| {
+    move |block: &CalloutBlock<U>| {
         let data = data;
         let in_code = |part: &[U]| within(block.pattern_code, part);
         let mut block = CalloutBlockC {
@@ -274,5 +268,5 @@ pub fn callout_of<U: CodeUnit>(callout: CalloutFnC<U>, data: *mut c_void) -> Cal
         };
         // SAFETY: the caller of the setter promises the function.
         unsafe { callout(&mut block, data.0) }
-    })
+    }
 }

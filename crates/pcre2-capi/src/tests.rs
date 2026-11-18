@@ -1308,15 +1308,20 @@ unsafe impl std::alloc::GlobalAlloc for Counting {
     }
 }
 
+/// The bytes of a string in hex, or none for a hyphen.
+fn hex(text: &str) -> Vec<u8> {
+    if text == "-" {
+        return Vec::new();
+    }
+    (0..text.len() / 2)
+        .map(|at| u8::from_str_radix(&text[2 * at..2 * at + 2], 16).expect("hex digits"))
+        .collect()
+}
+
 /// The patterns of the test files with the options they compile with,
 /// from the corpus that `maint/original_code.py` writes.
 fn corpus_patterns() -> Vec<(u32, Vec<u8>)> {
     let corpus = include_str!("../../../tests/original_code.txt");
-    let hex = |text: &str| -> Vec<u8> {
-        (0..text.len() / 2)
-            .map(|at| u8::from_str_radix(&text[2 * at..2 * at + 2], 16).expect("hex digits"))
-            .collect()
-    };
     corpus
         .lines()
         .map(|line| {
@@ -1324,14 +1329,7 @@ fn corpus_patterns() -> Vec<(u32, Vec<u8>)> {
             let options = fields.next().expect("options");
             let options = u32::from_str_radix(options, 16).expect("hex options");
             let pattern = fields.next().expect("a pattern");
-            (
-                options,
-                if pattern == "-" {
-                    Vec::new()
-                } else {
-                    hex(pattern)
-                },
-            )
+            (options, hex(pattern))
         })
         .collect()
 }
@@ -1434,4 +1432,244 @@ fn serializing_takes_no_memory_of_rust() {
         );
     }
     assert_eq!(decoded, compiled);
+}
+
+mod guard_calls {
+    use std::ffi::{c_int, c_void};
+
+    use crate::matcher::CalloutBlockC;
+    use crate::substitute::SubstituteCalloutBlockC;
+
+    pub unsafe extern "C" fn callout(_: *mut CalloutBlockC<u8>, _: *mut c_void) -> c_int {
+        0
+    }
+
+    pub unsafe extern "C" fn substitute_callout(
+        _: *mut SubstituteCalloutBlockC<u8>,
+        _: *mut c_void,
+    ) -> c_int {
+        0
+    }
+
+    /// Leaves the case of the text as it is.
+    pub unsafe extern "C" fn case_callout(
+        input: *const u8,
+        length: usize,
+        output: *mut u8,
+        room: usize,
+        _: c_int,
+        _: *mut c_void,
+    ) -> usize {
+        if length <= room {
+            // SAFETY: the library passes the text and the room, which can
+            // overlap, as in the original.
+            unsafe { std::ptr::copy(input, output, length) };
+        }
+        length
+    }
+
+    pub unsafe extern "C" fn stack_guard(_: u32, _: *mut c_void) -> c_int {
+        0
+    }
+}
+
+/// A compile context with the guard and the tables of a caller, and a
+/// match context with each callout, for the guards of the calls below.
+fn caller_contexts() -> (
+    *mut crate::context::CompileContext,
+    *mut crate::context::MatchContext<u8>,
+) {
+    // SAFETY: the contexts are new, and the tables of the library live as
+    // long as the program.
+    unsafe {
+        let ccontext = bits8::compile_context_create(ptr::null());
+        bits8::set_compile_recursion_guard(
+            ccontext,
+            Some(guard_calls::stack_guard),
+            ptr::null_mut(),
+        );
+        bits8::set_character_tables(ccontext, pcre2_rs::internal::DEFAULT_TABLES.as_ptr());
+        let mcontext = bits8::match_context_create(ptr::null());
+        bits8::set_callout(mcontext, Some(guard_calls::callout), ptr::null_mut());
+        bits8::set_substitute_callout(
+            mcontext,
+            Some(guard_calls::substitute_callout),
+            ptr::null_mut(),
+        );
+        bits8::set_substitute_case_callout(
+            mcontext,
+            Some(guard_calls::case_callout),
+            ptr::null_mut(),
+        );
+        (ccontext, mcontext)
+    }
+}
+
+/// Runs the matches of a corpus of `maint/original_match.py` or
+/// `maint/original_dfa.py`, each pattern compiled with the contexts of
+/// `caller_contexts`, and gives the number of requests to the allocator
+/// of Rust that compiling, matching and freeing made.
+fn corpus_requests(corpus: &str, dfa: bool) -> usize {
+    let (ccontext, mcontext) = caller_contexts();
+    let mut workspace = vec![0 as c_int; 1000];
+    let (mut error, mut offset) = (0, 0);
+    let mut code = ptr::null_mut();
+    let mut match_data = ptr::null_mut();
+    let mut requests = 0;
+    for line in corpus.lines() {
+        let fields: Vec<&str> = line.split(' ').collect();
+        // SAFETY: the strings have their lengths, and each block is freed
+        // once.
+        unsafe {
+            match fields[0] {
+                "P" => {
+                    bits8::match_data_free(match_data);
+                    bits8::code_free(code);
+                    let options = u32::from_str_radix(fields[1], 16).expect("hex options");
+                    let pattern = hex(fields[2]);
+                    let before = rust_requests();
+                    code = bits8::compile(
+                        pattern.as_ptr(),
+                        pattern.len(),
+                        options,
+                        &mut error,
+                        &mut offset,
+                        ccontext,
+                    );
+                    requests += rust_requests() - before;
+                    match_data = bits8::match_data_create_from_pattern(code, ptr::null());
+                }
+                "S" if !code.is_null() => {
+                    let options = u32::from_str_radix(fields[1], 16).expect("hex options");
+                    let start: usize = fields[2].parse().expect("an offset");
+                    let subject = hex(fields[3]);
+                    let before = rust_requests();
+                    if dfa {
+                        bits8::dfa_match(
+                            code,
+                            subject.as_ptr(),
+                            subject.len(),
+                            start,
+                            options,
+                            match_data,
+                            mcontext,
+                            workspace.as_mut_ptr(),
+                            workspace.len(),
+                        );
+                    } else {
+                        bits8::match_(
+                            code,
+                            subject.as_ptr(),
+                            subject.len(),
+                            start,
+                            options,
+                            match_data,
+                            mcontext,
+                        );
+                    }
+                    requests += rust_requests() - before;
+                }
+                _ => {}
+            }
+        }
+    }
+    // SAFETY: the blocks are live.
+    unsafe {
+        bits8::match_data_free(match_data);
+        bits8::code_free(code);
+        bits8::compile_context_free(ccontext);
+        bits8::match_context_free(mcontext);
+    }
+    requests
+}
+
+// The original takes all memory of a match from the memory functions of
+// the caller, and so does the port, with the callouts, the guard and the
+// tables of the caller.
+#[test]
+#[cfg_attr(miri, ignore = "the corpus is too long for Miri")]
+fn matching_takes_no_memory_of_rust() {
+    let corpus = include_str!("../../../tests/original_match.txt");
+    assert_eq!(corpus_requests(corpus, false), 0);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "the corpus is too long for Miri")]
+fn dfa_matching_takes_no_memory_of_rust() {
+    let corpus = include_str!("../../../tests/original_dfa.txt");
+    assert_eq!(corpus_requests(corpus, true), 0);
+}
+
+// A substitution takes its memory from the memory functions too, with its
+// own match data or with that of the caller, and with each callout.
+#[test]
+#[cfg_attr(miri, ignore = "the corpus is too long for Miri")]
+fn substituting_takes_no_memory_of_rust() {
+    let corpus = include_str!("../../../tests/original_substitute.txt");
+    let (ccontext, mcontext) = caller_contexts();
+    let (mut error, mut offset) = (0, 0);
+    let mut replacements = Vec::new();
+    let mut code = ptr::null_mut();
+    let mut subject = Vec::new();
+    let mut buffer = vec![0u8; 4096];
+    let mut runs = 0;
+    for line in corpus.lines() {
+        let fields: Vec<&str> = line.split(' ').collect();
+        // SAFETY: the strings have their lengths, the buffer has the room
+        // that is passed, and each block is freed once.
+        unsafe {
+            match fields[0] {
+                "T" => replacements.push(hex(fields[1])),
+                "P" => {
+                    bits8::code_free(code);
+                    let options = u32::from_str_radix(fields[1], 16).expect("hex options");
+                    let pattern = hex(fields[2]);
+                    code = bits8::compile(
+                        pattern.as_ptr(),
+                        pattern.len(),
+                        options,
+                        &mut error,
+                        &mut offset,
+                        ccontext,
+                    );
+                }
+                "S" => subject = hex(fields[1]),
+                "R" if !code.is_null() => {
+                    let replacement: &Vec<u8> = &replacements[fields[1].parse::<usize>().unwrap()];
+                    let options = u32::from_str_radix(fields[2], 16).expect("hex options");
+                    let room: usize = fields[3].parse().expect("a size");
+                    let match_data = bits8::match_data_create_from_pattern(code, ptr::null());
+                    for data in [ptr::null_mut(), match_data] {
+                        let mut length = room.min(buffer.len());
+                        let before = rust_requests();
+                        bits8::substitute(
+                            code,
+                            subject.as_ptr(),
+                            subject.len(),
+                            0,
+                            options,
+                            data,
+                            mcontext,
+                            replacement.as_ptr(),
+                            replacement.len(),
+                            buffer.as_mut_ptr(),
+                            &mut length,
+                        );
+                        let requests = rust_requests() - before;
+                        assert_eq!(requests, 0, "{line}");
+                        runs += 1;
+                    }
+                    bits8::match_data_free(match_data);
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(runs > 20000);
+    // SAFETY: the blocks are live.
+    unsafe {
+        bits8::code_free(code);
+        bits8::compile_context_free(ccontext);
+        bits8::match_context_free(mcontext);
+    }
 }

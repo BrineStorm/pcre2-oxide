@@ -22,7 +22,7 @@ use crate::code_unit::CodeUnit;
 use crate::code_unit::{back_char, skip_continuation};
 use crate::compile::{Compiled, RealCode};
 use crate::consts::*;
-use crate::context::MatchContext;
+use crate::context::{MatchContext, MatchSettings};
 use crate::find::find_unit;
 use crate::internal::*;
 use crate::match_data::{MatchData, Outcome, Word, WORD_BYTES};
@@ -56,7 +56,8 @@ pub fn match_pattern<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
     match_data: &mut MatchData<U, M>,
     mcontext: Option<&MatchContext<U>>,
 ) -> i32 {
-    match_in(code, subject, start_offset, options, mcontext, match_data)
+    let settings = mcontext.map_or_else(MatchSettings::default, MatchContext::settings);
+    match_in(code, subject, start_offset, options, &settings, match_data)
 }
 
 /// `match_pattern()` on a block of results of the caller, which gives the
@@ -67,10 +68,10 @@ pub fn match_in<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     subject: &[U],
     start_offset: usize,
     options: u32,
-    mcontext: Option<&MatchContext<U>>,
+    settings: &MatchSettings<'_, U>,
     data: &mut D,
 ) -> i32 {
-    match run_match(code, subject, start_offset, options, mcontext, data) {
+    match run_match(code, subject, start_offset, options, settings, data) {
         Ok(rc) => rc,
         Err(rc) => {
             data.set_rc(rc);
@@ -87,7 +88,7 @@ fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     subject: &[U],
     start_offset: usize,
     options: u32,
-    mcontext: Option<&MatchContext<U>>,
+    settings: &MatchSettings<'_, U>,
     data: &mut D,
 ) -> Result<i32, i32> {
     let re = code.real_code();
@@ -122,9 +123,7 @@ fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         return Err(PCRE2_ERROR_BADOPTION);
     }
 
-    let default_context = MatchContext::default();
-    let mcontext = mcontext.unwrap_or(&default_context);
-    if mcontext.offset_limit() != PCRE2_UNSET && re.overall_options & PCRE2_USE_OFFSET_LIMIT == 0 {
+    if settings.offset_limit != PCRE2_UNSET && re.overall_options & PCRE2_USE_OFFSET_LIMIT == 0 {
         return Err(PCRE2_ERROR_BADOFFSETLIMIT);
     }
 
@@ -191,7 +190,7 @@ fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
 
     let anchored = (re.overall_options | options) & PCRE2_ANCHORED != 0;
     let firstline = !anchored && re.overall_options & PCRE2_FIRSTLINE != 0;
-    let bumpalong_limit = match mcontext.offset_limit() {
+    let bumpalong_limit = match settings.offset_limit {
         PCRE2_UNSET => true_end_subject,
         limit => limit,
     };
@@ -206,9 +205,9 @@ fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     let ovec_len = 2 * usize::from(re.top_bracket);
     let frame_words = HEADER_WORDS + ovec_len;
     let frame_size = frame_words * WORD_BYTES;
-    let heap_limit = mcontext.heap_limit().min(re.limit_heap);
-    let match_limit = mcontext.match_limit().min(re.limit_match);
-    let match_limit_depth = mcontext.depth_limit().min(re.limit_depth);
+    let heap_limit = settings.heap_limit.min(re.limit_heap);
+    let match_limit = settings.match_limit.min(re.limit_match);
+    let match_limit_depth = settings.depth_limit.min(re.limit_depth);
     let mut heapframes_size = (frame_size * 10).max(START_FRAMES_SIZE);
     let max_size = (heap_limit as usize).saturating_mul(1024);
     if heapframes_size / 1024 > heap_limit as usize {
@@ -289,7 +288,7 @@ fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         assert_accept_frame: None,
         branch_end: None,
         rmatch: Default::default(),
-        callout: mcontext.callout(),
+        callout: settings.callout,
         callout_subject_length: end_subject,
         callout_start_match: 0,
     };
@@ -1906,7 +1905,7 @@ mod tests {
         let abc = compile(b"abc", 0, None).unwrap();
         let mut data = fresh(&abc, &memory);
         let run = |code: &Code, subject: &[u8], options, data: &mut MatchData<u8, Recorder>| {
-            let rc = match_in(code, subject, 0, options, None, data);
+            let rc = match_in(code, subject, 0, options, &MatchSettings::default(), data);
             (memory.take(), rc)
         };
         let copy = PCRE2_COPY_MATCHED_SUBJECT;
@@ -1962,7 +1961,7 @@ mod tests {
         ] {
             context.set_heap_limit(limit);
             let mut data = fresh(&looped, &memory);
-            let rc = match_in(&looped, &subject, 0, 0, Some(&context), &mut data);
+            let rc = match_in(&looped, &subject, 0, 0, &context.settings(), &mut data);
             assert_eq!((memory.take().as_str(), rc), (trace, PCRE2_ERROR_HEAPLIMIT));
         }
 
@@ -1977,7 +1976,14 @@ mod tests {
                 ..Recorder::default()
             };
             let mut data = fresh(&looped, &memory);
-            let rc = match_in(&looped, &subject, 0, 0, None, &mut data);
+            let rc = match_in(
+                &looped,
+                &subject,
+                0,
+                0,
+                &MatchSettings::default(),
+                &mut data,
+            );
             assert_eq!((memory.take().as_str(), rc), (trace, PCRE2_ERROR_NOMEMORY));
         }
     }

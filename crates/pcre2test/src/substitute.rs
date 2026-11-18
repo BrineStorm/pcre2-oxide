@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use pcre2_rs::internal::valid_utf;
 use pcre2_rs::{
-    dfa_match, match_pattern, substitute, Code, CodeUnit, SubstituteCallout,
+    dfa_match, match_pattern, substitute, CaseText, Code, CodeUnit, SubstituteCallout,
     SubstituteCalloutBlock, SubstituteCaseCallout, PCRE2_ERROR_NOMEMORY, PCRE2_ERROR_NULL,
     PCRE2_PARTIAL_HARD, PCRE2_PARTIAL_SOFT, PCRE2_SUBSTITUTE_CASE_LOWER,
     PCRE2_SUBSTITUTE_CASE_TITLE_FIRST, PCRE2_SUBSTITUTE_CASE_UPPER, PCRE2_SUBSTITUTE_EXTENDED,
@@ -143,7 +143,12 @@ fn case_transform(
 /// The case callout function of the driver,
 /// `substitute_case_callout_function()`.
 pub(crate) fn substitute_case_callout_function<U: CodeUnit>() -> SubstituteCaseCallout<U> {
-    Arc::new(|input: &[U], output: &mut [U], to_case: i32| {
+    Arc::new(|text: CaseText<'_, U>, output: &mut [U], to_case: i32| {
+        // The text can lie in the output, so the function reads a copy.
+        let input = match text {
+            CaseText::Apart(text) => text.to_vec(),
+            CaseText::InPlace(range) => output[range].to_vec(),
+        };
         let mut to_case = to_case;
         let mut written = 0;
         let mut i = 0;

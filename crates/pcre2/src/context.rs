@@ -16,7 +16,8 @@ use crate::consts::{
     PCRE2_NEWLINE_CRLF, PCRE2_NEWLINE_LF, PCRE2_NEWLINE_NUL, PCRE2_OPTIMIZATION_FULL,
     PCRE2_OPTIMIZATION_NONE, PCRE2_START_OPTIMIZE_OFF, PCRE2_UNSET,
 };
-use crate::internal::{DEFAULT_TABLES, PCRE2_OPTIMIZATION_ALL};
+use crate::internal::{DEFAULT_TABLES, PCRE2_OPTIMIZATION_ALL, TABLES_LENGTH};
+
 use crate::r#match::callout::{Callout, CalloutFn};
 use crate::substitute::{
     CaseCalloutFn, SubstituteCallout, SubstituteCalloutFn, SubstituteCaseCallout,
@@ -29,7 +30,20 @@ use std::sync::Arc;
 /// depth of its nesting. It returns true to stop the compilation, which
 /// then fails with error 133. Whatever the function captures stands for the
 /// data of the original.
-pub type StackGuard = Arc<dyn Fn(u32) -> bool + Send + Sync>;
+pub type StackGuard = Arc<GuardFn>;
+
+/// The function of a `StackGuard`.
+pub type GuardFn = dyn Fn(u32) -> bool + Send + Sync;
+
+/// The parts of a compile context that a compilation borrows, the
+/// character tables and the stack guard. `CompileContext::parts` gives the
+/// ones of a context. The C interface makes them on the stack for each
+/// call, as the original takes no memory for them.
+#[derive(Clone, Copy)]
+pub struct CompileParts<'a> {
+    pub tables: &'a [u8; TABLES_LENGTH],
+    pub stack_guard: Option<&'a GuardFn>,
+}
 
 /// The settings for the compilation of a pattern.
 #[derive(Clone)]
@@ -192,9 +206,12 @@ impl CompileContext {
         0
     }
 
-    /// The guard of the compiler, if one is set.
-    pub(crate) fn stack_guard(&self) -> Option<&(dyn Fn(u32) -> bool + Send + Sync)> {
-        self.stack_guard.as_deref()
+    /// The character tables and the stack guard of the context.
+    pub fn parts(&self) -> CompileParts<'_> {
+        CompileParts {
+            tables: self.tables.as_deref().unwrap_or(&DEFAULT_TABLES),
+            stack_guard: self.stack_guard.as_deref(),
+        }
     }
 
     /// The `PCRE2_EXTRA_` option bits.
@@ -304,21 +321,11 @@ impl<U: CodeUnit> MatchContext<U> {
         0
     }
 
-    /// The callout function, if one is set.
-    pub(crate) fn callout(&self) -> Option<&CalloutFn<U>> {
-        self.callout.as_deref()
-    }
-
     /// `pcre2_set_substitute_callout()`. `None` removes the function,
     /// which is called after each substitution and can cancel it.
     pub fn set_substitute_callout(&mut self, callout: Option<SubstituteCallout<U>>) -> i32 {
         self.substitute_callout = callout;
         0
-    }
-
-    /// The substitute callout function, if one is set.
-    pub(crate) fn substitute_callout(&self) -> Option<&SubstituteCalloutFn<U>> {
-        self.substitute_callout.as_deref()
     }
 
     /// `pcre2_set_substitute_case_callout()`. `None` removes the function,
@@ -331,9 +338,17 @@ impl<U: CodeUnit> MatchContext<U> {
         0
     }
 
-    /// The case callout function of a substitution, if one is set.
-    pub(crate) fn substitute_case_callout(&self) -> Option<&CaseCalloutFn<U>> {
-        self.substitute_case_callout.as_deref()
+    /// The settings of the context with its functions, for a match.
+    pub fn settings(&self) -> MatchSettings<'_, U> {
+        MatchSettings {
+            offset_limit: self.offset_limit,
+            heap_limit: self.heap_limit,
+            match_limit: self.match_limit,
+            depth_limit: self.depth_limit,
+            callout: self.callout.as_deref(),
+            substitute_callout: self.substitute_callout.as_deref(),
+            substitute_case_callout: self.substitute_case_callout.as_deref(),
+        }
     }
 
     /// The greatest offset at which a match may start, or `PCRE2_UNSET`.
@@ -384,6 +399,36 @@ impl<U: CodeUnit> MatchContext<U> {
     /// `set_depth_limit`.
     pub fn set_recursion_limit(&mut self, limit: u32) -> i32 {
         self.set_depth_limit(limit)
+    }
+}
+
+/// The settings of a match context with its functions borrowed, which a
+/// match reads. `MatchContext::settings` gives the ones of a context. The
+/// C interface makes them on the stack for each call, as the original
+/// takes no memory for them.
+#[derive(Clone, Copy)]
+pub struct MatchSettings<'a, U: CodeUnit = u8> {
+    pub offset_limit: usize,
+    pub heap_limit: u32,
+    pub match_limit: u32,
+    pub depth_limit: u32,
+    pub callout: Option<&'a CalloutFn<U>>,
+    pub substitute_callout: Option<&'a SubstituteCalloutFn<U>>,
+    pub substitute_case_callout: Option<&'a CaseCalloutFn<U>>,
+}
+
+impl<U: CodeUnit> Default for MatchSettings<'_, U> {
+    /// The settings of a default context.
+    fn default() -> Self {
+        MatchSettings {
+            offset_limit: PCRE2_UNSET,
+            heap_limit: HEAP_LIMIT,
+            match_limit: MATCH_LIMIT,
+            depth_limit: MATCH_LIMIT_DEPTH,
+            callout: None,
+            substitute_callout: None,
+            substitute_case_callout: None,
+        }
     }
 }
 

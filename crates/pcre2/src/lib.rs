@@ -46,22 +46,25 @@ mod utf;
 mod xclass;
 
 pub use code_unit::CodeUnit;
-pub use compile::{compile, compile_in, Code, CompileError, Compiled};
+pub use compile::{compile, compile_in, compile_parts, Code, CompileError, Compiled};
 pub use consts::*;
-pub use context::{CompileContext, ConvertContext, MatchContext, StackGuard};
+pub use context::{
+    CompileContext, CompileParts, ConvertContext, GuardFn, MatchContext, MatchSettings, StackGuard,
+};
 pub use convert::{pattern_convert, pattern_convert_into, ConvertError};
 pub use dfa_match::{dfa_match, dfa_match_in};
 pub use error::{error_message, get_error_message};
 pub use match_data::MatchData;
 pub use match_next::next_match;
 pub use pattern_info::{callout_enumerate, pattern_info, CalloutEnumerateBlock, PatternInfo};
-pub use r#match::callout::{Callout, CalloutBlock, OffsetVector};
+pub use r#match::callout::{Callout, CalloutBlock, CalloutFn, OffsetVector};
 pub use r#match::{match_in, match_pattern};
 pub use serialize::{
     serialize_decode, serialize_decode_in, serialize_encode, serialize_get_number_of_codes,
 };
 pub use substitute::{
-    substitute, substitute_live, SubstituteCallout, SubstituteCalloutBlock, SubstituteCaseCallout,
+    substitute, substitute_live, CaseCalloutFn, CaseText, LiveContext, SubstituteCallout,
+    SubstituteCalloutBlock, SubstituteCalloutFn, SubstituteCaseCallout,
 };
 pub use substring::{
     substring_copy_byname, substring_copy_bynumber, substring_get_byname, substring_get_bynumber,

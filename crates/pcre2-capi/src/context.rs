@@ -6,17 +6,18 @@
 //! library from the fields of the context of the caller.
 
 use std::ffi::{c_int, c_void};
-use std::sync::Arc;
+use std::marker::PhantomData;
 
-use pcre2_rs::internal::TABLES_LENGTH;
-use pcre2_rs::{CodeUnit, Tables, PCRE2_ERROR_NULL};
+use pcre2_rs::{
+    CalloutBlock, CalloutFn, CaseCalloutFn, CaseText, CodeUnit, LiveContext, MatchSettings,
+    SubstituteCalloutBlock, SubstituteCalloutFn, PCRE2_ERROR_NULL,
+};
 
 use crate::matcher::{callout_of, CalloutFnC};
 use crate::substitute::{
     case_callout_of, substitute_callout_of, CaseCalloutFnC, SubstituteCalloutFnC,
 };
 
-use crate::allocator::with_memctl;
 use crate::caller::{new_caller_object, CallerObject};
 use crate::libc;
 use crate::memctl::{FreeFn, MallocFn, Memctl};
@@ -73,8 +74,9 @@ impl CompileContext {
         }
     }
 
-    /// The context of the library with the numbers of this one.
-    fn numbers(&self) -> pcre2_rs::CompileContext {
+    /// The context of the library with the numbers of this one. The
+    /// compiler gets the tables and the guard of the caller apart from it.
+    pub fn numbers(&self) -> pcre2_rs::CompileContext {
         let mut core = pcre2_rs::CompileContext::new();
         core.set_max_pattern_length(self.max_pattern_length);
         core.set_max_pattern_compiled_length(self.max_pattern_compiled_length);
@@ -101,39 +103,15 @@ impl CompileContext {
         rc
     }
 
-    /// The context of the library for a compilation, with the guard of the
-    /// caller and a copy of the tables that the pointer of the caller has
-    /// now, which the compiler reads. The pattern itself points to the
-    /// tables of the caller. The memory of the context and of the copy is
-    /// that of Rust, as the original asks the caller for none.
-    ///
-    /// # Safety
-    ///
-    /// The tables of the caller are still alive.
-    pub unsafe fn core(&self) -> pcre2_rs::CompileContext {
-        // SAFETY: the caller promises the tables.
-        with_memctl(Memctl::DEFAULT, || unsafe { self.make_core() })
-    }
-
-    /// # Safety
-    ///
-    /// As for `core`.
-    unsafe fn make_core(&self) -> pcre2_rs::CompileContext {
-        let mut core = self.numbers();
-        if !self.tables.is_null() {
-            // SAFETY: the caller promises tables of this length.
-            let tables = unsafe { self.tables.cast::<[u8; TABLES_LENGTH]>().read_unaligned() };
-            core.set_character_tables(Some(Tables::Shared(Arc::new(tables))));
-        }
-        if let Some(guard) = self.stack_guard {
-            let data = Data(self.stack_guard_data);
-            core.set_compile_recursion_guard(Some(Arc::new(move |depth| {
-                let data = data;
-                // SAFETY: the caller of the setter promises the function.
-                unsafe { guard(depth, data.0) != 0 }
-            })));
-        }
-        core
+    /// The guard of the caller as a function of the library.
+    pub fn guard(&self) -> Option<impl Fn(u32) -> bool + Send + Sync> {
+        let guard = self.stack_guard?;
+        let data = Data(self.stack_guard_data);
+        Some(move |depth| {
+            let data = data;
+            // SAFETY: the caller of the setter promises the function.
+            unsafe { guard(depth, data.0) != 0 }
+        })
     }
 }
 
@@ -190,29 +168,66 @@ impl<U: CodeUnit> MatchContext<U> {
         rc
     }
 
-    /// The context of the library for a call, with the callouts of the
-    /// caller. The call works with it as the original copies what it needs
-    /// at the start, so that a callout may change or free the context. Its
-    /// memory is that of Rust, as the original asks the caller for none.
-    pub fn core(&self) -> pcre2_rs::MatchContext<U> {
-        with_memctl(Memctl::DEFAULT, || self.make_core())
+    /// A copy of the context for a call, with the callouts of the caller as
+    /// functions of the library. The call works with the copy as the
+    /// original copies what it needs at the start, so that a callout may
+    /// change or free the context. The copy lives on the stack, as the
+    /// original asks the caller for no memory for it.
+    pub fn live(&self) -> impl LiveContext<U> {
+        let (data, substitute_data, case_data) = (
+            self.callout_data,
+            self.substitute_callout_data,
+            self.substitute_case_callout_data,
+        );
+        Live {
+            offset_limit: self.offset_limit,
+            heap_limit: self.heap_limit,
+            match_limit: self.match_limit,
+            depth_limit: self.depth_limit,
+            callout: self.callout.map(|f| callout_of(f, data)),
+            substitute_callout: self
+                .substitute_callout
+                .map(|f| substitute_callout_of(f, substitute_data)),
+            case_callout: self
+                .substitute_case_callout
+                .map(|f| case_callout_of(f, case_data)),
+            units: PhantomData,
+        }
     }
+}
 
-    fn make_core(&self) -> pcre2_rs::MatchContext<U> {
-        let mut core = self.numbers();
-        let data = self.callout_data;
-        core.set_callout(self.callout.map(|f| callout_of(f, data)));
-        let data = self.substitute_callout_data;
-        core.set_substitute_callout(
-            self.substitute_callout
-                .map(|f| substitute_callout_of(f, data)),
-        );
-        let data = self.substitute_case_callout_data;
-        core.set_substitute_case_callout(
-            self.substitute_case_callout
-                .map(|f| case_callout_of(f, data)),
-        );
-        core
+/// A copy of a match context with its callouts, see `MatchContext::live`.
+pub struct Live<U, A, B, C> {
+    offset_limit: usize,
+    heap_limit: u32,
+    match_limit: u32,
+    depth_limit: u32,
+    callout: Option<A>,
+    substitute_callout: Option<B>,
+    case_callout: Option<C>,
+    units: PhantomData<U>,
+}
+
+impl<U, A, B, C> LiveContext<U> for Live<U, A, B, C>
+where
+    U: CodeUnit,
+    A: Fn(&CalloutBlock<U>) -> i32 + Send + Sync + 'static,
+    B: Fn(&SubstituteCalloutBlock<U>) -> i32 + Send + Sync + 'static,
+    C: Fn(CaseText<'_, U>, &mut [U], i32) -> usize + Send + Sync + 'static,
+{
+    fn settings(&self) -> MatchSettings<'_, U> {
+        MatchSettings {
+            offset_limit: self.offset_limit,
+            heap_limit: self.heap_limit,
+            match_limit: self.match_limit,
+            depth_limit: self.depth_limit,
+            callout: self.callout.as_ref().map(|f| f as &CalloutFn<U>),
+            substitute_callout: self
+                .substitute_callout
+                .as_ref()
+                .map(|f| f as &SubstituteCalloutFn<U>),
+            substitute_case_callout: self.case_callout.as_ref().map(|f| f as &CaseCalloutFn<U>),
+        }
     }
 }
 
@@ -294,14 +309,11 @@ pub fn general_context_create(
             data,
             ..Memctl::DEFAULT
         },
-        _ => {
-            crate::allocator::note_caller_functions();
-            Memctl {
-                malloc: Some(malloc.unwrap_or(libc::malloc)),
-                free: Some(free.unwrap_or(libc::free)),
-                data,
-            }
-        }
+        _ => Memctl {
+            malloc: Some(malloc.unwrap_or(libc::malloc)),
+            free: Some(free.unwrap_or(libc::free)),
+            data,
+        },
     };
     new_caller_object(&memctl, GeneralContext { memctl })
 }

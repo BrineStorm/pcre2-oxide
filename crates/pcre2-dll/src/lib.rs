@@ -9,11 +9,6 @@
 
 pub use pcre2_capi::exports;
 
-// Miri refuses the allocator, see the test below, so it runs without it.
-#[cfg(not(miri))]
-#[global_allocator]
-static ALLOCATOR: pcre2_capi::Allocator = pcre2_capi::Allocator;
-
 #[cfg(test)]
 mod tests {
     use std::alloc::{alloc, dealloc, Layout};
@@ -54,11 +49,7 @@ mod tests {
         CALLS.load(Ordering::SeqCst)
     }
 
-    // The allocator frees a whole block with its header while a `Box` in
-    // it is protected, which the aliasing models of Miri refuse for any
-    // allocator with headers written in Rust.
     #[test]
-    #[cfg_attr(miri, ignore)]
     fn work_memory_comes_from_the_functions_of_the_caller() {
         let (mut error, mut offset) = (0, 0);
         let pattern = b"(?<n>a+)+b";
@@ -82,8 +73,9 @@ mod tests {
                 context,
             );
             assert!(!code.is_null());
-            // The parts of the pattern come from the caller with its block.
-            assert!(calls() - before > 1);
+            // The pattern takes one block from the caller, as in the
+            // original, and its work memory is on the stack.
+            assert_eq!(calls() - before, 1);
             let data = bits8::match_data_create_from_pattern(code, general);
             let before = calls();
             assert_eq!(
