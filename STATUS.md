@@ -255,7 +255,7 @@ The queue closes the known gaps below, in this order.
 - A repeat in an expanded pattern that does not fit into memory gives the message of the
   original with the size that the driver could not get, which depends on the memory of
   the system.
-- At a terminal the driver it reads lines like the original built without readline.
+- At a terminal the driver reads lines like the original built without readline.
   `-unittest` runs the unit tests of the original through the C interface and passes in
   every width. `tests/original_driver.txt`, written by
   `maint/original_driver.py`, checks the other options against the test program of the
