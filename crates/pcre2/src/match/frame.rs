@@ -570,14 +570,14 @@ impl<'b> Stack<'b> {
     /// The offset of a frame after the current one in the words after it.
     /// An offset that is no such frame gives one outside the words.
     #[inline(always)]
-    fn above(&self, at: usize) -> usize {
+    fn index_above(&self, at: usize) -> usize {
         at.wrapping_sub(self.below.len() + HEADER_WORDS + self.ovec.len())
     }
 
     /// A frame after the current one, which returned to it: the frame of
     /// an (*ACCEPT) in an assertion.
     pub(crate) fn frame_above(&self, at: usize) -> FrameRef<'_> {
-        View(header(self.above, self.above(at)))
+        View(header(self.above, self.index_above(at)))
     }
 
     /// The vector of offsets of the current frame, `Fovector`.
@@ -640,7 +640,7 @@ impl<'b> Stack<'b> {
     pub(crate) fn take_offsets_above(&mut self, from: usize, range: Range<usize>) {
         let vector = self
             .above
-            .get(self.above(from).saturating_add(HEADER_WORDS)..)
+            .get(self.index_above(from).saturating_add(HEADER_WORDS)..)
             .unwrap_or_default();
         if let (Some(from), Some(to)) = (vector.get(range.clone()), self.ovec.get_mut(range)) {
             to.copy_from_slice(from);
@@ -665,8 +665,9 @@ impl<'b> Stack<'b> {
     /// Makes the frame after the current one, with the part of the current
     /// one that the original copies in `RMATCH`, the fields from `eptr` on
     /// and the vector of offsets. Gives the new frame, or nothing when the
-    /// buffer has no room for it.
-    #[inline(always)]
+    /// buffer has no room for it. It is a function of its own so that the
+    /// loop of the engine stays free of the code of the copy.
+    #[inline(never)]
     pub(super) fn new_frame(&mut self) -> Option<FrameMut<'_>> {
         let words = HEADER_WORDS + self.ovec.len();
         let (frame, _) = self.above.split_at_mut_checked(words)?;

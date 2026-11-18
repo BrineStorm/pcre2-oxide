@@ -76,7 +76,10 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
     }
 
     /// `OP_END`, `OP_ACCEPT` and `OP_ASSERT_ACCEPT`. At the end of the
-    /// pattern the match is recorded and `match()` returns at once.
+    /// pattern the match is recorded and `match()` returns at once. It
+    /// runs once in a match, so the loop of the engine calls it and stays
+    /// free of its code.
+    #[inline(never)]
     pub(super) fn end(&mut self, st: &mut Stack<'_>, op: u8) -> Flow {
         let frame = st.fr();
         let (eptr, start_match) = (frame.eptr(), frame.start_match());
@@ -441,10 +444,14 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
         };
 
         let mut p = None;
+        // The position in the subject at the start of the group.
+        let mut before = 0;
         if bra != OP_BRA && bra != OP_COND {
             let n = st.fr().last_group_offset();
             let start = self.group_start(n)?;
-            let outer = st.frame(start).last_group_offset();
+            let previous = st.frame(start);
+            let outer = previous.last_group_offset();
+            before = previous.eptr();
             st.fm().set_last_group_offset(outer);
 
             // An assertion that is a condition returns a match at once,
@@ -453,7 +460,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
             if st.frame(n).group_frame_type() == GF_CONDASSERT {
                 if (bra == OP_ASSERTBACK || bra == OP_ASSERTBACK_NOT)
                     && variable_lookbehind(self)?
-                    && eptr != st.frame(start).eptr()
+                    && eptr != before
                 {
                     return FAIL;
                 }
@@ -487,7 +494,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
                 let start = p.ok_or(PCRE2_ERROR_INTERNAL)?;
                 if (bra == OP_ASSERTBACK_NA || bra == OP_ASSERTBACK)
                     && variable_lookbehind(self)?
-                    && eptr != st.frame(start).eptr()
+                    && eptr != before
                 {
                     return FAIL;
                 }
@@ -496,7 +503,6 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
                     if eptr > self.mb.last_used_ptr {
                         self.mb.last_used_ptr = eptr;
                     }
-                    let before = st.frame(start).eptr();
                     st.fm().set_eptr(before);
                 }
                 // An atomic group drops the backtracking points inside and
@@ -516,11 +522,8 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
             }
             // A negative assertion that matches fails at its level.
             OP_ASSERT_NOT | OP_ASSERTBACK_NOT => {
-                let start = p.ok_or(PCRE2_ERROR_INTERNAL)?;
-                if bra == OP_ASSERTBACK_NOT
-                    && variable_lookbehind(self)?
-                    && eptr != st.frame(start).eptr()
-                {
+                p.ok_or(PCRE2_ERROR_INTERNAL)?;
+                if bra == OP_ASSERTBACK_NOT && variable_lookbehind(self)? && eptr != before {
                     return FAIL;
                 }
                 return Err(Stop::Return(MATCH_MATCH));
@@ -542,10 +545,10 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
                 return self.rmatch_to(ecode + 1 + U::LINK_SIZE, RM39, 0);
             }
             OP_SCRIPT_RUN => {
-                let start = st.frame(p.ok_or(PCRE2_ERROR_INTERNAL)?).eptr();
+                p.ok_or(PCRE2_ERROR_INTERNAL)?;
                 // After \C in UTF mode a repeat can back off to before its
                 // start. The original checks nothing then.
-                if !script_run(self.subject, start, eptr, self.utf) {
+                if !script_run(self.subject, before, eptr, self.utf) {
                     return FAIL;
                 }
             }
@@ -557,7 +560,6 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
                     self.recursion_end(st, start);
                     return Ok(());
                 }
-                let before = st.frame(start).eptr();
                 self.capture(st, number, before)?;
             }
             _ => {}
@@ -573,7 +575,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
 
         // A repeated group that matched an empty string does not repeat,
         // which breaks endless loops.
-        let empty = p.is_some_and(|start| eptr == st.frame(start).eptr());
+        let empty = p.is_some() && eptr == before;
         if op != OP_KET && !empty {
             if op == OP_KETRMIN {
                 return self.rmatch_to(ecode + 1 + U::LINK_SIZE, RM6, 0);

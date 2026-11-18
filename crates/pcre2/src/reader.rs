@@ -27,7 +27,14 @@ fn number<U: CodeUnit>(code: &[U], index: usize, count: usize) -> u32 {
     if count == 1 {
         return unit(code, index);
     }
-    (0..count).fold(0, |value, i| value << 8 | unit(code, index + i))
+    // The code units of a number that lies inside the code are read with
+    // one test of the bounds.
+    match code.get(index..index.wrapping_add(count)) {
+        Some(units) => units
+            .iter()
+            .fold(0, |value, unit| value << 8 | unit.to_u32()),
+        None => (0..count).fold(0, |value, i| value << 8 | unit(code, index + i)),
+    }
 }
 
 /// A link, the distance to another part of the same group, `GET`.

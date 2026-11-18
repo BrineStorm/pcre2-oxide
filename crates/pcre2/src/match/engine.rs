@@ -530,6 +530,93 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
     }
 }
 
+/// Goes on with the next opcode in the loop of `run()`, or gives what
+/// stops the run of the opcodes.
+macro_rules! go {
+    ($flow:expr) => {
+        match $flow {
+            Ok(()) => continue,
+            Err(stop) => stop,
+        }
+    };
+}
+
+/// Runs the opcode `$op` at the code position of the current frame and
+/// gives what stops the run. The table stands in the loop of `run()`
+/// itself, as the opcodes of the original are cases of one function. An
+/// opcode that goes on with the next one continues the loop at once, as
+/// `break` in a case of the original does. A function that gives the flow
+/// of the opcode made the matches slower by 2 percent on average and a
+/// short match by 7 percent.
+macro_rules! execute {
+    ($core:ident, $st:ident, $op:ident) => {
+        match $op {
+            OP_CLOSE => go!(flow($core.close(&mut $st))),
+            OP_ASSERT_ACCEPT | OP_ACCEPT | OP_END => go!($core.end(&mut $st, $op)),
+            OP_ANY | OP_ALLANY | OP_ANYBYTE => go!(flow($core.any(&mut $st, $op))),
+            OP_CHAR => go!($core.char(&mut $st)),
+            OP_CHARI => go!(flow($core.chari(&mut $st))),
+            OP_NOT | OP_NOTI => go!(flow($core.not(&mut $st, $op))),
+            OP_STAR..=OP_POSUPTOI => go!(flow($core.char_repeat(&mut $st, $op))),
+            OP_NOTSTAR..=OP_NOTPOSUPTOI => go!(flow($core.not_repeat(&mut $st, $op))),
+            OP_TYPESTAR..=OP_TYPEPOSUPTO => go!(flow($core.type_repeat(&mut $st, $op))),
+            OP_CLASS | OP_NCLASS | OP_XCLASS | OP_ECLASS => go!(flow($core.class(&mut $st))),
+            OP_PROP | OP_NOTPROP => go!(flow($core.prop(&mut $st, $op))),
+            OP_EXTUNI => go!(flow($core.extuni(&mut $st))),
+            OP_NOT_DIGIT..=OP_WORDCHAR => go!($core.char_type(&mut $st, $op)),
+            OP_ANYNL => go!(flow($core.anynl(&mut $st))),
+            OP_NOT_HSPACE..=OP_VSPACE => go!(flow($core.space(&mut $st, $op))),
+            OP_BRA => go!($core.bra(&mut $st)),
+            OP_CBRA | OP_SCBRA => go!({
+                let number = $core.imm2($st.fr().ecode() + 1 + U::LINK_SIZE);
+                $core.group_loop(&mut $st, GF_CAPTURE | number)
+            }),
+            OP_ONCE | OP_SCRIPT_RUN | OP_SBRA => go!($core.group_loop(&mut $st, GF_NOCAPTURE)),
+            OP_ALT => go!($core.alt(&mut $st)),
+            OP_RECURSE => go!(flow($core.recursion(&mut $st))),
+            // The list of groups after a call is read at the end of the
+            // call. (*ACCEPT) in the call goes on at the list instead, for
+            // which the original has no case.
+            OP_CREF => Stop::Exit(PCRE2_ERROR_INTERNAL),
+            OP_ASSERT | OP_ASSERTBACK | OP_ASSERT_NA | OP_ASSERTBACK_NA => {
+                go!(flow(Ok($core.assert(&mut $st))))
+            }
+            OP_ASSERT_NOT | OP_ASSERTBACK_NOT => go!(flow(Ok($core.assert_not(&mut $st)))),
+            OP_ASSERT_SCS => go!(flow(Ok($core.assert_scs(&mut $st)))),
+            OP_COND | OP_SCOND => go!(flow($core.cond(&mut $st))),
+            OP_REVERSE => go!(flow(Ok($core.reverse(&mut $st)))),
+            OP_VREVERSE => go!(flow(Ok($core.vreverse(&mut $st)))),
+            OP_FAIL => Stop::Return(MATCH_NOMATCH),
+            OP_CALLOUT | OP_CALLOUT_STR => go!($core.callout_op(&mut $st)),
+            OP_MARK | OP_COMMIT | OP_COMMIT_ARG | OP_PRUNE | OP_PRUNE_ARG | OP_SKIP
+            | OP_SKIP_ARG | OP_THEN | OP_THEN_ARG => go!(flow(Ok($core.verb(&mut $st, $op)))),
+            OP_REF | OP_REFI | OP_DNREF | OP_DNREFI => go!(flow($core.reference(&mut $st, $op))),
+            OP_BRAZERO => go!(flow(Ok($core.brazero(&mut $st)))),
+            OP_BRAMINZERO => go!(flow(Ok($core.braminzero(&mut $st)))),
+            OP_SKIPZERO => go!(flow(Ok($core.skipzero(&mut $st)))),
+            OP_BRAPOSZERO | OP_BRAPOS | OP_SBRAPOS | OP_CBRAPOS | OP_SCBRAPOS => {
+                go!(flow(Ok($core.brapos(&mut $st, $op))))
+            }
+            OP_KET | OP_KETRMIN | OP_KETRMAX | OP_KETRPOS => go!($core.ket(&mut $st, $op)),
+            OP_CIRC | OP_SOD | OP_DOLL | OP_EOD | OP_EODN | OP_CIRCM | OP_DOLLM | OP_SOM => {
+                go!($core.anchor(&mut $st, $op))
+            }
+            OP_SET_SOM => {
+                let mut frame = $st.fm();
+                frame.set_start_match(frame.eptr());
+                frame.add_ecode(1);
+                continue;
+            }
+            OP_NOT_WORD_BOUNDARY
+            | OP_WORD_BOUNDARY
+            | OP_NOT_UCP_WORD_BOUNDARY
+            | OP_UCP_WORD_BOUNDARY => go!($core.word_boundary(&mut $st, $op)),
+            // The compiler writes no other opcode.
+            _ => Stop::Exit(PCRE2_ERROR_INTERNAL),
+        }
+    };
+}
+
 /// What the matcher does between two views of the frames, with the buffer
 /// in one piece.
 enum Whole {
@@ -600,9 +687,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                     loop {
                         let op = core.op(st.fr().ecode());
                         st.fm().set_op(op);
-                        if let Err(stop) = core.execute(&mut st, op) {
-                            break 'ops stop;
-                        }
+                        break 'ops execute!(core, st, op);
                     }
                 };
                 match stop {
@@ -660,32 +745,39 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
             // The rest goes through the matcher, which has the frames.
             self.f = f;
-            let done = match whole {
-                Whole::Recurse => {
-                    let Rmatch {
-                        ecode,
-                        eptr,
-                        rm,
-                        group,
-                    } = self.rmatch.get();
-                    self.recurse(ecode, rm, group).map(|()| {
-                        if eptr != PCRE2_UNSET {
-                            self.fm().set_eptr(eptr);
-                        }
-                    })
-                }
-                // The opcode that asked comes again and finds the result.
-                Whole::Callout => {
-                    let result = self.do_callout(self.core.callout_at);
-                    self.core.callout_result = Some(result);
-                    Ok(())
-                }
-                Whole::Accept => self.accept_in_recursion(),
-            };
-            if let Err(rc) = done {
+            if let Err(rc) = self.between_views(whole) {
                 return rc;
             }
             f = self.f;
+        }
+    }
+
+    /// Does what the opcodes cannot do on a view of one frame, with the
+    /// buffer in one piece. It is a function of its own so that the loop
+    /// of the engine stays free of its code.
+    #[inline(never)]
+    fn between_views(&mut self, whole: Whole) -> Result<(), i32> {
+        match whole {
+            Whole::Recurse => {
+                let Rmatch {
+                    ecode,
+                    eptr,
+                    rm,
+                    group,
+                } = self.rmatch.get();
+                self.recurse(ecode, rm, group)?;
+                if eptr != PCRE2_UNSET {
+                    self.fm().set_eptr(eptr);
+                }
+                Ok(())
+            }
+            // The opcode that asked comes again and finds the result.
+            Whole::Callout => {
+                let result = self.do_callout(self.core.callout_at);
+                self.core.callout_result = Some(result);
+                Ok(())
+            }
+            Whole::Accept => self.accept_in_recursion(),
         }
     }
 
@@ -795,77 +887,6 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 }
 
 impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
-    /// Runs the opcode `op` at the code position of the current frame. It
-    /// is part of the loop of `run()`, as the opcodes of the original are
-    /// cases of one function.
-    #[inline(always)]
-    fn execute(&mut self, st: &mut Stack<'_>, op: u8) -> Flow {
-        match op {
-            OP_CLOSE => flow(self.close(st)),
-            OP_ASSERT_ACCEPT | OP_ACCEPT | OP_END => self.end(st, op),
-            OP_ANY | OP_ALLANY | OP_ANYBYTE => flow(self.any(st, op)),
-            OP_CHAR => self.char(st),
-            OP_CHARI => flow(self.chari(st)),
-            OP_NOT | OP_NOTI => flow(self.not(st, op)),
-            OP_STAR..=OP_POSUPTOI => flow(self.char_repeat(st, op)),
-            OP_NOTSTAR..=OP_NOTPOSUPTOI => flow(self.not_repeat(st, op)),
-            OP_TYPESTAR..=OP_TYPEPOSUPTO => flow(self.type_repeat(st, op)),
-            OP_CLASS | OP_NCLASS | OP_XCLASS | OP_ECLASS => flow(self.class(st)),
-            OP_PROP | OP_NOTPROP => flow(self.prop(st, op)),
-            OP_EXTUNI => flow(self.extuni(st)),
-            OP_NOT_DIGIT..=OP_WORDCHAR => self.char_type(st, op),
-            OP_ANYNL => flow(self.anynl(st)),
-            OP_NOT_HSPACE..=OP_VSPACE => flow(self.space(st, op)),
-            OP_BRA => self.bra(st),
-            OP_CBRA | OP_SCBRA => {
-                let number = self.imm2(st.fr().ecode() + 1 + U::LINK_SIZE);
-                self.group_loop(st, GF_CAPTURE | number)
-            }
-            OP_ONCE | OP_SCRIPT_RUN | OP_SBRA => self.group_loop(st, GF_NOCAPTURE),
-            OP_ALT => self.alt(st),
-            OP_RECURSE => flow(self.recursion(st)),
-            // The list of groups after a call is read at the end of the
-            // call. (*ACCEPT) in the call goes on at the list instead, for
-            // which the original has no case.
-            OP_CREF => Err(Stop::Exit(PCRE2_ERROR_INTERNAL)),
-            OP_ASSERT | OP_ASSERTBACK | OP_ASSERT_NA | OP_ASSERTBACK_NA => {
-                flow(Ok(self.assert(st)))
-            }
-            OP_ASSERT_NOT | OP_ASSERTBACK_NOT => flow(Ok(self.assert_not(st))),
-            OP_ASSERT_SCS => flow(Ok(self.assert_scs(st))),
-            OP_COND | OP_SCOND => flow(self.cond(st)),
-            OP_REVERSE => flow(Ok(self.reverse(st))),
-            OP_VREVERSE => flow(Ok(self.vreverse(st))),
-            OP_FAIL => FAIL,
-            OP_CALLOUT | OP_CALLOUT_STR => self.callout_op(st),
-            OP_MARK | OP_COMMIT | OP_COMMIT_ARG | OP_PRUNE | OP_PRUNE_ARG | OP_SKIP
-            | OP_SKIP_ARG | OP_THEN | OP_THEN_ARG => flow(Ok(self.verb(st, op))),
-            OP_REF | OP_REFI | OP_DNREF | OP_DNREFI => flow(self.reference(st, op)),
-            OP_BRAZERO => flow(Ok(self.brazero(st))),
-            OP_BRAMINZERO => flow(Ok(self.braminzero(st))),
-            OP_SKIPZERO => flow(Ok(self.skipzero(st))),
-            OP_BRAPOSZERO | OP_BRAPOS | OP_SBRAPOS | OP_CBRAPOS | OP_SCBRAPOS => {
-                flow(Ok(self.brapos(st, op)))
-            }
-            OP_KET | OP_KETRMIN | OP_KETRMAX | OP_KETRPOS => self.ket(st, op),
-            OP_CIRC | OP_SOD | OP_DOLL | OP_EOD | OP_EODN | OP_CIRCM | OP_DOLLM | OP_SOM => {
-                self.anchor(st, op)
-            }
-            OP_SET_SOM => {
-                let mut frame = st.fm();
-                frame.set_start_match(frame.eptr());
-                frame.add_ecode(1);
-                Ok(())
-            }
-            OP_NOT_WORD_BOUNDARY
-            | OP_WORD_BOUNDARY
-            | OP_NOT_UCP_WORD_BOUNDARY
-            | OP_UCP_WORD_BOUNDARY => self.word_boundary(st, op),
-            // The compiler writes no other opcode.
-            _ => Err(Stop::Exit(PCRE2_ERROR_INTERNAL)),
-        }
-    }
-
     /// Takes the work of the current frame up again after `RMATCH`, with
     /// the result of the frames after it. The `L_RM` labels of the
     /// original.
