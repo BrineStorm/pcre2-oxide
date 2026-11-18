@@ -321,6 +321,34 @@ pub(crate) struct Core<'a, U: CodeUnit, D: Frames + Results<U>> {
 }
 
 impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
+    /// `RMATCH` as the flow of an opcode. A new frame goes on at `ecode`,
+    /// with a group frame type or 0, and the current frame resumes at `rm`
+    /// when it returns.
+    #[inline(always)]
+    pub fn rmatch_to(&self, ecode: usize, rm: u8, group: u32) -> Flow {
+        self.rmatch.set(Rmatch {
+            ecode,
+            eptr: PCRE2_UNSET,
+            rm,
+            group,
+        });
+        Err(Stop::Recurse)
+    }
+
+    /// `RMATCH` as the flow of an opcode after `frame_start()` ran the
+    /// simple opcodes at the start of the new frame, to the positions after
+    /// them.
+    #[inline(always)]
+    pub fn rmatch_to_start(&self, (ecode, eptr): (usize, usize), rm: u8, group: u32) -> Flow {
+        self.rmatch.set(Rmatch {
+            ecode,
+            eptr,
+            rm,
+            group,
+        });
+        Err(Stop::Recurse)
+    }
+
     /// `RMATCH`. A new frame goes on at `ecode`, with a group frame type
     /// or 0, and the current frame resumes at `rm` when it returns.
     #[inline(always)]
@@ -770,6 +798,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
     #[inline(always)]
     fn execute(&mut self, st: &mut Stack<'_>, op: u8) -> Flow {
         match op {
+            OP_CLOSE => flow(self.close(st)),
             OP_ASSERT_ACCEPT | OP_ACCEPT | OP_END => self.end(st, op),
             OP_ANY | OP_ALLANY | OP_ANYBYTE => flow(self.any(st, op)),
             OP_CHAR => self.char(st),
@@ -778,11 +807,26 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
             OP_NOT_DIGIT..=OP_WORDCHAR => self.char_type(st, op),
             OP_ANYNL => flow(self.anynl(st)),
             OP_NOT_HSPACE..=OP_VSPACE => flow(self.space(st, op)),
+            OP_BRA => self.bra(st),
+            OP_CBRA | OP_SCBRA => {
+                let number = self.imm2(st.fr().ecode() + 1 + U::LINK_SIZE);
+                self.group_loop(st, GF_CAPTURE | number)
+            }
+            OP_ONCE | OP_SCRIPT_RUN | OP_SBRA => self.group_loop(st, GF_NOCAPTURE),
+            OP_ALT => self.alt(st),
+            OP_RECURSE => flow(self.recursion(st)),
             // The list of groups after a call is read at the end of the
             // call. (*ACCEPT) in the call goes on at the list instead, for
             // which the original has no case.
             OP_CREF => Err(Stop::Exit(PCRE2_ERROR_INTERNAL)),
             OP_FAIL => FAIL,
+            OP_BRAZERO => flow(Ok(self.brazero(st))),
+            OP_BRAMINZERO => flow(Ok(self.braminzero(st))),
+            OP_SKIPZERO => flow(Ok(self.skipzero(st))),
+            OP_BRAPOSZERO | OP_BRAPOS | OP_SBRAPOS | OP_CBRAPOS | OP_SCBRAPOS => {
+                flow(Ok(self.brapos(st, op)))
+            }
+            OP_KET | OP_KETRMIN | OP_KETRMAX | OP_KETRPOS => self.ket(st, op),
             OP_CIRC | OP_SOD | OP_DOLL | OP_EOD | OP_EODN | OP_CIRCM | OP_DOLLM | OP_SOM => {
                 self.anchor(st, op)
             }
@@ -804,8 +848,17 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
     /// the result of the frames after it. The `L_RM` labels of the
     /// original.
     #[inline(always)]
-    fn resume(&mut self, _st: &mut Stack<'_>, rm: u8, rrc: i32) -> Flow {
-        Err(Stop::OldResume(rm, rrc))
+    fn resume(&mut self, st: &mut Stack<'_>, rm: u8, rrc: i32) -> Flow {
+        match rm {
+            RM1 => self.bra_resume(st, rrc),
+            RM2 => self.group_loop_resume(st, rrc),
+            RM6 | RM7 => self.ket_resume(st, rm, rrc),
+            RM8 => flow(Ok(self.brapos_resume(st, rrc))),
+            RM9 => flow(Ok(self.brazero_resume(st, rrc))),
+            RM10 => flow(Ok(self.braminzero_resume(rrc))),
+            RM11 => flow(Ok(self.recursion_resume(st, rrc))),
+            _ => Err(Stop::OldResume(rm, rrc)),
+        }
     }
 }
 
@@ -813,21 +866,12 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Runs an opcode that reaches the frames through the matcher.
     fn execute_old(&mut self, op: u8) -> StepResult {
         match op {
-            OP_CLOSE => self.close(),
             OP_STAR..=OP_POSUPTOI => self.char_repeat(op),
             OP_NOTSTAR..=OP_NOTPOSUPTOI => self.not_repeat(op),
             OP_TYPESTAR..=OP_TYPEPOSUPTO => self.type_repeat(op),
             OP_CLASS | OP_NCLASS | OP_XCLASS | OP_ECLASS => self.class(),
             OP_PROP | OP_NOTPROP => self.prop(op),
             OP_EXTUNI => self.extuni(),
-            OP_BRA => self.bra(),
-            OP_CBRA | OP_SCBRA => {
-                let number = self.imm2(self.fr().ecode() + 1 + U::LINK_SIZE);
-                self.group_loop(GF_CAPTURE | number)
-            }
-            OP_ONCE | OP_SCRIPT_RUN | OP_SBRA => self.group_loop(GF_NOCAPTURE),
-            OP_ALT => Ok(self.alt()),
-            OP_RECURSE => self.recursion(),
             OP_ASSERT | OP_ASSERTBACK | OP_ASSERT_NA | OP_ASSERTBACK_NA => Ok(self.assert()),
             OP_ASSERT_NOT | OP_ASSERTBACK_NOT => Ok(self.assert_not()),
             OP_ASSERT_SCS => Ok(self.assert_scs()),
@@ -838,13 +882,6 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             OP_MARK | OP_COMMIT | OP_COMMIT_ARG | OP_PRUNE | OP_PRUNE_ARG | OP_SKIP
             | OP_SKIP_ARG | OP_THEN | OP_THEN_ARG => Ok(self.verb(op)),
             OP_REF | OP_REFI | OP_DNREF | OP_DNREFI => self.reference(op),
-            OP_BRAZERO => Ok(self.brazero()),
-            OP_BRAMINZERO => Ok(self.braminzero()),
-            OP_SKIPZERO => Ok(self.skipzero()),
-            OP_BRAPOSZERO | OP_BRAPOS | OP_SBRAPOS | OP_CBRAPOS | OP_SCBRAPOS => {
-                Ok(self.brapos(op))
-            }
-            OP_KET | OP_KETRMIN | OP_KETRMAX | OP_KETRPOS => self.ket(op),
             // The compiler writes no other opcode.
             _ => Err(PCRE2_ERROR_INTERNAL),
         }
@@ -854,16 +891,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// matcher.
     fn resume_old(&mut self, rm: u8, rrc: i32) -> StepResult {
         match rm {
-            RM1 => self.bra_resume(rrc),
-            RM2 => self.group_loop_resume(rrc),
             RM3 => self.assert_resume(rrc),
             RM4 => Ok(self.assert_not_resume(rrc)),
             RM5 => self.cond_resume(rrc),
-            RM6 | RM7 => Ok(self.ket_resume(rm, rrc)),
-            RM8 => Ok(self.brapos_resume(rrc)),
-            RM9 => Ok(self.brazero_resume(rrc)),
-            RM10 => Ok(self.braminzero_resume(rrc)),
-            RM11 => Ok(self.recursion_resume(rrc)),
             RM12 => Ok(self.mark_resume(rrc)),
             RM13..=RM19 | RM36 => Ok(self.verb_resume(rm, rrc)),
             RM20 => self.ref_min_resume(rrc),

@@ -540,10 +540,94 @@ impl<'b> Stack<'b> {
         View(&mut *self.head)
     }
 
+    /// The frame at an offset in the buffer, for reading: the current one
+    /// or a frame before it, the start of a group.
+    #[inline(always)]
+    pub(crate) fn frame(&self, at: usize) -> FrameRef<'_> {
+        let f = self.below.len();
+        if at < f {
+            View(header(self.below, at))
+        } else if at == f {
+            View(&*self.head)
+        } else {
+            no_frame()
+        }
+    }
+
+    /// The frame at an offset in the buffer, for writing.
+    #[inline(always)]
+    pub(crate) fn frame_mut(&mut self, at: usize) -> FrameMut<'_> {
+        let f = self.below.len();
+        if at < f {
+            View(header_mut(self.below, at))
+        } else if at == f {
+            View(&mut *self.head)
+        } else {
+            no_frame()
+        }
+    }
+
     /// The vector of offsets of the current frame, `Fovector`.
     #[inline(always)]
     pub(crate) fn offsets(&self) -> &[Word] {
         self.ovec
+    }
+
+    /// Sets the pair of offsets at `at` in the vector of the current
+    /// frame. False when the vector has no such pair, which only damaged
+    /// code asks for.
+    #[inline(always)]
+    pub(crate) fn set_offset_pair(&mut self, at: usize, start: usize, end: usize) -> bool {
+        match self
+            .ovec
+            .get_mut(at..)
+            .and_then(<[Word]>::first_chunk_mut::<2>)
+        {
+            Some(pair) => {
+                pair[0].set_whole(start);
+                pair[1].set_whole(end);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Copies the first `count` offsets of the current frame to the vector
+    /// of an earlier one, as far as the vectors go.
+    pub(crate) fn give_offsets_back(&mut self, to: usize, count: usize) {
+        let from = &self.ovec[..count.min(self.ovec.len())];
+        if let Some(vector) = self.below.get_mut(to.saturating_add(HEADER_WORDS)..) {
+            for (to, from) in vector.iter_mut().zip(from) {
+                *to = *from;
+            }
+        }
+    }
+
+    /// Copies the offsets in `range` from the vector of an earlier frame
+    /// to the same places in the vector of the current one.
+    pub(crate) fn take_offsets(&mut self, from: usize, range: Range<usize>) {
+        let vector = self
+            .below
+            .get(from.saturating_add(HEADER_WORDS)..)
+            .unwrap_or_default();
+        if let (Some(from), Some(to)) = (vector.get(range.clone()), self.ovec.get_mut(range)) {
+            to.copy_from_slice(from);
+        }
+    }
+
+    /// Copies the part of a frame that a new frame takes over, the fields
+    /// from `eptr` on and the vector of offsets, from the current frame to
+    /// an earlier one.
+    pub(crate) fn copy_tail_back(&mut self, to: usize) {
+        let Some(place) = self.below.get_mut(to..) else {
+            return;
+        };
+        if let Some((head, vector)) = place.split_first_chunk_mut::<HEADER_WORDS>() {
+            head[TAIL..].copy_from_slice(&self.head[TAIL..]);
+            for (to, from) in vector.iter_mut().zip(self.ovec.iter()) {
+                *to = *from;
+            }
+        }
     }
 
     /// Makes the frame after the current one, with the part of the current
@@ -622,16 +706,6 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         self.offsets()[index].whole()
     }
 
-    /// Sets the pair of offsets at `at` in the vector of the current
-    /// frame, which the caller has checked to be inside the vector.
-    #[inline(always)]
-    pub fn set_offset_pair(&mut self, at: usize, start: usize, end: usize) {
-        let place = self.ovec(self.f);
-        let offsets = &mut self.frames.ready_mut()[place];
-        offsets[at].set_whole(start);
-        offsets[at + 1].set_whole(end);
-    }
-
     /// Copies the offsets in `range` from the vector of one frame to the
     /// same places in the vector of another.
     pub fn copy_offsets(&mut self, from: usize, to: usize, range: Range<usize>) {
@@ -639,14 +713,6 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         self.frames
             .ready_mut()
             .copy_within(from + range.start..from + range.end, to + range.start);
-    }
-
-    /// Copies the part of a frame that a new frame takes over, the fields
-    /// from `eptr` on and the vector of offsets, from the current frame to
-    /// an earlier one.
-    pub fn copy_tail_back(&mut self, to: usize) {
-        let tail = self.f + TAIL..self.f + self.frame_words;
-        self.frames.ready_mut().copy_within(tail, to + TAIL);
     }
 
     /// The words that a callout gets as its vector of offsets. They start

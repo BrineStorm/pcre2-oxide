@@ -396,7 +396,7 @@ impl<'a, U: CodeUnit> Hot<'a, U> {
     }
 }
 
-impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
+impl<'a, U: CodeUnit, D: Frames + Results<U>> Core<'a, U, D> {
     /// The parts of the match that the simple opcodes read.
     #[inline(always)]
     pub(super) fn hot(&self) -> Hot<'a, U> {
@@ -419,23 +419,24 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
             .unwrap_or(self.subject)
     }
 
-    /// Counts a frame that fails at once without making it: the room of
-    /// the frames, the limits, the last character looked at and the flag
-    /// of a backtrack for callouts, in the order of the original. `after`
-    /// is the position of the frame when it returns.
+    /// Counts a frame that fails at once without making it: the limits,
+    /// the last character looked at and the flag of a backtrack for
+    /// callouts, in the order of the original. `after` is the position of
+    /// the frame when it returns. False when the buffer has no room for
+    /// the frame. The frame is made then, which gets the room as the
+    /// original does and comes to the same failure.
     #[inline(always)]
-    pub(super) fn virtual_frame(&mut self, after: usize) -> Result<(), i32> {
-        let n = self.f + self.frame_words;
-        if n >= self.frames_ready {
-            self.make_room(n)?;
+    pub(super) fn virtual_frame(&mut self, st: &Stack<'_>, after: usize) -> Result<bool, i32> {
+        if st.f() + self.frame_words >= self.frames_ready {
+            return Ok(false);
         }
-        let rdepth = self.fr().rdepth() + 1;
+        let rdepth = st.fr().rdepth() + 1;
         self.count_frame(rdepth)?;
         if after > self.mb.last_used_ptr {
             self.mb.last_used_ptr = after;
         }
         self.mb.callout_flags |= PCRE2_CALLOUT_BACKTRACK;
-        Ok(())
+        Ok(true)
     }
 
     /// Tells whether `frame_start()` knows the opcode at `ecode`.
@@ -450,7 +451,7 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
     /// too, as a look that runs one opcode and then makes the frame saves
     /// nothing.
     #[inline(always)]
-    pub(super) fn branch_worth_a_look(&self, ecode: usize) -> bool {
+    pub(super) fn branch_worth_a_look(&self, st: &Stack<'_>, ecode: usize) -> bool {
         let op = self.op(ecode);
         if !SIMPLE[usize::from(op)] {
             return false;
@@ -461,7 +462,7 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
             return !(OP_CRSTAR..=OP_CRPOSRANGE).contains(&repeat);
         }
         if op == OP_CHAR {
-            let eptr = self.fr().eptr();
+            let eptr = st.fr().eptr();
             if let (Some(want), Some(have)) = (self.code.get(ecode + 1), self.subject.get(eptr)) {
                 let one_unit = !self.utf || U::extra_units(*want) == 0;
                 if one_unit && want == have && eptr < self.mb.end_subject {
@@ -479,10 +480,11 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
     #[inline(always)]
     pub(super) fn frame_start(
         &mut self,
+        st: &Stack<'_>,
         hot: &Hot<'a, U>,
         ecode: usize,
     ) -> Result<Option<(usize, usize)>, i32> {
-        let eptr = self.fr().eptr();
+        let eptr = st.fr().eptr();
         let op = reader::op(hot.code, ecode);
         if !PEEKABLE[usize::from(op)] {
             return Ok(Some((ecode, PCRE2_UNSET)));
@@ -499,11 +501,17 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
             }
         });
         match failed {
-            Some(position) => self.virtual_frame(position).map(|()| None),
+            Some(position) => Ok(if self.virtual_frame(st, position)? {
+                None
+            } else {
+                Some((ecode, PCRE2_UNSET))
+            }),
             None => Ok(Some((next, after))),
         }
     }
+}
 
+impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
     /// `RMATCH` to the rest of the pattern after a minimizing repeat, which
     /// resumes at `rm`. While the rest fails in the simple opcodes at its
     /// start, `next` takes one more item for the repeat as the resume
@@ -537,5 +545,18 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
     #[inline(always)]
     pub(super) fn rest_start(&mut self, hot: &Hot<'a, U>) -> Result<Option<(usize, usize)>, i32> {
         self.frame_start(hot, self.fr().ecode())
+    }
+}
+
+/// The helpers above for the opcodes that still reach the frames through
+/// the matcher.
+impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
+    pub(super) fn frame_start(
+        &mut self,
+        hot: &Hot<'a, U>,
+        ecode: usize,
+    ) -> Result<Option<(usize, usize)>, i32> {
+        let (core, st) = self.view();
+        core.frame_start(&st, hot, ecode)
     }
 }
