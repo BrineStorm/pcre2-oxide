@@ -123,8 +123,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         // The pairs after the highest capture are unset, as far as both
         // vectors reach.
         self.give_offsets();
+        let top_bracket = usize::from(self.re.top_bracket);
         let ovector = self.data.offsets();
-        let count = 2 * (usize::from(self.re.top_bracket) + 1).min(ovector.len() / 2);
+        let count = 2 * (top_bracket + 1).min(ovector.len() / 2);
         if let [start, end, ..] = ovector {
             start.set(start_match);
             end.set(eptr);

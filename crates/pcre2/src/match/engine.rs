@@ -210,9 +210,37 @@ pub(crate) struct MatchBlock {
     pub callout_flags: u32,
 }
 
-/// One match of a pattern against a subject. It keeps the frames and the
-/// match block over the attempts at all start positions.
+/// One match of a pattern against a subject, with the frames. The opcodes
+/// that still reach the frames through the matcher are its methods.
 pub(crate) struct Matcher<'a, U: CodeUnit, D: Frames + Results<U>> {
+    pub core: Core<'a, U, D>,
+    /// The buffer of the frames, `match_data->heapframes`, which the match
+    /// took out of the block of results. The frames lie in it one after
+    /// another, each `frame_words` words long.
+    pub frames: D::Buffer,
+    /// The offset of the current frame in the buffer, in words.
+    pub f: usize,
+}
+
+impl<'a, U: CodeUnit, D: Frames + Results<U>> std::ops::Deref for Matcher<'a, U, D> {
+    type Target = Core<'a, U, D>;
+
+    #[inline(always)]
+    fn deref(&self) -> &Self::Target {
+        &self.core
+    }
+}
+
+impl<U: CodeUnit, D: Frames + Results<U>> std::ops::DerefMut for Matcher<'_, U, D> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.core
+    }
+}
+
+/// One match of a pattern against a subject without its frames. It keeps
+/// the match block over the attempts at all start positions.
+pub(crate) struct Core<'a, U: CodeUnit, D: Frames + Results<U>> {
     /// The pattern. A copy of the view here makes the start of each match
     /// slower by a few nanoseconds.
     pub re: &'a RealCode<'a, U>,
@@ -222,10 +250,6 @@ pub(crate) struct Matcher<'a, U: CodeUnit, D: Frames + Results<U>> {
     pub mb: MatchBlock,
     pub utf: bool,
     pub ucp: bool,
-    /// The buffer of the frames, `match_data->heapframes`, which the match
-    /// took out of the block of results. The frames lie in it one after
-    /// another, each `frame_words` words long.
-    pub frames: D::Buffer,
     /// The block of results, which gets a larger buffer when the frames
     /// need one and the offsets of a match.
     pub data: &'a mut D,
@@ -234,8 +258,6 @@ pub(crate) struct Matcher<'a, U: CodeUnit, D: Frames + Results<U>> {
     pub frame_words: usize,
     /// The count of offsets in the vector of a frame.
     pub ovec_len: usize,
-    /// The offset of the current frame in the buffer, in words.
-    pub f: usize,
     /// The size of the buffer in bytes, `match_data->heapframes_size`.
     pub heapframes_size: usize,
     /// A new frame at an offset below this one has its room in the buffer,
@@ -610,7 +632,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         if newsize.saturating_sub(usedsize) < frame_size {
             return Err(PCRE2_ERROR_HEAPLIMIT);
         }
-        if !self.data.grow(&mut self.frames, newsize, n) {
+        if !self.core.data.grow(&mut self.frames, newsize, n) {
             return Err(PCRE2_ERROR_NOMEMORY);
         }
         self.heapframes_size = newsize;

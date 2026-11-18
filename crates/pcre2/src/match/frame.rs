@@ -557,7 +557,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     pub fn give_offsets(&mut self) {
         let place = self.ovec(self.f);
         let offsets = &self.frames.ready()[place];
-        for (to, from) in self.data.offsets().iter().skip(2).zip(offsets) {
+        for (to, from) in self.core.data.offsets().iter().skip(2).zip(offsets) {
             to.set(from.whole());
         }
     }
