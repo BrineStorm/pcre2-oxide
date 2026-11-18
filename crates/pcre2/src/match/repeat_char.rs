@@ -490,17 +490,3 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
         self.not_back(st, caseless)
     }
 }
-
-/// The helpers above for the opcodes that still reach the frames through
-/// the matcher.
-impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
-    pub(super) fn single_repeat(&mut self, op: u8, first: u8) -> (u32, u32, u8, usize) {
-        let (core, st) = self.view();
-        core.single_repeat(&st, op, first)
-    }
-
-    pub(super) fn try_rest(&mut self, rm: u8) -> Step {
-        let (core, st) = self.view();
-        core.try_rest(&st, rm)
-    }
-}

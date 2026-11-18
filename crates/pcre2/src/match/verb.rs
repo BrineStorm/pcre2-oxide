@@ -10,10 +10,10 @@ use crate::code_unit::CodeUnit;
 use crate::internal::*;
 use crate::reader;
 
-impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
+impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
     /// The code position after a verb, with its name if it has one.
-    fn after_verb(&self, op: u8) -> usize {
-        let ecode = self.fr().ecode();
+    fn after_verb(&self, st: &Stack<'_>, op: u8) -> usize {
+        let ecode = st.fr().ecode();
         let name_length = if matches!(op, OP_COMMIT | OP_PRUNE | OP_SKIP | OP_THEN) {
             0
         } else {
@@ -37,14 +37,14 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// Notes the name of a verb as the mark of the frame and of a failed
     /// match.
-    fn set_mark(&mut self) {
-        let name = self.fr().ecode() + 2;
-        self.fm().set_mark(Some(name));
+    fn set_mark(&mut self, st: &mut Stack<'_>) {
+        let name = st.fr().ecode() + 2;
+        st.fm().set_mark(Some(name));
         self.mb.nomatch_mark = Some(name);
     }
 
     /// The verbs from `OP_MARK` to `OP_THEN_ARG`.
-    pub(super) fn verb(&mut self, op: u8) -> Step {
+    pub(super) fn verb(&mut self, st: &mut Stack<'_>, op: u8) -> Step {
         let rm = match op {
             OP_MARK => RM12,
             OP_COMMIT => RM13,
@@ -57,14 +57,14 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             _ => RM19,
         };
         if matches!(op, OP_MARK | OP_COMMIT_ARG | OP_PRUNE_ARG | OP_THEN_ARG) {
-            self.set_mark();
+            self.set_mark(st);
         }
-        let next = self.after_verb(op);
+        let next = self.after_verb(st, op);
         if op == OP_SKIP_ARG {
             // A skip that a rerun of the match ignores does nothing.
             self.mb.skip_arg_count += 1;
             if self.mb.skip_arg_count <= self.mb.ignore_skip_arg {
-                self.fm().set_ecode(next);
+                st.fm().set_ecode(next);
                 return Step::Next;
             }
         }
@@ -73,9 +73,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// `RM12`, after the rest of the pattern behind a mark. A (*SKIP) with
     /// the name of this mark skips to the position of the mark.
-    pub(super) fn mark_resume(&mut self, rrc: i32) -> Step {
-        if rrc == MATCH_SKIP_ARG && self.same_name(self.fr().ecode() + 2, self.mb.verb_skip_name) {
-            self.mb.verb_skip_ptr = self.fr().eptr();
+    pub(super) fn mark_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> Step {
+        if rrc == MATCH_SKIP_ARG && self.same_name(st.fr().ecode() + 2, self.mb.verb_skip_name) {
+            self.mb.verb_skip_ptr = st.fr().eptr();
             return Step::Return(MATCH_SKIP);
         }
         Step::Return(rrc)
@@ -83,24 +83,24 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// `RM13` to `RM19` and `RM36`. When the rest of the pattern fails, the
     /// verb passes its code back with what the levels above need.
-    pub(super) fn verb_resume(&mut self, rm: u8, rrc: i32) -> Step {
+    pub(super) fn verb_resume(&mut self, st: &mut Stack<'_>, rm: u8, rrc: i32) -> Step {
         if rrc != MATCH_NOMATCH {
             return Step::Return(rrc);
         }
-        self.mb.verb_current_recurse = self.fr().current_recurse();
+        self.mb.verb_current_recurse = st.fr().current_recurse();
         let code = match rm {
             RM13 | RM36 => MATCH_COMMIT,
             RM14 | RM15 => MATCH_PRUNE,
             RM16 => {
-                self.mb.verb_skip_ptr = self.fr().eptr();
+                self.mb.verb_skip_ptr = st.fr().eptr();
                 MATCH_SKIP
             }
             RM17 => {
-                self.mb.verb_skip_name = self.fr().ecode() + 2;
+                self.mb.verb_skip_name = st.fr().ecode() + 2;
                 MATCH_SKIP_ARG
             }
             _ => {
-                self.mb.verb_ecode_ptr = self.fr().ecode();
+                self.mb.verb_ecode_ptr = st.fr().ecode();
                 MATCH_THEN
             }
         };

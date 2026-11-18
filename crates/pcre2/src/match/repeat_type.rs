@@ -16,7 +16,7 @@ use crate::internal::*;
 use crate::newline::NLTYPE_FIXED;
 use crate::xclass::{is_hspace, is_vspace};
 
-impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
+impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
     /// Tells whether a character has a type that the tables or the lists of
     /// spaces define, from `OP_NOT_DIGIT` to `OP_VSPACE` without `OP_ANY`
     /// to `OP_ANYNL`. Another opcode gives nothing, and the original
@@ -67,43 +67,43 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     }
 
     /// The repeats of a character type, `OP_TYPESTAR` to `OP_TYPEPOSUPTO`.
-    pub(super) fn type_repeat(&mut self, op: u8) -> StepResult {
-        let (min, max, reptype, ecode) = self.single_repeat(op, OP_TYPESTAR);
+    pub(super) fn type_repeat(&mut self, st: &mut Stack<'_>, op: u8) -> StepResult {
+        let (min, max, reptype, ecode) = self.single_repeat(st, op, OP_TYPESTAR);
         let ctype = self.op(ecode);
-        let mut frame = self.fm();
+        let mut frame = st.fm();
         frame.set_ecode(ecode + 1);
         let mut repeat = frame.type_repeat();
         repeat.set_min(min);
         repeat.set_max(max);
         repeat.set_ctype(u32::from(ctype));
         match ctype {
-            OP_PROP | OP_NOTPROP => return self.prop_repeat(reptype),
-            OP_EXTUNI => return self.extuni_repeat(reptype),
+            OP_PROP | OP_NOTPROP => return self.prop_repeat(st, reptype),
+            OP_EXTUNI => return self.extuni_repeat(st, reptype),
             _ => {}
         }
 
-        if let Some(outcome) = self.type_min_count(ctype, min) {
+        if let Some(outcome) = self.type_min_count(st, ctype, min) {
             return outcome;
         }
         if min == max {
             return Ok(Step::Next);
         }
         if reptype == REPTYPE_MIN {
-            return self.type_min_try();
+            return self.type_min_try(st);
         }
-        let start = self.fr().eptr();
-        self.fm().type_repeat().set_start_eptr(start);
-        self.type_max_scan(ctype, min, max)?;
+        let start = st.fr().eptr();
+        st.fm().type_repeat().set_start_eptr(start);
+        self.type_max_scan(st, ctype, min, max)?;
         if reptype == REPTYPE_POS {
             return Ok(Step::Next);
         }
-        self.type_back()
+        self.type_back(st)
     }
 
     /// Matches the least count of a type repeat. Gives the outcome of a
     /// failure. The position after a failure is where the original leaves
     /// it, which differs between the types and between the modes.
-    fn type_min_count(&mut self, ctype: u8, min: u32) -> Option<StepResult> {
+    fn type_min_count(&mut self, st: &mut Stack<'_>, ctype: u8, min: u32) -> Option<StepResult> {
         const NOMATCH: Option<StepResult> = Some(Ok(Step::Return(MATCH_NOMATCH)));
         let end = self.mb.end_subject;
         let utf = self.utf;
@@ -111,14 +111,17 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         // Code units are taken all at once. `\C` in UTF mode fails without
         // a check for a partial match, as in the original.
         if ctype == OP_ANYBYTE || (ctype == OP_ALLANY && !utf) {
-            let eptr = self.fr().eptr();
+            let eptr = st.fr().eptr();
             if min as usize > end.saturating_sub(eptr) {
                 if utf {
                     return NOMATCH;
                 }
-                return Some(self.scheck_partial().map(|()| Step::Return(MATCH_NOMATCH)));
+                return Some(
+                    self.scheck_partial(st)
+                        .map(|()| Step::Return(MATCH_NOMATCH)),
+                );
             }
-            self.fm().set_eptr(eptr + min as usize);
+            st.fm().set_eptr(eptr + min as usize);
             return None;
         }
 
@@ -126,9 +129,12 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         // types of the tables and gives a type to the ones below 128 only.
         let limit = if utf { 128 } else { 256 };
         for _ in 0..min {
-            let eptr = self.fr().eptr();
+            let eptr = st.fr().eptr();
             if eptr >= end {
-                return Some(self.scheck_partial().map(|()| Step::Return(MATCH_NOMATCH)));
+                return Some(
+                    self.scheck_partial(st)
+                        .map(|()| Step::Return(MATCH_NOMATCH)),
+                );
             }
             let cc = self.subject[eptr].to_u32();
             let in_table = cc < limit && self.ctypes(cc) & type_bit(ctype) != 0;
@@ -144,21 +150,21 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                         }
                     }
                     let after = self.after_any(eptr);
-                    self.fm().set_eptr(after);
+                    st.fm().set_eptr(after);
                 }
                 OP_ANYNL => {
-                    let fc = self.next_char();
+                    let fc = self.next_char(st);
                     if !self.is_anynl(fc) {
                         return NOMATCH;
                     }
-                    let after = self.fr().eptr();
+                    let after = st.fr().eptr();
                     if fc == 0x0d && after < end && self.subject[after].to_u32() == 0x0a {
-                        self.fm().set_eptr(after + 1);
+                        st.fm().set_eptr(after + 1);
                     }
                 }
                 // The spaces look at the character after moving past it.
                 OP_NOT_HSPACE..=OP_VSPACE => {
-                    let fc = self.next_char();
+                    let fc = self.next_char(st);
                     if self.has_type(ctype, fc) != Some(true) {
                         return NOMATCH;
                     }
@@ -168,24 +174,24 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 OP_NOT_DIGIT => {
                     if in_table {
                         if utf {
-                            self.fm().set_eptr(eptr + 1);
+                            st.fm().set_eptr(eptr + 1);
                         }
                         return NOMATCH;
                     }
-                    self.next_char();
+                    self.next_char(st);
                 }
                 OP_NOT_WHITESPACE | OP_NOT_WORDCHAR => {
                     if in_table {
                         return NOMATCH;
                     }
                     let after = self.after_any(eptr);
-                    self.fm().set_eptr(after);
+                    st.fm().set_eptr(after);
                 }
                 OP_DIGIT | OP_WHITESPACE | OP_WORDCHAR => {
                     if !in_table {
                         return NOMATCH;
                     }
-                    self.fm().set_eptr(eptr + 1);
+                    st.fm().set_eptr(eptr + 1);
                 }
                 _ => return Some(Err(PCRE2_ERROR_INTERNAL)),
             }
@@ -195,45 +201,47 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// `RM33` and `RM218`, after a try of a minimizing type repeat. In UTF
     /// mode it reads a whole character for every type, also for `\C`.
-    pub(super) fn type_min_resume(&mut self, rrc: i32) -> StepResult {
+    pub(super) fn type_min_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> StepResult {
         if rrc != MATCH_NOMATCH {
             return Ok(Step::Return(rrc));
         }
-        if !self.type_min_next()? {
+        if !self.type_min_next(st)? {
             return Ok(Step::Return(MATCH_NOMATCH));
         }
-        self.type_min_try()
+        self.type_min_try(st)
     }
 
     /// Tries the rest of the pattern after a minimizing type repeat.
     #[inline(never)]
-    fn type_min_try(&mut self) -> StepResult {
-        self.lazy_try(self.type_min_resume_point(), |m| match m.type_min_next() {
-            Ok(true) => None,
-            Ok(false) => Some(Ok(Step::Return(MATCH_NOMATCH))),
-            Err(rc) => Some(Err(rc)),
+    fn type_min_try(&mut self, st: &mut Stack<'_>) -> StepResult {
+        self.lazy_try(st, self.type_min_resume_point(), |m, st| {
+            match m.type_min_next(st) {
+                Ok(true) => None,
+                Ok(false) => Some(Ok(Step::Return(MATCH_NOMATCH))),
+                Err(rc) => Some(Err(rc)),
+            }
         })
     }
 
     /// Takes one more character for a minimizing type repeat after a try
     /// of the rest that failed. False when the repeat can take no more.
     #[inline(always)]
-    fn type_min_next(&mut self) -> Result<bool, i32> {
-        if !self.fm().type_repeat().count_up() {
+    fn type_min_next(&mut self, st: &mut Stack<'_>) -> Result<bool, i32> {
+        if !st.fm().type_repeat().count_up() {
             return Ok(false);
         }
-        let eptr = self.fr().eptr();
+        let eptr = st.fr().eptr();
         let end = self.mb.end_subject;
         if eptr >= end {
-            self.scheck_partial()?;
+            self.scheck_partial(st)?;
             return Ok(false);
         }
-        let ctype = self.fr().type_repeat().ctype() as u8;
+        let ctype = st.fr().type_repeat().ctype() as u8;
         if ctype == OP_ANY && self.is_newline(eptr) {
             return Ok(false);
         }
-        let fc = self.next_char();
-        let after = self.fr().eptr();
+        let fc = self.next_char(st);
+        let after = st.fr().eptr();
         let ok = match ctype {
             OP_ANY => {
                 // A CR at the end may start a CRLF.
@@ -251,7 +259,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             OP_ALLANY | OP_ANYBYTE => true,
             OP_ANYNL => {
                 if fc == 0x0d && after < end && self.subject[after].to_u32() == 0x0a {
-                    self.fm().set_eptr(after + 1);
+                    st.fm().set_eptr(after + 1);
                 }
                 self.is_anynl(fc)
             }
@@ -262,7 +270,13 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// Takes as many characters of a type as a maximizing repeat may, from
     /// the least count up to the greatest.
-    fn type_max_scan(&mut self, ctype: u8, min: u32, max: u32) -> Result<(), i32> {
+    fn type_max_scan(
+        &mut self,
+        st: &mut Stack<'_>,
+        ctype: u8,
+        min: u32,
+        max: u32,
+    ) -> Result<(), i32> {
         let end = self.mb.end_subject;
         let utf = self.utf;
         let count = max - min;
@@ -277,12 +291,12 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             _ => None,
         };
         if let Some(units) = units {
-            let eptr = self.fr().eptr();
+            let eptr = st.fr().eptr();
             if units > end.saturating_sub(eptr) {
-                self.fm().set_eptr(end);
-                self.scheck_partial()?;
+                st.fm().set_eptr(end);
+                self.scheck_partial(st)?;
             } else {
-                self.fm().set_eptr(eptr + units);
+                st.fm().set_eptr(eptr + units);
             }
             return Ok(());
         }
@@ -293,7 +307,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         if ctype == OP_ANY && !utf && self.mb.partial == 0 {
             let newline = self.mb.newline;
             let subject = &self.subject[..end];
-            let mut eptr = self.fr().eptr();
+            let mut eptr = st.fr().eptr();
             let stop = end.min(eptr.saturating_add(count as usize));
             while eptr < stop && newline.at(subject, eptr, false).is_none() {
                 eptr += 1;
@@ -301,7 +315,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             if eptr < stop {
                 self.is_newline(eptr);
             }
-            self.fm().set_eptr(eptr);
+            st.fm().set_eptr(eptr);
             return Ok(());
         }
 
@@ -312,7 +326,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             let bit = type_bit(ctype);
             let negated = matches!(ctype, OP_NOT_DIGIT | OP_NOT_WHITESPACE | OP_NOT_WORDCHAR);
             let types = &self.re.tables[CTYPES_OFFSET..CTYPES_OFFSET + 256];
-            let start = self.fr().eptr();
+            let start = st.fr().eptr();
             let limit = count as usize;
             let room = (end - start).min(limit);
             let run = self.subject[start..start + room]
@@ -325,20 +339,20 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                     has == negated
                 })
                 .unwrap_or(room);
-            self.fm().set_eptr(start + run);
+            st.fm().set_eptr(start + run);
             if run == room && start + room >= end && room < limit {
-                self.scheck_partial()?;
+                self.scheck_partial(st)?;
             }
             return Ok(());
         }
 
         // The position lives in a local, and the frame gets it before each
         // test that reads it there and at the end.
-        let mut eptr = self.fr().eptr();
+        let mut eptr = st.fr().eptr();
         for _ in 0..count {
             if eptr >= end {
-                self.fm().set_eptr(eptr);
-                self.scheck_partial()?;
+                st.fm().set_eptr(eptr);
+                self.scheck_partial(st)?;
                 break;
             }
             match ctype {
@@ -348,7 +362,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                         if self.is_newline(eptr) {
                             break;
                         }
-                        self.fm().set_eptr(eptr);
+                        st.fm().set_eptr(eptr);
                         self.partial_crlf(eptr)?;
                     }
                     eptr = self.after_any(eptr);
@@ -382,7 +396,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 }
             }
         }
-        self.fm().set_eptr(eptr);
+        st.fm().set_eptr(eptr);
         Ok(())
     }
 
@@ -390,33 +404,33 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// The last try goes on in this frame. After `\C` in UTF mode the start
     /// of the run may be inside a character, so a position before it ends
     /// the run too.
-    pub(super) fn type_back(&mut self) -> StepResult {
-        if self.fr().eptr() <= self.fr().type_repeat().start_eptr() {
+    pub(super) fn type_back(&mut self, st: &mut Stack<'_>) -> StepResult {
+        if st.fr().eptr() <= st.fr().type_repeat().start_eptr() {
             return Ok(Step::Next);
         }
-        if !self.peekable(self.fr().ecode()) {
-            let rm = match self.fr().type_repeat().ctype() as u8 {
+        if !self.peekable(st.fr().ecode()) {
+            let rm = match st.fr().type_repeat().ctype() as u8 {
                 OP_PROP | OP_NOTPROP => RM221,
                 _ if self.utf => RM220,
                 _ => RM34,
             };
-            return Ok(self.try_rest(rm));
+            return Ok(self.try_rest(st, rm));
         }
-        self.type_back_loop()
+        self.type_back_loop(st)
     }
 
     /// The backing off before a simple opcode. A try that fails in the
     /// simple opcodes after the repeat is counted as a frame that is not
     /// made.
     #[inline(never)]
-    fn type_back_loop(&mut self) -> StepResult {
+    fn type_back_loop(&mut self, st: &mut Stack<'_>) -> StepResult {
         let hot = self.hot();
         loop {
-            if self.fr().eptr() <= self.fr().type_repeat().start_eptr() {
+            if st.fr().eptr() <= st.fr().type_repeat().start_eptr() {
                 return Ok(Step::Next);
             }
-            if let Some(start) = self.rest_start(&hot)? {
-                let rm = match self.fr().type_repeat().ctype() as u8 {
+            if let Some(start) = self.rest_start(st, &hot)? {
+                let rm = match st.fr().type_repeat().ctype() as u8 {
                     OP_PROP | OP_NOTPROP => RM221,
                     _ if self.utf => RM220,
                     _ => RM34,
@@ -424,35 +438,35 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 return Ok(self.rmatch_at(start, rm, 0));
             }
             // A try that fails at once backs off as its resume does.
-            self.type_back_off();
+            self.type_back_off(st);
         }
     }
 
     /// Gives one character of a maximizing repeat back. `\\R` backs off
     /// over a CRLF as a whole.
     #[inline(always)]
-    fn type_back_off(&mut self) {
-        let mut eptr = self.fr().eptr() - 1;
+    fn type_back_off(&mut self, st: &mut Stack<'_>) {
+        let mut eptr = st.fr().eptr() - 1;
         if self.utf {
             eptr = back_char(self.subject, eptr);
         }
-        if self.fr().type_repeat().ctype() as u8 == OP_ANYNL
-            && eptr > self.fr().type_repeat().start_eptr()
+        if st.fr().type_repeat().ctype() as u8 == OP_ANYNL
+            && eptr > st.fr().type_repeat().start_eptr()
             && self.subject[eptr].to_u32() == 0x0a
             && self.subject[eptr - 1].to_u32() == 0x0d
         {
             eptr -= 1;
         }
-        self.fm().set_eptr(eptr);
+        st.fm().set_eptr(eptr);
     }
 
     /// `RM34`, `RM220` and `RM221`, after a try of a maximizing repeat of a
     /// type or of a property. `\R` backs off over a CRLF as a whole.
-    pub(super) fn type_max_resume(&mut self, rrc: i32) -> StepResult {
+    pub(super) fn type_max_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> StepResult {
         if rrc != MATCH_NOMATCH {
             return Ok(Step::Return(rrc));
         }
-        self.type_back_off();
-        self.type_back()
+        self.type_back_off(st);
+        self.type_back(st)
     }
 }

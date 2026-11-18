@@ -806,7 +806,10 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
             OP_NOT | OP_NOTI => flow(self.not(st, op)),
             OP_STAR..=OP_POSUPTOI => flow(self.char_repeat(st, op)),
             OP_NOTSTAR..=OP_NOTPOSUPTOI => flow(self.not_repeat(st, op)),
+            OP_TYPESTAR..=OP_TYPEPOSUPTO => flow(self.type_repeat(st, op)),
             OP_CLASS | OP_NCLASS | OP_XCLASS | OP_ECLASS => flow(self.class(st)),
+            OP_PROP | OP_NOTPROP => flow(self.prop(st, op)),
+            OP_EXTUNI => flow(self.extuni(st)),
             OP_NOT_DIGIT..=OP_WORDCHAR => self.char_type(st, op),
             OP_ANYNL => flow(self.anynl(st)),
             OP_NOT_HSPACE..=OP_VSPACE => flow(self.space(st, op)),
@@ -823,6 +826,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
             // which the original has no case.
             OP_CREF => Err(Stop::Exit(PCRE2_ERROR_INTERNAL)),
             OP_FAIL => FAIL,
+            OP_MARK | OP_COMMIT | OP_COMMIT_ARG | OP_PRUNE | OP_PRUNE_ARG | OP_SKIP
+            | OP_SKIP_ARG | OP_THEN | OP_THEN_ARG => flow(Ok(self.verb(st, op))),
+            OP_REF | OP_REFI | OP_DNREF | OP_DNREFI => flow(self.reference(st, op)),
             OP_BRAZERO => flow(Ok(self.brazero(st))),
             OP_BRAMINZERO => flow(Ok(self.braminzero(st))),
             OP_SKIPZERO => flow(Ok(self.skipzero(st))),
@@ -860,14 +866,24 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
             RM9 => flow(Ok(self.brazero_resume(st, rrc))),
             RM10 => flow(Ok(self.braminzero_resume(rrc))),
             RM11 => flow(Ok(self.recursion_resume(st, rrc))),
+            RM12 => flow(Ok(self.mark_resume(st, rrc))),
+            RM13..=RM19 | RM36 => flow(Ok(self.verb_resume(st, rm, rrc))),
+            RM20 => flow(self.ref_min_resume(st, rrc)),
+            RM21 => flow(self.ref_max_resume(st, rrc)),
+            RM22 => flow(Ok(self.ref_lengths_resume(st, rrc))),
             RM23 | RM100 | RM102 | RM200 => flow(self.class_min_resume(st, rrc)),
             RM24 | RM101 | RM103 | RM201 => flow(self.class_max_resume(st, rm, rrc)),
             RM25 | RM27 => flow(self.char_min_resume(st, rrc)),
             RM26 | RM28 => flow(self.char_max_resume(st, rrc)),
             RM29 | RM31 | RM204 | RM206 => flow(self.not_min_resume(st, rrc)),
             RM30 | RM32 | RM205 | RM207 => flow(Ok(self.not_max_resume(st, rrc))),
+            RM33 | RM218 => flow(self.type_min_resume(st, rrc)),
+            RM34 | RM220 | RM221 => flow(self.type_max_resume(st, rrc)),
             RM202 => flow(self.wide_char_min_resume(st, rrc)),
             RM203 => flow(Ok(self.wide_char_max_resume(st, rrc))),
+            RM208..=RM216 | RM222..=RM224 => flow(self.prop_min_resume(st, rm, rrc)),
+            RM217 => flow(self.extuni_min_resume(st, rrc)),
+            RM219 => flow(Ok(self.extuni_max_resume(st, rrc))),
             _ => Err(Stop::OldResume(rm, rrc)),
         }
     }
@@ -877,9 +893,6 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Runs an opcode that reaches the frames through the matcher.
     fn execute_old(&mut self, op: u8) -> StepResult {
         match op {
-            OP_TYPESTAR..=OP_TYPEPOSUPTO => self.type_repeat(op),
-            OP_PROP | OP_NOTPROP => self.prop(op),
-            OP_EXTUNI => self.extuni(),
             OP_ASSERT | OP_ASSERTBACK | OP_ASSERT_NA | OP_ASSERTBACK_NA => Ok(self.assert()),
             OP_ASSERT_NOT | OP_ASSERTBACK_NOT => Ok(self.assert_not()),
             OP_ASSERT_SCS => Ok(self.assert_scs()),
@@ -887,9 +900,6 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             OP_REVERSE => Ok(self.reverse()),
             OP_VREVERSE => Ok(self.vreverse()),
             OP_CALLOUT | OP_CALLOUT_STR => Ok(self.callout_op()),
-            OP_MARK | OP_COMMIT | OP_COMMIT_ARG | OP_PRUNE | OP_PRUNE_ARG | OP_SKIP
-            | OP_SKIP_ARG | OP_THEN | OP_THEN_ARG => Ok(self.verb(op)),
-            OP_REF | OP_REFI | OP_DNREF | OP_DNREFI => self.reference(op),
             // The compiler writes no other opcode.
             _ => Err(PCRE2_ERROR_INTERNAL),
         }
@@ -902,35 +912,11 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             RM3 => self.assert_resume(rrc),
             RM4 => Ok(self.assert_not_resume(rrc)),
             RM5 => self.cond_resume(rrc),
-            RM12 => Ok(self.mark_resume(rrc)),
-            RM13..=RM19 | RM36 => Ok(self.verb_resume(rm, rrc)),
-            RM20 => self.ref_min_resume(rrc),
-            RM21 => self.ref_max_resume(rrc),
-            RM22 => Ok(self.ref_lengths_resume(rrc)),
-            RM33 | RM218 => self.type_min_resume(rrc),
-            RM34 | RM220 | RM221 => self.type_max_resume(rrc),
             RM35 => Ok(self.scond_resume(rrc)),
             RM37 => Ok(self.vreverse_resume(rrc)),
             RM38 => self.assert_scs_resume(rrc),
             RM39 => Ok(self.scs_ket_resume(rrc)),
-            RM208..=RM216 | RM222..=RM224 => self.prop_min_resume(rm, rrc),
-            RM217 => self.extuni_min_resume(rrc),
-            RM219 => Ok(self.extuni_max_resume(rrc)),
             _ => Err(PCRE2_ERROR_INTERNAL),
         }
-    }
-}
-
-/// The helpers above for the opcodes that still reach the frames through
-/// the matcher.
-impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
-    pub fn check_partial(&mut self) -> Result<(), i32> {
-        let (core, st) = self.view();
-        core.check_partial(&st)
-    }
-
-    pub fn scheck_partial(&mut self) -> Result<(), i32> {
-        let (core, st) = self.view();
-        core.scheck_partial(&st)
     }
 }

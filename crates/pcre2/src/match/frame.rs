@@ -573,6 +573,12 @@ impl<'b> Stack<'b> {
         self.ovec
     }
 
+    /// The offset at an index of the vector of the current frame.
+    #[inline(always)]
+    pub(crate) fn offset(&self, index: usize) -> usize {
+        self.ovec[index].whole()
+    }
+
     /// Sets the pair of offsets at `at` in the vector of the current
     /// frame. False when the vector has no such pair, which only damaged
     /// code asks for.

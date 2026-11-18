@@ -37,15 +37,15 @@ fn prop_min_resume_point(ptype: u8) -> Option<u8> {
     })
 }
 
-impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
+impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
     /// Tells whether a character passes the property test of the repeat in
     /// the current frame. The frame has the opcode of the test in `ctype`,
     /// the type of the property in `byte1` and its value in `propvalue`.
     /// The original keeps the type out of the frame and has a resume point
     /// for each type instead.
-    fn passes_prop(&self, fc: u32) -> Result<bool, i32> {
-        let ptype = self.fr().byte1();
-        let repeat = self.fr().type_repeat();
+    fn passes_prop(&self, st: &Stack<'_>, fc: u32) -> Result<bool, i32> {
+        let ptype = st.fr().byte1();
+        let repeat = st.fr().type_repeat();
         let has = has_prop(fc, ptype, repeat.propvalue() as u8).ok_or(PCRE2_ERROR_INTERNAL)?;
         Ok(has != (repeat.ctype() as u8 == OP_NOTPROP))
     }
@@ -53,12 +53,12 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// One character of the least count or of a minimizing repeat. Gives
     /// the outcome of a failure. A character that fails the test leaves
     /// the position after it, as in the original.
-    fn prop_step(&mut self) -> Option<StepResult> {
-        if let Err(outcome) = self.need_char() {
+    fn prop_step(&mut self, st: &mut Stack<'_>) -> Option<StepResult> {
+        if let Err(outcome) = self.need_char(st) {
             return Some(outcome);
         }
-        let fc = self.next_char();
-        match self.passes_prop(fc) {
+        let fc = self.next_char(st);
+        match self.passes_prop(st, fc) {
             Ok(true) => None,
             Ok(false) => Some(Ok(Step::Return(MATCH_NOMATCH))),
             Err(rc) => Some(Err(rc)),
@@ -68,11 +68,11 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// A repeat of `OP_PROP` or `OP_NOTPROP`. The counts and the opcode of
     /// the test are in the frame, and the code position is at the type of
     /// the property.
-    pub(super) fn prop_repeat(&mut self, reptype: u8) -> StepResult {
-        let ecode = self.fr().ecode();
+    pub(super) fn prop_repeat(&mut self, st: &mut Stack<'_>, reptype: u8) -> StepResult {
+        let ecode = st.fr().ecode();
         let ptype = self.op(ecode);
         let value = self.op(ecode + 1);
-        let mut frame = self.fm();
+        let mut frame = st.fm();
         frame.set_ecode(ecode + 2);
         frame.set_byte1(ptype);
         let mut repeat = frame.type_repeat();
@@ -87,7 +87,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             return Err(PCRE2_ERROR_INTERNAL);
         };
         for _ in 0..min {
-            if let Some(outcome) = self.prop_step() {
+            if let Some(outcome) = self.prop_step(st) {
                 return outcome;
             }
         }
@@ -95,16 +95,16 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             return Ok(Step::Next);
         }
         if reptype == REPTYPE_MIN {
-            return Ok(self.try_rest(min_resume));
+            return Ok(self.try_rest(st, min_resume));
         }
 
-        let start = self.fr().eptr();
-        self.fm().type_repeat().set_start_eptr(start);
+        let start = st.fr().eptr();
+        st.fm().type_repeat().set_start_eptr(start);
         // The test of the property is read once, and the position lives in
         // a local until the run ends. The common types have loops of their
         // own, as in the original.
-        let negated = self.fr().type_repeat().ctype() as u8 == OP_NOTPROP;
-        let (start, count) = (self.fr().eptr(), max - min);
+        let negated = st.fr().type_repeat().ctype() as u8 == OP_NOTPROP;
+        let (start, count) = (st.fr().eptr(), max - min);
         let (eptr, at_end) = match ptype {
             PT_GC => self.prop_run(start, count, negated, |c| {
                 UCP_GENTYPE[usize::from(get_ucd(c).chartype)] == value
@@ -121,16 +121,16 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 })
             }
         };
-        self.fm().set_eptr(eptr);
+        st.fm().set_eptr(eptr);
         if at_end {
-            self.scheck_partial()?;
+            self.scheck_partial(st)?;
         }
         if reptype == REPTYPE_POS {
             return Ok(Step::Next);
         }
         // The backing off is the one of the other character types, with
         // `RM221`.
-        self.type_back()
+        self.type_back(st)
     }
 
     /// Moves past up to `count` characters that pass the test, or fail it
@@ -160,25 +160,25 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// `RM208` to `RM216` and `RM222` to `RM224`, after a try of a
     /// minimizing repeat of a property.
-    pub(super) fn prop_min_resume(&mut self, rm: u8, rrc: i32) -> StepResult {
+    pub(super) fn prop_min_resume(&mut self, st: &mut Stack<'_>, rm: u8, rrc: i32) -> StepResult {
         if rrc != MATCH_NOMATCH {
             return Ok(Step::Return(rrc));
         }
-        if !self.fm().type_repeat().count_up() {
+        if !st.fm().type_repeat().count_up() {
             return Ok(Step::Return(MATCH_NOMATCH));
         }
-        if let Some(outcome) = self.prop_step() {
+        if let Some(outcome) = self.prop_step(st) {
             return outcome;
         }
-        Ok(self.try_rest(rm))
+        Ok(self.try_rest(st, rm))
     }
 
     /// A repeat of `OP_EXTUNI`. The counts are in the frame.
-    pub(super) fn extuni_repeat(&mut self, reptype: u8) -> StepResult {
-        let repeat = self.fr().type_repeat();
+    pub(super) fn extuni_repeat(&mut self, st: &mut Stack<'_>, reptype: u8) -> StepResult {
+        let repeat = st.fr().type_repeat();
         let (min, max) = (repeat.min(), repeat.max());
         for _ in 0..min {
-            if let Some(outcome) = self.extuni_step() {
+            if let Some(outcome) = self.extuni_step(st) {
                 return outcome;
             }
         }
@@ -186,49 +186,49 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             return Ok(Step::Next);
         }
         if reptype == REPTYPE_MIN {
-            return Ok(self.try_rest(RM217));
+            return Ok(self.try_rest(st, RM217));
         }
 
-        let start = self.fr().eptr();
-        self.fm().type_repeat().set_start_eptr(start);
+        let start = st.fr().eptr();
+        st.fm().type_repeat().set_start_eptr(start);
         for _ in min..max {
             // The end of the subject ends the run without a failure.
-            if self.fr().eptr() >= self.mb.end_subject {
-                self.scheck_partial()?;
+            if st.fr().eptr() >= self.mb.end_subject {
+                self.scheck_partial(st)?;
                 break;
             }
-            if let Some(outcome) = self.extuni_step() {
+            if let Some(outcome) = self.extuni_step(st) {
                 return outcome;
             }
         }
         if reptype == REPTYPE_POS {
             return Ok(Step::Next);
         }
-        Ok(self.extuni_back())
+        Ok(self.extuni_back(st))
     }
 
     /// `RM217`, after a try of a minimizing repeat of `\X`.
-    pub(super) fn extuni_min_resume(&mut self, rrc: i32) -> StepResult {
+    pub(super) fn extuni_min_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> StepResult {
         if rrc != MATCH_NOMATCH {
             return Ok(Step::Return(rrc));
         }
-        if !self.fm().type_repeat().count_up() {
+        if !st.fm().type_repeat().count_up() {
             return Ok(Step::Return(MATCH_NOMATCH));
         }
-        if let Some(outcome) = self.extuni_step() {
+        if let Some(outcome) = self.extuni_step(st) {
             return outcome;
         }
-        Ok(self.try_rest(RM217))
+        Ok(self.try_rest(st, RM217))
     }
 
     /// The backing off of a maximizing repeat of `\X`. The last try goes
     /// on in this frame. After `\C` in UTF mode the start of the run may be
     /// inside a character, so a position before it ends the run too.
-    fn extuni_back(&mut self) -> Step {
-        if self.fr().eptr() <= self.fr().type_repeat().start_eptr() {
+    fn extuni_back(&mut self, st: &mut Stack<'_>) -> Step {
+        if st.fr().eptr() <= st.fr().type_repeat().start_eptr() {
             return Step::Next;
         }
-        self.try_rest(RM219)
+        self.try_rest(st, RM219)
     }
 
     /// The character that starts at or before a position and its start.
@@ -245,12 +245,12 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// gives back a whole grapheme cluster. It moves back over one
     /// character and then over the characters before it for as long as no
     /// break is allowed between two of them.
-    pub(super) fn extuni_max_resume(&mut self, rrc: i32) -> Step {
+    pub(super) fn extuni_max_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> Step {
         if rrc != MATCH_NOMATCH {
             return Step::Return(rrc);
         }
-        let start_eptr = self.fr().type_repeat().start_eptr();
-        let (fc, mut eptr) = self.char_back_from(self.fr().eptr() - 1);
+        let start_eptr = st.fr().type_repeat().start_eptr();
+        let (fc, mut eptr) = self.char_back_from(st.fr().eptr() - 1);
         let mut rgb = ucd_graphbreak(fc);
         while eptr > start_eptr {
             let (fc, fptr) = self.char_back_from(eptr - 1);
@@ -261,7 +261,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             eptr = fptr;
             rgb = lgb;
         }
-        self.fm().set_eptr(eptr);
-        self.extuni_back()
+        st.fm().set_eptr(eptr);
+        self.extuni_back(st)
     }
 }

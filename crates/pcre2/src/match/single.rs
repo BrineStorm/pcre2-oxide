@@ -3,9 +3,7 @@
 //! `OP_NOTI`, from `OP_NOT_DIGIT` to `OP_VSPACE`, `OP_CLASS` and the
 //! assertions from `OP_CIRC` to the word boundaries.
 
-use super::engine::{
-    Core, Flow, Frames, Matcher, Results, Stack, Step, StepResult, FAIL, MATCH_NOMATCH,
-};
+use super::engine::{Core, Flow, Frames, Results, Stack, Step, StepResult, FAIL, MATCH_NOMATCH};
 use super::hot::has_ctype;
 use crate::code_unit::skip_continuation;
 use crate::code_unit::CodeUnit;
@@ -395,19 +393,5 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
         }
         st.fm().add_ecode(1);
         Ok(())
-    }
-}
-
-/// The helpers above for the opcodes that still reach the frames through
-/// the matcher.
-impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
-    pub(super) fn need_char(&mut self) -> Result<(), StepResult> {
-        let (core, mut st) = self.view();
-        core.need_char(&mut st)
-    }
-
-    pub(super) fn next_char(&mut self) -> u32 {
-        let (core, mut st) = self.view();
-        core.next_char(&mut st)
     }
 }
