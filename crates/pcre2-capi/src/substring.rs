@@ -6,7 +6,7 @@ use std::ptr;
 use pcre2_rs::*;
 
 use crate::compile::{code_ref, CodeBlock, Pattern};
-use crate::match_data::MatchDataBlock;
+use crate::match_data::{MatchDataBlock, View};
 use crate::memctl::{self, new_string};
 use crate::strings::units;
 
@@ -19,16 +19,16 @@ use crate::strings::units;
 /// last match are alive.
 unsafe fn with_match<U: CodeUnit>(
     match_data: *const MatchDataBlock<U>,
-    run: impl FnOnce(&MatchData<U>, &Pattern<'_, U>, &[U]) -> c_int,
+    run: impl FnOnce(&View<'_, U>, &Pattern<'_, U>, &[U]) -> c_int,
 ) -> c_int {
     // SAFETY: the caller promises a live block.
     let Some(block) = (unsafe { match_data.as_ref() }) else {
         return PCRE2_ERROR_NULL;
     };
     // SAFETY: the caller promises the last match.
-    match unsafe { block.last_match() } {
-        Some((code, subject)) => run(&block.data, &code, subject),
-        None if block.data.rc() < 0 => block.data.rc(),
+    match unsafe { View::of_last_match(match_data) } {
+        Some(view) => run(&view, view.pattern(), view.subject()),
+        None if block.rc < 0 => block.rc,
         None => PCRE2_ERROR_NULL,
     }
 }
@@ -139,7 +139,7 @@ pub unsafe fn get<U: CodeUnit>(
             };
             match string {
                 Ok(string) => {
-                    let block = new_string(&memctl::memctl_of(match_data.cast()), string);
+                    let block = new_string(&(*match_data).memctl, string);
                     if block.is_null() {
                         return PCRE2_ERROR_NOMEMORY;
                     }
@@ -181,7 +181,7 @@ pub unsafe fn list_get<U: CodeUnit>(
             };
             let units: usize = strings.clone().map(|string| string.len() + 1).sum();
             let size = pointers + lengths + units * size_of::<U>();
-            let block = memctl::new_with_memctl(&memctl::memctl_of(match_data.cast()), size);
+            let block = memctl::new_with_memctl(&(*match_data).memctl, size);
             if block.is_null() {
                 return PCRE2_ERROR_NOMEMORY;
             }

@@ -190,13 +190,6 @@ impl<U: CodeUnit> MatchContext<U> {
         rc
     }
 
-    /// Whether the caller set a callout of any kind.
-    pub fn has_callouts(&self) -> bool {
-        self.callout.is_some()
-            || self.substitute_callout.is_some()
-            || self.substitute_case_callout.is_some()
-    }
-
     /// The context of the library for a call, with the callouts of the
     /// caller. The call works with it as the original copies what it needs
     /// at the start, so that a callout may change or free the context. Its

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use pcre2_rs::internal::{PUBLIC_DFA_MATCH_OPTIONS, PUBLIC_MATCH_OPTIONS};
 use pcre2_rs::{
-    dfa_match_in, match_pattern, Callout, CalloutBlock, CodeUnit, MatchData, PCRE2_ERROR_BADOFFSET,
+    dfa_match_in, match_in, Callout, CalloutBlock, CodeUnit, PCRE2_ERROR_BADOFFSET,
     PCRE2_ERROR_BADOPTION, PCRE2_ERROR_DFA_WSSIZE, PCRE2_ERROR_JIT_BADOPTION, PCRE2_ERROR_NOMEMORY,
     PCRE2_ERROR_NULL,
 };
@@ -16,8 +16,8 @@ use pcre2_rs::{
 use crate::allocator::with_memctl_checked;
 use crate::compile::{code_ref, CodeBlock, Pattern};
 use crate::context::{set, Data, MatchContext};
-use crate::match_data::{run_on, MatchDataBlock};
-use crate::memctl::{self, Memctl};
+use crate::match_data::{MatchDataBlock, View};
+use crate::memctl::Memctl;
 use crate::strings::{units, within};
 
 /// The pattern and the subject of a match.
@@ -70,51 +70,36 @@ unsafe fn arguments<'a, U: CodeUnit>(
     })();
     checked.inspect_err(|&error| {
         // SAFETY: the caller promises a live block.
-        unsafe { (*match_data).data.set_rc(error) };
+        unsafe { (*match_data).rc = error };
     })
 }
 
 /// Runs a match on a block, with the memory functions of the original for
-/// the match, and notes the pattern and the subject in the block.
+/// the memory of the library during the match.
 ///
 /// # Safety
 ///
 /// `match_data` is a live block, and no reference to it is alive.
-unsafe fn run_match<U: CodeUnit>(
-    (code, subject): Arguments<'_, U>,
+unsafe fn run_match<'p, U: CodeUnit>(
+    code: Pattern<'p, U>,
     match_data: *mut MatchDataBlock<U>,
     mcontext: *const MatchContext<U>,
     memctl: Memctl,
-    run: impl FnOnce(&mut MatchData<U>, Option<&pcre2_rs::MatchContext<U>>) -> c_int,
+    run: impl FnOnce(&mut View<'p, U>, Option<&pcre2_rs::MatchContext<U>>) -> c_int,
 ) -> c_int {
     // The match works with a copy of the context, as the original copies
     // what it needs at the start. A callout may change or free the context.
     // SAFETY: the caller promises a live context or null.
     let context = unsafe { mcontext.as_ref() }.map(MatchContext::core);
-    let callouts = context
-        .as_ref()
-        .is_some_and(pcre2_rs::MatchContext::has_callouts);
-    // SAFETY: the caller promises the block. Each reference to it ends
-    // within its statement.
-    unsafe {
-        let before = (*match_data).last();
-        let frames = (*match_data).data.heapframes_size();
-        let (rc, no_memory) = with_memctl_checked(memctl, || {
-            run_on(match_data, callouts, |data| run(data, context.as_ref()))
-        });
-        (*match_data).record(before, code, subject);
-        if no_memory {
-            // A buffer of frames that the functions of the caller had no
-            // memory for came from the system. The original is left
-            // without a buffer then, and asks for one at the next match.
-            if (*match_data).data.heapframes_size() != frames {
-                (*match_data).data.reset_heapframes();
-            }
-            (*match_data).data.set_rc(PCRE2_ERROR_NOMEMORY);
-            return PCRE2_ERROR_NOMEMORY;
-        }
-        rc
+    // SAFETY: the caller promises the block.
+    let mut view = unsafe { View::new(match_data, code) };
+    let (rc, no_memory) = with_memctl_checked(memctl, || run(&mut view, context.as_ref()));
+    if no_memory {
+        // SAFETY: as above.
+        unsafe { (*match_data).rc = PCRE2_ERROR_NOMEMORY };
+        return PCRE2_ERROR_NOMEMORY;
     }
+    rc
 }
 
 /// `pcre2_match()`.
@@ -146,14 +131,10 @@ pub unsafe fn match_<U: CodeUnit>(
     // The frames of the match come from the memory functions of the block.
     // SAFETY: as above.
     unsafe {
-        let memctl = memctl::memctl_of(match_data.cast());
-        run_match(
-            (code, subject),
-            match_data,
-            mcontext,
-            memctl,
-            |data, context| match_pattern(&code, subject, start_offset, options, data, context),
-        )
+        let memctl = (*match_data).memctl;
+        run_match(code, match_data, mcontext, memctl, |data, context| {
+            match_in(&code, subject, start_offset, options, context, data)
+        })
     }
 }
 
@@ -199,30 +180,24 @@ pub unsafe fn dfa_match_<U: CodeUnit>(
             Some(context) => context.memctl,
             None => (*code.block()).memctl,
         };
-        run_match(
-            (code, subject),
-            match_data,
-            mcontext,
-            memctl,
-            |data, context| {
-                dfa_match_in(
-                    &code,
-                    subject,
-                    start_offset,
-                    options,
-                    data,
-                    context,
-                    workspace,
-                    &memctl,
-                )
-            },
-        )
+        run_match(code, match_data, mcontext, memctl, |data, context| {
+            dfa_match_in(
+                &code,
+                subject,
+                start_offset,
+                options,
+                data,
+                context,
+                workspace,
+                &memctl,
+            )
+        })
     }
 }
 
 /// `pcre2_jit_match()` of a build without JIT.
 pub fn jit_match<U: CodeUnit>(match_data: &mut MatchDataBlock<U>) -> c_int {
-    match_data.data.set_rc(PCRE2_ERROR_JIT_BADOPTION);
+    match_data.rc = PCRE2_ERROR_JIT_BADOPTION;
     PCRE2_ERROR_JIT_BADOPTION
 }
 

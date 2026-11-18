@@ -223,10 +223,10 @@ The queue closes the known gaps below, in this order.
    port with it. The contexts, compiling, a pattern as one block with the size of the
    original, its copies, serialization, the captured strings, conversion and the character
    tables make the requests of the original, which the commit checks compare. So do the
-   blocks of workspace of a DFA match, and in the library the frames of a match in one
-   buffer of the size of the original and the copy of the subject. Next are the block of
-   the match data of the C interface with its copies of the subject, substitution, a
-   library without its own allocator, and `\=memory` and `-malloc` in the driver.
+   blocks of workspace of a DFA match, the match data of the C interface in the layout of
+   the original with its frames and its copy of the subject, matching and substitution.
+   Next are a library without its own allocator, and `\=memory` and `-malloc` in the
+   driver.
 
 ## Known gaps
 

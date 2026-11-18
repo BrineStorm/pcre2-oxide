@@ -103,6 +103,22 @@ pub struct CallerBlock<T> {
 }
 
 impl<T> CallerBlock<T> {
+    /// A block of `into_raw()` back, with `capacity` values of which the
+    /// first `ready` have a value.
+    ///
+    /// # Safety
+    ///
+    /// `start` came from `memctl` with room for `capacity` values, its
+    /// first `ready` values are written, and nothing else gives it back.
+    pub unsafe fn from_raw(start: *mut T, capacity: usize, ready: usize, memctl: Memctl) -> Self {
+        CallerBlock {
+            start,
+            capacity,
+            ready,
+            memctl,
+        }
+    }
+
     /// The address of the block, for a caller that keeps the block and
     /// gives it back itself.
     pub fn into_raw(self) -> *mut T {

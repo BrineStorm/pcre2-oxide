@@ -15,7 +15,7 @@ macro_rules! exports {
         };
         use crate::match_data::{self, MatchDataBlock};
         use crate::matcher::{self, CalloutFnC};
-        use crate::memctl::{self, free_object, FreeFn, MallocFn};
+        use crate::memctl::{self, FreeFn, MallocFn};
         use crate::substitute::{self, CaseCalloutFnC, SubstituteCalloutFnC};
         use crate::{compile, convert, misc, serialize, substring};
         use pcre2_rs::PCRE2_ERROR_NULL;
@@ -343,7 +343,7 @@ macro_rules! exports {
 
         #[export_name = concat!("pcre2_match_data_free_", $w)]
         pub unsafe extern "C" fn match_data_free(match_data: *mut MatchDataBlock<U>) {
-            unsafe { free_object(match_data) }
+            unsafe { match_data::free(match_data) }
         }
 
         #[export_name = concat!("pcre2_match_", $w)]
@@ -415,7 +415,7 @@ macro_rules! exports {
         #[export_name = concat!("pcre2_get_mark_", $w)]
         pub unsafe extern "C" fn get_mark(match_data: *const MatchDataBlock<U>) -> *const U {
             match unsafe { match_data.as_ref() } {
-                Some(block) => unsafe { match_data::mark(block) },
+                Some(block) => match_data::mark(block),
                 None => std::ptr::null(),
             }
         }
@@ -431,26 +431,27 @@ macro_rules! exports {
         pub unsafe extern "C" fn get_match_data_heapframes_size(
             match_data: *const MatchDataBlock<U>,
         ) -> usize {
-            unsafe { match_data.as_ref() }.map_or(0, |block| block.data.heapframes_size())
+            unsafe { match_data.as_ref() }.map_or(0, |block| block.heapframes_size)
         }
 
         #[export_name = concat!("pcre2_get_ovector_count_", $w)]
         pub unsafe extern "C" fn get_ovector_count(match_data: *const MatchDataBlock<U>) -> u32 {
-            unsafe { match_data.as_ref() }.map_or(0, |block| block.data.ovector_count())
+            unsafe { match_data.as_ref() }.map_or(0, |block| u32::from(block.oveccount))
         }
 
         #[export_name = concat!("pcre2_get_ovector_pointer_", $w)]
         pub unsafe extern "C" fn get_ovector_pointer(
             match_data: *mut MatchDataBlock<U>,
         ) -> *mut usize {
-            unsafe { match_data.as_mut() }.map_or(std::ptr::null_mut(), |block| {
-                block.data.ovector_mut().as_mut_ptr()
-            })
+            if match_data.is_null() {
+                return std::ptr::null_mut();
+            }
+            unsafe { MatchDataBlock::ovector(match_data) }
         }
 
         #[export_name = concat!("pcre2_get_startchar_", $w)]
         pub unsafe extern "C" fn get_startchar(match_data: *const MatchDataBlock<U>) -> usize {
-            unsafe { match_data.as_ref() }.map_or(0, |block| block.data.startchar())
+            unsafe { match_data.as_ref() }.map_or(0, |block| block.startchar)
         }
 
         #[export_name = concat!("pcre2_next_match_", $w)]
@@ -459,10 +460,10 @@ macro_rules! exports {
             start_offset: *mut usize,
             options: *mut u32,
         ) -> c_int {
-            match unsafe { match_data.as_ref() } {
-                Some(block) => unsafe { match_data::next(block, start_offset, options) },
-                None => 0,
+            if match_data.is_null() {
+                return 0;
             }
+            unsafe { match_data::next(match_data, start_offset, options) }
         }
 
         // Captured strings.

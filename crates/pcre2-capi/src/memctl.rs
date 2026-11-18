@@ -17,8 +17,6 @@ use std::ffi::c_void;
 use std::mem::{align_of, size_of};
 use std::ptr;
 
-use crate::allocator::with_memctl_checked;
-
 /// A function that gets memory, `void *(*)(size_t, void *)`.
 pub type MallocFn = unsafe extern "C" fn(usize, *mut c_void) -> *mut c_void;
 
@@ -151,45 +149,6 @@ pub unsafe fn memctl_of(block: *const u8) -> Memctl {
     unsafe { base_of(block).cast::<Header>().read().memctl }
 }
 
-/// Makes a value in a new block. The memory of the parts of the value
-/// comes from the same functions as the block. Returns null when there is
-/// no memory.
-pub fn new_object<T>(memctl: &Memctl, make: impl FnOnce() -> T) -> *mut T {
-    // Memory of the caller is checked for the alignment of the header.
-    const { assert!(align_of::<T>() <= align_of::<Header>()) };
-    let block = malloc(memctl, size_of::<T>()).cast::<T>();
-    if block.is_null() {
-        return block;
-    }
-    let (value, no_memory) = with_memctl_checked(*memctl, make);
-    if no_memory {
-        // A part of the value did not fit into the memory of the caller.
-        drop(value);
-        // SAFETY: the block came from `malloc` and has no value yet.
-        unsafe { free(block.cast()) };
-        return ptr::null_mut();
-    }
-    // SAFETY: the block has room for a T and is aligned for it.
-    unsafe { block.write(value) };
-    block
-}
-
-/// Drops a value of `new_object` and frees its block. Null is ignored.
-///
-/// # Safety
-///
-/// `object` is null or came from `new_object` with the same type and was
-/// not freed.
-pub unsafe fn free_object<T>(object: *mut T) {
-    if !object.is_null() {
-        // SAFETY: the caller promises a live object of `new_object`.
-        unsafe {
-            ptr::drop_in_place(object);
-            free(object.cast());
-        }
-    }
-}
-
 /// The memory functions in front of a string, a list of strings or
 /// serialized data, which the original keeps there so that the caller can
 /// free the block with its address alone.
@@ -291,13 +250,12 @@ mod tests {
             free: Some(counting_free),
             data: ptr::without_provenance_mut(7),
         };
-        let object = new_object(&memctl, || vec![1u8, 2, 3]);
-        assert!(!object.is_null());
-        // SAFETY: the object is live.
+        let block = malloc(&memctl, 3);
+        assert!(!block.is_null());
+        // SAFETY: the block is live.
         unsafe {
-            assert_eq!(*object, [1, 2, 3]);
-            assert_eq!(memctl_of(object.cast()).data.addr(), 7);
-            free_object(object);
+            assert_eq!(memctl_of(block).data.addr(), 7);
+            free(block);
         }
         assert_eq!(CALLS.load(Ordering::SeqCst), 2);
     }

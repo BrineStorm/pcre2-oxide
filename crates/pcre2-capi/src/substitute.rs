@@ -6,17 +6,15 @@ use std::ffi::{c_int, c_void};
 use std::sync::Arc;
 
 use pcre2_rs::{
-    substitute_live, CodeUnit, MatchData, SubstituteCallout, SubstituteCalloutBlock,
-    SubstituteCaseCallout, PCRE2_ERROR_BADOFFSET, PCRE2_ERROR_BADOPTION, PCRE2_ERROR_NOMEMORY,
-    PCRE2_ERROR_NULL, PCRE2_PARTIAL_HARD, PCRE2_PARTIAL_SOFT, PCRE2_SUBSTITUTE_REPLACEMENT_ONLY,
-    PCRE2_UNSET,
+    substitute_live, CodeUnit, SubstituteCallout, SubstituteCalloutBlock, SubstituteCaseCallout,
+    PCRE2_ERROR_BADOFFSET, PCRE2_ERROR_BADOPTION, PCRE2_ERROR_NOMEMORY, PCRE2_ERROR_NULL,
+    PCRE2_PARTIAL_HARD, PCRE2_PARTIAL_SOFT, PCRE2_SUBSTITUTE_REPLACEMENT_ONLY, PCRE2_UNSET,
 };
 
 use crate::allocator::with_memctl_checked;
 use crate::compile::{code_ref, CodeBlock};
 use crate::context::{set, Data, MatchContext};
-use crate::match_data::{run_on, MatchDataBlock};
-use crate::memctl;
+use crate::match_data::{MatchDataBlock, View};
 use crate::strings::units;
 
 /// `pcre2_substitute()`. `blength` has the room of the buffer and gets the
@@ -67,11 +65,15 @@ pub unsafe fn substitute_<U: CodeUnit>(
     };
     // The memory of the substitution comes from the memory functions of
     // the match data, or else of the context, or else of the pattern, as
-    // the original makes its own match data from them.
+    // the original makes its own match data from them. The original asks
+    // the functions of the context or the pattern for the block that keeps
+    // a copy of a match of the caller. The copy has the functions of the
+    // match data then, which give it back, and the port asks them for the
+    // block too.
     // SAFETY: the caller promises live blocks or null.
     let memctl = unsafe {
         if !match_data.is_null() {
-            memctl::memctl_of(match_data.cast())
+            (*match_data).memctl
         } else if let Some(context) = mcontext.as_ref() {
             context.memctl
         } else {
@@ -90,32 +92,19 @@ pub unsafe fn substitute_<U: CodeUnit>(
         // The context of the caller is read for each match and before each
         // substitute callout, as a callout may change it.
         let context = || mcontext.as_ref().map(MatchContext::core);
-        let callouts = mcontext.as_ref().is_some_and(MatchContext::has_callouts);
-        let mut call = |data: Option<&mut MatchData<U>>| {
-            substitute_live(
-                &code,
-                subject,
-                start_offset,
-                options,
-                data,
-                &context,
-                replacement,
-                buffer,
-                blength,
-                &pcre2_rs::memory::Heap,
-            )
-        };
-        // Each reference to the block ends within its statement, so that
-        // callouts can read it.
-        let Some(before) = match_data
-            .as_mut()
-            .map(|block| block.point_to(code, subject))
-        else {
-            return call(None);
-        };
-        let rc = run_on(match_data, callouts, |data| call(Some(data)));
-        (*match_data).record(before, code, subject);
-        rc
+        let mut view = (!match_data.is_null()).then(|| View::new(match_data, code));
+        substitute_live(
+            &code,
+            subject,
+            start_offset,
+            options,
+            view.as_mut(),
+            &context,
+            replacement,
+            buffer,
+            blength,
+            &memctl,
+        )
     });
     if no_memory {
         *blength = PCRE2_UNSET;
