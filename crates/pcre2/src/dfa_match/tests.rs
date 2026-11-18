@@ -552,7 +552,7 @@ fn a_match_keeps_a_copy_of_its_subject_and_the_next_one_drops_it() {
     );
     assert_eq!(rc, 1);
     assert_eq!(data.copied_subject(), Some(&b"abbc"[..]));
-    assert_eq!(data.subject_id(), None);
+    assert_eq!(data.subject_id, None);
     assert!(data.matched_by_dfa);
     assert_eq!((data.subject_length, data.startchar), (4, 1));
 

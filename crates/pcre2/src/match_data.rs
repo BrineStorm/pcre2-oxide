@@ -10,6 +10,7 @@
 
 mod frames;
 
+use std::alloc::{handle_alloc_error, Layout};
 use std::cell::Cell;
 use std::fmt;
 
@@ -221,23 +222,21 @@ impl<U: CodeUnit, M: Memory> fmt::Debug for MatchData<U, M> {
 impl<U: CodeUnit> MatchData<U> {
     /// A block with room for `oveccount` pairs of offsets,
     /// `pcre2_match_data_create()`. The count is at least 1 and at most
-    /// 65535.
+    /// 65535. Without memory the process ends as for a collection of the
+    /// standard library, and `new_in()` gives the failure to the caller.
     pub fn new(oveccount: u32) -> Self {
-        Self::new_in(oveccount, Heap).expect("memory for the results of a match")
+        Self::new_in(oveccount, Heap).unwrap_or_else(|| {
+            let pairs = usize::from(oveccount.clamp(1, u32::from(u16::MAX)) as u16);
+            let bytes = HEADER_SIZE + 2 * pairs * size_of::<usize>();
+            let layout = Layout::from_size_align(bytes, align_of::<usize>());
+            handle_alloc_error(layout.unwrap_or(Layout::new::<usize>()))
+        })
     }
 
     /// A block with a pair for the whole match and for each capture group
     /// of a pattern, `pcre2_match_data_create_from_pattern()`.
     pub fn from_pattern<P: Compiled<U> + ?Sized>(code: &P) -> Self {
         Self::new(u32::from(code.real_code().top_bracket) + 1)
-    }
-}
-
-impl<U: CodeUnit> Clone for MatchData<U> {
-    /// A copy of the results. The frames of the last match are working
-    /// memory, which can be large, and the copy starts without them.
-    fn clone(&self) -> Self {
-        self.try_clone().expect("memory for the results of a match")
     }
 }
 
@@ -276,32 +275,6 @@ impl<U: CodeUnit, M: Memory> MatchData<U, M> {
     /// `from_pattern()` with the memory functions of the block.
     pub fn from_pattern_in<P: Compiled<U> + ?Sized>(code: &P, memory: M) -> Option<Self> {
         Self::new_in(u32::from(code.real_code().top_bracket) + 1, memory)
-    }
-
-    /// A copy of the results, as `clone()`, for a block of any memory
-    /// functions. It has the copy of the subject and no frames. Gives
-    /// nothing when they have no memory for it.
-    pub fn try_clone(&self) -> Option<Self> {
-        let mut copy = Self::new_in((self.room() / 2) as u32, self.memory.clone())?;
-        copy.block.ready_mut().copy_from_slice(self.block.ready());
-        if let Some(kept) = self.copied_subject() {
-            if !copy.keep_subject(kept) {
-                return None;
-            }
-        }
-        copy.oveccount = self.oveccount;
-        copy.rc = self.rc;
-        copy.mark_at = self.mark_at;
-        copy.subject_length = self.subject_length;
-        copy.start_offset = self.start_offset;
-        copy.leftchar = self.leftchar;
-        copy.rightchar = self.rightchar;
-        copy.startchar = self.startchar;
-        copy.options = self.options;
-        copy.code_id = self.code_id;
-        copy.subject_id = self.subject_id;
-        copy.matched_by_dfa = self.matched_by_dfa;
-        Some(copy)
     }
 
     /// The block that a substitution works in when it starts from a match
@@ -377,13 +350,6 @@ impl<U: CodeUnit, M: Memory> MatchData<U, M> {
         self.rc
     }
 
-    /// Records an error in the arguments of a match that the C interface
-    /// finds before the match, which the original keeps as the result.
-    #[doc(hidden)]
-    pub fn set_rc(&mut self, rc: i32) {
-        self.rc = rc;
-    }
-
     /// The copy of the subject that `PCRE2_COPY_MATCHED_SUBJECT` asked the
     /// last match to keep.
     pub fn copied_subject(&self) -> Option<&[U]> {
@@ -392,27 +358,6 @@ impl<U: CodeUnit, M: Memory> MatchData<U, M> {
             Kept::Empty => Some(&[]),
             Kept::Copy(block) => Some(block.ready()),
         }
-    }
-
-    /// Where the last mark of the match starts in the code of the pattern,
-    /// for the pointer of `pcre2_get_mark()`.
-    #[doc(hidden)]
-    pub fn mark_offset(&self) -> Option<usize> {
-        self.mark_at
-    }
-
-    /// The address of the code of the pattern of the last match, which
-    /// `Code::id()` gives for the same pattern, or zero before a match.
-    #[doc(hidden)]
-    pub fn code_id(&self) -> usize {
-        self.code_id
-    }
-
-    /// The address of the subject of the last match or failure to match,
-    /// unless the match kept a copy or ended with another error.
-    #[doc(hidden)]
-    pub fn subject_id(&self) -> Option<usize> {
-        self.subject_id
     }
 
     /// The last mark of the match, `pcre2_get_mark()`. The name is a part
@@ -800,21 +745,16 @@ mod tests {
         assert!(data.keep_subject(b"ab"));
         memory.take();
 
-        let copy = data.try_clone().unwrap();
-        assert_eq!(memory.take(), "+152 +2");
-        assert_eq!(
-            (copy.rc(), copy.ovector(), copy.size()),
-            (5, &[1, 2][..], 0)
-        );
-        assert_eq!(copy.copied_subject(), Some(&b"ab"[..]));
-        drop(copy);
-        assert_eq!(memory.take(), "-2 -152");
-
         let copy = MatchData::results_of(&data, 1, &memory, memory.clone()).unwrap();
         assert_eq!(
             (memory.take().as_str(), copy.copied_subject()),
             ("+136", None)
         );
-        assert_eq!((copy.rc(), copy.ovector()), (5, &[1, 2][..]));
+        assert_eq!(
+            (copy.rc(), copy.ovector(), copy.size()),
+            (5, &[1, 2][..], 0)
+        );
+        drop(copy);
+        assert_eq!(memory.take(), "-136");
     }
 }

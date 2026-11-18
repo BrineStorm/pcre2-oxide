@@ -327,7 +327,13 @@ impl<U: CodeUnit> Frames for View<'_, U> {
     fn put(&mut self, buffer: Self::Buffer, bytes: usize) {
         let ready = u32::try_from(buffer.ready().len()).unwrap_or(u32::MAX);
         let fields = self.fields_mut();
-        fields.heapframes = buffer.into_raw();
+        // A callout that matched again with this block left the buffer of
+        // that match here, which goes back before this one takes its place.
+        let left = std::mem::replace(&mut fields.heapframes, buffer.into_raw());
+        if !left.is_null() {
+            // SAFETY: the buffer came from these functions.
+            unsafe { fields.memctl.give_back(left.cast()) };
+        }
         fields.heapframes_size = bytes;
         fields.ready = ready;
     }

@@ -94,12 +94,17 @@ pub(crate) struct MatchBlock<'a, U: CodeUnit = u8> {
 ///
 /// The workspace takes the states of the match. After a partial match it
 /// has what a later call with `PCRE2_DFA_RESTART` goes on from.
-pub fn dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, D: Memory>(
+///
+/// A match context of the library has no memory functions, so the blocks
+/// of nested calls come from the memory of Rust, as for the other public
+/// functions. The original takes them from the context or the pattern,
+/// which the C interface and the test program give to `dfa_match_in()`.
+pub fn dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, DataMemory: Memory>(
     code: &P,
     subject: &[U],
     start_offset: usize,
     options: u32,
-    match_data: &mut MatchData<U, D>,
+    match_data: &mut MatchData<U, DataMemory>,
     mcontext: Option<&MatchContext<U>>,
     workspace: &mut [i32],
 ) -> i32 {

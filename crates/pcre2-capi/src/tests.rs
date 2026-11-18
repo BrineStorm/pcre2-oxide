@@ -403,6 +403,92 @@ fn callout_may_change_its_own_context() {
 }
 
 /// The memory functions of the sweep, which count the live blocks.
+#[test]
+fn a_callout_may_match_again_with_the_same_block() {
+    use std::alloc::{alloc, dealloc, Layout};
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    struct Again {
+        code: *const crate::compile::CodeBlock<u8>,
+        data: *mut crate::match_data::MatchDataBlock<u8>,
+        calls: u32,
+    }
+    unsafe extern "C" fn malloc(size: usize, live: *mut c_void) -> *mut c_void {
+        // SAFETY: the data is the count of the test, and the allocation
+        // has its size in front.
+        unsafe {
+            (*live.cast::<AtomicIsize>()).fetch_add(1, Ordering::SeqCst);
+            let block = alloc(Layout::from_size_align(size + 16, 16).unwrap());
+            block.cast::<usize>().write(size);
+            block.add(16).cast()
+        }
+    }
+    unsafe extern "C" fn free(block: *mut c_void, live: *mut c_void) {
+        if block.is_null() {
+            return;
+        }
+        // SAFETY: the block comes from `malloc`.
+        unsafe {
+            (*live.cast::<AtomicIsize>()).fetch_sub(1, Ordering::SeqCst);
+            let block = block.cast::<u8>().sub(16);
+            let size = block.cast::<usize>().read();
+            dealloc(block, Layout::from_size_align(size + 16, 16).unwrap());
+        }
+    }
+    unsafe extern "C" fn callout(
+        _: *mut crate::matcher::CalloutBlockC<u8>,
+        again: *mut c_void,
+    ) -> c_int {
+        // SAFETY: the data is the state of the test, whose pattern and
+        // block are live.
+        unsafe {
+            let again = &mut *again.cast::<Again>();
+            again.calls += 1;
+            let rc = bits8::match_(again.code, b"ab".as_ptr(), 2, 0, 0, again.data, ptr::null());
+            assert_eq!(rc, 1);
+        }
+        0
+    }
+    let live = AtomicIsize::new(0);
+    let (mut error, mut offset) = (0, 0);
+    let pattern = b"a(?C1)b";
+    // SAFETY: the pattern, the subject and the blocks live through the test.
+    unsafe {
+        let general = bits8::general_context_create(
+            Some(malloc),
+            Some(free),
+            (&raw const live).cast_mut().cast(),
+        );
+        let code = bits8::compile(
+            pattern.as_ptr(),
+            pattern.len(),
+            0,
+            &mut error,
+            &mut offset,
+            ptr::null(),
+        );
+        let data = bits8::match_data_create(4, general);
+        let mut again = Again {
+            code,
+            data,
+            calls: 0,
+        };
+        let context = bits8::match_context_create(ptr::null());
+        bits8::set_callout(context, Some(callout), (&raw mut again).cast());
+        assert_eq!(
+            bits8::match_(code, b"ab".as_ptr(), 2, 0, 0, data, context),
+            1
+        );
+        assert_eq!(again.calls, 1);
+        bits8::match_data_free(data);
+        bits8::match_context_free(context);
+        bits8::code_free(code);
+        bits8::general_context_free(general);
+        // The buffer of frames of the match in the callout went back.
+        assert_eq!(live.load(Ordering::SeqCst), 0);
+    }
+}
+
 mod counted {
     use std::alloc::{alloc, dealloc, Layout};
     use std::ffi::c_void;
