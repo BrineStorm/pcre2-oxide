@@ -533,3 +533,50 @@ fn callouts_see_the_match_and_can_end_it() {
         (1, vec![(3, 0, 0, None)])
     );
 }
+
+#[test]
+fn a_match_keeps_a_copy_of_its_subject_and_the_next_one_drops_it() {
+    // pcre2_dfa_match.c 3709-3722 and 4091-4105.
+    let code = compile(b"b+", 0, None).unwrap();
+    let mut data = MatchData::new(2);
+    let ws = &mut [0; 100];
+    let subject = b"abbc".to_vec();
+    let rc = dfa_match(
+        &code,
+        &subject,
+        0,
+        PCRE2_COPY_MATCHED_SUBJECT,
+        &mut data,
+        None,
+        ws,
+    );
+    assert_eq!(rc, 1);
+    assert_eq!(data.copied_subject(), Some(&b"abbc"[..]));
+    assert_eq!(data.subject_id(), None);
+    assert!(data.matched_by_dfa);
+    assert_eq!((data.subject_length, data.startchar), (4, 1));
+
+    // A failure to match drops the copy and points to the subject.
+    let rc = dfa_match(&code, b"xyz", 0, 0, &mut data, None, ws);
+    assert_eq!(rc, PCRE2_ERROR_NOMATCH);
+    assert_eq!(data.copied_subject(), None);
+    assert_eq!(data.subject_length, 3);
+
+    // A bad option leaves the block as it is.
+    let rc = dfa_match(&code, &subject, 9, 0, &mut data, None, ws);
+    assert_eq!((rc, data.subject_length), (PCRE2_ERROR_BADOFFSET, 3));
+
+    // An empty subject keeps an empty copy.
+    let code = compile(b"x*", 0, None).unwrap();
+    let rc = dfa_match(
+        &code,
+        b"",
+        0,
+        PCRE2_COPY_MATCHED_SUBJECT,
+        &mut data,
+        None,
+        ws,
+    );
+    assert_eq!(rc, 1);
+    assert_eq!(data.copied_subject(), Some(&b""[..]));
+}

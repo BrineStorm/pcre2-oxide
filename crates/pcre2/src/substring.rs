@@ -7,8 +7,7 @@
 use crate::code_unit::CodeUnit;
 use crate::compile::Compiled;
 use crate::consts::*;
-use crate::match_data::MatchData;
-use crate::memory::Memory;
+use crate::match_data::Results;
 use crate::name_table::NameTable;
 
 /// The entries of the name table with a name, as the indexes of the first
@@ -58,12 +57,12 @@ pub fn substring_number_from_name<U: CodeUnit, P: Compiled<U> + ?Sized>(
 /// The length of a captured string, `pcre2_substring_length_bynumber()`.
 /// The start of a match can be after its end through `\K` in an
 /// assertion, which counts as an empty string.
-pub fn substring_length_bynumber<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
-    match_data: &MatchData<U, M>,
+pub fn substring_length_bynumber<U: CodeUnit, P: Compiled<U> + ?Sized, D: Results<U> + ?Sized>(
+    match_data: &D,
     code: &P,
     number: u32,
 ) -> Result<usize, i32> {
-    let rc = match_data.rc;
+    let rc = match_data.rc();
     if rc == PCRE2_ERROR_PARTIAL {
         if number > 0 {
             return Err(PCRE2_ERROR_PARTIAL);
@@ -73,15 +72,15 @@ pub fn substring_length_bynumber<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory
     }
     // After a DFA match the vector has matches, as many as the return
     // code says, or a full vector for a return code of zero.
-    if !match_data.matched_by_dfa && number > u32::from(code.real_code().top_bracket) {
+    if !match_data.matched_by_dfa() && number > u32::from(code.real_code().top_bracket) {
         return Err(PCRE2_ERROR_NOSUBSTRING);
     }
-    if number >= u32::from(match_data.oveccount) {
+    if number >= pairs_of(match_data) {
         return Err(PCRE2_ERROR_UNAVAILABLE);
     }
     let left = match_data.ovector()[2 * number as usize];
     let right = match_data.ovector()[2 * number as usize + 1];
-    let unset = if match_data.matched_by_dfa {
+    let unset = if match_data.matched_by_dfa() {
         rc > 0 && number >= rc as u32
     } else {
         left == PCRE2_UNSET
@@ -89,15 +88,15 @@ pub fn substring_length_bynumber<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory
     if unset {
         return Err(PCRE2_ERROR_UNSET);
     }
-    if left > match_data.subject_length || right > match_data.subject_length {
+    if left > match_data.subject_length() || right > match_data.subject_length() {
         return Err(PCRE2_ERROR_INVALIDOFFSET);
     }
     Ok(right.saturating_sub(left))
 }
 
 /// A captured string as a part of the subject, which takes no memory.
-pub fn substring_ref_bynumber<'s, U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
-    match_data: &MatchData<U, M>,
+pub fn substring_ref_bynumber<'s, U: CodeUnit, P: Compiled<U> + ?Sized, D: Results<U> + ?Sized>(
+    match_data: &D,
     code: &P,
     subject: &'s [U],
     number: u32,
@@ -111,8 +110,8 @@ pub fn substring_ref_bynumber<'s, U: CodeUnit, P: Compiled<U> + ?Sized, M: Memor
 
 /// Copies a captured string into a buffer, with a zero after it,
 /// `pcre2_substring_copy_bynumber()`. Gives its length.
-pub fn substring_copy_bynumber<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
-    match_data: &MatchData<U, M>,
+pub fn substring_copy_bynumber<U: CodeUnit, P: Compiled<U> + ?Sized, D: Results<U> + ?Sized>(
+    match_data: &D,
     code: &P,
     subject: &[U],
     number: u32,
@@ -128,8 +127,8 @@ pub fn substring_copy_bynumber<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
 }
 
 /// A captured string in new memory, `pcre2_substring_get_bynumber()`.
-pub fn substring_get_bynumber<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
-    match_data: &MatchData<U, M>,
+pub fn substring_get_bynumber<U: CodeUnit, P: Compiled<U> + ?Sized, D: Results<U> + ?Sized>(
+    match_data: &D,
     code: &P,
     subject: &[U],
     number: u32,
@@ -140,18 +139,18 @@ pub fn substring_get_bynumber<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
 /// The number of the first group with a name that is set. Gives
 /// `PCRE2_ERROR_UNSET` when the ones in the vector of offsets are unset.
 /// A DFA match has no groups to find by name.
-fn first_set_number<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
-    match_data: &MatchData<U, M>,
+fn first_set_number<U: CodeUnit, P: Compiled<U> + ?Sized, D: Results<U> + ?Sized>(
+    match_data: &D,
     code: &P,
     name: &[U],
 ) -> Result<u32, i32> {
-    if match_data.matched_by_dfa {
+    if match_data.matched_by_dfa() {
         return Err(PCRE2_ERROR_DFA_UFUNC);
     }
     let (first, last) = substring_nametable_scan(code, name)?;
     let mut failure = PCRE2_ERROR_UNAVAILABLE;
     for number in NameTable::of(code.real_code()).numbers(first, last - first + 1) {
-        if number < u32::from(match_data.oveccount) {
+        if number < pairs_of(match_data) {
             if match_data.ovector()[2 * number as usize] != PCRE2_UNSET {
                 return Ok(number);
             }
@@ -163,8 +162,8 @@ fn first_set_number<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
 
 /// `pcre2_substring_length_byname()`. With duplicate names the first group
 /// that is set counts.
-pub fn substring_length_byname<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
-    match_data: &MatchData<U, M>,
+pub fn substring_length_byname<U: CodeUnit, P: Compiled<U> + ?Sized, D: Results<U> + ?Sized>(
+    match_data: &D,
     code: &P,
     name: &[U],
 ) -> Result<usize, i32> {
@@ -173,8 +172,8 @@ pub fn substring_length_byname<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
 }
 
 /// `pcre2_substring_copy_byname()`.
-pub fn substring_copy_byname<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
-    match_data: &MatchData<U, M>,
+pub fn substring_copy_byname<U: CodeUnit, P: Compiled<U> + ?Sized, D: Results<U> + ?Sized>(
+    match_data: &D,
     code: &P,
     subject: &[U],
     name: &[U],
@@ -185,8 +184,8 @@ pub fn substring_copy_byname<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
 }
 
 /// `pcre2_substring_get_byname()`.
-pub fn substring_get_byname<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
-    match_data: &MatchData<U, M>,
+pub fn substring_get_byname<U: CodeUnit, P: Compiled<U> + ?Sized, D: Results<U> + ?Sized>(
+    match_data: &D,
     code: &P,
     subject: &[U],
     name: &[U],
@@ -196,8 +195,8 @@ pub fn substring_get_byname<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
 
 /// A captured string by name as a part of the subject, which takes no
 /// memory.
-pub fn substring_ref_byname<'s, U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
-    match_data: &MatchData<U, M>,
+pub fn substring_ref_byname<'s, U: CodeUnit, P: Compiled<U> + ?Sized, D: Results<U> + ?Sized>(
+    match_data: &D,
     code: &P,
     subject: &'s [U],
     name: &[U],
@@ -209,8 +208,8 @@ pub fn substring_ref_byname<'s, U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>
 /// All captured strings, `pcre2_substring_list_get()`. An unset group gives
 /// an empty string. When the vector of offsets was too small, it gives as
 /// many as the vector has.
-pub fn substring_list_get<U: CodeUnit, M: Memory>(
-    match_data: &MatchData<U, M>,
+pub fn substring_list_get<U: CodeUnit, D: Results<U> + ?Sized>(
+    match_data: &D,
     subject: &[U],
 ) -> Result<Vec<Vec<U>>, i32> {
     Ok(substring_list_ref(match_data, subject)?
@@ -220,16 +219,16 @@ pub fn substring_list_get<U: CodeUnit, M: Memory>(
 
 /// The strings of `substring_list_get()` as parts of the subject, which
 /// take no memory.
-pub fn substring_list_ref<'a, U: CodeUnit, M: Memory>(
-    match_data: &'a MatchData<U, M>,
+pub fn substring_list_ref<'a, U: CodeUnit, D: Results<U> + ?Sized>(
+    match_data: &'a D,
     subject: &'a [U],
 ) -> Result<impl ExactSizeIterator<Item = &'a [U]> + Clone + 'a, i32> {
-    let rc = match_data.rc;
+    let rc = match_data.rc();
     if rc < 0 {
         return Err(rc);
     }
     let count = if rc == 0 {
-        usize::from(match_data.oveccount)
+        match_data.ovector().len() / 2
     } else {
         rc as usize
     };
@@ -244,12 +243,18 @@ pub fn substring_list_ref<'a, U: CodeUnit, M: Memory>(
     }))
 }
 
+/// The number of pairs in the vector of offsets of a block.
+fn pairs_of<U: CodeUnit, D: Results<U> + ?Sized>(match_data: &D) -> u32 {
+    (match_data.ovector().len() / 2) as u32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::compile::compile;
     use crate::compile::Code;
     use crate::context::CompileContext;
+    use crate::match_data::MatchData;
     use crate::r#match::match_pattern;
 
     fn matched(pattern: &[u8], options: u32, subject: &[u8]) -> (Code, MatchData) {

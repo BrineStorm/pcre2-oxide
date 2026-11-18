@@ -8,8 +8,7 @@ use crate::code_unit::skip_continuation;
 use crate::code_unit::CodeUnit;
 use crate::compile::{Compiled, RealCode};
 use crate::consts::*;
-use crate::match_data::MatchData;
-use crate::memory::Memory;
+use crate::match_data::Results;
 
 /// Moves an offset on by one character, and past a CRLF when CRLF can be a
 /// newline. The offset is before the end of the subject.
@@ -36,17 +35,17 @@ fn bumpalong<U: CodeUnit>(re: RealCode<'_, U>, subject: &[U], offset: usize) -> 
 /// one, `pcre2_next_match()`. Gives nothing after a failed match or at the
 /// end of the subject. After an empty match the next one starts at the
 /// same place and must not be empty there.
-pub fn next_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
-    match_data: &MatchData<U, M>,
+pub fn next_match<U: CodeUnit, P: Compiled<U> + ?Sized, D: Results<U> + ?Sized>(
+    match_data: &D,
     code: &P,
     subject: &[U],
 ) -> Option<(usize, u32)> {
-    if match_data.rc < 0 {
+    if match_data.rc() < 0 {
         return None;
     }
-    let start_offset = match_data.start_offset;
+    let start_offset = match_data.start_offset();
     let (start, end) = (match_data.ovector()[0], match_data.ovector()[1]);
-    let length = match_data.subject_length.min(subject.len());
+    let length = match_data.subject_length().min(subject.len());
 
     // `\K` in a lookaround can give a match that ends at the start offset
     // and is not empty. It makes no progress, so the search moves on.
@@ -70,6 +69,7 @@ pub fn next_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
 mod tests {
     use super::*;
     use crate::compile::compile;
+    use crate::match_data::MatchData;
     use crate::r#match::match_pattern;
 
     /// The matches of a global search, as their offsets.

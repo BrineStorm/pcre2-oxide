@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Compares the port with the original on random patterns and subjects.
 
-Usage: fuzz.py <libpcre2-8 shared library> [--batches N] [--seed S] [--now]
+Usage: fuzz.py <libpcre2-8 shared library> [--batches N] [--seed S] [--now] [--always]
 
 --now starts at once in quiet hours and keeps on until they end. Later quiet
-hours are kept.
+hours are kept. --always works through all quiet hours.
 
 Each batch has random cases. A case is a pattern with compile options and a
 subject with match options. The original compiles and matches it through
@@ -22,8 +22,8 @@ Differences, panics, crashes and cases that take too long go to
 target/fuzz/findings.txt, with the case in the input format of pcre2fuzz.
 A summary of each batch goes to target/fuzz/log.txt.
 
-The script does not work from midnight to 10 in the morning. In that time
-it waits.
+Without --always the script does not work from midnight to 10 in the
+morning. In that time it waits.
 """
 
 import ctypes
@@ -554,7 +554,9 @@ def culprits(cases):
     return culprits(cases[:middle]) + culprits(cases[middle:])
 
 
-def wait_for_working_hours(log, allowed_until=None):
+def wait_for_working_hours(log, allowed_until=None, always=False):
+    if always:
+        return
     start, end = QUIET_HOURS
     now = datetime.datetime.now()
     if allowed_until is not None and now < allowed_until:
@@ -593,10 +595,12 @@ def main():
         now = datetime.datetime.now()
         if start <= now.hour < end:
             allowed_until = now.replace(hour=end, minute=0, second=0, microsecond=0)
-    log(f"start, seed {seed}" + (f", quiet hours waived until {allowed_until:%H:%M}" if allowed_until else ""))
+    always = "--always" in args
+    log(f"start, seed {seed}" + (", no quiet hours" if always else
+                                 f", quiet hours waived until {allowed_until:%H:%M}" if allowed_until else ""))
     number = 0
     while batches is None or number < batches:
-        wait_for_working_hours(log, allowed_until)
+        wait_for_working_hours(log, allowed_until, always)
         refresh_program()
         number += 1
         cases = [random_case(rng, bool(library.wide)) for _ in range(BATCH)]

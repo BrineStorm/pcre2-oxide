@@ -11,6 +11,7 @@ use crate::consts::*;
 use crate::internal::*;
 use crate::memory::Memory;
 use crate::r#match::callout::CalloutBlock;
+use std::cell::Cell;
 
 /// The integers that an offset takes in a 64-bit build of the original,
 /// `OVEC_UNIT`. The heap limit counts with it.
@@ -505,10 +506,10 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
         // offsets in a block of workspace, and the callout gets the first
         // two of them, the ones it sees.
         let pair;
-        let offsets: &[usize] = match offsets {
+        let offsets: &[Cell<usize>] = match offsets {
             Offsets::Caller(offsets) => offsets,
             Offsets::Nested(_) => {
-                pair = offsets.first_pair();
+                pair = offsets.first_pair().map(Cell::new);
                 &pair
             }
         };

@@ -15,6 +15,7 @@ use super::frame::{Frame, Offsets, Store, RWS_RSIZE};
 use super::groups::{RWS_ANCHOR_SIZE, RWS_BASE_SIZE};
 use crate::levels::Levels;
 use crate::memory::{Chain, Memory};
+use std::cell::Cell;
 
 /// The count of values of the first block of workspace for nested calls,
 /// after its head.
@@ -69,7 +70,7 @@ pub(super) enum Calls {
 /// which the outermost call uses.
 pub(super) struct Caller<'c> {
     pub ws: &'c mut [i32],
-    pub ov: &'c mut [usize],
+    pub ov: &'c [Cell<usize>],
 }
 
 /// The state of the match between two runs of its loop, which a call that
@@ -119,7 +120,7 @@ pub(super) fn area<'a, M: Memory>(
     caller: &'a mut Caller<'_>,
 ) -> (&'a mut [i32], Offsets<'a>) {
     match store {
-        Store::Caller => (&mut *caller.ws, Offsets::Caller(&mut *caller.ov)),
+        Store::Caller => (&mut *caller.ws, Offsets::Caller(caller.ov)),
         Store::Nested { block, at } => {
             let values = block_values::<M>(base, blocks, block);
             let (ws, offsets) = split_area(values, at, offsetcount);

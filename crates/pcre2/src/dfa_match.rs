@@ -18,7 +18,7 @@ use crate::compile::{Compiled, RealCode};
 use crate::consts::*;
 use crate::context::MatchContext;
 use crate::internal::*;
-use crate::match_data::MatchData;
+use crate::match_data::{MatchData, Outcome, Results};
 use crate::memory::{Heap, Memory};
 use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF};
 use crate::r#match::callout::CalloutFn;
@@ -117,14 +117,15 @@ pub fn dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, D: Memory>(
 }
 
 /// `dfa_match()` with the memory functions for the blocks of workspace of
-/// nested calls that do not fit into the first one, which is on the stack.
+/// nested calls that do not fit into the first one, which is on the stack,
+/// and any block of results.
 #[allow(clippy::too_many_arguments)]
-pub fn dfa_match_in<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory, D: Memory>(
+pub fn dfa_match_in<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory, D: Results<U> + ?Sized>(
     code: &P,
     subject: &[U],
     start_offset: usize,
     options: u32,
-    match_data: &mut MatchData<U, D>,
+    match_data: &mut D,
     mcontext: Option<&MatchContext<U>>,
     workspace: &mut [i32],
     memory: &M,
@@ -139,19 +140,19 @@ pub fn dfa_match_in<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory, D: Memory>(
         workspace,
         memory,
     );
-    match_data.rc = rc;
+    match_data.set_rc(rc);
     rc
 }
 
 /// The body of `pcre2_dfa_match()`. Every result goes into the match data
 /// as its return code.
 #[allow(clippy::too_many_arguments)]
-fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory, D: Memory>(
+fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory, D: Results<U> + ?Sized>(
     code: &P,
     subject: &[U],
     start_offset: usize,
     options: u32,
-    match_data: &mut MatchData<U, D>,
+    match_data: &mut D,
     mcontext: Option<&MatchContext<U>>,
     workspace: &mut [i32],
     memory: &M,
@@ -241,15 +242,15 @@ fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory, D: Memory>(
             }
         }
         if let Err(error) = U::valid_utf(&subject[check_subject..]) {
-            match_data.startchar = check_subject + error.offset;
+            match_data.set_startchar(check_subject + error.offset);
             return error.code;
         }
     }
 
     let units = StartUnits::of(re, utf, ucp);
-    match_data.mark_at = None;
-    match_data.matched_by_dfa = true;
-    match_data.options = original_options;
+    // pcre2_dfa_match.c 3709-3722.
+    match_data.release_subject();
+    match_data.start_dfa(re.id(), original_options);
 
     let mut mb = MatchBlock {
         re,
@@ -299,23 +300,37 @@ fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory, D: Memory>(
         start_match,
         req_cu_ptr: None,
     };
-    let offsetcount = 2 * usize::from(match_data.oveccount);
     let mut caller = Caller {
         ws: workspace,
-        ov: &mut match_data.ovector_mut()[..offsetcount],
+        ov: match_data.offsets(),
     };
     let rc = run_dfa(&mut mb, &search, &mut run, &mut caller, Space::new(memory));
 
+    // pcre2_dfa_match.c 4084-4105 and NOMATCH_EXIT. Any other error leaves
+    // the block as the start of the match set it.
+    let mut outcome = Outcome {
+        rc,
+        code_id: re.id(),
+        mark: None,
+        options: original_options,
+        subject,
+        start_offset,
+        startchar: match_data.startchar(),
+        used: None,
+        dfa: true,
+    };
     if rc >= 0 || rc == PCRE2_ERROR_PARTIAL {
-        match_data.leftchar = mb.start_used_ptr;
-        match_data.rightchar = mb.last_used_ptr;
-        match_data.startchar = run.start_match;
+        outcome.used = Some((mb.start_used_ptr, mb.last_used_ptr));
+        outcome.startchar = run.start_match;
+        if rc >= 0 && options & PCRE2_COPY_MATCHED_SUBJECT != 0 && !match_data.keep_subject(subject)
+        {
+            outcome.rc = PCRE2_ERROR_NOMEMORY;
+        }
     } else if rc != PCRE2_ERROR_NOMATCH {
         return rc;
     }
-    match_data.subject_length = length;
-    match_data.start_offset = start_offset;
-    rc
+    match_data.set(&outcome);
+    outcome.rc
 }
 
 /// What the search over the start positions keeps from the start.
@@ -467,8 +482,9 @@ fn after_start<U: CodeUnit>(
 ) -> Option<i32> {
     if rc != PCRE2_ERROR_NOMATCH || search.anchored {
         if rc == PCRE2_ERROR_PARTIAL {
-            if let Some(pair) = caller.ov.get_mut(..2) {
-                pair.copy_from_slice(&[run.start_match, mb.end_subject]);
+            if let [first, second, ..] = caller.ov {
+                first.set(run.start_match);
+                second.set(mb.end_subject);
             }
         }
         return Some(rc);

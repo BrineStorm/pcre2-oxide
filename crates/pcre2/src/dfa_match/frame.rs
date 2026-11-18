@@ -4,6 +4,7 @@
 use super::INTS_PER_STATEBLOCK;
 use crate::consts::*;
 use crate::internal::NOTACHAR;
+use std::cell::Cell;
 
 /// A result of a part of `internal_dfa_match()`. An error is a value
 /// that the original returns from the middle of the function, which can
@@ -82,7 +83,9 @@ pub(super) enum Store {
 /// The vector of offsets of a call. A nested call has it in a block of
 /// workspace, where an offset takes two integers as in the original.
 pub(super) enum Offsets<'a> {
-    Caller(&'a mut [usize]),
+    /// The vector of the block of results, which a callout of a C program
+    /// may read while the match writes it.
+    Caller(&'a [Cell<usize>]),
     Nested(&'a mut [i32]),
 }
 
@@ -99,8 +102,8 @@ impl Offsets<'_> {
     pub(super) fn first_pair(&self) -> [usize; 2] {
         match self {
             Offsets::Caller(offsets) => [
-                offsets.first().copied().unwrap_or(0),
-                offsets.get(1).copied().unwrap_or(0),
+                offsets.first().map_or(0, Cell::get),
+                offsets.get(1).map_or(0, Cell::get),
             ],
             Offsets::Nested(ints) => [nested_offset(ints, 0), nested_offset(ints, 1)],
         }
@@ -109,7 +112,13 @@ impl Offsets<'_> {
     /// Moves the first `count` offsets up by two places.
     pub(super) fn shift(&mut self, count: usize) {
         match self {
-            Offsets::Caller(offsets) => offsets.copy_within(0..count, 2),
+            Offsets::Caller(offsets) => {
+                for index in (0..count).rev() {
+                    if let (Some(from), Some(to)) = (offsets.get(index), offsets.get(index + 2)) {
+                        to.set(from.get());
+                    }
+                }
+            }
             Offsets::Nested(ints) => ints.copy_within(0..2 * count, 4),
         }
     }
@@ -118,8 +127,8 @@ impl Offsets<'_> {
     pub(super) fn set(&mut self, index: usize, value: usize) {
         match self {
             Offsets::Caller(offsets) => {
-                if let Some(place) = offsets.get_mut(index) {
-                    *place = value;
+                if let Some(place) = offsets.get(index) {
+                    place.set(value);
                 }
             }
             Offsets::Nested(ints) => {

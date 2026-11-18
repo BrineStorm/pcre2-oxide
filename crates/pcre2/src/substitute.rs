@@ -21,11 +21,11 @@ use crate::context::MatchContext;
 use crate::internal::{
     CBITS_OFFSET, CBIT_LOWER, CBIT_UPPER, CTYPES_OFFSET, CTYPE_WORD, FCC_OFFSET,
 };
-use crate::match_data::MatchData;
+use crate::match_data::{mark_name, Frames, MatchData, Results};
 use crate::match_next::next_match;
 use crate::memory::{Heap, Memory};
 use crate::name_table::NameTable;
-use crate::r#match::match_pattern;
+use crate::r#match::match_in;
 use crate::substring::{substring_length_bynumber, substring_nametable_scan};
 use crate::ucd::{ucd_chartype, ucd_othercase, UCP_GENTYPE, UCP_L, UCP_LL, UCP_LU, UCP_ND};
 use std::sync::Arc;
@@ -632,9 +632,9 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
     /// Appends the string of a group, or selects the text of a condition
     /// on the group, `GROUP_SUBSTITUTE`. `ptr` is the position after the
     /// reference, which an error passes back.
-    fn group_substitute<M: Memory>(
+    fn group_substitute<D: Results<U> + ?Sized>(
         &mut self,
-        match_data: &MatchData<U, M>,
+        match_data: &D,
         group: &Group<U>,
         condition: Option<&Condition>,
         ptr: usize,
@@ -656,7 +656,7 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
                     let table = NameTable::of(code.real_code());
                     let mut found = None;
                     for number in table.numbers(first, last - first + 1) {
-                        if number < u32::from(match_data.oveccount) {
+                        if number < pairs_of(match_data) {
                             if found.is_none() {
                                 found = Some(number);
                             }
@@ -715,9 +715,9 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
     /// Handles a dollar sign in the replacement. The position is at the
     /// sign and moves after the item. Gives the group that the item refers
     /// to, or nothing when the item is done.
-    fn dollar<M: Memory>(
+    fn dollar<D: Results<U> + ?Sized>(
         &mut self,
-        match_data: &MatchData<U, M>,
+        match_data: &D,
         ptr: &mut usize,
         repend: usize,
     ) -> Result<Reference<'a, U>, Failure> {
@@ -777,7 +777,7 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
                 }
             } else {
                 // The answer needs the offsets of all groups.
-                if u32::from(match_data.oveccount) < top_bracket + 1 {
+                if pairs_of(match_data) < top_bracket + 1 {
                     return Err(at(PCRE2_ERROR_UNAVAILABLE, *ptr));
                 }
                 group = top_bracket;
@@ -904,7 +904,7 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
             if !is_mark {
                 return Err(bad(*ptr));
             }
-            if let Some(mark) = match_data.mark(self.code) {
+            if let Some(mark) = mark_name(self.code, match_data.mark_at()) {
                 self.put(mark)?;
             }
             return Ok(None);
@@ -1027,7 +1027,7 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
     /// Appends the replacement for the match in the match data. An
     /// extended replacement can have nested texts, which are processed
     /// like the replacement itself.
-    fn expand<M: Memory>(&mut self, match_data: &MatchData<U, M>) -> Result<(), Failure> {
+    fn expand<D: Results<U> + ?Sized>(&mut self, match_data: &D) -> Result<(), Failure> {
         let replacement = self.rview;
         self.forcecase = NO_CASE;
         if self.option(PCRE2_SUBSTITUTE_LITERAL) {
@@ -1087,12 +1087,12 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
 
     /// Matches and replaces, once or for every match. Gives the number of
     /// substitutions and the length of the result.
-    fn run<M: Memory>(
+    fn run<D: Frames + Results<U>>(
         &mut self,
         mut start_offset: usize,
         mut options: u32,
         mut use_existing_match: bool,
-        match_data: &mut MatchData<U, M>,
+        match_data: &mut D,
         contexts: Contexts<'_, U>,
     ) -> Result<(i32, usize), Failure> {
         let code = self.code;
@@ -1101,13 +1101,13 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
 
         if self.utf && options & PCRE2_NO_UTF_CHECK == 0 {
             if let Err(error) = U::valid_utf(self.replacement) {
-                match_data.startchar = error.offset;
-                match_data.leftchar = 0;
+                match_data.set_startchar(error.offset);
+                match_data.set_leftchar(0);
                 return Err(error.code.into());
             }
         }
         if start_offset > subject.len() {
-            match_data.leftchar = 0;
+            match_data.set_leftchar(0);
             return Err(PCRE2_ERROR_BADOFFSET.into());
         }
         if !replacement_only {
@@ -1122,17 +1122,17 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
         loop {
             let rc = if use_existing_match {
                 use_existing_match = false;
-                match_data.rc
+                match_data.rc()
             } else {
                 let mut fresh = None;
                 let mcontext = contexts.get(&mut fresh);
-                match_pattern(
+                match_in(
                     code,
                     subject,
                     start_offset,
                     options | goptions,
-                    match_data,
                     mcontext,
+                    match_data,
                 )
             };
             // The subject needs one check only.
@@ -1184,7 +1184,7 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
                         output_offsets: [output_start, self.out.offset],
                         ovector: match_data.ovector(),
                         oveccount: if rc == 0 {
-                            match_data.ovector_count()
+                            pairs_of(match_data)
                         } else {
                             rc as u32
                         },
@@ -1262,33 +1262,32 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
 /// subject, start offset and options as the substitution has. The subject
 /// can be compared by its text only when the match kept a copy of it.
 /// Otherwise the address and the length must be the same.
-fn check_existing_match<U: CodeUnit, M: Memory>(
+fn check_existing_match<U: CodeUnit, D: Results<U> + ?Sized>(
     code: &RealCode<'_, U>,
     subject: &[U],
     start_offset: usize,
     options: u32,
-    match_data: &MatchData<U, M>,
+    match_data: &D,
 ) -> Result<(), i32> {
     // A failed match may have left the rest of the match data unset.
-    if match_data.rc < 0 && match_data.rc != PCRE2_ERROR_NOMATCH {
-        return Err(match_data.rc);
+    let rc = match_data.rc();
+    if rc < 0 && rc != PCRE2_ERROR_NOMATCH {
+        return Err(rc);
     }
-    if match_data.matched_by_dfa {
+    if match_data.matched_by_dfa() {
         return Err(PCRE2_ERROR_DFA_UFUNC);
     }
-    if code.id() != match_data.code_id {
+    if code.id() != match_data.code_id() {
         return Err(PCRE2_ERROR_DIFFSUBSPATTERN);
     }
-    let same_subject = match_data.subject_id == Some(subject.as_ptr().addr())
-        || match_data.copied_subject() == Some(subject);
-    if subject.len() != match_data.subject_length || !same_subject {
+    if !match_data.is_subject(subject) {
         return Err(PCRE2_ERROR_DIFFSUBSSUBJECT);
     }
-    if start_offset != match_data.start_offset {
+    if start_offset != match_data.start_offset() {
         return Err(PCRE2_ERROR_DIFFSUBSOFFSET);
     }
     if options & !(SUBSTITUTE_OPTIONS | PCRE2_NO_UTF_CHECK)
-        != match_data.options & !PCRE2_NO_UTF_CHECK
+        != match_data.options() & !PCRE2_NO_UTF_CHECK
     {
         return Err(PCRE2_ERROR_DIFFSUBSOPTIONS);
     }
@@ -1341,16 +1340,17 @@ pub fn substitute<U: CodeUnit, P: Compiled<U> + ?Sized>(
 /// `substitute()` with a match context that `context` gives at each use, as
 /// the original reads the context of the caller for each match and before
 /// each substitute callout. A callout may change the context meanwhile.
-/// The block of results that a substitution without one works in comes
-/// from `memory`, with the request of the original.
+/// The match data is any block of results. The block that a substitution
+/// works in without one, or from a match of the caller, comes from
+/// `memory` with the request of the original.
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
-pub fn substitute_live<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory>(
+pub fn substitute_live<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>, M: Memory>(
     code: &P,
     subject: &[U],
     start_offset: usize,
     options: u32,
-    match_data: Option<&mut MatchData<U, M>>,
+    match_data: Option<&mut D>,
     context: &dyn Fn() -> Option<MatchContext<U>>,
     replacement: &[U],
     buffer: &mut [U],
@@ -1396,13 +1396,21 @@ impl<'a, U: CodeUnit> Contexts<'a, U> {
     }
 }
 
+/// The block of results that a substitution works in.
+enum Target<'d, D, B> {
+    /// The block of the caller, which gets the result of the last match.
+    External(&'d mut D),
+    /// A block of the substitution, pcre2_substitute.c 887-915.
+    Internal(B),
+}
+
 #[allow(clippy::too_many_arguments)]
-fn substitute_in<U: CodeUnit, M: Memory>(
+fn substitute_in<U: CodeUnit, D: Frames + Results<U>, M: Memory>(
     code: &RealCode<'_, U>,
     subject: &[U],
     start_offset: usize,
     options: u32,
-    match_data: Option<&mut MatchData<U, M>>,
+    match_data: Option<&mut D>,
     contexts: Contexts<'_, U>,
     replacement: &[U],
     buffer: &mut [U],
@@ -1425,31 +1433,27 @@ fn substitute_in<U: CodeUnit, M: Memory>(
     // done in a block of its own. The block of the caller with a match
     // stays as it is.
     let use_existing_match = options & PCRE2_SUBSTITUTE_MATCHED != 0;
-    let mut internal;
     let mut options = options;
-    let (match_data, external) = match match_data {
-        Some(external) if !use_existing_match => (external, true),
+    let mut target = match match_data {
+        Some(external) if !use_existing_match => Target::External(external),
         Some(external) => {
             if let Err(rc) = check_existing_match(code, subject, start_offset, options, external) {
                 return rc;
             }
-            match external.copy_of_results() {
-                Some(copy) => internal = copy,
+            let pairs = usize::from(code.top_bracket) + 1;
+            match MatchData::results_of(external, pairs, memory.clone()) {
+                Some(copy) => Target::Internal(copy),
                 None => return PCRE2_ERROR_NOMEMORY,
             }
-            (&mut internal, false)
         }
         None if use_existing_match => return PCRE2_ERROR_NULL,
-        None => {
-            match MatchData::from_pattern_in(code, memory.clone()) {
-                Some(block) => internal = block,
-                None => return PCRE2_ERROR_NOMEMORY,
-            }
-            (&mut internal, false)
-        }
+        None => match MatchData::from_pattern_in(code, memory.clone()) {
+            Some(block) => Target::Internal(block),
+            None => return PCRE2_ERROR_NOMEMORY,
+        },
     };
     // An internal block needs no copy of the subject.
-    if !external {
+    if let Target::Internal(_) = target {
         options &= !PCRE2_COPY_MATCHED_SUBJECT;
     }
 
@@ -1475,13 +1479,23 @@ fn substitute_in<U: CodeUnit, M: Memory>(
         casestart_offset: 0,
         casestart_extra_needed: 0,
     };
-    let result = substitution.run(
-        start_offset,
-        options & !SUBSTITUTE_OPTIONS,
-        use_existing_match,
-        match_data,
-        contexts,
-    );
+    let run_options = options & !SUBSTITUTE_OPTIONS;
+    let result = match &mut target {
+        Target::External(block) => substitution.run(
+            start_offset,
+            run_options,
+            use_existing_match,
+            *block,
+            contexts,
+        ),
+        Target::Internal(block) => substitution.run(
+            start_offset,
+            run_options,
+            use_existing_match,
+            block,
+            contexts,
+        ),
+    };
     let rc = match result {
         Ok((subs, length)) => {
             *blength = length;
@@ -1494,10 +1508,15 @@ fn substitute_in<U: CodeUnit, M: Memory>(
             failure.rc
         }
     };
-    if external {
-        match_data.rc = rc;
+    if let Target::External(block) = target {
+        block.set_rc(rc);
     }
     rc
+}
+
+/// The number of pairs in the vector of offsets of a block.
+fn pairs_of<U: CodeUnit, D: Results<U> + ?Sized>(match_data: &D) -> u32 {
+    (match_data.ovector().len() / 2) as u32
 }
 
 #[cfg(test)]
@@ -1505,6 +1524,7 @@ mod tests {
     use super::*;
     use crate::compile::compile;
     use crate::compile::Code;
+    use crate::r#match::match_pattern;
 
     /// The result of a substitution in a buffer of a size, or the error
     /// code with the length that is passed back.

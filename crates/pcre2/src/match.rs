@@ -465,6 +465,7 @@ fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         start_offset,
         startchar,
         used: None,
+        dfa: false,
     };
     if rc == MATCH_MATCH {
         // The return code is the count of the pairs that are set, or zero

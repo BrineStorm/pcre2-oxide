@@ -3,6 +3,7 @@
 //! of pcre2.h.
 
 use crate::code_unit::CodeUnit;
+use std::cell::Cell;
 use std::fmt;
 use std::sync::Arc;
 
@@ -20,7 +21,9 @@ pub struct OffsetVector<'a>(Source<'a>);
 enum Source<'a> {
     /// Words of a backtracking frame.
     Frame(&'a [Word]),
-    Offsets(&'a [usize]),
+    /// The vector of a block of results, which a C program may read
+    /// while a match writes it.
+    Offsets(&'a [Cell<usize>]),
 }
 
 impl<'a> OffsetVector<'a> {
@@ -44,17 +47,20 @@ impl<'a> OffsetVector<'a> {
     pub fn get(&self, index: usize) -> Option<usize> {
         match self.0 {
             Source::Frame(words) => words.get(index).map(Word::whole),
-            Source::Offsets(offsets) => offsets.get(index).copied(),
+            Source::Offsets(offsets) => offsets.get(index).map(Cell::get),
         }
     }
 
     /// The offsets from the first one on.
     pub fn iter(&self) -> impl Iterator<Item = usize> + 'a {
-        let (words, offsets): (&[Word], &[usize]) = match self.0 {
+        let (words, offsets): (&[Word], &[Cell<usize>]) = match self.0 {
             Source::Frame(words) => (words, &[]),
             Source::Offsets(offsets) => (&[], offsets),
         };
-        words.iter().map(Word::whole).chain(offsets.iter().copied())
+        words
+            .iter()
+            .map(Word::whole)
+            .chain(offsets.iter().map(Cell::get))
     }
 
     /// A copy of the offsets.
@@ -70,13 +76,13 @@ impl<'a> OffsetVector<'a> {
     pub fn as_ptr(&self) -> *const usize {
         match self.0 {
             Source::Frame(words) => words.as_ptr().cast(),
-            Source::Offsets(offsets) => offsets.as_ptr(),
+            Source::Offsets(offsets) => offsets.as_ptr().cast(),
         }
     }
 }
 
-impl<'a> From<&'a [usize]> for OffsetVector<'a> {
-    fn from(offsets: &'a [usize]) -> Self {
+impl<'a> From<&'a [Cell<usize>]> for OffsetVector<'a> {
+    fn from(offsets: &'a [Cell<usize>]) -> Self {
         OffsetVector(Source::Offsets(offsets))
     }
 }
