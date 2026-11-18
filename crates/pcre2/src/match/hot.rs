@@ -509,13 +509,56 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Core<'a, U, D> {
             None => Ok(Some((next, after))),
         }
     }
-}
 
-impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
     /// `RMATCH` to the rest of the pattern after a minimizing repeat, which
     /// resumes at `rm`. While the rest fails in the simple opcodes at its
     /// start, `next` takes one more item for the repeat as the resume
     /// does, and gives the outcome when it cannot.
+    #[inline(always)]
+    pub(super) fn lazy_try(
+        &mut self,
+        st: &mut Stack<'_>,
+        rm: u8,
+        next: impl Fn(&mut Self, &mut Stack<'_>) -> Option<StepResult>,
+    ) -> StepResult {
+        if !self.peekable(st.fr().ecode()) {
+            return Ok(self.rmatch(st.fr().ecode(), rm, 0));
+        }
+        self.lazy_loop(st, rm, next)
+    }
+
+    #[inline(never)]
+    fn lazy_loop(
+        &mut self,
+        st: &mut Stack<'_>,
+        rm: u8,
+        next: impl Fn(&mut Self, &mut Stack<'_>) -> Option<StepResult>,
+    ) -> StepResult {
+        let hot = self.hot();
+        loop {
+            if let Some(start) = self.rest_start(st, &hot)? {
+                return Ok(self.rmatch_at(start, rm, 0));
+            }
+            if let Some(outcome) = next(self, st) {
+                return outcome;
+            }
+        }
+    }
+
+    /// `RMATCH` from the current code position, as `frame_start()`.
+    #[inline(always)]
+    pub(super) fn rest_start(
+        &mut self,
+        st: &mut Stack<'_>,
+        hot: &Hot<'a, U>,
+    ) -> Result<Option<(usize, usize)>, i32> {
+        self.frame_start(st, hot, st.fr().ecode())
+    }
+}
+
+/// `lazy_try()` for the repeats that still reach the frames through the
+/// matcher.
+impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
     #[inline(always)]
     pub(super) fn lazy_try(
         &mut self,
@@ -540,23 +583,13 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
             }
         }
     }
-
-    /// `RMATCH` from the current code position, as `frame_start()`.
-    #[inline(always)]
-    pub(super) fn rest_start(&mut self, hot: &Hot<'a, U>) -> Result<Option<(usize, usize)>, i32> {
-        self.frame_start(hot, self.fr().ecode())
-    }
 }
 
 /// The helpers above for the opcodes that still reach the frames through
 /// the matcher.
 impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
-    pub(super) fn frame_start(
-        &mut self,
-        hot: &Hot<'a, U>,
-        ecode: usize,
-    ) -> Result<Option<(usize, usize)>, i32> {
-        let (core, st) = self.view();
-        core.frame_start(&st, hot, ecode)
+    pub(super) fn rest_start(&mut self, hot: &Hot<'a, U>) -> Result<Option<(usize, usize)>, i32> {
+        let (core, mut st) = self.view();
+        core.rest_start(&mut st, hot)
     }
 }
