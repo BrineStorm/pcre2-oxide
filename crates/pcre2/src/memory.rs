@@ -30,7 +30,9 @@ pub trait Memory: Clone {
 
     /// A block of other functions that these functions give back, as the
     /// original copies the functions of a match data into a block that
-    /// other functions gave, pcre2_substitute.c 898-913.
+    /// other functions gave, pcre2_substitute.c 898-913. A match data of
+    /// the library uses it. The C interface copies the functions in the
+    /// block itself.
     fn adopt<T: Copy + Default>(&self, block: Self::Block<T>) -> Self::Block<T> {
         block
     }
@@ -301,6 +303,11 @@ pub(crate) mod tests {
 
         fn free_null(&self) {
             self.events.borrow_mut().push(String::from("-null"));
+        }
+
+        fn adopt<T: Copy + Default>(&self, mut block: RecordedBlock<T>) -> RecordedBlock<T> {
+            block.events = Rc::clone(&self.events);
+            block
         }
     }
 

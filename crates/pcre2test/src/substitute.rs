@@ -399,7 +399,6 @@ impl<U: CodeUnit> Session<'_, U> {
                 &mut result,
                 length,
                 &memory,
-                &session.memory,
             )
         };
         if self.malloc_testing {

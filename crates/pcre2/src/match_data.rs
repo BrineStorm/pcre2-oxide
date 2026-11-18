@@ -6,11 +6,14 @@
 //! for the next match, and the copy of the subject that a match can keep.
 //!
 //! A match sees the block through `Frames` and `Results`, so that the C
-//! interface can give it a block in the layout of the original.
+//! interface can give it a block in the layout of the original. A block
+//! says where its fields are, and what a match writes to them is decided
+//! here for every block.
 
 mod frames;
 
 use std::alloc::{handle_alloc_error, Layout};
+use std::borrow::BorrowMut;
 use std::cell::Cell;
 use std::fmt;
 
@@ -56,8 +59,15 @@ impl<U: CodeUnit> Outcome<'_, U> {
     /// for a match, also when its copy of the subject fails, for a partial
     /// match and for a failure to match. An error keeps those of the last
     /// match, pcre2_match.c 8155-8218, pcre2_dfa_match.c 4082-4145.
-    pub fn writes_lengths(&self) -> bool {
+    fn writes_lengths(&self) -> bool {
         self.used.is_some() || self.rc == PCRE2_ERROR_NOMATCH
+    }
+
+    /// The original points the block to the subject of a match, of a
+    /// partial match and of a failure to match. An error points it to
+    /// nothing, pcre2_match.c 7116 and 8165-8218, pcre2_dfa_match.c 3719.
+    fn notes_subject(&self) -> bool {
+        self.rc >= 0 || matches!(self.rc, PCRE2_ERROR_NOMATCH | PCRE2_ERROR_PARTIAL)
     }
 }
 
@@ -118,29 +128,119 @@ pub trait Results<U: CodeUnit> {
     /// False when there is no memory for it.
     fn keep_subject(&mut self, subject: &[U]) -> bool;
 
+    /// Whether the block keeps a copy of the subject of its last match.
+    fn keeps_copy(&self) -> bool;
+
+    /// Points the block to the subject of a match, or to nothing.
+    fn set_subject(&mut self, subject: Option<&[U]>);
+
+    /// Notes the pattern of a match by the address of its code, where the
+    /// name of its mark starts in that code, its options and whether the
+    /// DFA interpreter made it.
+    fn set_pattern(&mut self, code_id: usize, mark: Option<usize>, options: u32, dfa: bool);
+
+    /// Notes the length of the subject and the start offset of a match.
+    fn set_lengths(&mut self, subject_length: usize, start_offset: usize);
+
+    /// Notes the offsets of the leftmost code unit that a match looked at
+    /// and after the rightmost one.
+    fn set_used(&mut self, leftchar: usize, rightchar: usize);
+
     /// The vector of offsets, two for each pair that a match may set. A
     /// callout of a C program can read the vector while a match runs, so
     /// a match writes it through cells.
     fn offsets(&mut self) -> &[Cell<usize>];
 
-    /// Notes the offset of a bad UTF character in the subject.
+    /// Notes the offset at which a match started, or of a bad UTF
+    /// character in the subject.
     fn set_startchar(&mut self, offset: usize);
 
     /// Notes the leftmost code unit that a substitution looked at, which
     /// is the start of the subject for an error before its first match.
     fn set_leftchar(&mut self, offset: usize);
 
-    /// Notes the return code of a match that ended with an error before
-    /// it started.
+    /// Notes the return code of a match or of a substitution.
     fn set_rc(&mut self, rc: i32);
 
     /// Notes the start of a match of the DFA interpreter, which has no
     /// mark and points to no subject until it ends, pcre2_dfa_match.c
     /// 3718-3722.
-    fn start_dfa(&mut self, code_id: usize, options: u32);
+    fn start_dfa(&mut self, code_id: usize, options: u32) {
+        self.set_pattern(code_id, None, options, true);
+        self.set_subject(None);
+    }
 
-    /// Notes the result of a match at its end.
-    fn set(&mut self, outcome: &Outcome<'_, U>);
+    /// Notes the result of a match at its end, pcre2_match.c 8143-8220
+    /// and pcre2_dfa_match.c 4082-4145. The rules of the original are here
+    /// for every block.
+    #[inline(always)]
+    fn set(&mut self, outcome: &Outcome<'_, U>) {
+        self.set_rc(outcome.rc);
+        self.set_pattern(outcome.code_id, outcome.mark, outcome.options, outcome.dfa);
+        self.set_startchar(outcome.startchar);
+        if let Some((leftchar, rightchar)) = outcome.used {
+            self.set_used(leftchar, rightchar);
+        }
+        if outcome.writes_lengths() {
+            self.set_lengths(outcome.subject.len(), outcome.start_offset);
+        }
+        // A match that kept a copy of the subject points to the copy.
+        if !self.keeps_copy() {
+            self.set_subject(outcome.notes_subject().then_some(outcome.subject));
+        }
+    }
+}
+
+/// The blocks that a substitution makes for its own work, of the kind of
+/// the match data of its caller, so that one engine serves both. They come
+/// from the memory functions of the match context, or of the pattern
+/// without one, pcre2_substitute.c 887-915.
+pub trait InternalBlocks<U: CodeUnit, D> {
+    /// A block that goes back to its memory functions when it is dropped,
+    /// `pcre2_match_data_free()`.
+    type Block: BorrowMut<D>;
+
+    /// A block for a substitution without match data, with room for
+    /// `pairs` pairs of offsets, pcre2_substitute.c 887-896.
+    fn create(&self, pairs: u32) -> Option<Self::Block>;
+
+    /// A block for a substitution that starts from a match of its caller,
+    /// pcre2_substitute.c 898-917. It has the size of `from`, the results
+    /// of its match with the first `pairs` pairs of its offsets, and no
+    /// frames and no copy of the subject. The functions of `from` give it
+    /// back, as the original copies them with the results.
+    fn copy(&self, from: &D, pairs: usize) -> Option<Self::Block>;
+}
+
+/// The memory functions of a match context or of a pattern make the
+/// blocks of a substitution with a match data of the library.
+impl<U: CodeUnit, M: Memory> InternalBlocks<U, MatchData<U, M>> for M {
+    type Block = MatchData<U, M>;
+
+    fn create(&self, pairs: u32) -> Option<Self::Block> {
+        MatchData::new_in(pairs, self.clone())
+    }
+
+    fn copy(&self, from: &MatchData<U, M>, pairs: usize) -> Option<Self::Block> {
+        let offsets = from.ovector();
+        let mut copy = MatchData::new_in(u32::from(from.oveccount), self.clone())?;
+        copy.block = from.memory.adopt(copy.block);
+        copy.memory = from.memory.clone();
+        let count = (2 * pairs).min(offsets.len());
+        copy.block.ready_mut()[..count].copy_from_slice(&offsets[..count]);
+        copy.rc = from.rc;
+        copy.mark_at = from.mark_at;
+        copy.subject_length = from.subject_length;
+        copy.start_offset = from.start_offset;
+        copy.leftchar = from.leftchar;
+        copy.rightchar = from.rightchar;
+        copy.startchar = from.startchar;
+        copy.options = from.options;
+        copy.code_id = from.code_id;
+        copy.subject_id = from.subject_id;
+        copy.matched_by_dfa = from.matched_by_dfa;
+        Some(copy)
+    }
 }
 
 /// The copy of the subject of a block.
@@ -277,33 +377,6 @@ impl<U: CodeUnit, M: Memory> MatchData<U, M> {
         Self::new_in(u32::from(code.real_code().top_bracket) + 1, memory)
     }
 
-    /// The block that a substitution works in when it starts from a match
-    /// of the caller, pcre2_substitute.c 898-915. It has the results of
-    /// that match with the first `pairs` pairs of its offsets, and no
-    /// frames and no copy of the subject.
-    pub(crate) fn results_of<D: Results<U> + ?Sized>(
-        from: &D,
-        pairs: usize,
-        request: &M,
-        kept: M,
-    ) -> Option<Self> {
-        let offsets = from.ovector();
-        let mut copy = Self::new_in((offsets.len() / 2) as u32, request.clone())?;
-        copy.block = kept.adopt(copy.block);
-        copy.memory = kept;
-        let count = (2 * pairs).min(offsets.len());
-        copy.block.ready_mut()[..count].copy_from_slice(&offsets[..count]);
-        copy.rc = from.rc();
-        copy.mark_at = from.mark_at();
-        copy.subject_length = from.subject_length();
-        copy.start_offset = from.start_offset();
-        copy.startchar = from.startchar();
-        copy.options = from.options();
-        copy.code_id = from.code_id();
-        copy.matched_by_dfa = from.matched_by_dfa();
-        Some(copy)
-    }
-
     /// The count of offsets that the block has room for.
     fn room(&self) -> usize {
         self.block.ready().len()
@@ -408,13 +481,8 @@ impl<U: CodeUnit, M: Memory> Frames for MatchData<U, M> {
         self.heapframes_size
     }
 
-    fn renew(&mut self, bytes: usize) -> bool {
-        self.clear();
-        self.frames = self.memory.block(bytes);
-        if self.frames.is_some() {
-            self.heapframes_size = bytes;
-        }
-        self.frames.is_some()
+    fn request(&self, bytes: usize) -> Option<Self::Buffer> {
+        self.memory.block(bytes)
     }
 
     fn take(&mut self) -> Option<Self::Buffer> {
@@ -427,17 +495,6 @@ impl<U: CodeUnit, M: Memory> Frames for MatchData<U, M> {
     fn put(&mut self, buffer: Self::Buffer, bytes: usize) {
         self.frames = Some(buffer);
         self.heapframes_size = bytes;
-    }
-
-    fn grow(&self, buffer: &mut Self::Buffer, bytes: usize, used: usize) -> bool {
-        let Some(mut larger) = self.memory.block::<Word>(bytes) else {
-            return false;
-        };
-        let ready = buffer.ready();
-        larger.extend_from(ready.get(..used).unwrap_or(ready));
-        // The old buffer goes back after the new one is there.
-        drop(std::mem::replace(buffer, larger));
-        true
     }
 
     fn clear(&mut self) {
@@ -514,6 +571,31 @@ impl<U: CodeUnit, M: Memory> Results<U> for MatchData<U, M> {
         true
     }
 
+    fn keeps_copy(&self) -> bool {
+        !matches!(self.kept, Kept::No)
+    }
+
+    fn set_subject(&mut self, subject: Option<&[U]>) {
+        self.subject_id = subject.map(|subject| subject.as_ptr().addr());
+    }
+
+    fn set_pattern(&mut self, code_id: usize, mark: Option<usize>, options: u32, dfa: bool) {
+        self.code_id = code_id;
+        self.mark_at = mark;
+        self.options = options;
+        self.matched_by_dfa = dfa;
+    }
+
+    fn set_lengths(&mut self, subject_length: usize, start_offset: usize) {
+        self.subject_length = subject_length;
+        self.start_offset = start_offset;
+    }
+
+    fn set_used(&mut self, leftchar: usize, rightchar: usize) {
+        self.leftchar = leftchar;
+        self.rightchar = rightchar;
+    }
+
     fn offsets(&mut self) -> &[Cell<usize>] {
         Cell::from_mut(self.ovector_mut()).as_slice_of_cells()
     }
@@ -528,38 +610,6 @@ impl<U: CodeUnit, M: Memory> Results<U> for MatchData<U, M> {
 
     fn set_rc(&mut self, rc: i32) {
         self.rc = rc;
-    }
-
-    fn start_dfa(&mut self, code_id: usize, options: u32) {
-        self.code_id = code_id;
-        self.subject_id = None;
-        self.mark_at = None;
-        self.matched_by_dfa = true;
-        self.options = options;
-    }
-
-    fn set(&mut self, outcome: &Outcome<'_, U>) {
-        self.rc = outcome.rc;
-        self.code_id = outcome.code_id;
-        self.mark_at = outcome.mark;
-        self.options = outcome.options;
-        self.matched_by_dfa = outcome.dfa;
-        self.startchar = outcome.startchar;
-        if let Some((leftchar, rightchar)) = outcome.used {
-            self.leftchar = leftchar;
-            self.rightchar = rightchar;
-        }
-        // A match that kept a copy of the subject points to the copy. A
-        // match and a failure to match point to the subject, and any
-        // other result points to nothing.
-        let noted =
-            outcome.rc >= 0 || matches!(outcome.rc, PCRE2_ERROR_NOMATCH | PCRE2_ERROR_PARTIAL);
-        if outcome.writes_lengths() {
-            self.subject_length = outcome.subject.len();
-            self.start_offset = outcome.start_offset;
-        }
-        self.subject_id =
-            (noted && matches!(self.kept, Kept::No)).then(|| outcome.subject.as_ptr().addr());
     }
 }
 
@@ -745,9 +795,12 @@ mod tests {
         assert!(data.keep_subject(b"ab"));
         memory.take();
 
-        let copy = MatchData::results_of(&data, 1, &memory, memory.clone()).unwrap();
+        // The block comes from other functions than those of the match
+        // data, which give it back.
+        let other = Recorder::default();
+        let copy = other.copy(&data, 1).unwrap();
         assert_eq!(
-            (memory.take().as_str(), copy.copied_subject()),
+            (other.take().as_str(), copy.copied_subject()),
             ("+136", None)
         );
         assert_eq!(

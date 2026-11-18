@@ -21,13 +21,14 @@ use crate::context::{MatchContext, MatchSettings};
 use crate::internal::{
     CBITS_OFFSET, CBIT_LOWER, CBIT_UPPER, CTYPES_OFFSET, CTYPE_WORD, FCC_OFFSET,
 };
-use crate::match_data::{mark_name, Frames, MatchData, Results};
+use crate::match_data::{mark_name, Frames, InternalBlocks, MatchData, Results};
 use crate::match_next::next_match;
-use crate::memory::{Heap, Memory};
+use crate::memory::Heap;
 use crate::name_table::NameTable;
 use crate::r#match::match_in;
 use crate::substring::{substring_length_bynumber, substring_nametable_scan};
 use crate::ucd::{ucd_chartype, ucd_othercase, UCP_GENTYPE, UCP_L, UCP_LL, UCP_LU, UCP_ND};
+use std::borrow::BorrowMut;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -1356,7 +1357,6 @@ pub fn substitute<U: CodeUnit, P: Compiled<U> + ?Sized>(
         buffer,
         blength,
         &Heap,
-        &Heap,
     )
 }
 
@@ -1364,16 +1364,15 @@ pub fn substitute<U: CodeUnit, P: Compiled<U> + ?Sized>(
 /// the original reads the context of the caller for each match and before
 /// each substitute callout. A callout may change the context meanwhile.
 /// The match data is any block of results. The block that a substitution
-/// works in without one, or from a match of the caller, comes from
-/// `memory` with the request of the original. `data_memory` are the
-/// functions of `match_data`, which give back the copy of its match.
+/// works in without one, or from a match of the caller, is of the same
+/// kind and comes from `blocks` with the request of the original.
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
 pub fn substitute_live<
     U: CodeUnit,
     P: Compiled<U> + ?Sized,
     D: Frames + Results<U>,
-    M: Memory,
+    B: InternalBlocks<U, D>,
     S: LiveContext<U>,
 >(
     code: &P,
@@ -1385,8 +1384,7 @@ pub fn substitute_live<
     replacement: &[U],
     buffer: &mut [U],
     blength: &mut usize,
-    memory: &M,
-    data_memory: &M,
+    blocks: &B,
 ) -> i32 {
     let contexts = Contexts::Live(context);
     substitute_in(
@@ -1399,8 +1397,7 @@ pub fn substitute_live<
         replacement,
         buffer,
         blength,
-        memory,
-        data_memory,
+        blocks,
     )
 }
 
@@ -1465,7 +1462,12 @@ enum Target<'d, D, B> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn substitute_in<U: CodeUnit, D: Frames + Results<U>, M: Memory, S: LiveContext<U>>(
+fn substitute_in<
+    U: CodeUnit,
+    D: Frames + Results<U>,
+    B: InternalBlocks<U, D>,
+    S: LiveContext<U>,
+>(
     code: &RealCode<'_, U>,
     subject: &[U],
     start_offset: usize,
@@ -1475,8 +1477,7 @@ fn substitute_in<U: CodeUnit, D: Frames + Results<U>, M: Memory, S: LiveContext<
     replacement: &[U],
     buffer: &mut [U],
     blength: &mut usize,
-    memory: &M,
-    data_memory: &M,
+    blocks: &B,
 ) -> i32 {
     *blength = PCRE2_UNSET;
     // The case callout is read once at the start, as in the original.
@@ -1495,20 +1496,20 @@ fn substitute_in<U: CodeUnit, D: Frames + Results<U>, M: Memory, S: LiveContext<
     // stays as it is.
     let use_existing_match = options & PCRE2_SUBSTITUTE_MATCHED != 0;
     let mut options = options;
+    let pairs = u32::from(code.top_bracket) + 1;
     let mut target = match match_data {
         Some(external) if !use_existing_match => Target::External(external),
         Some(external) => {
             if let Err(rc) = check_existing_match(code, subject, start_offset, options, external) {
                 return rc;
             }
-            let pairs = usize::from(code.top_bracket) + 1;
-            match MatchData::results_of(external, pairs, memory, data_memory.clone()) {
+            match blocks.copy(external, pairs as usize) {
                 Some(copy) => Target::Internal(copy),
                 None => return PCRE2_ERROR_NOMEMORY,
             }
         }
         None if use_existing_match => return PCRE2_ERROR_NULL,
-        None => match MatchData::from_pattern_in(code, memory.clone()) {
+        None => match blocks.create(pairs) {
             Some(block) => Target::Internal(block),
             None => return PCRE2_ERROR_NOMEMORY,
         },
@@ -1541,22 +1542,18 @@ fn substitute_in<U: CodeUnit, D: Frames + Results<U>, M: Memory, S: LiveContext<
         casestart_extra_needed: 0,
     };
     let run_options = options & !SUBSTITUTE_OPTIONS;
-    let result = match &mut target {
-        Target::External(block) => substitution.run(
-            start_offset,
-            run_options,
-            use_existing_match,
-            *block,
-            contexts,
-        ),
-        Target::Internal(block) => substitution.run(
-            start_offset,
-            run_options,
-            use_existing_match,
-            block,
-            contexts,
-        ),
+    // Both blocks are of one kind, so one engine matches in either.
+    let block: &mut D = match &mut target {
+        Target::External(block) => block,
+        Target::Internal(block) => block.borrow_mut(),
     };
+    let result = substitution.run(
+        start_offset,
+        run_options,
+        use_existing_match,
+        block,
+        contexts,
+    );
     let rc = match result {
         Ok((subs, length)) => {
             *blength = length;

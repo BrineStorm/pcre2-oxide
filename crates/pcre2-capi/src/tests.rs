@@ -902,6 +902,93 @@ unsafe fn blocksize(code: *const crate::compile::CodeBlock<u8>) -> usize {
     size
 }
 
+/// A substitution that starts from a match of the caller works in a block
+/// of its own. The functions of the match context give the block, and
+/// those of the match data give it its frames and take both back,
+/// pcre2_substitute.c 898-917 and 1767.
+#[test]
+fn a_substitution_from_a_match_works_in_a_block_of_its_own() {
+    let (of_context, of_data) = (traced::Trace::new(), traced::Trace::new());
+    // SAFETY: every pointer is live where it is used, and each block is
+    // freed once.
+    unsafe {
+        let general = |trace: &traced::Trace| {
+            bits8::general_context_create(Some(traced::malloc), Some(traced::free), trace.data())
+        };
+        let (context_general, data_general) = (general(&of_context), general(&of_data));
+        let context = bits8::match_context_create(context_general);
+        let data = bits8::match_data_create(4, data_general);
+        let code = compiled(b"(a)(b?)", ptr::null());
+        let subject = b"xa.ab";
+        assert_eq!(
+            bits8::match_(code, subject.as_ptr(), 5, 0, 0, data, ptr::null()),
+            3
+        );
+        of_context.take();
+        of_data.take();
+
+        let size = bits8::get_match_data_size(data);
+        let block = || std::slice::from_raw_parts(data.cast::<u8>(), size).to_vec();
+        let before = block();
+        let mut buffer = [0u8; 16];
+        let mut length = buffer.len();
+        let rc = bits8::substitute(
+            code,
+            subject.as_ptr(),
+            5,
+            0,
+            PCRE2_SUBSTITUTE_MATCHED | PCRE2_SUBSTITUTE_GLOBAL,
+            data,
+            context,
+            b"<$1$2>".as_ptr(),
+            6,
+            buffer.as_mut_ptr(),
+            &mut length,
+        );
+        assert_eq!((rc, &buffer[..length]), (2, &b"x<a>.<ab>"[..]));
+        // The block has the size of the match data, 120 bytes and 16 for
+        // each of its 4 pairs. The match data stays as it was.
+        assert_eq!((size, of_context.take().as_str()), (184, "+184"));
+        let events = of_data.take();
+        let frames = events
+            .strip_prefix("-null +")
+            .and_then(|rest| rest.strip_suffix(" -184"))
+            .and_then(|rest| rest.split_once(" -"));
+        assert!(
+            frames.is_some_and(|(asked, back)| asked == back),
+            "{events}"
+        );
+        assert_eq!(block(), before);
+
+        // Without memory for the block the substitution fails.
+        of_context.left.set(0);
+        let rc = bits8::substitute(
+            code,
+            subject.as_ptr(),
+            5,
+            0,
+            PCRE2_SUBSTITUTE_MATCHED,
+            data,
+            context,
+            b"-".as_ptr(),
+            1,
+            buffer.as_mut_ptr(),
+            &mut length,
+        );
+        assert_eq!(rc, PCRE2_ERROR_NOMEMORY);
+        assert_eq!(
+            (of_context.take().as_str(), of_data.take().as_str()),
+            ("+184!", "")
+        );
+
+        bits8::match_data_free(data);
+        bits8::match_context_free(context);
+        bits8::code_free(code);
+        bits8::general_context_free(data_general);
+        bits8::general_context_free(context_general);
+    }
+}
+
 /// The requests of the lines `copy` and `serialize` of
 /// tests/original_memory.txt, which the original makes for these calls.
 #[test]

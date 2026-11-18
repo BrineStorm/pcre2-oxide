@@ -94,11 +94,24 @@ pub trait Frames {
     /// the block has none.
     fn size(&self) -> usize;
 
+    /// Asks the memory functions of the block for a buffer of `bytes`
+    /// bytes.
+    fn request(&self, bytes: usize) -> Option<Self::Buffer>;
+
     /// Gives the buffer back, or calls the function that frees memory
     /// with null when there is none, and asks for one of `bytes` bytes,
     /// pcre2_match.c 7504-7517. False when the request fails, which
     /// leaves the block without a buffer.
-    fn renew(&mut self, bytes: usize) -> bool;
+    fn renew(&mut self, bytes: usize) -> bool {
+        self.clear();
+        match self.request(bytes) {
+            Some(buffer) => {
+                self.put(buffer, bytes);
+                true
+            }
+            None => false,
+        }
+    }
 
     /// Hands the buffer out for a match. The block has none until `put()`.
     fn take(&mut self) -> Option<Self::Buffer>;
@@ -110,7 +123,21 @@ pub trait Frames {
     /// of `buffer` into it and gives the old one back, pcre2_match.c
     /// 782-793. False when the request fails, which leaves `buffer` as it
     /// is.
-    fn grow(&self, buffer: &mut Self::Buffer, bytes: usize, used: usize) -> bool;
+    fn grow(&self, buffer: &mut Self::Buffer, bytes: usize, used: usize) -> bool {
+        let Some(mut larger) = self.request(bytes) else {
+            return false;
+        };
+        let ready = buffer.ready();
+        larger.extend_from(ready.get(..used).unwrap_or(ready));
+        // The old buffer goes back after the new one is there.
+        drop(std::mem::replace(buffer, larger));
+        self.grown(bytes);
+        true
+    }
+
+    /// Notes the size of a buffer that grew while a match has it, for a
+    /// block that a callout can read meanwhile.
+    fn grown(&self, _bytes: usize) {}
 
     /// Gives the buffer back, or calls the function that frees memory
     /// with null, as `CLEAR_HEAP_FRAMES` of the test driver of the

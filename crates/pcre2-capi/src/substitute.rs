@@ -12,7 +12,7 @@ use pcre2_rs::{
 
 use crate::compile::{code_ref, CodeBlock};
 use crate::context::{set, Data, MatchContext};
-use crate::match_data::{MatchDataBlock, View};
+use crate::match_data::{Internal, MatchDataBlock, View};
 use crate::strings::units;
 
 /// `pcre2_substitute()`. `blength` has the room of the buffer and gets the
@@ -62,19 +62,17 @@ pub unsafe fn substitute_<U: CodeUnit>(
         Err(error) => return error,
     };
     // The block of the substitution comes from the memory functions of the
-    // context, or else of the pattern. A copy of a match of the caller then
-    // has the functions of its match data, which give it back.
+    // context, or else of the pattern, pcre2_substitute.c 887-909.
     // SAFETY: the caller promises live blocks or null.
-    let (memctl, data_memctl) = unsafe {
-        let memctl = match mcontext.as_ref() {
+    let memctl = unsafe {
+        match mcontext.as_ref() {
             Some(context) => context.memctl,
             None => (*code.block()).memctl,
-        };
-        let data_memctl = match match_data.is_null() {
-            true => memctl,
-            false => (*match_data).memctl,
-        };
-        (memctl, data_memctl)
+        }
+    };
+    let blocks = Internal {
+        memctl,
+        pattern: code,
     };
     // SAFETY: the caller promises the strings, the blocks and the room.
     unsafe {
@@ -99,8 +97,7 @@ pub unsafe fn substitute_<U: CodeUnit>(
             replacement,
             buffer,
             blength,
-            &memctl,
-            &data_memctl,
+            &blocks,
         )
     }
 }

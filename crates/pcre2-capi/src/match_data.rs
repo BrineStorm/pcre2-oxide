@@ -6,15 +6,17 @@
 //! with the fields of the original in its first 120 bytes and the vector
 //! of offsets after them. A match writes its results straight into the
 //! block through `View`, so a callout of the caller reads the block as the
-//! match leaves it.
+//! match leaves it. A substitution works in a block of the same layout, so
+//! the library has one engine for each width.
 
+use std::borrow::{Borrow, BorrowMut};
 use std::cell::Cell;
 use std::ffi::c_int;
 use std::ptr;
 
-use pcre2_rs::match_data::{Frames, Outcome, Results, Word, WORD_BYTES};
+use pcre2_rs::match_data::{Frames, InternalBlocks, Results, Word, WORD_BYTES};
 use pcre2_rs::memory::{Block, Memory};
-use pcre2_rs::{next_match, CodeUnit, Compiled, PCRE2_ERROR_NOMATCH, PCRE2_ERROR_PARTIAL};
+use pcre2_rs::{next_match, CodeUnit, Compiled};
 
 use crate::caller::CallerBlock;
 use crate::compile::{code_ref, CodeBlock, Pattern};
@@ -296,17 +298,8 @@ impl<U: CodeUnit> Frames for View<'_, U> {
         }
     }
 
-    fn renew(&mut self, bytes: usize) -> bool {
-        self.clear();
-        let fields = self.fields_mut();
-        match fields.memctl.block::<Word>(bytes) {
-            Some(buffer) => {
-                fields.heapframes = buffer.into_raw();
-                fields.heapframes_size = bytes;
-                true
-            }
-            None => false,
-        }
+    fn request(&self, bytes: usize) -> Option<Self::Buffer> {
+        self.fields().memctl.block(bytes)
     }
 
     fn take(&mut self) -> Option<Self::Buffer> {
@@ -338,19 +331,11 @@ impl<U: CodeUnit> Frames for View<'_, U> {
         fields.ready = ready;
     }
 
-    fn grow(&self, buffer: &mut Self::Buffer, bytes: usize, used: usize) -> bool {
-        let Some(mut larger) = self.fields().memctl.block::<Word>(bytes) else {
-            return false;
-        };
-        let ready = buffer.ready();
-        larger.extend_from(ready.get(..used).unwrap_or(ready));
-        // The old buffer goes back after the new one is there, and a
-        // callout sees the new size, pcre2_match.c 782-793.
-        drop(std::mem::replace(buffer, larger));
+    fn grown(&self, bytes: usize) {
+        // A callout sees the new size, pcre2_match.c 782-793.
         // SAFETY: the creator of the view promises the block, and no
         // reference to the field is alive.
         unsafe { (*self.block).heapframes_size = bytes };
-        true
     }
 
     fn clear(&mut self) {
@@ -446,6 +431,39 @@ impl<U: CodeUnit> Results<U> for View<'_, U> {
         true
     }
 
+    fn keeps_copy(&self) -> bool {
+        self.fields().flags & COPIED_SUBJECT != 0
+    }
+
+    fn set_subject(&mut self, subject: Option<&[U]>) {
+        self.fields_mut().subject = subject.map_or(ptr::null(), <[U]>::as_ptr);
+    }
+
+    fn set_pattern(&mut self, _code_id: usize, mark: Option<usize>, options: u32, dfa: bool) {
+        let code = self.pattern.block();
+        let mark = match mark {
+            Some(at) => self.code_units().wrapping_add(at),
+            None => ptr::null(),
+        };
+        let fields = self.fields_mut();
+        fields.code = code;
+        fields.mark = mark;
+        fields.options = options;
+        fields.matchedby = u8::from(dfa);
+    }
+
+    fn set_lengths(&mut self, subject_length: usize, start_offset: usize) {
+        let fields = self.fields_mut();
+        fields.subject_length = subject_length;
+        fields.start_offset = start_offset;
+    }
+
+    fn set_used(&mut self, leftchar: usize, rightchar: usize) {
+        let fields = self.fields_mut();
+        fields.leftchar = leftchar;
+        fields.rightchar = rightchar;
+    }
+
     fn offsets(&mut self) -> &[Cell<usize>] {
         let count = 2 * usize::from(self.fields().oveccount);
         // SAFETY: the block has the vector after its fields. A callout of
@@ -464,50 +482,73 @@ impl<U: CodeUnit> Results<U> for View<'_, U> {
     fn set_rc(&mut self, rc: i32) {
         self.fields_mut().rc = rc;
     }
+}
 
-    fn start_dfa(&mut self, _code_id: usize, options: u32) {
-        let code = self.pattern.block();
-        let fields = self.fields_mut();
-        fields.code = code;
-        fields.subject = ptr::null();
-        fields.mark = ptr::null();
-        fields.matchedby = MATCHEDBY_DFA_INTERPRETER;
-        fields.options = options;
+/// The memory functions and the pattern of a substitution, which make the
+/// blocks that it works in, pcre2_substitute.c 887-917.
+pub struct Internal<'p, U: CodeUnit> {
+    /// The functions of the match context, or of the pattern without one.
+    pub memctl: Memctl,
+    pub pattern: Pattern<'p, U>,
+}
+
+/// A block of a substitution, which goes back when this is dropped.
+pub struct InternalView<'p, U: CodeUnit>(View<'p, U>);
+
+impl<'p, U: CodeUnit> Internal<'p, U> {
+    /// `pcre2_match_data_create()` with the functions of the substitution.
+    fn block(&self, oveccount: u32) -> Option<InternalView<'p, U>> {
+        let block = create_in(oveccount, self.memctl);
+        // SAFETY: the block is alive until the view is dropped.
+        (!block.is_null()).then(|| InternalView(unsafe { View::new(block, self.pattern) }))
+    }
+}
+
+impl<'p, U: CodeUnit> InternalBlocks<U, View<'p, U>> for Internal<'p, U> {
+    type Block = InternalView<'p, U>;
+
+    fn create(&self, pairs: u32) -> Option<Self::Block> {
+        self.block(pairs)
     }
 
-    #[inline(always)]
-    fn set(&mut self, outcome: &Outcome<'_, U>) {
-        let code = self.pattern.block();
-        let mark = match outcome.mark {
-            Some(at) => self.code_units().wrapping_add(at),
-            None => ptr::null(),
-        };
-        let fields = self.fields_mut();
-        fields.rc = outcome.rc;
-        fields.code = code;
-        fields.mark = mark;
-        fields.options = outcome.options;
-        fields.matchedby = u8::from(outcome.dfa);
-        if outcome.writes_lengths() {
-            fields.subject_length = outcome.subject.len();
-            fields.start_offset = outcome.start_offset;
+    fn copy(&self, from: &View<'p, U>, pairs: usize) -> Option<Self::Block> {
+        let oveccount = from.fields().oveccount;
+        let copy = self.block(u32::from(oveccount))?;
+        let offsets = 2 * pairs.min(usize::from(oveccount));
+        // SAFETY: both blocks are alive and apart, with room for the
+        // offsets. The copy of the fields has the functions of `from`,
+        // which give the block back, as the `memcpy()` of the original
+        // does, and neither its frames nor its copy of the subject.
+        unsafe {
+            copy.0.block.write(MatchDataBlock {
+                heapframes: ptr::null_mut(),
+                heapframes_size: 0,
+                flags: from.fields().flags & !COPIED_SUBJECT,
+                ready: 0,
+                ..from.block.read()
+            });
+            MatchDataBlock::ovector(from.block)
+                .copy_to_nonoverlapping(MatchDataBlock::ovector(copy.0.block), offsets);
         }
-        fields.startchar = outcome.startchar;
-        if let Some((leftchar, rightchar)) = outcome.used {
-            fields.leftchar = leftchar;
-            fields.rightchar = rightchar;
-        }
-        // A match that kept a copy of the subject points to the copy. A
-        // match and a failure to match point to the subject, and any
-        // other result points to nothing.
-        if fields.flags & COPIED_SUBJECT == 0 {
-            let noted =
-                outcome.rc >= 0 || matches!(outcome.rc, PCRE2_ERROR_NOMATCH | PCRE2_ERROR_PARTIAL);
-            fields.subject = if noted {
-                outcome.subject.as_ptr()
-            } else {
-                ptr::null()
-            };
-        }
+        Some(copy)
+    }
+}
+
+impl<'p, U: CodeUnit> Borrow<View<'p, U>> for InternalView<'p, U> {
+    fn borrow(&self) -> &View<'p, U> {
+        &self.0
+    }
+}
+
+impl<'p, U: CodeUnit> BorrowMut<View<'p, U>> for InternalView<'p, U> {
+    fn borrow_mut(&mut self) -> &mut View<'p, U> {
+        &mut self.0
+    }
+}
+
+impl<U: CodeUnit> Drop for InternalView<'_, U> {
+    fn drop(&mut self) {
+        // SAFETY: the block is alive, and nothing uses it after this.
+        unsafe { free(self.0.block) };
     }
 }

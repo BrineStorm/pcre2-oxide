@@ -7,8 +7,9 @@ of tests/original_code.txt are compiled and serialized, the patterns and
 subjects of tests/original_match.txt matched and the cases of
 tests/original_substitute.txt substituted, in all three widths, with
 random conversions of globs and POSIX patterns and random cases of the
-POSIX functions from fuzz.py. The character tables of pcre2_maketables()
-are compared in a few locales of the universal C runtime.
+POSIX functions from fuzz.py. After each match and substitution the
+fields of the match data are compared as well. The character tables of
+pcre2_maketables() are compared in a few locales of the universal C runtime.
 
 Usage: abi_check.py [port library] [directory of the original libraries]
 
@@ -260,6 +261,27 @@ class Library:
         self.set_match_limit(self.mcontext, MATCH_LIMIT)
         self.set_callout(self.mcontext, self.callout, None)
 
+    def match_data(self, create, *arguments):
+        """A block of match data whose fields have the same values in both
+        libraries. The original leaves most of them as the memory had them
+        until a match writes them."""
+        md = create(*arguments)
+        # The pattern, the subject and the mark, then the fields from the
+        # length of the subject to the interpreter, the options and the
+        # return code. The flags and the count of pairs stay.
+        ctypes.memset(md + 24, 0, 24)
+        ctypes.memset(md + 64, 0x5a, 41)
+        ctypes.memset(md + 108, 0x5a, 8)
+        return md
+
+    def block(self, md):
+        """The fields of pcre2_match_data after a call. A pointer counts by
+        what it points to, and the memory functions and the padding after
+        the return code are left out."""
+        code, subject, mark, frames = (ctypes.c_size_t * 7).from_address(md)[3:]
+        where = "none" if not subject else "subject" if subject == self.subject_address else "copy"
+        return bool(code), where, bool(mark), bool(frames), ctypes.string_at(md + 56, 60)
+
     def matched(self, md, rc):
         """The offsets, the mark and the start of a match."""
         count = self.get_ovector_count(md)
@@ -330,9 +352,9 @@ class Library:
             self.in_dfa = False
             text = self.zero_terminated(subject)
             self.subject_address = ctypes.addressof(text)
-            md = self.match_data_create_from_pattern(code, None)
+            md = self.match_data(self.match_data_create_from_pattern, code, None)
             rc = self.match(code, text, len(subject), start, mopts, md, self.mcontext)
-            result = [self.matched(md, rc), self.get_match_data_size(md),
+            result = [self.matched(md, rc), self.block(md), self.get_match_data_size(md),
                       self.strings(md, rc, captures.value, names)]
             # Global matching as the next match function steers it.
             next_start, next_options = ctypes.c_size_t(), ctypes.c_uint32()
@@ -341,12 +363,13 @@ class Library:
                     break
                 rc = self.match(code, text, len(subject), next_start.value, next_options.value | mopts,
                                 md, self.mcontext)
-                result.append((next_start.value, next_options.value, self.matched(md, rc)))
+                result.append((next_start.value, next_options.value, self.matched(md, rc),
+                               self.block(md)))
             self.match_data_free(md)
-            md = self.match_data_create(12, None)
+            md = self.match_data(self.match_data_create, 12, None)
             self.in_dfa = True
             rc = self.dfa_match(code, text, len(subject), start, mopts, md, self.mcontext, workspace, 1000)
-            result.append(("dfa", self.matched(md, rc)))
+            result.append(("dfa", self.matched(md, rc), self.block(md)))
             self.match_data_free(md)
             result.append(list(self.calls))
             results.append(result)
@@ -407,14 +430,15 @@ class Library:
                 self.set_substitute_callout(mcontext, function, None)
                 blocks.clear()
                 text = self.zero_terminated(subject)
+                self.subject_address = ctypes.addressof(text)
                 rep = self.zero_terminated(replacement)
                 out = (self.unit * (room + 1))()
                 length = ctypes.c_size_t(room)
-                md = self.match_data_create_from_pattern(code, None)
+                md = self.match_data(self.match_data_create_from_pattern, code, None)
                 rc = self.substitute(code, text, len(subject), 0, sopts, md, context, rep,
                                      len(replacement), out, ctypes.byref(length))
                 result = list(out[:length.value]) if rc >= 0 else None
-                results.append((rc, length.value, result, list(blocks)))
+                results.append((rc, length.value, result, list(blocks), self.block(md)))
                 self.match_data_free(md)
         self.match_context_free(mcontext)
         self.code_free(code)
