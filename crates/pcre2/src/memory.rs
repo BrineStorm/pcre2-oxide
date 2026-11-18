@@ -27,6 +27,13 @@ pub trait Memory: Clone {
 
     /// `memctl.free(NULL)`, which the original calls in three places.
     fn free_null(&self) {}
+
+    /// A block of other functions that these functions give back, as the
+    /// original copies the functions of a match data into a block that
+    /// other functions gave, pcre2_substitute.c 898-913.
+    fn adopt<T: Copy + Default>(&self, block: Self::Block<T>) -> Self::Block<T> {
+        block
+    }
 }
 
 /// A block of one request, which gives itself back when it is dropped. Its

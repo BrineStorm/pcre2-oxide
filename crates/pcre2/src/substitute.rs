@@ -1356,6 +1356,7 @@ pub fn substitute<U: CodeUnit, P: Compiled<U> + ?Sized>(
         buffer,
         blength,
         &Heap,
+        &Heap,
     )
 }
 
@@ -1364,7 +1365,8 @@ pub fn substitute<U: CodeUnit, P: Compiled<U> + ?Sized>(
 /// each substitute callout. A callout may change the context meanwhile.
 /// The match data is any block of results. The block that a substitution
 /// works in without one, or from a match of the caller, comes from
-/// `memory` with the request of the original.
+/// `memory` with the request of the original. `data_memory` are the
+/// functions of `match_data`, which give back the copy of its match.
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
 pub fn substitute_live<
@@ -1384,6 +1386,7 @@ pub fn substitute_live<
     buffer: &mut [U],
     blength: &mut usize,
     memory: &M,
+    data_memory: &M,
 ) -> i32 {
     let contexts = Contexts::Live(context);
     substitute_in(
@@ -1397,6 +1400,7 @@ pub fn substitute_live<
         buffer,
         blength,
         memory,
+        data_memory,
     )
 }
 
@@ -1472,6 +1476,7 @@ fn substitute_in<U: CodeUnit, D: Frames + Results<U>, M: Memory, S: LiveContext<
     buffer: &mut [U],
     blength: &mut usize,
     memory: &M,
+    data_memory: &M,
 ) -> i32 {
     *blength = PCRE2_UNSET;
     // The case callout is read once at the start, as in the original.
@@ -1497,7 +1502,7 @@ fn substitute_in<U: CodeUnit, D: Frames + Results<U>, M: Memory, S: LiveContext<
                 return rc;
             }
             let pairs = usize::from(code.top_bracket) + 1;
-            match MatchData::results_of(external, pairs, memory.clone()) {
+            match MatchData::results_of(external, pairs, memory, data_memory.clone()) {
                 Some(copy) => Target::Internal(copy),
                 None => return PCRE2_ERROR_NOMEMORY,
             }

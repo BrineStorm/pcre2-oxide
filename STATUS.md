@@ -252,6 +252,13 @@ The queue closes the known gaps below, in this order.
   universal C runtime counts the superscript digits as alphanumeric, unlike the systems of
   the expected outputs. The test program of the original, built with MinGW, gives the same
   output as the driver on Windows for this file and for `wintestinput3`.
+- With `\=memory` the driver models the addresses that the heap of C gives, so that a
+  request after a return that was not shown finds the stale entry of `my_malloc()` as the
+  original does. The heap reuses an address depending on its history, so a long file may
+  show the size of another block at such a return. The test files give the output of the
+  original.
+- Copying a pattern with its tables takes the memory of Rust for the tables. The original
+  asks the memory functions of the pattern, and its test program shows no such request.
 - A repeat in an expanded pattern that does not fit into memory gives the message of the
   original with the size that the driver could not get, which depends on the memory of
   the system.

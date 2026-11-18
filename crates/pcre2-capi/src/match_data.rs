@@ -481,8 +481,10 @@ impl<U: CodeUnit> Results<U> for View<'_, U> {
         fields.mark = mark;
         fields.options = outcome.options;
         fields.matchedby = u8::from(outcome.dfa);
-        fields.subject_length = outcome.subject.len();
-        fields.start_offset = outcome.start_offset;
+        if outcome.writes_lengths() {
+            fields.subject_length = outcome.subject.len();
+            fields.start_offset = outcome.start_offset;
+        }
         fields.startchar = outcome.startchar;
         if let Some((leftchar, rightchar)) = outcome.used {
             fields.leftchar = leftchar;

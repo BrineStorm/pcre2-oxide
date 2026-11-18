@@ -223,17 +223,18 @@ impl<U: CodeUnit> Session<'_, U> {
                 if self.malloc_testing {
                     self.match_data.reset_heapframes();
                 }
-                capcount = if control2 & CTL2_NULL_SUBJECT != 0 && !matched_text.is_empty() {
-                    // A missing subject is an empty one only with a length
-                    // of zero.
+                // A missing subject is an empty one only with a length of
+                // zero. Otherwise the match fails before any request of
+                // memory, also in the repeats of -malloc.
+                let null_subject = control2 & CTL2_NULL_SUBJECT != 0 && !matched_text.is_empty();
+                self.callouts().reset();
+                self.memory.reset_called();
+                capcount = if null_subject {
                     PCRE2_ERROR_NULL
                 } else {
-                    self.callouts().reset();
-                    self.memory.reset_called();
-                    let rc = self.match_once(&code, matched_text, offset, options | g_notempty);
-                    self.flush_callouts();
-                    rc
+                    self.match_once(&code, matched_text, offset, options | g_notempty)
                 };
+                self.flush_callouts();
                 if capcount == 0 {
                     self.cprint(
                         Clr::ApiError,
@@ -260,8 +261,11 @@ impl<U: CodeUnit> Session<'_, U> {
                         // original sets outfile to NULL.
                         self.callouts().silent = true;
                         self.memory.fail_after(Some(i));
-                        capcount =
-                            self.match_once(&code, matched_text, offset, options | g_notempty);
+                        capcount = if null_subject {
+                            PCRE2_ERROR_NULL
+                        } else {
+                            self.match_once(&code, matched_text, offset, options | g_notempty)
+                        };
                         self.memory.fail_after(None);
                         self.callouts().silent = false;
                         self.flush_callouts();
@@ -494,9 +498,9 @@ impl<U: CodeUnit> Session<'_, U> {
             );
         }
         // The nested calls of a DFA match take the memory of the context,
-        // or the default memory of the library without one.
+        // or that of the pattern without one, pcre2_dfa_match.c.
         let (settings, memory) = if null_context {
-            (MatchSettings::default(), TestMemory::malloc())
+            (MatchSettings::default(), code.memory().clone())
         } else {
             (self.dat_context.settings(), self.memory.clone())
         };

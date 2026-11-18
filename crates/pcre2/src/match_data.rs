@@ -50,6 +50,16 @@ pub struct Outcome<'a, U: CodeUnit = u8> {
     pub dfa: bool,
 }
 
+impl<U: CodeUnit> Outcome<'_, U> {
+    /// The original writes the length of the subject and the start offset
+    /// for a match, also when its copy of the subject fails, for a partial
+    /// match and for a failure to match. An error keeps those of the last
+    /// match, pcre2_match.c 8155-8218, pcre2_dfa_match.c 4082-4145.
+    pub fn writes_lengths(&self) -> bool {
+        self.used.is_some() || self.rc == PCRE2_ERROR_NOMATCH
+    }
+}
+
 /// The name of a mark that starts at an offset in the code of a pattern,
 /// after the code unit with its length.
 pub fn mark_name<U: CodeUnit, P: Compiled<U> + ?Sized>(
@@ -301,10 +311,13 @@ impl<U: CodeUnit, M: Memory> MatchData<U, M> {
     pub(crate) fn results_of<D: Results<U> + ?Sized>(
         from: &D,
         pairs: usize,
-        memory: M,
+        request: &M,
+        kept: M,
     ) -> Option<Self> {
         let offsets = from.ovector();
-        let mut copy = Self::new_in((offsets.len() / 2) as u32, memory)?;
+        let mut copy = Self::new_in((offsets.len() / 2) as u32, request.clone())?;
+        copy.block = kept.adopt(copy.block);
+        copy.memory = kept;
         let count = (2 * pairs).min(offsets.len());
         copy.block.ready_mut()[..count].copy_from_slice(&offsets[..count]);
         copy.rc = from.rc();
@@ -596,9 +609,7 @@ impl<U: CodeUnit, M: Memory> Results<U> for MatchData<U, M> {
         // other result points to nothing.
         let noted =
             outcome.rc >= 0 || matches!(outcome.rc, PCRE2_ERROR_NOMATCH | PCRE2_ERROR_PARTIAL);
-        // The original writes the length of the subject and the start
-        // offset with these results only, pcre2_match.c 8160-8218.
-        if noted {
+        if outcome.writes_lengths() {
             self.subject_length = outcome.subject.len();
             self.start_offset = outcome.start_offset;
         }
@@ -742,6 +753,43 @@ mod tests {
     }
 
     #[test]
+    fn an_error_keeps_the_subject_length_and_start_offset_of_the_last_match() {
+        use crate::compile::compile;
+        use crate::consts::{
+            PCRE2_COPY_MATCHED_SUBJECT, PCRE2_ERROR_MATCHLIMIT, PCRE2_ERROR_NOMEMORY,
+        };
+        use crate::context::MatchContext;
+        use crate::dfa_match::dfa_match;
+        use crate::r#match::match_pattern;
+
+        let code = compile(b"^(a+)+$", 0, None).unwrap();
+        let mut limit = MatchContext::new();
+        limit.set_match_limit(10);
+        let lengths = |data: &MatchData<u8, Recorder>| (data.subject_length(), data.start_offset());
+        let memory = Recorder::default();
+        let mut data = MatchData::new_in(2, memory.clone()).unwrap();
+        assert_eq!(
+            match_pattern(&code, b"xaaa", 1, 0, &mut data, None),
+            PCRE2_ERROR_NOMATCH
+        );
+        assert_eq!(lengths(&data), (4, 1));
+        let rc = match_pattern(&code, b"aaaaaaaaab", 0, 0, &mut data, Some(&limit));
+        assert_eq!((rc, lengths(&data)), (PCRE2_ERROR_MATCHLIMIT, (4, 1)));
+        let mut workspace = [0; 100];
+        let rc = dfa_match(&code, b"aaaaaa", 0, 0, &mut data, None, &mut workspace);
+        assert_eq!((rc, lengths(&data)), (1, (6, 0)));
+
+        // A match whose copy of the subject fails has written them.
+        let memory = Recorder {
+            budget: Some(2),
+            ..Recorder::default()
+        };
+        let mut data = MatchData::new_in(2, memory.clone()).unwrap();
+        let rc = match_pattern(&code, b"aa", 0, PCRE2_COPY_MATCHED_SUBJECT, &mut data, None);
+        assert_eq!((rc, lengths(&data)), (PCRE2_ERROR_NOMEMORY, (2, 0)));
+    }
+
+    #[test]
     fn a_copy_of_a_block_has_its_results_and_no_frames() {
         let memory = Recorder::default();
         let mut data = MatchData::<u8, _>::new_in(2, memory.clone()).unwrap();
@@ -762,7 +810,7 @@ mod tests {
         drop(copy);
         assert_eq!(memory.take(), "-2 -152");
 
-        let copy = MatchData::results_of(&data, 1, memory.clone()).unwrap();
+        let copy = MatchData::results_of(&data, 1, &memory, memory.clone()).unwrap();
         assert_eq!(
             (memory.take().as_str(), copy.copied_subject()),
             ("+136", None)

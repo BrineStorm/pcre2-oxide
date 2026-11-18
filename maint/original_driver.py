@@ -32,7 +32,12 @@ NO_READLINE = b"This version of pcre2test is not linked with readline()."
 SIMPLE = b"/a(b)c/\n    abc\n    xyz\n\n/(?<n>x)+/I\n    xxx\n"
 MEMORY = (
     b"/(a)(?<n>b)/\n    ab\\=memory,get=1,getall,get=n\n    ab\\=memory,copy=1\n\n"
-    b"/(a)b/replace=x\n    ab\\=memory\n\n/abcd/\n    abcd\\=memory\n    abcd\\=find_limits\n"
+    b"/(a)b/replace=x\n    ab\\=memory\n\n/abcd/\n    abcd\\=memory\n    abcd\\=find_limits\n\n"
+    b"/abc/\n    abc\\=null_subject,callout_none\n    abc\\=callout_none\n\n"
+    b"/abc/null_context\n    abc\\=null_context,memory,replace=<$0>,substitute_matched\n"
+    b"    abc\\=memory,replace=<$0>,substitute_matched\n\n"
+    b"/" + b"(?=" * 45 + b"a" + b")" * 45 + b"a/\n"
+    b"    a\\=dfa,memory,null_context\n    a\\=dfa,null_context,callout_none\n"
 )
 COMMANDS = b"#pattern info\n#if !ebcdic\n/a/\n    a\n#endif\n#subject dfa\n/b|bb/\n    bb\n"
 
@@ -133,6 +138,7 @@ CASES = [
     (["-q"], MEMORY),
     (["-q", "-16"], MEMORY),
     (["-q", "-32", "-malloc"], MEMORY),
+    (["-q", "-malloc"], MEMORY),
     (["-q", "testinputheap"], b""),
     # The helpers of RunGrepTest.bat, in the Windows build alone.
     (["-printf", r"a\\b\n%s\r\n\0\200\x", "arg"], b""),

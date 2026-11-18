@@ -61,22 +61,20 @@ pub unsafe fn substitute_<U: CodeUnit>(
         }
         Err(error) => return error,
     };
-    // The memory of the substitution comes from the memory functions of
-    // the match data, or else of the context, or else of the pattern, as
-    // the original makes its own match data from them. The original asks
-    // the functions of the context or the pattern for the block that keeps
-    // a copy of a match of the caller. The copy has the functions of the
-    // match data then, which give it back, and the port asks them for the
-    // block too.
+    // The block of the substitution comes from the memory functions of the
+    // context, or else of the pattern. A copy of a match of the caller then
+    // has the functions of its match data, which give it back.
     // SAFETY: the caller promises live blocks or null.
-    let memctl = unsafe {
-        if !match_data.is_null() {
-            (*match_data).memctl
-        } else if let Some(context) = mcontext.as_ref() {
-            context.memctl
-        } else {
-            (*code.block()).memctl
-        }
+    let (memctl, data_memctl) = unsafe {
+        let memctl = match mcontext.as_ref() {
+            Some(context) => context.memctl,
+            None => (*code.block()).memctl,
+        };
+        let data_memctl = match match_data.is_null() {
+            true => memctl,
+            false => (*match_data).memctl,
+        };
+        (memctl, data_memctl)
     };
     // SAFETY: the caller promises the strings, the blocks and the room.
     unsafe {
@@ -102,6 +100,7 @@ pub unsafe fn substitute_<U: CodeUnit>(
             buffer,
             blength,
             &memctl,
+            &data_memctl,
         )
     }
 }

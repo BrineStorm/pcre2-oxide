@@ -317,6 +317,11 @@ impl Memory for Memctl {
         })
     }
 
+    fn adopt<T: Copy + Default>(&self, mut block: CallerBlock<T>) -> CallerBlock<T> {
+        block.memctl = *self;
+        block
+    }
+
     fn chain<T: Copy + Default>(&self) -> CallerChain<T> {
         CallerChain {
             first: ptr::null_mut(),

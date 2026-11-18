@@ -88,13 +88,7 @@ impl State {
             }
             return None;
         }
-        let (address, room) = match self.freed.iter().rposition(|&(_, room)| room >= bytes) {
-            Some(index) => self.freed.remove(index),
-            None => {
-                self.next_address += 1;
-                (self.next_address, bytes)
-            }
-        };
+        let (address, room) = self.address(bytes);
         if show {
             self.print(Clr::Profiling, &format!("malloc  {bytes:5}"));
             if self.remembered.len() < MALLOCLISTSIZE {
@@ -105,6 +99,21 @@ impl State {
             self.print(Clr::None, "\n");
         }
         Some((address, room))
+    }
+
+    /// The address of a new block of `bytes` bytes and the room at it. The
+    /// last freed address with room enough comes back first. Whether the
+    /// heap of C gives a freed address again also depends on what it did
+    /// before, so a stale entry of `my_malloc()` after a free that was not
+    /// shown is found only in the simple cases of the test files.
+    fn address(&mut self, bytes: usize) -> (u64, usize) {
+        match self.freed.iter().rposition(|&(_, room)| room >= bytes) {
+            Some(index) => self.freed.remove(index),
+            None => {
+                self.next_address += 1;
+                (self.next_address, bytes)
+            }
+        }
     }
 
     /// `my_free()`.
@@ -285,6 +294,17 @@ impl Memory for TestMemory {
             id,
             memory: self.clone(),
         })
+    }
+
+    /// A block of `malloc()` has an address that `my_free()` does not
+    /// remember.
+    fn adopt<T: Copy + Default>(&self, mut block: TestBlock<T>) -> TestBlock<T> {
+        if block.id.is_none() {
+            let bytes = block.block.capacity() * size_of::<T>();
+            block.id = self.with(|state| state.address(bytes));
+        }
+        block.memory = self.clone();
+        block
     }
 
     fn chain<T: Copy + Default>(&self) -> TestChain<T> {

@@ -10,16 +10,18 @@ use crate::match_data::{MatchDataBlock, View};
 use crate::memctl::{self, new_string};
 use crate::strings::units;
 
-/// A function of the captured strings, run on the pattern and the subject
-/// of the last match. Before a match there is nothing to read.
+/// A function of the captured strings, run on the pattern of the last
+/// match. Before a match there is nothing to read. Only the functions that
+/// read the strings look at the subject, as the original's lengths read the
+/// offsets only.
 ///
 /// # Safety
 ///
-/// `match_data` is null or a live block whose pattern and subject of the
-/// last match are alive.
+/// `match_data` is null or a live block whose pattern of the last match is
+/// alive, and so is its subject for a function that reads it.
 unsafe fn with_match<U: CodeUnit>(
     match_data: *const MatchDataBlock<U>,
-    run: impl FnOnce(&View<'_, U>, &Pattern<'_, U>, &[U]) -> c_int,
+    run: impl FnOnce(&View<'_, U>, &Pattern<'_, U>) -> c_int,
 ) -> c_int {
     // SAFETY: the caller promises a live block.
     let Some(block) = (unsafe { match_data.as_ref() }) else {
@@ -27,7 +29,7 @@ unsafe fn with_match<U: CodeUnit>(
     };
     // SAFETY: the caller promises the last match.
     match unsafe { View::of_last_match(match_data) } {
-        Some(view) => run(&view, view.pattern(), view.subject()),
+        Some(view) => run(&view, view.pattern()),
         None if block.rc < 0 => block.rc,
         None => PCRE2_ERROR_NULL,
     }
@@ -64,7 +66,7 @@ pub unsafe fn length<U: CodeUnit>(
 ) -> c_int {
     // SAFETY: the caller promises the arguments.
     unsafe {
-        with_match(match_data, |data, code, _| {
+        with_match(match_data, |data, code| {
             let length = match number {
                 Some(number) => substring_length_bynumber(data, code, number),
                 None => substring_length_byname(data, code, name(string_name)),
@@ -95,7 +97,8 @@ pub unsafe fn copy<U: CodeUnit>(
 ) -> c_int {
     // SAFETY: the caller promises the arguments.
     unsafe {
-        with_match(match_data, |data, code, subject| {
+        with_match(match_data, |data, code| {
+            let subject = data.subject();
             let room = if buffer.is_null() { 0 } else { *sizeptr };
             let buffer: &mut [U] = if room == 0 {
                 &mut []
@@ -132,7 +135,8 @@ pub unsafe fn get<U: CodeUnit>(
 ) -> c_int {
     // SAFETY: the caller promises the arguments.
     unsafe {
-        with_match(match_data, |data, code, subject| {
+        with_match(match_data, |data, code| {
+            let subject = data.subject();
             let string = match number {
                 Some(number) => substring_ref_bynumber(data, code, subject, number),
                 None => substring_ref_byname(data, code, subject, name(string_name)),
@@ -167,8 +171,8 @@ pub unsafe fn list_get<U: CodeUnit>(
 ) -> c_int {
     // SAFETY: the caller promises the arguments.
     unsafe {
-        with_match(match_data, |data, _, subject| {
-            let strings = match substring_list_ref(data, subject) {
+        with_match(match_data, |data, _| {
+            let strings = match substring_list_ref(data, data.subject()) {
                 Ok(strings) => strings,
                 Err(error) => return error,
             };
