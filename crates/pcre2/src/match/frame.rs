@@ -489,6 +489,84 @@ fn no_frame() -> ! {
     panic!("a frame outside the buffer of frames")
 }
 
+/// The frames as an opcode sees them. The loop of the engine splits the
+/// ready words of the buffer at the current frame each time it comes to a
+/// frame, and the opcodes work on the parts until the frame changes. A
+/// field of the current frame is one instruction away, as it is through
+/// the pointer `F` of the original.
+pub(crate) struct Stack<'b> {
+    /// The frames before the current one.
+    below: &'b mut [Word],
+    /// The fields of the current frame.
+    head: &'b mut Frame,
+    /// The vector of offsets of the current frame, `Fovector`.
+    ovec: &'b mut [Word],
+    /// The words after the current frame: the room for the next frame,
+    /// or the frames that returned to this one.
+    above: &'b mut [Word],
+}
+
+impl<'b> Stack<'b> {
+    /// Splits the words of the buffer at the frame at `f`, which has
+    /// `frame_words` words. Nothing when the frame is not in the buffer.
+    #[inline(always)]
+    pub(crate) fn at(words: &'b mut [Word], f: usize, frame_words: usize) -> Option<Self> {
+        let (below, rest) = words.split_at_mut_checked(f)?;
+        let (frame, above) = rest.split_at_mut_checked(frame_words)?;
+        let (head, ovec) = frame.split_first_chunk_mut::<HEADER_WORDS>()?;
+        Some(Stack {
+            below,
+            head,
+            ovec,
+            above,
+        })
+    }
+
+    /// The offset of the current frame in the buffer.
+    #[inline(always)]
+    pub(crate) fn f(&self) -> usize {
+        self.below.len()
+    }
+
+    /// The current frame, for reading.
+    #[inline(always)]
+    pub(crate) fn fr(&self) -> FrameRef<'_> {
+        View(&*self.head)
+    }
+
+    /// The current frame, for writing.
+    #[inline(always)]
+    pub(crate) fn fm(&mut self) -> FrameMut<'_> {
+        View(&mut *self.head)
+    }
+
+    /// The vector of offsets of the current frame, `Fovector`.
+    #[inline(always)]
+    pub(crate) fn offsets(&self) -> &[Word] {
+        self.ovec
+    }
+
+    /// Makes the frame after the current one, with the part of the current
+    /// one that the original copies in `RMATCH`, the fields from `eptr` on
+    /// and the vector of offsets. Gives the new frame, or nothing when the
+    /// buffer has no room for it.
+    #[inline(always)]
+    pub(super) fn new_frame(&mut self) -> Option<FrameMut<'_>> {
+        let words = HEADER_WORDS + self.ovec.len();
+        let (frame, _) = self.above.split_at_mut_checked(words)?;
+        let (head, vector) = frame.split_first_chunk_mut::<HEADER_WORDS>()?;
+        head[TAIL..].copy_from_slice(&self.head[TAIL..]);
+        // A vector has two words for each group. The pairs are copied one
+        // by one, which is shorter than a call of memcpy() for the few
+        // groups that most patterns have.
+        let (pairs, _) = vector.as_chunks_mut::<2>();
+        for (to, from) in pairs.iter_mut().zip(self.ovec.as_chunks::<2>().0) {
+            *to = *from;
+        }
+        Some(View(head))
+    }
+}
+
 impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// The current frame, for reading.
     #[inline(always)]
@@ -549,17 +627,6 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         self.frames
             .ready_mut()
             .copy_within(from + range.start..from + range.end, to + range.start);
-    }
-
-    /// Copies the offsets of the current frame into the vector of the
-    /// caller, after its pair for the whole match, as far as both vectors
-    /// go.
-    pub fn give_offsets(&mut self) {
-        let place = self.ovec(self.f);
-        let offsets = &self.frames.ready()[place];
-        for (to, from) in self.core.data.offsets().iter().skip(2).zip(offsets) {
-            to.set(from.whole());
-        }
     }
 
     /// Copies the part of a frame that a new frame takes over, the fields

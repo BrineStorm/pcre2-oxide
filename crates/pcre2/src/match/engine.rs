@@ -4,8 +4,9 @@
 //! heap instead of the stack. `RMATCH` adds a frame and goes on with the
 //! code of a group or with the rest of the pattern. `RRETURN` drops back
 //! to an earlier frame and jumps to the place after the `RMATCH` that made
-//! the frame after it. Here an opcode returns a `Step`. `Step::Recurse`
-//! from `rmatch()` makes the new frame and notes in the current one where it resumes, and
+//! the frame after it. Here the opcodes of a frame run one after another
+//! on a view of the frames until one of them stops the run. `Stop::Recurse`
+//! makes the new frame and notes in the current one where it resumes, and
 //! `resume()` takes the work up there when the new frame returns.
 
 use crate::code_unit::CodeUnit;
@@ -17,7 +18,7 @@ use crate::memory::Block;
 use crate::newline::{Newline, NLTYPE_FIXED};
 use crate::reader;
 
-pub(crate) use super::frame::{FrameMut, HEADER_WORDS};
+pub(crate) use super::frame::{FrameMut, Stack, HEADER_WORDS};
 pub(crate) use crate::match_data::{Frames, Results};
 
 /// The results of `match()` and of its inner steps. The negative ones pass
@@ -138,6 +139,41 @@ pub(crate) enum Step {
 }
 
 pub(crate) type StepResult = Result<Step, i32>;
+
+/// The flow of an opcode that returns a step.
+#[inline(always)]
+pub(crate) fn flow(step: StepResult) -> Flow {
+    match step {
+        Ok(Step::Next) => Ok(()),
+        Ok(Step::Recurse) => Err(Stop::Recurse),
+        Ok(Step::Return(rrc)) => Err(Stop::Return(rrc)),
+        Err(rc) => Err(Stop::Exit(rc)),
+    }
+}
+
+/// What ends the run of the opcodes of a frame one after another.
+pub(crate) enum Stop {
+    /// `RMATCH`, whose arguments the matcher keeps.
+    Recurse,
+    /// `RRETURN`. The frame gives its result back to the frame before.
+    Return(i32),
+    /// A return from `match()` at once with a result or an error.
+    Exit(i32),
+    /// (*ACCEPT) in a call, after which another frame goes on.
+    Accept,
+    /// An opcode that still reaches the frames through the matcher.
+    Old(u8),
+    /// A place where a frame resumes that still does so, with the result
+    /// of the frames after it.
+    OldResume(u8, i32),
+}
+
+/// What an opcode gives the loop of the engine: nothing, when the opcode
+/// at the code position of the frame comes next, or what stops the run.
+pub(crate) type Flow = Result<(), Stop>;
+
+/// A failure that backtracks.
+pub(crate) const FAIL: Flow = Err(Stop::Return(MATCH_NOMATCH));
 
 /// The arguments of `RMATCH`. A new frame goes on at `ecode`, with a group
 /// frame type or 0, and the current frame resumes at `rm` when it returns.
@@ -276,7 +312,7 @@ pub(crate) struct Core<'a, U: CodeUnit, D: Frames + Results<U>> {
     pub callout_start_match: usize,
 }
 
-impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
+impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
     /// `RMATCH`. A new frame goes on at `ecode`, with a group frame type
     /// or 0, and the current frame resumes at `rm` when it returns.
     #[inline(always)]
@@ -403,7 +439,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             && self.subject[ptr - nl.nllen].to_u32() == u32::from(nl.nl[0])
             && (nl.nllen == 1 || self.subject[ptr - nl.nllen + 1].to_u32() == u32::from(nl.nl[1]))
     }
+}
 
+impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Notes a partial match at the end of the subject, `SCHECK_PARTIAL`.
     /// A hard partial match ends the match.
     pub fn scheck_partial(&mut self) -> Result<(), i32> {
@@ -425,7 +463,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         }
         Ok(())
     }
+}
 
+impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
     /// Notes the end of the subject for a partial match, which a hard
     /// partial match returns at once.
     pub fn hit_end(&mut self) -> Result<(), i32> {
@@ -438,6 +478,50 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         Ok(())
     }
 
+    /// Counts a new frame against the limits on the count and on the depth
+    /// of frames, the rest of `NEW_FRAME` of the original.
+    #[inline(always)]
+    pub(super) fn count_frame(&mut self, rdepth: u32) -> Result<(), i32> {
+        if self.mb.match_call_count >= self.mb.match_limit {
+            return Err(PCRE2_ERROR_MATCHLIMIT);
+        }
+        self.mb.match_call_count += 1;
+        if rdepth >= self.mb.match_limit_depth {
+            return Err(PCRE2_ERROR_DEPTHLIMIT);
+        }
+        Ok(())
+    }
+}
+
+/// What the matcher does between two views of the frames, with the buffer
+/// in one piece.
+enum Whole {
+    /// A new frame that the buffer has no room for.
+    Recurse,
+    /// (*ACCEPT) in a call.
+    Accept,
+    /// An opcode or a resume that reaches the frames through the matcher.
+    Op(u8),
+    Resume(u8, i32),
+}
+
+/// Sets up a frame to go on at `ecode`, `NEW_FRAME` of the original.
+/// `place` is the offset of the frame in the buffer and the count of
+/// words of a frame.
+#[inline(always)]
+fn start_frame(frame: &mut FrameMut<'_>, (index, words): (usize, usize), ecode: usize, group: u32) {
+    frame.set_group_frame_type(group);
+    frame.set_ecode(ecode);
+    frame.set_back_frame(words);
+    if group != 0 {
+        frame.set_last_group_offset(index);
+        if group & GF_IDMASK == GF_RECURSE {
+            frame.set_current_recurse(group & GF_DATAMASK);
+        }
+    }
+}
+
+impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Runs the pattern at one start position. Returns `MATCH_MATCH`,
     /// `MATCH_NOMATCH`, a verb that reached the top or an error.
     pub fn run(&mut self, start_eptr: usize) -> i32 {
@@ -456,11 +540,98 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             return rc;
         }
 
-        let mut step = Step::Next;
+        let frame_words = self.core.frame_words;
+        let mut f = 0;
+        // The result of the frames after the current one, when the match
+        // comes back to it.
+        let mut resume = None;
+        // What an opcode that ran through the matcher stopped with.
+        let mut left = None;
         loop {
-            let next = match step {
-                Step::Next => self.execute(),
-                Step::Recurse => {
+            // The opcodes run here on a view of one frame, with the frames
+            // lent out of the matcher. A new frame and a return make
+            // another view.
+            let whole = {
+                let core = &mut self.core;
+                let Some(mut st) = Stack::at(self.frames.ready_mut(), f, frame_words) else {
+                    return PCRE2_ERROR_INTERNAL;
+                };
+                let stop = match left.take() {
+                    Some(stop) => stop,
+                    None => 'ops: {
+                        if let Some(rrc) = resume.take() {
+                            let rm = st.fr().return_id();
+                            if let Err(stop) = core.resume(&mut st, rm, rrc) {
+                                break 'ops stop;
+                            }
+                        }
+                        loop {
+                            let op = core.op(st.fr().ecode());
+                            st.fm().set_op(op);
+                            if let Err(stop) = core.execute(&mut st, op) {
+                                break 'ops stop;
+                            }
+                        }
+                    }
+                };
+                match stop {
+                    // MATCH_RECURSE of the original. The new frame takes
+                    // the tail of this one and its captures, as the copy
+                    // of the original does.
+                    Stop::Recurse if f + frame_words < core.frames_ready => {
+                        let Rmatch {
+                            ecode,
+                            eptr,
+                            rm,
+                            group,
+                        } = core.rmatch.get();
+                        st.fm().set_return_id(rm);
+                        let rdepth = st.fr().rdepth() + 1;
+                        let Some(mut frame) = st.new_frame() else {
+                            return PCRE2_ERROR_INTERNAL;
+                        };
+                        frame.set_rdepth(rdepth);
+                        f += frame_words;
+                        start_frame(&mut frame, (f, frame_words), ecode, group);
+                        if eptr != PCRE2_UNSET {
+                            frame.set_eptr(eptr);
+                        }
+                        if let Err(rc) = core.count_frame(rdepth) {
+                            return rc;
+                        }
+                        continue;
+                    }
+                    Stop::Recurse => Whole::Recurse,
+                    // RETURN_SWITCH of the original.
+                    Stop::Return(rrc) => {
+                        let frame = st.fr();
+                        let (eptr, rdepth, back_frame) =
+                            (frame.eptr(), frame.rdepth(), frame.back_frame());
+                        if eptr > core.mb.last_used_ptr {
+                            core.mb.last_used_ptr = eptr;
+                        }
+                        if rdepth == 0 {
+                            return rrc;
+                        }
+                        match f.checked_sub(back_frame) {
+                            Some(back) => f = back,
+                            None => return PCRE2_ERROR_INTERNAL,
+                        }
+                        core.mb.callout_flags |= PCRE2_CALLOUT_BACKTRACK;
+                        resume = Some(rrc);
+                        continue;
+                    }
+                    Stop::Exit(rc) => return rc,
+                    Stop::Accept => Whole::Accept,
+                    Stop::Old(op) => Whole::Op(op),
+                    Stop::OldResume(rm, rrc) => Whole::Resume(rm, rrc),
+                }
+            };
+
+            // The rest goes through the matcher, which has the frames.
+            self.f = f;
+            let step = match whole {
+                Whole::Recurse => {
                     let Rmatch {
                         ecode,
                         eptr,
@@ -474,29 +645,12 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                         Step::Next
                     })
                 }
-                Step::Return(rrc) => {
-                    // RETURN_SWITCH of the original.
-                    let frame = self.fr();
-                    let (eptr, rdepth, back_frame) =
-                        (frame.eptr(), frame.rdepth(), frame.back_frame());
-                    if eptr > self.mb.last_used_ptr {
-                        self.mb.last_used_ptr = eptr;
-                    }
-                    if rdepth == 0 {
-                        return rrc;
-                    }
-                    match self.f.checked_sub(back_frame) {
-                        Some(f) => self.f = f,
-                        None => return PCRE2_ERROR_INTERNAL,
-                    }
-                    self.mb.callout_flags |= PCRE2_CALLOUT_BACKTRACK;
-                    self.resume(self.fr().return_id(), rrc)
-                }
+                Whole::Accept => self.accept_in_recursion(),
+                Whole::Op(op) => self.execute_old(op),
+                Whole::Resume(rm, rrc) => self.resume_old(rm, rrc),
             };
-            match next {
-                Ok(next) => step = next,
-                Err(rc) => return rc,
-            }
+            f = self.f;
+            left = flow(step).err();
         }
     }
 
@@ -517,7 +671,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         parent.set_return_id(rm);
         let rdepth = parent.rdepth() + 1;
         frame.set_rdepth(rdepth);
-        Self::start_frame(&mut frame, (n, words), ecode, group);
+        start_frame(&mut frame, (n, words), ecode, group);
         self.f = n;
         self.count_frame(rdepth)
     }
@@ -554,46 +708,11 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         size.min(ready).saturating_sub(self.frame_words)
     }
 
-    /// Sets up a frame to go on at `ecode`, `NEW_FRAME` of the original.
-    /// `place` is the offset of the frame in the buffer and the count of
-    /// words of a frame.
-    #[inline(always)]
-    fn start_frame(
-        frame: &mut FrameMut<'_>,
-        (index, words): (usize, usize),
-        ecode: usize,
-        group: u32,
-    ) {
-        frame.set_group_frame_type(group);
-        frame.set_ecode(ecode);
-        frame.set_back_frame(words);
-        if group != 0 {
-            frame.set_last_group_offset(index);
-            if group & GF_IDMASK == GF_RECURSE {
-                frame.set_current_recurse(group & GF_DATAMASK);
-            }
-        }
-    }
-
-    /// Counts a new frame against the limits on the count and on the depth
-    /// of frames, the rest of `NEW_FRAME` of the original.
-    #[inline(always)]
-    pub(super) fn count_frame(&mut self, rdepth: u32) -> Result<(), i32> {
-        if self.mb.match_call_count >= self.mb.match_limit {
-            return Err(PCRE2_ERROR_MATCHLIMIT);
-        }
-        self.mb.match_call_count += 1;
-        if rdepth >= self.mb.match_limit_depth {
-            return Err(PCRE2_ERROR_DEPTHLIMIT);
-        }
-        Ok(())
-    }
-
     /// Sets up the current frame to go on at `ecode` and counts it.
     fn new_frame(&mut self, ecode: usize, group: u32) -> Result<(), i32> {
         let place = (self.f, self.frame_words);
         let mut frame = self.fm();
-        Self::start_frame(&mut frame, place, ecode, group);
+        start_frame(&mut frame, place, ecode, group);
         let rdepth = frame.rdepth();
         self.count_frame(rdepth)
     }
@@ -638,17 +757,45 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         self.heapframes_size = newsize;
         Ok(())
     }
+}
 
-    /// Runs the opcode at the code position of the current frame. It is
-    /// part of the loop of `run()`, as the opcodes of the original are
+impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
+    /// Runs the opcode `op` at the code position of the current frame. It
+    /// is part of the loop of `run()`, as the opcodes of the original are
     /// cases of one function.
     #[inline(always)]
-    fn execute(&mut self) -> StepResult {
-        let op = self.op(self.fr().ecode());
-        self.fm().set_op(op);
+    fn execute(&mut self, st: &mut Stack<'_>, op: u8) -> Flow {
+        match op {
+            OP_ASSERT_ACCEPT | OP_ACCEPT | OP_END => self.end(st, op),
+            // The list of groups after a call is read at the end of the
+            // call. (*ACCEPT) in the call goes on at the list instead, for
+            // which the original has no case.
+            OP_CREF => Err(Stop::Exit(PCRE2_ERROR_INTERNAL)),
+            OP_FAIL => FAIL,
+            OP_SET_SOM => {
+                let mut frame = st.fm();
+                frame.set_start_match(frame.eptr());
+                frame.add_ecode(1);
+                Ok(())
+            }
+            _ => Err(Stop::Old(op)),
+        }
+    }
+
+    /// Takes the work of the current frame up again after `RMATCH`, with
+    /// the result of the frames after it. The `L_RM` labels of the
+    /// original.
+    #[inline(always)]
+    fn resume(&mut self, _st: &mut Stack<'_>, rm: u8, rrc: i32) -> Flow {
+        Err(Stop::OldResume(rm, rrc))
+    }
+}
+
+impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
+    /// Runs an opcode that reaches the frames through the matcher.
+    fn execute_old(&mut self, op: u8) -> StepResult {
         match op {
             OP_CLOSE => self.close(),
-            OP_ASSERT_ACCEPT | OP_ACCEPT | OP_END => self.end(op),
             OP_ANY | OP_ALLANY | OP_ANYBYTE => self.any(op),
             OP_CHAR => self.char(),
             OP_CHARI => self.chari(),
@@ -670,17 +817,12 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             OP_ONCE | OP_SCRIPT_RUN | OP_SBRA => self.group_loop(GF_NOCAPTURE),
             OP_ALT => Ok(self.alt()),
             OP_RECURSE => self.recursion(),
-            // The list of groups after a call is read at the end of the
-            // call. (*ACCEPT) in the call goes on at the list instead, for
-            // which the original has no case.
-            OP_CREF => Err(PCRE2_ERROR_INTERNAL),
             OP_ASSERT | OP_ASSERTBACK | OP_ASSERT_NA | OP_ASSERTBACK_NA => Ok(self.assert()),
             OP_ASSERT_NOT | OP_ASSERTBACK_NOT => Ok(self.assert_not()),
             OP_ASSERT_SCS => Ok(self.assert_scs()),
             OP_COND | OP_SCOND => self.cond(),
             OP_REVERSE => Ok(self.reverse()),
             OP_VREVERSE => Ok(self.vreverse()),
-            OP_FAIL => Ok(Step::Return(MATCH_NOMATCH)),
             OP_CALLOUT | OP_CALLOUT_STR => Ok(self.callout_op()),
             OP_MARK | OP_COMMIT | OP_COMMIT_ARG | OP_PRUNE | OP_PRUNE_ARG | OP_SKIP
             | OP_SKIP_ARG | OP_THEN | OP_THEN_ARG => Ok(self.verb(op)),
@@ -695,12 +837,6 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             OP_CIRC | OP_SOD | OP_DOLL | OP_EOD | OP_EODN | OP_CIRCM | OP_DOLLM | OP_SOM => {
                 self.anchor(op)
             }
-            OP_SET_SOM => {
-                let mut frame = self.fm();
-                frame.set_start_match(frame.eptr());
-                frame.add_ecode(1);
-                Ok(Step::Next)
-            }
             OP_NOT_WORD_BOUNDARY
             | OP_WORD_BOUNDARY
             | OP_NOT_UCP_WORD_BOUNDARY
@@ -710,11 +846,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         }
     }
 
-    /// Takes the work of the current frame up again after `RMATCH`, with
-    /// the result of the frames after it. The `L_RM` labels of the
-    /// original.
-    #[inline(always)]
-    fn resume(&mut self, rm: u8, rrc: i32) -> StepResult {
+    /// Resumes a frame at a place that reaches the frames through the
+    /// matcher.
+    fn resume_old(&mut self, rm: u8, rrc: i32) -> StepResult {
         match rm {
             RM1 => self.bra_resume(rrc),
             RM2 => self.group_loop_resume(rrc),

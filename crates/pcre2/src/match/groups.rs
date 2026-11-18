@@ -71,21 +71,25 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         self.fm().add_ecode(U::OP_LENGTHS[usize::from(OP_CLOSE)]);
         Ok(Step::Next)
     }
+}
 
+impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
     /// `OP_END`, `OP_ACCEPT` and `OP_ASSERT_ACCEPT`. At the end of the
     /// pattern the match is recorded and `match()` returns at once.
-    pub(super) fn end(&mut self, op: u8) -> StepResult {
-        let frame = self.fr();
+    pub(super) fn end(&mut self, st: &mut Stack<'_>, op: u8) -> Flow {
+        let frame = st.fr();
         let (eptr, start_match) = (frame.eptr(), frame.start_match());
         if op == OP_ASSERT_ACCEPT {
             if eptr > self.mb.last_used_ptr {
                 self.mb.last_used_ptr = eptr;
             }
-            self.assert_accept_frame = Some(self.f);
-            return Ok(Step::Return(MATCH_ACCEPT));
+            self.assert_accept_frame = Some(st.f());
+            return Err(Stop::Return(MATCH_ACCEPT));
         }
+        // (*ACCEPT) in a call goes on in the frame of the call, which is
+        // no work for a view of this frame.
         if op == OP_ACCEPT && frame.current_recurse() != RECURSE_UNSET {
-            return self.accept_in_recursion();
+            return Err(Stop::Accept);
         }
 
         // An empty match may be refused, everywhere or at the start.
@@ -94,37 +98,40 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             && (moptions & PCRE2_NOTEMPTY != 0
                 || (moptions & PCRE2_NOTEMPTY_ATSTART != 0 && start_match == self.mb.start_offset))
         {
-            return Ok(Step::Return(MATCH_NOMATCH));
+            return FAIL;
         }
 
         // A match that must end at the end of the subject backtracks at the
         // end of the pattern. After (*ACCEPT) it fails at this position.
         if eptr < self.mb.end_subject && (moptions | self.mb.poptions) & PCRE2_ENDANCHORED != 0 {
             if op == OP_END {
-                return Ok(Step::Return(MATCH_NOMATCH));
+                return FAIL;
             }
-            return Err(MATCH_NOMATCH);
+            return Err(Stop::Exit(MATCH_NOMATCH));
         }
 
         // `\K` in a lookaround that a recursion reaches can move the start
         // after the end or before the start offset.
         if (start_match < self.mb.start_offset || start_match > eptr) && !self.mb.allowlookaroundbsk
         {
-            return Err(PCRE2_ERROR_BAD_BACKSLASH_K);
+            return Err(Stop::Exit(PCRE2_ERROR_BAD_BACKSLASH_K));
         }
 
-        let (offset_top, mark) = (self.fr().offset_top(), self.fr().mark());
+        let (offset_top, mark) = (frame.offset_top(), frame.mark());
         self.mb.end_match_ptr = eptr;
         self.mb.end_offset_top = offset_top;
         self.mb.mark = mark;
         if eptr > self.mb.last_used_ptr {
             self.mb.last_used_ptr = eptr;
         }
+        // The offsets of the frame go after the pair of the whole match.
         // The pairs after the highest capture are unset, as far as both
         // vectors reach.
-        self.give_offsets();
         let top_bracket = usize::from(self.re.top_bracket);
         let ovector = self.data.offsets();
+        for (to, from) in ovector.iter().skip(2).zip(st.offsets()) {
+            to.set(from.whole());
+        }
         let count = 2 * (top_bracket + 1).min(ovector.len() / 2);
         if let [start, end, ..] = ovector {
             start.set(start_match);
@@ -133,9 +140,11 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         for slot in ovector[..count].iter().skip(offset_top + 2) {
             slot.set(PCRE2_UNSET);
         }
-        Err(MATCH_MATCH)
+        Err(Stop::Exit(MATCH_MATCH))
     }
+}
 
+impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// `OP_BRA`, a group without capture that cannot match an empty
     /// string. Without (*THEN) in the pattern its last branch needs no
     /// backtracking point, except at the top level, where assertions and
