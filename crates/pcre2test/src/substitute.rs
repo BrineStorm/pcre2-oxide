@@ -6,13 +6,13 @@ use std::sync::{Arc, Mutex};
 
 use pcre2_rs::internal::valid_utf;
 use pcre2_rs::{
-    dfa_match, match_pattern, substitute, CaseText, Code, CodeUnit, SubstituteCallout,
-    SubstituteCalloutBlock, SubstituteCaseCallout, PCRE2_ERROR_NOMEMORY, PCRE2_ERROR_NULL,
-    PCRE2_PARTIAL_HARD, PCRE2_PARTIAL_SOFT, PCRE2_SUBSTITUTE_CASE_LOWER,
-    PCRE2_SUBSTITUTE_CASE_TITLE_FIRST, PCRE2_SUBSTITUTE_CASE_UPPER, PCRE2_SUBSTITUTE_EXTENDED,
-    PCRE2_SUBSTITUTE_GLOBAL, PCRE2_SUBSTITUTE_LITERAL, PCRE2_SUBSTITUTE_MATCHED,
-    PCRE2_SUBSTITUTE_OVERFLOW_LENGTH, PCRE2_SUBSTITUTE_REPLACEMENT_ONLY,
-    PCRE2_SUBSTITUTE_UNKNOWN_UNSET, PCRE2_SUBSTITUTE_UNSET_EMPTY, PCRE2_UNSET,
+    substitute_live, CaseText, CodeUnit, SubstituteCallout, SubstituteCalloutBlock,
+    SubstituteCaseCallout, PCRE2_ERROR_NOMEMORY, PCRE2_ERROR_NULL, PCRE2_PARTIAL_HARD,
+    PCRE2_PARTIAL_SOFT, PCRE2_SUBSTITUTE_CASE_LOWER, PCRE2_SUBSTITUTE_CASE_TITLE_FIRST,
+    PCRE2_SUBSTITUTE_CASE_UPPER, PCRE2_SUBSTITUTE_EXTENDED, PCRE2_SUBSTITUTE_GLOBAL,
+    PCRE2_SUBSTITUTE_LITERAL, PCRE2_SUBSTITUTE_MATCHED, PCRE2_SUBSTITUTE_OVERFLOW_LENGTH,
+    PCRE2_SUBSTITUTE_REPLACEMENT_ONLY, PCRE2_SUBSTITUTE_UNKNOWN_UNSET,
+    PCRE2_SUBSTITUTE_UNSET_EMPTY, PCRE2_UNSET,
 };
 
 use crate::callout::CalloutState;
@@ -22,6 +22,7 @@ use crate::errors::print_error_message;
 use crate::info::{pchars, pchars_in};
 use crate::matching::JUNK_OFFSET;
 use crate::modifiers::*;
+use crate::TestCode;
 use crate::{Outcome, Session};
 
 /// The size of the buffer for the result, in code units.
@@ -208,7 +209,7 @@ impl<U: CodeUnit> Session<'_, U> {
     /// the replacement of the line and shows the result.
     pub(crate) fn substitute_subject(
         &mut self,
-        code: &Code<U>,
+        code: &TestCode<U>,
         subject: &[U],
         utf: bool,
     ) -> Outcome {
@@ -267,31 +268,12 @@ impl<U: CodeUnit> Session<'_, U> {
         );
         if emoption != 0 && !missing {
             self.callouts().reset();
-            let context = (!null_context).then_some(&self.dat_context);
             // A match of the DFA algorithm is refused by the substitution.
             if control & CTL_DFA != 0 {
                 self.dfa_workspace[0] = -1;
-                dfa_match(
-                    code,
-                    &buffer[..slen],
-                    offset,
-                    options,
-                    &mut self.match_data,
-                    context,
-                    &mut self.dfa_workspace,
-                );
-            } else {
-                match_pattern(
-                    code,
-                    &buffer[..slen],
-                    offset,
-                    options,
-                    &mut self.match_data,
-                    context,
-                );
             }
-            let shown = std::mem::take(&mut self.callouts().out);
-            self.out.extend_from_slice(&shown);
+            self.match_once(code, &buffer[..slen], offset, options);
+            self.flush_callouts();
         }
 
         let xoptions = emoption
@@ -388,27 +370,67 @@ impl<U: CodeUnit> Session<'_, U> {
         // strings. After that a string that is missing is an error.
         let partial = options & (PCRE2_PARTIAL_HARD | PCRE2_PARTIAL_SOFT) != 0;
         let refused = partial && xoptions & PCRE2_SUBSTITUTE_REPLACEMENT_ONLY == 0;
-        self.callouts().reset();
         let mut result = vec![U::default(); nsize];
         let mut length = PCRE2_UNSET;
-        let rc = if missing && !refused {
-            PCRE2_ERROR_NULL
+        // The block of a substitution without match data comes from the
+        // memory of the match context, or of the pattern without one,
+        // pcre2_substitute.c.
+        let memory = if null_context {
+            code.memory().clone()
         } else {
-            let own_data = control2 & CTL2_NULL_SUBSTITUTE_MATCH_DATA == 0;
-            substitute(
+            self.memory.clone()
+        };
+        let own_data = control2 & CTL2_NULL_SUBSTITUTE_MATCH_DATA == 0;
+        let replacement = if null_replacement { &[] } else { &text[..rlen] };
+        let mut substitute_once = |session: &mut Self, length: &mut usize| {
+            if missing && !refused {
+                *length = PCRE2_UNSET;
+                return PCRE2_ERROR_NULL;
+            }
+            let context = &session.dat_context;
+            substitute_live(
                 code,
                 &buffer[..slen],
                 offset,
                 options | xoptions,
-                own_data.then_some(&mut self.match_data),
-                (!null_context).then_some(&self.dat_context),
-                if null_replacement { &[] } else { &text[..rlen] },
+                own_data.then_some(&mut session.match_data),
+                &|| (!null_context).then_some(context),
+                replacement,
                 &mut result,
-                &mut length,
+                length,
+                &memory,
             )
         };
-        let shown = std::mem::take(&mut self.callouts().out);
-        self.out.extend_from_slice(&shown);
+        if self.malloc_testing {
+            self.match_data.reset_heapframes();
+        }
+        self.callouts().reset();
+        self.memory.reset_called();
+        let mut rc = substitute_once(self, &mut length);
+        self.flush_callouts();
+        // With -malloc the substitution is repeated with a failure of each
+        // request of memory in turn.
+        if self.malloc_testing && control2 & CTL2_SUBSTITUTE_CALLOUT == 0 {
+            let target = self.memory.called();
+            for i in 0..=target {
+                self.match_data.reset_heapframes();
+                self.callouts().reset();
+                self.memory.reset_called();
+                self.callouts().silent = true;
+                self.memory.fail_after(Some(i));
+                rc = substitute_once(self, &mut length);
+                self.memory.fail_after(None);
+                self.callouts().silent = false;
+                self.flush_callouts();
+                if i < target && rc != PCRE2_ERROR_NOMEMORY {
+                    self.cprint(
+                        Clr::TestError,
+                        &format!("** malloc() Substitution test did not fail as expected ({rc})\n"),
+                    );
+                    return Outcome::Abend;
+                }
+            }
+        }
 
         if rc < 0 {
             let in_replacement = rc != PCRE2_ERROR_NOMEMORY && length != PCRE2_UNSET;
@@ -447,6 +469,7 @@ impl<U: CodeUnit> Session<'_, U> {
             pchars_in(&mut self.out, Clr::ApiError, part(&result, 0, length), utf);
         }
         self.print("\n");
+        self.memory.set_show(false);
 
         if control2 & CTL2_ALLVECTOR != 0 {
             let ovector = self.match_data.ovector().to_vec();

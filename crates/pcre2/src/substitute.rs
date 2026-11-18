@@ -1414,6 +1414,12 @@ impl<U: CodeUnit> LiveContext<U> for MatchContext<U> {
     }
 }
 
+impl<U: CodeUnit, S: LiveContext<U>> LiveContext<U> for &S {
+    fn settings(&self) -> MatchSettings<'_, U> {
+        (**self).settings()
+    }
+}
+
 /// Where a substitution takes its match settings from.
 enum Contexts<'a, U: CodeUnit, S> {
     Fixed(&'a MatchSettings<'a, U>),

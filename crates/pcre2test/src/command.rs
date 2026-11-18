@@ -2,6 +2,7 @@
 //! pcre2test_inc.h.
 
 use crate::colour::Clr;
+use crate::TestCode;
 use pcre2_rs::config::NEWLINE_DEFAULT;
 
 use crate::errors::print_error_message;
@@ -11,7 +12,7 @@ use crate::modifiers::{Ctx, CTL_JITVERIFY, JIT_DEFAULT};
 use crate::{Outcome, Session, PATSTACKSIZE};
 use pcre2_rs::internal::TABLES_LENGTH;
 use pcre2_rs::{
-    serialize_decode, serialize_encode, serialize_get_number_of_codes, Code, CodeUnit, PCRE2_UTF,
+    serialize_decode_in, serialize_encode, serialize_get_number_of_codes, CodeUnit, PCRE2_UTF,
 };
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -156,7 +157,10 @@ impl<U: CodeUnit> Session<'_, U> {
         }
         let code = if copy {
             let top = self.patstack.last().expect("a pattern on the stack");
-            Rc::new((**top).clone())
+            match top.copy() {
+                Some(code) => Rc::new(code),
+                None => return Outcome::Abend,
+            }
         } else {
             self.patstack.pop().expect("a pattern on the stack")
         };
@@ -190,7 +194,7 @@ impl<U: CodeUnit> Session<'_, U> {
             Ok(file) => file,
             Err(outcome) => return outcome,
         };
-        let codes: Vec<&Code<U>> = self.patstack.iter().map(|code| &**code).collect();
+        let codes: Vec<&TestCode<U>> = self.patstack.iter().map(|code| &**code).collect();
         let data = match serialize_encode(&codes) {
             Ok(data) => data,
             Err(rc) => return self.serial_error(rc, "Serialization"),
@@ -243,7 +247,7 @@ impl<U: CodeUnit> Session<'_, U> {
                 &format!("** Decoding {count} pattern{}\n", plural(count)),
             );
         }
-        match serialize_decode(data, count.max(0) as usize) {
+        match serialize_decode_in(data, count.max(0) as usize, &self.memory) {
             Ok(codes) => self.patstack.extend(codes.into_iter().map(Rc::new)),
             Err(rc) => return self.serial_error(rc, "Deserialization"),
         }

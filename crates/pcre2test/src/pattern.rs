@@ -2,11 +2,11 @@
 
 use pcre2_rs::internal::{PCRE2_HASBKPORX, PCRE2_NL_SET};
 use pcre2_rs::{
-    callout_enumerate, compile, pattern_convert, pattern_convert_into, serialize_encode, Code,
+    callout_enumerate, compile_in, pattern_convert, pattern_convert_into, serialize_encode,
     CodeUnit, CompileError, ConvertContext, ConvertError, StackGuard, Tables,
-    PCRE2_CONVERT_NO_UTF_CHECK, PCRE2_CONVERT_UTF, PCRE2_ERROR_JIT_BADOPTION, PCRE2_ERROR_NULL,
-    PCRE2_ERROR_NULL_PATTERN, PCRE2_LITERAL, PCRE2_MATCH_INVALID_UTF, PCRE2_NEVER_UCP,
-    PCRE2_NEVER_UTF, PCRE2_NO_UTF_CHECK, PCRE2_UTF,
+    PCRE2_CONVERT_NO_UTF_CHECK, PCRE2_CONVERT_UTF, PCRE2_ERROR_HEAP_FAILED,
+    PCRE2_ERROR_JIT_BADOPTION, PCRE2_ERROR_NULL, PCRE2_ERROR_NULL_PATTERN, PCRE2_LITERAL,
+    PCRE2_MATCH_INVALID_UTF, PCRE2_NEVER_UCP, PCRE2_NEVER_UTF, PCRE2_NO_UTF_CHECK, PCRE2_UTF,
 };
 use std::rc::Rc;
 use std::sync::Arc;
@@ -17,6 +17,7 @@ use crate::display::{error_direction, ptrunc_in, utf8_to_ord, utf_to_ord};
 use crate::errors::print_error_message;
 use crate::info::{pchars, show_info, PatternModifiers};
 use crate::input::is_space;
+use crate::memory::TestMemory;
 use crate::modifiers::{
     show_controls, strtoul, u32_overflow, Ctx, CONVERT_UNSET, CTL2_BSR_SET, CTL2_FRAMESIZE,
     CTL2_HEAPFRAMES_SIZE, CTL2_NL_SET, CTL2_NULL_PATTERN, CTL_BINCODE, CTL_CALLOUT_INFO,
@@ -26,6 +27,7 @@ use crate::modifiers::{
 };
 use crate::printint::{print_code, Listing, FRAME};
 use crate::tables::{TABLES1, TABLES2};
+use crate::TestCode;
 use crate::{Outcome, Session, PATSTACKSIZE};
 
 /// The pattern controls that exclude each other. `CTL_POSIX_NOSUB` always
@@ -437,6 +439,12 @@ impl<U: CodeUnit> Session<'_, U> {
         // valid with a length of zero only. A length is passed for a hex
         // pattern and with use_length.
         let context = (control & CTL_NULLCONTEXT == 0).then_some(&self.pat_context);
+        // A call without a context takes the default memory functions.
+        let memory = if context.is_some() {
+            self.memory.clone()
+        } else {
+            TestMemory::malloc()
+        };
         let compile_once = || {
             if control2 & CTL2_NULL_PATTERN != 0
                 && (control & (CTL_HEXPAT | CTL_USE_LENGTH) == 0 || !self.pattern.is_empty())
@@ -446,7 +454,12 @@ impl<U: CodeUnit> Session<'_, U> {
                     offset: 0,
                 })
             } else {
-                compile(self.passed_pattern(control), options | forbid_utf, context)
+                compile_in(
+                    self.passed_pattern(control),
+                    options | forbid_utf,
+                    context,
+                    &memory,
+                )
             }
         };
 
@@ -461,7 +474,31 @@ impl<U: CodeUnit> Session<'_, U> {
             }
             compile_time = Some(time_taken);
         }
-        let compiled = compile_once();
+        self.memory.reset_called();
+        let mut compiled = compile_once();
+        // With -malloc the pattern is compiled again with a failure of each
+        // request of memory in turn.
+        if self.malloc_testing {
+            let target = self.memory.called();
+            for i in 0..=target {
+                drop(compiled);
+                self.memory.fail_after(Some(i));
+                compiled = compile_once();
+                self.memory.fail_after(None);
+                let failed =
+                    matches!(&compiled, Err(error) if error.code == PCRE2_ERROR_HEAP_FAILED);
+                if i < target && !failed {
+                    let code = compiled.as_ref().err().map_or(0, |error| error.code);
+                    self.flush_callouts();
+                    self.cprint(
+                        Clr::TestError,
+                        &format!("** malloc() compile test did not fail as expected ({code})\n"),
+                    );
+                    return Ok(Outcome::Abend);
+                }
+            }
+        }
+        self.flush_callouts();
         if let Some(time_taken) = compile_time {
             self.timing.total_compile_time += time_taken;
             let shown = crate::timing::microseconds(time_taken, self.timing.timeit);
@@ -535,12 +572,17 @@ impl<U: CodeUnit> Session<'_, U> {
                         );
                         return Ok(Outcome::Abend);
                     }
+                    // A copy takes the memory of the pattern and fails only
+                    // when that runs out.
                     let pushed = if control & CTL_PUSH != 0 {
-                        Rc::clone(&code)
+                        Some(Rc::clone(&code))
                     } else if control & CTL_PUSHCOPY != 0 {
-                        Rc::new((*code).clone())
+                        code.copy().map(Rc::new)
                     } else {
-                        Rc::new(code.copy_with_tables())
+                        code.try_copy_with_tables().map(Rc::new)
+                    };
+                    let Some(pushed) = pushed else {
+                        return Ok(Outcome::Abend);
                     };
                     self.patstack.push(pushed);
                     if control & CTL_PUSH != 0 {
@@ -661,7 +703,7 @@ impl<U: CodeUnit> Session<'_, U> {
 
     /// Shows the code and the information that the controls ask for, and
     /// the callouts. `show_pattern_info()` of pcre2test_inc.h.
-    pub(crate) fn show_pattern_info(&mut self, code: &Code<U>) {
+    pub(crate) fn show_pattern_info(&mut self, code: &TestCode<U>) {
         let control = self.pat_patctl.shared.control;
         let control2 = self.pat_patctl.shared.control2;
         let re = code.real_code();
@@ -725,7 +767,7 @@ impl<U: CodeUnit> Session<'_, U> {
 
     /// Lists the callouts of a pattern, each with the item after it.
     /// `callout_enumerate_function()` of pcre2test_inc.h.
-    fn show_callouts(&mut self, code: &Code<U>) {
+    fn show_callouts(&mut self, code: &TestCode<U>) {
         let utf = code.real_code().overall_options & PCRE2_UTF != 0;
         let pattern = &self.pattern;
         let out = &mut self.out;

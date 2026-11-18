@@ -225,7 +225,10 @@ The queue closes the known gaps below, in this order.
    the original with its frames and its copy of the subject, matching and substitution.
    The library has no allocator of its own. Tests check that compiling, matching, DFA
    matching, substitution and serialization through the C interface take no memory of
-   Rust. Next are `\=memory` and `-malloc` in the driver.
+   Rust. The driver shows the requests with `\=memory` and with `-malloc` repeats each
+   call with a failure of each request in turn. Every test file gives the output of the
+   test program of the original with `-malloc` in all three widths, and so does the heap
+   test.
 
 ## Known gaps
 
@@ -252,8 +255,7 @@ The queue closes the known gaps below, in this order.
 - A repeat in an expanded pattern that does not fit into memory gives the message of the
   original with the size that the driver could not get, which depends on the memory of
   the system.
-- The driver lacks the option `-malloc` of the original, which test 0 of the RunTest
-  script calls. At a terminal it reads lines like the original built without readline.
+- At a terminal the driver it reads lines like the original built without readline.
   `-unittest` runs the unit tests of the original through the C interface and passes in
   every width. `tests/original_driver.txt`, written by
   `maint/original_driver.py`, checks the other options against the test program of the

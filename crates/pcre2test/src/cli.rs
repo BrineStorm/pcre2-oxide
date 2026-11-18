@@ -195,10 +195,7 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
                 }
                 return 0;
             }
-            b"-malloc" => {
-                test_error(streams, colour, not_implemented(bytes).as_bytes());
-                return 1;
-            }
+            b"-malloc" => settings.malloc = true,
             b"-C" => {
                 let name = next.and_then(|name| std::str::from_utf8(name).ok());
                 let config = crate::config::c_option(name, settings.mode);

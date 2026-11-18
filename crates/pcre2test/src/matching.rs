@@ -3,18 +3,21 @@
 //! the end of the loop for global matching.
 
 use crate::colour::Clr;
+use crate::TestCode;
 use pcre2_rs::{
-    dfa_match, match_pattern, next_match, substring_copy_byname, substring_copy_bynumber,
+    dfa_match_in, match_pattern, next_match, substring_copy_byname, substring_copy_bynumber,
     substring_get_byname, substring_get_bynumber, substring_length_byname,
-    substring_length_bynumber, substring_list_get, substring_number_from_name, Code, CodeUnit,
-    MatchData, PCRE2_ERROR_BADUTFOFFSET, PCRE2_ERROR_DEPTHLIMIT, PCRE2_ERROR_HEAPLIMIT,
-    PCRE2_ERROR_MATCHLIMIT, PCRE2_ERROR_NOMATCH, PCRE2_ERROR_NOUNIQUESUBSTRING, PCRE2_ERROR_NULL,
-    PCRE2_ERROR_PARTIAL, PCRE2_ERROR_UTF32_ERR2, PCRE2_ERROR_UTF8_ERR1, PCRE2_UNSET,
+    substring_length_bynumber, substring_list_get, substring_number_from_name, CodeUnit, MatchData,
+    MatchSettings, PCRE2_ERROR_BADUTFOFFSET, PCRE2_ERROR_DEPTHLIMIT, PCRE2_ERROR_HEAPLIMIT,
+    PCRE2_ERROR_MATCHLIMIT, PCRE2_ERROR_NOMATCH, PCRE2_ERROR_NOMEMORY,
+    PCRE2_ERROR_NOUNIQUESUBSTRING, PCRE2_ERROR_NULL, PCRE2_ERROR_PARTIAL, PCRE2_ERROR_UTF32_ERR2,
+    PCRE2_ERROR_UTF8_ERR1, PCRE2_UNSET,
 };
 
 use crate::callout::{callout_function, CalloutSettings, CalloutState};
 use crate::errors::print_error_message;
 use crate::info::{pchars, pchars_in};
+use crate::memory::TestMemory;
 use crate::modifiers::*;
 use crate::{Outcome, Session};
 use std::sync::Arc;
@@ -64,22 +67,49 @@ impl<U: CodeUnit> Session<'_, U> {
                 "** \\=posix_startend ignored for non-POSIX matching\n",
             );
         }
-        if control & CTL_MEMORY != 0 {
-            self.not_implemented("memory");
-            return Outcome::Ok;
+        // With \=memory the requests and returns of memory are shown up to
+        // the end of the line.
+        let show_memory = control & CTL_MEMORY != 0;
+        self.memory.set_show(show_memory);
+        if show_memory && self.pat_patctl.shared.control & control & CTL_NULLCONTEXT != 0 {
+            self.cprint(
+                Clr::TestError,
+                "** \\=memory requires either a pattern or a subject context: ignored\n",
+            );
         }
 
         // An ovector count of zero asks for a block that fits the pattern.
         // A smaller count than before uses the old block.
         let wanted = self.dat_datctl.oveccount;
-        if wanted == 0 {
-            self.match_data = MatchData::from_pattern(&code);
-            self.max_oveccount = self.match_data.ovector_count();
-        } else if wanted <= self.max_oveccount {
+        if wanted != 0 && wanted <= self.max_oveccount {
             self.match_data.set_ovector_count(wanted);
         } else {
-            self.max_oveccount = wanted;
-            self.match_data = MatchData::new(wanted);
+            // The old block is given back before the new one is asked for.
+            let placeholder = MatchData::new_in(1, TestMemory::malloc());
+            drop(std::mem::replace(
+                &mut self.match_data,
+                placeholder.expect("memory for the results of a match"),
+            ));
+            let memory = self.memory.clone();
+            let renewed = if wanted == 0 {
+                MatchData::from_pattern_in(&code, memory)
+            } else {
+                MatchData::new_in(wanted, memory)
+            };
+            self.flush_callouts();
+            let Some(renewed) = renewed else {
+                self.cprint(
+                    Clr::TestError,
+                    &format!(
+                        "** Failed to get memory for recording matching information \
+                         (size requested: {wanted})\n"
+                    ),
+                );
+                self.max_oveccount = 0;
+                return Outcome::Abend;
+            };
+            self.match_data = renewed;
+            self.max_oveccount = self.match_data.ovector_count();
         }
         let oveccount = self.match_data.ovector_count() as usize;
 
@@ -146,29 +176,9 @@ impl<U: CodeUnit> Session<'_, U> {
                     self.prepare_dfa();
                 }
                 self.callouts().silent = true;
-                let context = (control & CTL_NULLCONTEXT == 0).then_some(&self.dat_context);
                 let start = crate::timing::clock();
                 for _ in 0..self.timing.timeitm {
-                    if control & CTL_DFA != 0 {
-                        dfa_match(
-                            &code,
-                            matched_text,
-                            offset,
-                            options | g_notempty,
-                            &mut self.match_data,
-                            context,
-                            &mut self.dfa_workspace,
-                        );
-                    } else {
-                        match_pattern(
-                            &code,
-                            matched_text,
-                            offset,
-                            options | g_notempty,
-                            &mut self.match_data,
-                            context,
-                        );
-                    }
+                    self.match_once(&code, matched_text, offset, options | g_notempty);
                 }
                 let time_taken = crate::timing::clock() - start;
                 let mut callouts = self.callouts();
@@ -209,35 +219,18 @@ impl<U: CodeUnit> Session<'_, U> {
                 if control & CTL_DFA != 0 {
                     self.prepare_dfa();
                 }
-                let context = (control & CTL_NULLCONTEXT == 0).then_some(&self.dat_context);
+                if self.malloc_testing {
+                    self.match_data.reset_heapframes();
+                }
                 capcount = if control2 & CTL2_NULL_SUBJECT != 0 && !matched_text.is_empty() {
                     // A missing subject is an empty one only with a length
                     // of zero.
                     PCRE2_ERROR_NULL
                 } else {
                     self.callouts().reset();
-                    let rc = if control & CTL_DFA != 0 {
-                        dfa_match(
-                            &code,
-                            matched_text,
-                            offset,
-                            options | g_notempty,
-                            &mut self.match_data,
-                            context,
-                            &mut self.dfa_workspace,
-                        )
-                    } else {
-                        match_pattern(
-                            &code,
-                            matched_text,
-                            offset,
-                            options | g_notempty,
-                            &mut self.match_data,
-                            context,
-                        )
-                    };
-                    let shown = std::mem::take(&mut self.callouts().out);
-                    self.out.extend_from_slice(&shown);
+                    self.memory.reset_called();
+                    let rc = self.match_once(&code, matched_text, offset, options | g_notempty);
+                    self.flush_callouts();
                     rc
                 };
                 if capcount == 0 {
@@ -250,6 +243,40 @@ impl<U: CodeUnit> Session<'_, U> {
                         },
                     );
                     capcount = oveccount as i32;
+                }
+                // With -malloc the match is repeated with a failure of each
+                // request of memory in turn.
+                if self.malloc_testing && control & CTL_CALLOUT_NONE != 0 {
+                    let target = self.memory.called();
+                    for i in 0..=target {
+                        self.match_data.reset_heapframes();
+                        self.callouts().reset();
+                        self.memory.reset_called();
+                        if control & CTL_DFA != 0 {
+                            self.prepare_dfa();
+                        }
+                        // The repeated matches show nothing, as the
+                        // original sets outfile to NULL.
+                        self.callouts().silent = true;
+                        self.memory.fail_after(Some(i));
+                        capcount =
+                            self.match_once(&code, matched_text, offset, options | g_notempty);
+                        self.memory.fail_after(None);
+                        self.callouts().silent = false;
+                        self.flush_callouts();
+                        if capcount == 0 {
+                            capcount = oveccount as i32;
+                        }
+                        if i < target && capcount != PCRE2_ERROR_NOMEMORY {
+                            self.cprint(
+                                Clr::TestError,
+                                &format!(
+                                    "** malloc() match test did not fail as expected ({capcount})\n"
+                                ),
+                            );
+                            return Outcome::Abend;
+                        }
+                    }
                 }
             }
             if capcount >= 0 {
@@ -346,6 +373,7 @@ impl<U: CodeUnit> Session<'_, U> {
                 &format!("Heapframes size in match_data: {size}\n"),
             );
         }
+        self.memory.set_show(false);
         Outcome::Ok
     }
 
@@ -364,7 +392,7 @@ impl<U: CodeUnit> Session<'_, U> {
     /// the result of the last match.
     fn check_match_limit(
         &mut self,
-        code: &Code<U>,
+        code: &TestCode<U>,
         subject: &[U],
         offset: usize,
         options: u32,
@@ -375,8 +403,6 @@ impl<U: CodeUnit> Session<'_, U> {
         self.dat_context.set_match_limit(max);
         self.dat_context.set_depth_limit(max);
         self.dat_context.set_heap_limit(max);
-        // The repeated matches show no callouts.
-        self.callouts().silent = true;
         let dfa = self.dat_datctl.shared.control & CTL_DFA != 0;
         let stack_start = if dfa { DFA_START_RWS_KIB } else { 0 };
         let capcount = loop {
@@ -385,6 +411,7 @@ impl<U: CodeUnit> Session<'_, U> {
                     // Each try starts without the frames of the one before.
                     self.dat_context.set_heap_limit(mid);
                     self.match_data.reset_heapframes();
+                    self.flush_callouts();
                 }
                 PCRE2_ERROR_MATCHLIMIT => {
                     self.dat_context.set_match_limit(mid);
@@ -394,27 +421,13 @@ impl<U: CodeUnit> Session<'_, U> {
                 }
             }
             self.callouts().reset();
-            let capcount = if dfa {
+            if dfa {
                 self.prepare_dfa();
-                dfa_match(
-                    code,
-                    subject,
-                    offset,
-                    options,
-                    &mut self.match_data,
-                    Some(&self.dat_context),
-                    &mut self.dfa_workspace,
-                )
-            } else {
-                match_pattern(
-                    code,
-                    subject,
-                    offset,
-                    options,
-                    &mut self.match_data,
-                    Some(&self.dat_context),
-                )
-            };
+            }
+            // The repeated matches show no callouts and no memory.
+            self.callouts().silent = true;
+            let capcount = self.match_once(code, subject, offset, options);
+            self.callouts().silent = false;
             if capcount == error {
                 if mid & 0x8000_0000 != 0 {
                     self.cprint(
@@ -454,10 +467,55 @@ impl<U: CodeUnit> Session<'_, U> {
                 break capcount;
             }
         };
-        let mut callouts = self.callouts();
-        callouts.silent = false;
-        callouts.out.clear();
         capcount
+    }
+
+    /// One match with the DFA algorithm or the standard one, with the
+    /// context of the line or with none.
+    pub(crate) fn match_once(
+        &mut self,
+        code: &TestCode<U>,
+        subject: &[U],
+        offset: usize,
+        options: u32,
+    ) -> i32 {
+        let control = self.dat_datctl.shared.control;
+        let null_context = control & CTL_NULLCONTEXT != 0;
+        if control & CTL_DFA == 0 {
+            let context = (!null_context).then_some(&self.dat_context);
+            return match_pattern(
+                code,
+                subject,
+                offset,
+                options,
+                &mut self.match_data,
+                context,
+            );
+        }
+        // The nested calls of a DFA match take the memory of the context,
+        // or the default memory of the library without one.
+        let (settings, memory) = if null_context {
+            (MatchSettings::default(), TestMemory::malloc())
+        } else {
+            (self.dat_context.settings(), self.memory.clone())
+        };
+        dfa_match_in(
+            code,
+            subject,
+            offset,
+            options,
+            &mut self.match_data,
+            &settings,
+            &mut self.dfa_workspace,
+            &memory,
+        )
+    }
+
+    /// Moves the output of the callouts and of the memory functions to the
+    /// output of the session.
+    pub(crate) fn flush_callouts(&mut self) {
+        let shown = std::mem::take(&mut self.callouts().out);
+        self.out.extend_from_slice(&shown);
     }
 
     /// The state of the callouts, which a callout function shares with the
@@ -557,7 +615,13 @@ impl<U: CodeUnit> Session<'_, U> {
     /// Shows the captured strings that the copy and get modifiers ask for,
     /// by number, by name and as a list, `copy_and_get()`. Returns false
     /// when an error has no message.
-    fn copy_and_get(&mut self, code: &Code<U>, subject: &[U], utf: bool, capcount: usize) -> bool {
+    fn copy_and_get(
+        &mut self,
+        code: &TestCode<U>,
+        subject: &[U],
+        utf: bool,
+        capcount: usize,
+    ) -> bool {
         let numbers = |list: &[i32]| -> Vec<u32> {
             list.iter()
                 .take_while(|&&n| n >= 0)
@@ -697,7 +761,7 @@ impl<U: CodeUnit> Session<'_, U> {
 
     /// The number of the group with a name, with a report when the name is
     /// absent. `units` is the name in code units.
-    fn group_of_name(&mut self, code: &Code<U>, name: &[u8], units: &[U]) -> Result<u32, i32> {
+    fn group_of_name(&mut self, code: &TestCode<U>, name: &[u8], units: &[U]) -> Result<u32, i32> {
         let group = substring_number_from_name(code, units);
         if matches!(group, Err(rc) if rc != PCRE2_ERROR_NOUNIQUESUBSTRING) {
             let mut message = b"Number not found for group \"".to_vec();

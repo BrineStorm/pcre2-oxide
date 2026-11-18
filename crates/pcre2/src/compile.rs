@@ -266,6 +266,12 @@ impl<U: CodeUnit, M: Memory> Code<U, M> {
         self.real_code().id()
     }
 
+    /// The memory functions of the pattern, `memctl` of the original, which
+    /// a substitution without a match context takes its memory from.
+    pub fn memory(&self) -> &M {
+        &self.memory
+    }
+
     /// `pcre2_code_copy()`. A copy of the pattern in a block of its size
     /// from the memory functions of the pattern, which shares the character
     /// tables. Nothing comes back without memory.
@@ -283,6 +289,15 @@ impl<U: CodeUnit, M: Memory> Code<U, M> {
             memory: self.memory.clone(),
             layout: self.layout,
         })
+    }
+
+    /// `copy_with_tables()` with the memory functions of the pattern.
+    /// Nothing comes back without memory.
+    pub fn try_copy_with_tables(&self) -> Option<Self> {
+        let mut copy = self.copy()?;
+        copy.tables = Tables::Shared(std::sync::Arc::new(*copy.tables));
+        copy.header.flags |= PCRE2_DEREF_TABLES;
+        Some(copy)
     }
 
     /// Lets the pattern match in subjects with invalid UTF, as
@@ -343,10 +358,8 @@ impl<U: CodeUnit> Code<U> {
     /// its character tables, which it has to itself. `clone()` is
     /// `pcre2_code_copy()`, which shares the tables.
     pub fn copy_with_tables(&self) -> Code<U> {
-        let mut copy = self.clone();
-        copy.tables = Tables::Shared(std::sync::Arc::new(*copy.tables));
-        copy.header.flags |= PCRE2_DEREF_TABLES;
-        copy
+        self.try_copy_with_tables()
+            .unwrap_or_else(|| no_heap::<U>(self.layout.code_end))
     }
 
     /// A compiled pattern made of its parts, also for the tests that run

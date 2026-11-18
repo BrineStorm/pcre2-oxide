@@ -28,6 +28,7 @@ mod info;
 mod input;
 mod lists;
 mod matching;
+mod memory;
 mod modifiers;
 mod pattern;
 mod posix;
@@ -41,6 +42,7 @@ pub use errors::{error_list, error_list_in_mode};
 pub use info::{show_info, PatternModifiers};
 pub use input::LineSource;
 use input::{is_space, skip_space, BinaryZero, LineReader};
+use memory::TestMemory;
 use modifiers::{DatCtl, PatCtl, DEFAULT_OVECCOUNT};
 use pcre2_rs::internal::TABLES_LENGTH;
 use pcre2_rs::{Code, CodeUnit, CompileContext, MatchContext, MatchData};
@@ -149,7 +151,15 @@ pub struct Settings {
     /// Colour in the output and in the standard error stream.
     pub colour_output: bool,
     pub colour_errors: bool,
+    /// `-malloc`, each call is repeated with a failure of each request of
+    /// memory in turn.
+    pub malloc: bool,
 }
+
+/// A compiled pattern and a block of results with the memory functions of
+/// the driver.
+type TestCode<U> = Code<U, TestMemory>;
+type TestMatchData<U> = MatchData<U, TestMemory>;
 
 pub use colour::ColourSetting;
 
@@ -327,10 +337,10 @@ struct Session<'a, U: CodeUnit = u8> {
     def_datctl: DatCtl,
     dat_datctl: DatCtl,
     /// The pattern that the subject lines are matched against.
-    compiled_code: Option<Rc<Code<U>>>,
+    compiled_code: Option<Rc<TestCode<U>>>,
     /// The match data, which lives from one subject line to the next, and
     /// the count of pairs that it has room for.
-    match_data: MatchData<U>,
+    match_data: TestMatchData<U>,
     max_oveccount: u32,
     /// The workspace of the DFA matches, which a restart after a partial
     /// match goes on from, and the count of the DFA matches of the
@@ -341,7 +351,11 @@ struct Session<'a, U: CodeUnit = u8> {
     callout_state: Arc<Mutex<callout::CalloutState>>,
     /// The stack of patterns of the push controls, `#save`, `#load` and
     /// `#pop`.
-    patstack: Vec<Rc<Code<U>>>,
+    patstack: Vec<Rc<TestCode<U>>>,
+    /// The memory functions of the general context, which show the
+    /// requests with `\=memory`, and `-malloc`, which fails them in turn.
+    memory: TestMemory,
+    malloc_testing: bool,
     /// The directory in which the file names of commands start.
     files: PathBuf,
     /// The character tables that `#loadtables` loaded, `tables3` of the
@@ -382,6 +396,9 @@ impl<'a, U: CodeUnit> Session<'a, U> {
         colour::set_output_colour(false);
         let mut default_pat_context = CompileContext::new();
         default_pat_context.set_parens_nest_limit(PARENS_NEST_DEFAULT);
+        let callout_state = Arc::default();
+        let memory = TestMemory::new(Arc::clone(&callout_state));
+        let match_data = MatchData::new_in(DEFAULT_OVECCOUNT, memory.clone());
         Session {
             reader: LineReader::new(input),
             out: Vec::new(),
@@ -410,11 +427,13 @@ impl<'a, U: CodeUnit> Session<'a, U> {
             def_datctl: DatCtl::default(),
             dat_datctl: DatCtl::default(),
             compiled_code: None,
-            match_data: MatchData::new(DEFAULT_OVECCOUNT),
+            match_data: match_data.expect("memory for the results of a match"),
             max_oveccount: DEFAULT_OVECCOUNT,
             dfa_workspace: vec![0; matching::DFA_WS_DIMENSION],
             dfa_matched: 0,
-            callout_state: Arc::default(),
+            callout_state,
+            memory,
+            malloc_testing: false,
             files: files.to_path_buf(),
             tables3: None,
             locale_tables: None,
@@ -498,6 +517,7 @@ impl<'a, U: CodeUnit> Session<'a, U> {
     /// `-pattern` and `-subject` texts are the error.
     fn apply(&mut self, settings: &Settings) -> Result<(), Vec<u8>> {
         self.preprocess_only = settings.preprocess_only;
+        self.malloc_testing = settings.malloc;
         self.colour_output = settings.colour_output;
         self.colour_errors = settings.colour_errors;
         colour::set_output_colour(self.colour_output);
@@ -582,6 +602,10 @@ impl<'a, U: CodeUnit> Session<'a, U> {
             // blank line ends the test.
             if expectdata || skipping {
                 if not_space.is_empty() {
+                    // The pattern is given back at the end of its test,
+                    // free_active_pattern().
+                    self.compiled_code = None;
+                    self.flush_callouts();
                     self.active_pattern = false;
                     skipping = false;
                 } else if !skipping && !is_data_comment {
