@@ -136,6 +136,8 @@ pub(crate) enum Step {
     Recurse,
     /// `RRETURN`. The frame gives its result back to the frame before.
     Return(i32),
+    /// The opcode asks for the callout at `callout_at` and comes again.
+    Callout,
 }
 
 pub(crate) type StepResult = Result<Step, i32>;
@@ -147,6 +149,7 @@ pub(crate) fn flow(step: StepResult) -> Flow {
         Ok(Step::Next) => Ok(()),
         Ok(Step::Recurse) => Err(Stop::Recurse),
         Ok(Step::Return(rrc)) => Err(Stop::Return(rrc)),
+        Ok(Step::Callout) => Err(Stop::Callout),
         Err(rc) => Err(Stop::Exit(rc)),
     }
 }
@@ -159,13 +162,10 @@ pub(crate) enum Stop {
     Return(i32),
     /// A return from `match()` at once with a result or an error.
     Exit(i32),
+    /// The opcode asks for the callout at `callout_at` and comes again.
+    Callout,
     /// (*ACCEPT) in a call, after which another frame goes on.
     Accept,
-    /// An opcode that still reaches the frames through the matcher.
-    Old(u8),
-    /// A place where a frame resumes that still does so, with the result
-    /// of the frames after it.
-    OldResume(u8, i32),
 }
 
 /// What an opcode gives the loop of the engine: nothing, when the opcode
@@ -318,6 +318,11 @@ pub(crate) struct Core<'a, U: CodeUnit, D: Frames + Results<U>> {
     pub callout: Option<&'a super::callout::CalloutFn<U>>,
     pub callout_subject_length: usize,
     pub callout_start_match: usize,
+    /// The code position of the callout that an opcode asks for, and the
+    /// result and the length of that callout for the opcode when it comes
+    /// again.
+    pub callout_at: usize,
+    pub callout_result: Option<(i32, usize)>,
 }
 
 impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
@@ -530,11 +535,10 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
 enum Whole {
     /// A new frame that the buffer has no room for.
     Recurse,
+    /// A callout, which gets the words of the frame as one slice.
+    Callout,
     /// (*ACCEPT) in a call.
     Accept,
-    /// An opcode or a resume that reaches the frames through the matcher.
-    Op(u8),
-    Resume(u8, i32),
 }
 
 /// Sets up a frame to go on at `ecode`, `NEW_FRAME` of the original.
@@ -577,8 +581,6 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         // The result of the frames after the current one, when the match
         // comes back to it.
         let mut resume = None;
-        // What an opcode that ran through the matcher stopped with.
-        let mut left = None;
         loop {
             // The opcodes run here on a view of one frame, with the frames
             // lent out of the matcher. A new frame and a return make
@@ -588,21 +590,18 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 let Some(mut st) = Stack::at(self.frames.ready_mut(), f, frame_words) else {
                     return PCRE2_ERROR_INTERNAL;
                 };
-                let stop = match left.take() {
-                    Some(stop) => stop,
-                    None => 'ops: {
-                        if let Some(rrc) = resume.take() {
-                            let rm = st.fr().return_id();
-                            if let Err(stop) = core.resume(&mut st, rm, rrc) {
-                                break 'ops stop;
-                            }
+                let stop = 'ops: {
+                    if let Some(rrc) = resume.take() {
+                        let rm = st.fr().return_id();
+                        if let Err(stop) = core.resume(&mut st, rm, rrc) {
+                            break 'ops stop;
                         }
-                        loop {
-                            let op = core.op(st.fr().ecode());
-                            st.fm().set_op(op);
-                            if let Err(stop) = core.execute(&mut st, op) {
-                                break 'ops stop;
-                            }
+                    }
+                    loop {
+                        let op = core.op(st.fr().ecode());
+                        st.fm().set_op(op);
+                        if let Err(stop) = core.execute(&mut st, op) {
+                            break 'ops stop;
                         }
                     }
                 };
@@ -654,15 +653,14 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                         continue;
                     }
                     Stop::Exit(rc) => return rc,
+                    Stop::Callout => Whole::Callout,
                     Stop::Accept => Whole::Accept,
-                    Stop::Old(op) => Whole::Op(op),
-                    Stop::OldResume(rm, rrc) => Whole::Resume(rm, rrc),
                 }
             };
 
             // The rest goes through the matcher, which has the frames.
             self.f = f;
-            let step = match whole {
+            let done = match whole {
                 Whole::Recurse => {
                     let Rmatch {
                         ecode,
@@ -674,15 +672,20 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                         if eptr != PCRE2_UNSET {
                             self.fm().set_eptr(eptr);
                         }
-                        Step::Next
                     })
                 }
+                // The opcode that asked comes again and finds the result.
+                Whole::Callout => {
+                    let result = self.do_callout(self.core.callout_at);
+                    self.core.callout_result = Some(result);
+                    Ok(())
+                }
                 Whole::Accept => self.accept_in_recursion(),
-                Whole::Op(op) => self.execute_old(op),
-                Whole::Resume(rm, rrc) => self.resume_old(rm, rrc),
             };
+            if let Err(rc) = done {
+                return rc;
+            }
             f = self.f;
-            left = flow(step).err();
         }
     }
 
@@ -825,7 +828,16 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
             // call. (*ACCEPT) in the call goes on at the list instead, for
             // which the original has no case.
             OP_CREF => Err(Stop::Exit(PCRE2_ERROR_INTERNAL)),
+            OP_ASSERT | OP_ASSERTBACK | OP_ASSERT_NA | OP_ASSERTBACK_NA => {
+                flow(Ok(self.assert(st)))
+            }
+            OP_ASSERT_NOT | OP_ASSERTBACK_NOT => flow(Ok(self.assert_not(st))),
+            OP_ASSERT_SCS => flow(Ok(self.assert_scs(st))),
+            OP_COND | OP_SCOND => flow(self.cond(st)),
+            OP_REVERSE => flow(Ok(self.reverse(st))),
+            OP_VREVERSE => flow(Ok(self.vreverse(st))),
             OP_FAIL => FAIL,
+            OP_CALLOUT | OP_CALLOUT_STR => self.callout_op(st),
             OP_MARK | OP_COMMIT | OP_COMMIT_ARG | OP_PRUNE | OP_PRUNE_ARG | OP_SKIP
             | OP_SKIP_ARG | OP_THEN | OP_THEN_ARG => flow(Ok(self.verb(st, op))),
             OP_REF | OP_REFI | OP_DNREF | OP_DNREFI => flow(self.reference(st, op)),
@@ -849,7 +861,8 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
             | OP_WORD_BOUNDARY
             | OP_NOT_UCP_WORD_BOUNDARY
             | OP_UCP_WORD_BOUNDARY => self.word_boundary(st, op),
-            _ => Err(Stop::Old(op)),
+            // The compiler writes no other opcode.
+            _ => Err(Stop::Exit(PCRE2_ERROR_INTERNAL)),
         }
     }
 
@@ -861,6 +874,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
         match rm {
             RM1 => self.bra_resume(st, rrc),
             RM2 => self.group_loop_resume(st, rrc),
+            RM3 => flow(self.assert_resume(st, rrc)),
+            RM4 => flow(Ok(self.assert_not_resume(st, rrc))),
+            RM5 => flow(self.cond_resume(st, rrc)),
             RM6 | RM7 => self.ket_resume(st, rm, rrc),
             RM8 => flow(Ok(self.brapos_resume(st, rrc))),
             RM9 => flow(Ok(self.brazero_resume(st, rrc))),
@@ -879,44 +895,16 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
             RM30 | RM32 | RM205 | RM207 => flow(Ok(self.not_max_resume(st, rrc))),
             RM33 | RM218 => flow(self.type_min_resume(st, rrc)),
             RM34 | RM220 | RM221 => flow(self.type_max_resume(st, rrc)),
+            RM35 => flow(Ok(self.scond_resume(rrc))),
+            RM37 => flow(Ok(self.vreverse_resume(st, rrc))),
+            RM38 => flow(self.assert_scs_resume(st, rrc)),
+            RM39 => flow(Ok(self.scs_ket_resume(st, rrc))),
             RM202 => flow(self.wide_char_min_resume(st, rrc)),
             RM203 => flow(Ok(self.wide_char_max_resume(st, rrc))),
             RM208..=RM216 | RM222..=RM224 => flow(self.prop_min_resume(st, rm, rrc)),
             RM217 => flow(self.extuni_min_resume(st, rrc)),
             RM219 => flow(Ok(self.extuni_max_resume(st, rrc))),
-            _ => Err(Stop::OldResume(rm, rrc)),
-        }
-    }
-}
-
-impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
-    /// Runs an opcode that reaches the frames through the matcher.
-    fn execute_old(&mut self, op: u8) -> StepResult {
-        match op {
-            OP_ASSERT | OP_ASSERTBACK | OP_ASSERT_NA | OP_ASSERTBACK_NA => Ok(self.assert()),
-            OP_ASSERT_NOT | OP_ASSERTBACK_NOT => Ok(self.assert_not()),
-            OP_ASSERT_SCS => Ok(self.assert_scs()),
-            OP_COND | OP_SCOND => self.cond(),
-            OP_REVERSE => Ok(self.reverse()),
-            OP_VREVERSE => Ok(self.vreverse()),
-            OP_CALLOUT | OP_CALLOUT_STR => Ok(self.callout_op()),
-            // The compiler writes no other opcode.
-            _ => Err(PCRE2_ERROR_INTERNAL),
-        }
-    }
-
-    /// Resumes a frame at a place that reaches the frames through the
-    /// matcher.
-    fn resume_old(&mut self, rm: u8, rrc: i32) -> StepResult {
-        match rm {
-            RM3 => self.assert_resume(rrc),
-            RM4 => Ok(self.assert_not_resume(rrc)),
-            RM5 => self.cond_resume(rrc),
-            RM35 => Ok(self.scond_resume(rrc)),
-            RM37 => Ok(self.vreverse_resume(rrc)),
-            RM38 => self.assert_scs_resume(rrc),
-            RM39 => Ok(self.scs_ket_resume(rrc)),
-            _ => Err(PCRE2_ERROR_INTERNAL),
+            _ => Err(Stop::Exit(PCRE2_ERROR_INTERNAL)),
         }
     }
 }

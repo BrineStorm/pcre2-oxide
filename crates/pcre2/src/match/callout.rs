@@ -146,11 +146,10 @@ pub type Callout<U = u8> = Arc<CalloutFn<U>>;
 pub type CalloutFn<U = u8> = dyn Fn(&CalloutBlock<U>) -> i32 + Send + Sync;
 
 impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
-    /// Calls the callout function for the callout at the code position,
+    /// Calls the callout function for the callout at `ecode`,
     /// `do_callout()`. Gives its result, or 0 without a function, and the
     /// length of the callout item.
-    pub(super) fn do_callout(&mut self) -> (i32, usize) {
-        let ecode = self.fr().ecode();
+    pub(super) fn do_callout(&mut self, ecode: usize) -> (i32, usize) {
         let numbered = self.op(ecode) == OP_CALLOUT;
         let length = if numbered {
             U::OP_LENGTHS[usize::from(OP_CALLOUT)]
@@ -210,19 +209,27 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         self.swap_callout_pair(saved);
         (rc, length)
     }
+}
 
+impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
     /// `OP_CALLOUT` and `OP_CALLOUT_STR`. A positive result backtracks, a
-    /// negative one passes back as an error.
-    pub(super) fn callout_op(&mut self) -> Step {
-        let (rc, length) = self.do_callout();
+    /// negative one passes back as an error. The callout gets the words
+    /// of the frame as one slice, which a view has in two parts. So the
+    /// loop of the engine runs it and comes to the opcode again with the
+    /// result.
+    pub(super) fn callout_op(&mut self, st: &mut Stack<'_>) -> Flow {
+        let Some((rc, length)) = self.callout_result.take() else {
+            self.callout_at = st.fr().ecode();
+            return Err(Stop::Callout);
+        };
         if rc > 0 {
-            return Step::Return(MATCH_NOMATCH);
+            return FAIL;
         }
         if rc < 0 {
-            return Step::Return(rc);
+            return Err(Stop::Return(rc));
         }
-        self.fm().add_ecode(length);
-        Step::Next
+        st.fm().add_ecode(length);
+        Ok(())
     }
 }
 

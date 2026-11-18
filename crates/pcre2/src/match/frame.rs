@@ -567,6 +567,19 @@ impl<'b> Stack<'b> {
         }
     }
 
+    /// The offset of a frame after the current one in the words after it.
+    /// An offset that is no such frame gives one outside the words.
+    #[inline(always)]
+    fn above(&self, at: usize) -> usize {
+        at.wrapping_sub(self.below.len() + HEADER_WORDS + self.ovec.len())
+    }
+
+    /// A frame after the current one, which returned to it: the frame of
+    /// an (*ACCEPT) in an assertion.
+    pub(crate) fn frame_above(&self, at: usize) -> FrameRef<'_> {
+        View(header(self.above, self.above(at)))
+    }
+
     /// The vector of offsets of the current frame, `Fovector`.
     #[inline(always)]
     pub(crate) fn offsets(&self) -> &[Word] {
@@ -615,6 +628,19 @@ impl<'b> Stack<'b> {
         let vector = self
             .below
             .get(from.saturating_add(HEADER_WORDS)..)
+            .unwrap_or_default();
+        if let (Some(from), Some(to)) = (vector.get(range.clone()), self.ovec.get_mut(range)) {
+            to.copy_from_slice(from);
+        }
+    }
+
+    /// Copies the offsets in `range` from the vector of a frame after the
+    /// current one, which returned to it, to the same places in the vector
+    /// of the current one.
+    pub(crate) fn take_offsets_above(&mut self, from: usize, range: Range<usize>) {
+        let vector = self
+            .above
+            .get(self.above(from).saturating_add(HEADER_WORDS)..)
             .unwrap_or_default();
         if let (Some(from), Some(to)) = (vector.get(range.clone()), self.ovec.get_mut(range)) {
             to.copy_from_slice(from);
@@ -682,12 +708,6 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         View(header_mut(self.frames.ready_mut(), self.f))
     }
 
-    /// The frame at an offset in the buffer, for reading.
-    #[inline(always)]
-    pub fn frame(&self, at: usize) -> FrameRef<'_> {
-        View(header(self.frames.ready(), at))
-    }
-
     /// The frame at an offset in the buffer, for writing.
     #[inline(always)]
     pub fn frame_mut(&mut self, at: usize) -> FrameMut<'_> {
@@ -698,27 +718,6 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     #[inline(always)]
     fn ovec(&self, frame: usize) -> Range<usize> {
         frame + HEADER_WORDS..frame + self.frame_words
-    }
-
-    /// The vector of offsets of the current frame, `Fovector`.
-    #[inline(always)]
-    pub fn offsets(&self) -> &[Word] {
-        &self.frames.ready()[self.ovec(self.f)]
-    }
-
-    /// The offset at an index of the vector of the current frame.
-    #[inline(always)]
-    pub fn offset(&self, index: usize) -> usize {
-        self.offsets()[index].whole()
-    }
-
-    /// Copies the offsets in `range` from the vector of one frame to the
-    /// same places in the vector of another.
-    pub fn copy_offsets(&mut self, from: usize, to: usize, range: Range<usize>) {
-        let (from, to) = (self.ovec(from).start, self.ovec(to).start);
-        self.frames
-            .ready_mut()
-            .copy_within(from + range.start..from + range.end, to + range.start);
     }
 
     /// The words that a callout gets as its vector of offsets. They start

@@ -292,6 +292,8 @@ fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             callout: settings.callout,
             callout_subject_length: end_subject,
             callout_start_match: 0,
+            callout_at: 0,
+            callout_result: None,
         },
     };
     matcher.frames_ready = matcher.room_for_frames();

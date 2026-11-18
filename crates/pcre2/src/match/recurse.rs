@@ -90,7 +90,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// mark and the start of the match, which `\K` may have moved, from
     /// this frame. This is the one place where the frame changes without a
     /// return.
-    pub(super) fn accept_in_recursion(&mut self) -> StepResult {
+    pub(super) fn accept_in_recursion(&mut self) -> Result<(), i32> {
         let (core, mut st) = self.view();
         let frame = st.fr();
         let (eptr, mark, start_match) = (frame.eptr(), frame.mark(), frame.start_match());
@@ -105,7 +105,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         previous.set_start_match(start_match);
         previous.add_ecode(1 + U::LINK_SIZE);
         self.f = p;
-        Ok(Step::Next)
+        Ok(())
     }
 }
 
