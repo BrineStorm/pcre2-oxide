@@ -30,6 +30,10 @@ READLINE = b"If input is a terminal, readline() is used to read from it."
 NO_READLINE = b"This version of pcre2test is not linked with readline()."
 
 SIMPLE = b"/a(b)c/\n    abc\n    xyz\n\n/(?<n>x)+/I\n    xxx\n"
+MEMORY = (
+    b"/(a)(?<n>b)/\n    ab\\=memory,get=1,getall,get=n\n    ab\\=memory,copy=1\n\n"
+    b"/(a)b/replace=x\n    ab\\=memory\n\n/abcd/\n    abcd\\=memory\n    abcd\\=find_limits\n"
+)
 COMMANDS = b"#pattern info\n#if !ebcdic\n/a/\n    a\n#endif\n#subject dfa\n/b|bb/\n    bb\n"
 
 CASES = [
@@ -125,6 +129,11 @@ CASES = [
     (["-q"], b"/a/\r\n    a\r\n    \x1a    a\n"),
     (["-q", "-", "@OUT"], SIMPLE),
     (["-q", "testinput1", "@OUT"], b""),
+    # The requests of memory, shown and failed in turn.
+    (["-q"], MEMORY),
+    (["-q", "-16"], MEMORY),
+    (["-q", "-32", "-malloc"], MEMORY),
+    (["-q", "testinputheap"], b""),
     # The helpers of RunGrepTest.bat, in the Windows build alone.
     (["-printf", r"a\\b\n%s\r\n\0\200\x", "arg"], b""),
     (["-printf", r"\400"], b""),

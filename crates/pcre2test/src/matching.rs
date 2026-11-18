@@ -17,9 +17,10 @@ use pcre2_rs::{
 use crate::callout::{callout_function, CalloutSettings, CalloutState};
 use crate::errors::print_error_message;
 use crate::info::{pchars, pchars_in};
-use crate::memory::TestMemory;
+use crate::memory::{TestBlock, TestMemory};
 use crate::modifiers::*;
 use crate::{Outcome, Session};
+use pcre2_rs::memory::Memory;
 use std::sync::Arc;
 
 /// The value that an offset keeps when a match does not set it,
@@ -602,6 +603,23 @@ impl<U: CodeUnit> Session<'_, U> {
         count
     }
 
+    /// The block that the original takes for a captured string or a list of
+    /// them, with its functions of memory in front, pcre2_substring.c. The
+    /// library gives the strings in memory of Rust, and the block is taken
+    /// so that `\=memory` shows the requests of the original.
+    fn substring_block(&mut self, bytes: usize) -> Option<TestBlock<u8>> {
+        const MEMCTL_BYTES: usize = 3 * size_of::<usize>();
+        let block = self.memory.block::<u8>(MEMCTL_BYTES + bytes);
+        self.flush_callouts();
+        block
+    }
+
+    /// Returns the block of `substring_block()`.
+    fn free_substring_block(&mut self, block: TestBlock<u8>) {
+        drop(block);
+        self.flush_callouts();
+    }
+
     /// Reports a copy or a get that failed, with the message of the error.
     /// Returns false when the error has no message.
     fn substring_failed(&mut self, what: &str, id: &[u8], detail: &str, rc: i32) -> bool {
@@ -694,16 +712,22 @@ impl<U: CodeUnit> Session<'_, U> {
         }
 
         for n in get_numbers {
-            match substring_get_bynumber(&self.match_data, code, subject, n) {
+            let got =
+                substring_get_bynumber(&self.match_data, code, subject, n).and_then(|string| {
+                    let block = self.substring_block((string.len() + 1) * size_of::<U>());
+                    Ok((string, block.ok_or(PCRE2_ERROR_NOMEMORY)?))
+                });
+            match got {
                 Err(rc) => {
                     if !self.substring_failed("Get", n.to_string().as_bytes(), "", rc) {
                         return false;
                     }
                 }
-                Ok(string) => {
+                Ok((string, block)) => {
                     self.print(&format!("{n:2}G "));
                     pchars(&mut self.out, &string, utf);
                     self.print(&format!(" ({})\n", string.len()));
+                    self.free_substring_block(block);
                 }
             }
         }
@@ -711,23 +735,39 @@ impl<U: CodeUnit> Session<'_, U> {
         for name in get_names {
             let units = self.name_units(&name, utf);
             let group = self.group_of_name(code, &name, &units);
-            match substring_get_byname(&self.match_data, code, subject, &units) {
+            let got =
+                substring_get_byname(&self.match_data, code, subject, &units).and_then(|string| {
+                    let block = self.substring_block((string.len() + 1) * size_of::<U>());
+                    Ok((string, block.ok_or(PCRE2_ERROR_NOMEMORY)?))
+                });
+            match got {
                 Err(rc) => {
                     if !self.substring_failed("Get", &quoted(&name), "", rc) {
                         return false;
                     }
                 }
-                Ok(string) => {
+                Ok((string, block)) => {
                     self.print("  G ");
                     pchars(&mut self.out, &string, utf);
                     self.print(&format!(" ({}) ", string.len()));
                     self.show_group(&name, group);
+                    self.free_substring_block(block);
                 }
             }
         }
 
         if self.dat_datctl.shared.control & CTL_GETALL != 0 {
-            match substring_list_get(&self.match_data, subject) {
+            // The block has the pointers to the strings with a null after
+            // them, their lengths and the strings, each with a zero.
+            let got = substring_list_get(&self.match_data, subject).and_then(|list| {
+                let units: usize = list.iter().map(|string| string.len() + 1).sum();
+                let bytes = (list.len() + 1) * size_of::<usize>()
+                    + list.len() * size_of::<usize>()
+                    + units * size_of::<U>();
+                let block = self.substring_block(bytes);
+                Ok((list, block.ok_or(PCRE2_ERROR_NOMEMORY)?))
+            });
+            match got {
                 Err(rc) => {
                     self.cprint(
                         Clr::ApiError,
@@ -737,7 +777,7 @@ impl<U: CodeUnit> Session<'_, U> {
                         return false;
                     }
                 }
-                Ok(list) => {
+                Ok((list, block)) => {
                     for (i, string) in list.iter().take(capcount).enumerate() {
                         self.print(&format!("{i:2}L "));
                         pchars(&mut self.out, string, utf);
@@ -746,6 +786,7 @@ impl<U: CodeUnit> Session<'_, U> {
                     if list.len() > capcount {
                         self.cprint(Clr::TestError, "** string list not terminated by NULL\n");
                     }
+                    self.free_substring_block(block);
                 }
             }
         }
