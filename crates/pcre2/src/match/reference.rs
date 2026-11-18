@@ -141,7 +141,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// One more match of the reference of the current frame. Gives the
     /// outcome of a failure, after the check for a partial match.
-    fn ref_step(&mut self) -> Option<Outcome> {
+    fn ref_step(&mut self) -> Option<StepResult> {
         match self.frame_ref() {
             Reference::Match(length) => {
                 self.fm().add_eptr(length);
@@ -160,7 +160,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// `OP_REF`, `OP_REFI`, `OP_DNREF` and `OP_DNREFI`, with the repeat that
     /// may follow. A reference by a duplicated name uses the first of its
     /// groups that is set, or the last one.
-    pub(super) fn reference(&mut self, op: u8) -> Outcome {
+    pub(super) fn reference(&mut self, op: u8) -> StepResult {
         let mut ecode = self.fr().ecode();
         let caseless = op == OP_REFI || op == OP_DNREFI;
         let offset;
@@ -304,7 +304,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     }
 
     /// `RM20`, after a try of a minimizing repeat of a reference.
-    pub(super) fn ref_min_resume(&mut self, rrc: i32) -> Outcome {
+    pub(super) fn ref_min_resume(&mut self, rrc: i32) -> StepResult {
         if rrc != MATCH_NOMATCH {
             return Ok(Step::Return(rrc));
         }
@@ -319,7 +319,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// `RM21`, after a try of a maximizing repeat whose matches all had the
     /// length of the group. The position goes back by one match.
-    pub(super) fn ref_max_resume(&mut self, rrc: i32) -> Outcome {
+    pub(super) fn ref_max_resume(&mut self, rrc: i32) -> StepResult {
         if rrc != MATCH_NOMATCH {
             return Ok(Step::Return(rrc));
         }

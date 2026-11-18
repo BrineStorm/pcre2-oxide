@@ -7,11 +7,11 @@ use crate::TestCode;
 use pcre2_rs::{
     dfa_match_in, match_pattern, next_match, substring_copy_byname, substring_copy_bynumber,
     substring_get_byname, substring_get_bynumber, substring_length_byname,
-    substring_length_bynumber, substring_list_get, substring_number_from_name, CodeUnit, MatchData,
-    MatchSettings, PCRE2_ERROR_BADUTFOFFSET, PCRE2_ERROR_DEPTHLIMIT, PCRE2_ERROR_HEAPLIMIT,
-    PCRE2_ERROR_MATCHLIMIT, PCRE2_ERROR_NOMATCH, PCRE2_ERROR_NOMEMORY,
-    PCRE2_ERROR_NOUNIQUESUBSTRING, PCRE2_ERROR_NULL, PCRE2_ERROR_PARTIAL, PCRE2_ERROR_UTF32_ERR2,
-    PCRE2_ERROR_UTF8_ERR1, PCRE2_UNSET,
+    substring_length_bynumber, substring_list_bytes, substring_list_get,
+    substring_number_from_name, CodeUnit, MatchData, MatchSettings, PCRE2_ERROR_BADUTFOFFSET,
+    PCRE2_ERROR_DEPTHLIMIT, PCRE2_ERROR_HEAPLIMIT, PCRE2_ERROR_MATCHLIMIT, PCRE2_ERROR_NOMATCH,
+    PCRE2_ERROR_NOMEMORY, PCRE2_ERROR_NOUNIQUESUBSTRING, PCRE2_ERROR_NULL, PCRE2_ERROR_PARTIAL,
+    PCRE2_ERROR_UTF32_ERR2, PCRE2_ERROR_UTF8_ERR1, PCRE2_UNSET,
 };
 
 use crate::callout::{callout_function, CalloutSettings, CalloutState};
@@ -761,13 +761,9 @@ impl<U: CodeUnit> Session<'_, U> {
         }
 
         if self.dat_datctl.shared.control & CTL_GETALL != 0 {
-            // The block has the pointers to the strings with a null after
-            // them, their lengths and the strings, each with a zero.
+            // The test program of the original asks for the lengths too.
             let got = substring_list_get(&self.match_data, subject).and_then(|list| {
-                let units: usize = list.iter().map(|string| string.len() + 1).sum();
-                let bytes = (list.len() + 1) * size_of::<usize>()
-                    + list.len() * size_of::<usize>()
-                    + units * size_of::<U>();
+                let bytes = substring_list_bytes(list.iter().map(Vec::as_slice), true);
                 let block = self.substring_block(bytes);
                 Ok((list, block.ok_or(PCRE2_ERROR_NOMEMORY)?))
             });

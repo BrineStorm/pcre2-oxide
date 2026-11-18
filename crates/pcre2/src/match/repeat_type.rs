@@ -7,6 +7,7 @@
 //! Unicode properties and of `\X` are in `repeat_prop`.
 
 use super::engine::*;
+use super::hot::{has_ctype, type_bit};
 use super::repeat_char::{REPTYPE_MIN, REPTYPE_POS};
 use crate::code_unit::CodeUnit;
 use crate::code_unit::{back_char, get_char_len};
@@ -15,16 +16,6 @@ use crate::internal::*;
 use crate::newline::NLTYPE_FIXED;
 use crate::xclass::{is_hspace, is_vspace};
 
-/// The bit in the table of character types for a type from `OP_NOT_DIGIT`
-/// to `OP_WORDCHAR`.
-fn type_bit(ctype: u8) -> u8 {
-    match ctype {
-        OP_NOT_DIGIT | OP_DIGIT => CTYPE_DIGIT,
-        OP_NOT_WHITESPACE | OP_WHITESPACE => CTYPE_SPACE,
-        _ => CTYPE_WORD,
-    }
-}
-
 impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Tells whether a character has a type that the tables or the lists of
     /// spaces define, from `OP_NOT_DIGIT` to `OP_VSPACE` without `OP_ANY`
@@ -32,14 +23,8 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// reports an internal error for it.
     #[inline(always)]
     fn has_type(&self, ctype: u8, fc: u32) -> Option<bool> {
-        let table = |bit: u8| fc <= 255 && self.ctypes(fc) & bit != 0;
         Some(match ctype {
-            OP_NOT_DIGIT => !table(CTYPE_DIGIT),
-            OP_DIGIT => table(CTYPE_DIGIT),
-            OP_NOT_WHITESPACE => !table(CTYPE_SPACE),
-            OP_WHITESPACE => table(CTYPE_SPACE),
-            OP_NOT_WORDCHAR => !table(CTYPE_WORD),
-            OP_WORDCHAR => table(CTYPE_WORD),
+            OP_NOT_DIGIT..=OP_WORDCHAR => has_ctype(ctype, self.ctype_bits(fc)),
             OP_NOT_HSPACE => !is_hspace(fc),
             OP_HSPACE => is_hspace(fc),
             OP_NOT_VSPACE => !is_vspace(fc),
@@ -82,7 +67,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     }
 
     /// The repeats of a character type, `OP_TYPESTAR` to `OP_TYPEPOSUPTO`.
-    pub(super) fn type_repeat(&mut self, op: u8) -> Outcome {
+    pub(super) fn type_repeat(&mut self, op: u8) -> StepResult {
         let (min, max, reptype, ecode) = self.single_repeat(op, OP_TYPESTAR);
         let ctype = self.op(ecode);
         let mut frame = self.fm();
@@ -118,8 +103,8 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Matches the least count of a type repeat. Gives the outcome of a
     /// failure. The position after a failure is where the original leaves
     /// it, which differs between the types and between the modes.
-    fn type_min_count(&mut self, ctype: u8, min: u32) -> Option<Outcome> {
-        const NOMATCH: Option<Outcome> = Some(Ok(Step::Return(MATCH_NOMATCH)));
+    fn type_min_count(&mut self, ctype: u8, min: u32) -> Option<StepResult> {
+        const NOMATCH: Option<StepResult> = Some(Ok(Step::Return(MATCH_NOMATCH)));
         let end = self.mb.end_subject;
         let utf = self.utf;
 
@@ -210,7 +195,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// `RM33` and `RM218`, after a try of a minimizing type repeat. In UTF
     /// mode it reads a whole character for every type, also for `\C`.
-    pub(super) fn type_min_resume(&mut self, rrc: i32) -> Outcome {
+    pub(super) fn type_min_resume(&mut self, rrc: i32) -> StepResult {
         if rrc != MATCH_NOMATCH {
             return Ok(Step::Return(rrc));
         }
@@ -222,7 +207,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// Tries the rest of the pattern after a minimizing type repeat.
     #[inline(never)]
-    fn type_min_try(&mut self) -> Outcome {
+    fn type_min_try(&mut self) -> StepResult {
         self.lazy_try(self.type_min_resume_point(), |m| match m.type_min_next() {
             Ok(true) => None,
             Ok(false) => Some(Ok(Step::Return(MATCH_NOMATCH))),
@@ -405,7 +390,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// The last try goes on in this frame. After `\C` in UTF mode the start
     /// of the run may be inside a character, so a position before it ends
     /// the run too.
-    pub(super) fn type_back(&mut self) -> Outcome {
+    pub(super) fn type_back(&mut self) -> StepResult {
         if self.fr().eptr() <= self.fr().type_repeat().start_eptr() {
             return Ok(Step::Next);
         }
@@ -424,7 +409,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// simple opcodes after the repeat is counted as a frame that is not
     /// made.
     #[inline(never)]
-    fn type_back_loop(&mut self) -> Outcome {
+    fn type_back_loop(&mut self) -> StepResult {
         let hot = self.hot();
         loop {
             if self.fr().eptr() <= self.fr().type_repeat().start_eptr() {
@@ -463,7 +448,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// `RM34`, `RM220` and `RM221`, after a try of a maximizing repeat of a
     /// type or of a property. `\R` backs off over a CRLF as a whole.
-    pub(super) fn type_max_resume(&mut self, rrc: i32) -> Outcome {
+    pub(super) fn type_max_resume(&mut self, rrc: i32) -> StepResult {
         if rrc != MATCH_NOMATCH {
             return Ok(Step::Return(rrc));
         }

@@ -101,10 +101,19 @@ pub(super) static PEEKABLE: [bool; 256] = opcode_table(&[
     OP_TYPEEXACT,
 ]);
 
+/// Tells whether a character whose entry in the table of character types
+/// is `bits` has a type from `OP_NOT_DIGIT` to `OP_WORDCHAR`. A character
+/// above 255 has the entry 0. The opcodes come in pairs, the negated one
+/// first, pcre2_match.c `OP_NOT_DIGIT` to `OP_WORDCHAR`.
+#[inline(always)]
+pub(super) fn has_ctype(op: u8, bits: u8) -> bool {
+    (bits & type_bit(op) != 0) == ((op - OP_NOT_DIGIT) % 2 == 1)
+}
+
 /// The bit in the table of character types for a type from `OP_NOT_DIGIT`
 /// to `OP_WORDCHAR`.
 #[inline(always)]
-fn type_bit(ctype: u8) -> u8 {
+pub(super) fn type_bit(ctype: u8) -> u8 {
     match ctype {
         OP_NOT_DIGIT | OP_DIGIT => CTYPE_DIGIT,
         OP_NOT_WHITESPACE | OP_WHITESPACE => CTYPE_SPACE,
@@ -132,12 +141,15 @@ impl<'a, U: CodeUnit> Hot<'a, U> {
     }
 
     /// Tells whether a character has a type of the tables, from
-    /// `OP_NOT_DIGIT` to `OP_WORDCHAR`. The negated types come first in
-    /// each pair.
+    /// `OP_NOT_DIGIT` to `OP_WORDCHAR`.
     #[inline(always)]
     fn has_ctype(&self, op: u8, fc: u32) -> bool {
-        let in_table = fc <= 255 && self.tables[CTYPES_OFFSET + fc as usize] & type_bit(op) != 0;
-        in_table == ((op - OP_NOT_DIGIT) % 2 == 1)
+        let bits = if fc <= 255 {
+            self.tables[CTYPES_OFFSET + fc as usize]
+        } else {
+            0
+        };
+        has_ctype(op, bits)
     }
 
     /// Tells whether a character is in the bitmap of `OP_CLASS` or
@@ -500,8 +512,8 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
     pub(super) fn lazy_try(
         &mut self,
         rm: u8,
-        next: impl Fn(&mut Self) -> Option<Outcome>,
-    ) -> Outcome {
+        next: impl Fn(&mut Self) -> Option<StepResult>,
+    ) -> StepResult {
         if !self.peekable(self.fr().ecode()) {
             return Ok(self.rmatch(self.fr().ecode(), rm, 0));
         }
@@ -509,7 +521,7 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
     }
 
     #[inline(never)]
-    fn lazy_loop(&mut self, rm: u8, next: impl Fn(&mut Self) -> Option<Outcome>) -> Outcome {
+    fn lazy_loop(&mut self, rm: u8, next: impl Fn(&mut Self) -> Option<StepResult>) -> StepResult {
         let hot = self.hot();
         loop {
             if let Some(start) = self.rest_start(&hot)? {

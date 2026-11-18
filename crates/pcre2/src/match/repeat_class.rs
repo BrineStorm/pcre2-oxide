@@ -93,7 +93,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// One character of the least count, or of a minimizing repeat. Gives
     /// the outcome of a failure.
-    fn class_step(&mut self) -> Option<Outcome> {
+    fn class_step(&mut self) -> Option<StepResult> {
         if self.fr().eptr() >= self.mb.end_subject {
             return Some(self.scheck_partial().map(|()| Step::Return(MATCH_NOMATCH)));
         }
@@ -103,7 +103,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// `OP_CLASS`, `OP_NCLASS`, `OP_XCLASS` and `OP_ECLASS`, with the
     /// repeat that may follow.
-    pub(super) fn class(&mut self) -> Outcome {
+    pub(super) fn class(&mut self) -> StepResult {
         let start = self.fr().ecode();
         let (data, end) = match self.op(start) {
             // The item has its length after the opcode.
@@ -185,7 +185,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// The backing off of a maximizing class repeat. The try at the start
     /// position is the last one.
-    fn class_back(&mut self, rm: u8) -> Outcome {
+    fn class_back(&mut self, rm: u8) -> StepResult {
         if !self.peekable(self.fr().ecode()) {
             return Ok(self.try_rest(rm));
         }
@@ -196,7 +196,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// simple opcodes after the repeat is counted as a frame that is not
     /// made.
     #[inline(never)]
-    fn class_back_loop(&mut self, rm: u8) -> Outcome {
+    fn class_back_loop(&mut self, rm: u8) -> StepResult {
         let hot = self.hot();
         loop {
             if let Some(start) = self.rest_start(&hot)? {
@@ -218,7 +218,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// `RM23`, `RM100`, `RM102` and `RM200`, after a try of a minimizing
     /// class repeat.
-    pub(super) fn class_min_resume(&mut self, rrc: i32) -> Outcome {
+    pub(super) fn class_min_resume(&mut self, rrc: i32) -> StepResult {
         if rrc != MATCH_NOMATCH {
             return Ok(Step::Return(rrc));
         }
@@ -233,7 +233,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// Tries the rest of the pattern after a minimizing class repeat.
     #[inline(never)]
-    fn class_min_try(&mut self, rm: u8) -> Outcome {
+    fn class_min_try(&mut self, rm: u8) -> StepResult {
         self.lazy_try(rm, |m| {
             if !m.fm().class_repeat().count_up() {
                 return Some(Ok(Step::Return(MATCH_NOMATCH)));
@@ -244,7 +244,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// `RM24`, `RM101`, `RM103` and `RM201`, after a try of a maximizing
     /// class repeat. The try at the start position is the last one.
-    pub(super) fn class_max_resume(&mut self, rm: u8, rrc: i32) -> Outcome {
+    pub(super) fn class_max_resume(&mut self, rm: u8, rrc: i32) -> StepResult {
         if rrc != MATCH_NOMATCH {
             return Ok(Step::Return(rrc));
         }

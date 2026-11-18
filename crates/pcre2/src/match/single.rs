@@ -3,7 +3,8 @@
 //! `OP_NOTI`, from `OP_NOT_DIGIT` to `OP_VSPACE`, `OP_CLASS` and the
 //! assertions from `OP_CIRC` to the word boundaries.
 
-use super::engine::{Frames, Matcher, Outcome, Results, Step, MATCH_NOMATCH};
+use super::engine::{Frames, Matcher, Results, Step, StepResult, MATCH_NOMATCH};
+use super::hot::has_ctype;
 use crate::code_unit::skip_continuation;
 use crate::code_unit::CodeUnit;
 use crate::code_unit::{back_char, get_char_inc, get_char_len};
@@ -13,7 +14,7 @@ use crate::newline::NLTYPE_FIXED;
 use crate::xclass::{is_hspace, is_vspace};
 
 /// A failure that backtracks.
-const NOMATCH: Outcome = Ok(Step::Return(MATCH_NOMATCH));
+const NOMATCH: StepResult = Ok(Step::Return(MATCH_NOMATCH));
 
 impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Moves a position past the bytes that continue a UTF character,
@@ -33,7 +34,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// Gives `Err` with a failure when the subject has no character left,
     /// after a check for a partial match.
-    pub(super) fn need_char(&mut self) -> Result<(), Outcome> {
+    pub(super) fn need_char(&mut self) -> Result<(), StepResult> {
         if self.fr().eptr() >= self.mb.end_subject {
             return Err(self.scheck_partial().map(|()| Step::Return(MATCH_NOMATCH)));
         }
@@ -41,7 +42,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     }
 
     /// `OP_ANY`, `OP_ALLANY` and `OP_ANYBYTE`.
-    pub(super) fn any(&mut self, op: u8) -> Outcome {
+    pub(super) fn any(&mut self, op: u8) -> StepResult {
         let eptr = self.fr().eptr();
         if op == OP_ANY {
             if self.is_newline(eptr) {
@@ -74,7 +75,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// `OP_CHAR`, one character with its case. A failure leaves the
     /// position after the first byte that differs, as in the original,
     /// where the latest byte looked at counts for the match.
-    pub(super) fn char(&mut self) -> Outcome {
+    pub(super) fn char(&mut self) -> StepResult {
         let ecode = self.fr().ecode() + 1;
         let eptr = self.fr().eptr();
         if self.utf {
@@ -110,7 +111,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// `OP_CHARI`, one character in either case. A character with more
     /// than two cases is compiled to a property instead.
-    pub(super) fn chari(&mut self) -> Outcome {
+    pub(super) fn chari(&mut self) -> StepResult {
         if let Err(outcome) = self.need_char() {
             return outcome;
         }
@@ -159,7 +160,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     }
 
     /// `OP_NOT` and `OP_NOTI`, one character that is not the given one.
-    pub(super) fn not(&mut self, op: u8) -> Outcome {
+    pub(super) fn not(&mut self, op: u8) -> StepResult {
         if let Err(outcome) = self.need_char() {
             return outcome;
         }
@@ -190,19 +191,12 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// The character types from `OP_NOT_DIGIT` to `OP_WORDCHAR`, which the
     /// tables define. Characters above 255 have none of the types.
-    pub(super) fn char_type(&mut self, op: u8) -> Outcome {
+    pub(super) fn char_type(&mut self, op: u8) -> StepResult {
         if let Err(outcome) = self.need_char() {
             return outcome;
         }
         let fc = self.next_char();
-        let bit = match op {
-            OP_NOT_DIGIT | OP_DIGIT => CTYPE_DIGIT,
-            OP_NOT_WHITESPACE | OP_WHITESPACE => CTYPE_SPACE,
-            _ => CTYPE_WORD,
-        };
-        let has_type = fc <= 255 && self.ctypes(fc) & bit != 0;
-        // The opcodes come in pairs, the negated one first.
-        if has_type != ((op - OP_NOT_DIGIT) % 2 == 1) {
+        if !has_ctype(op, self.ctype_bits(fc)) {
             return NOMATCH;
         }
         self.fm().add_ecode(1);
@@ -210,7 +204,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     }
 
     /// `OP_ANYNL`, a newline sequence of `\R`.
-    pub(super) fn anynl(&mut self) -> Outcome {
+    pub(super) fn anynl(&mut self) -> StepResult {
         if let Err(outcome) = self.need_char() {
             return outcome;
         }
@@ -236,7 +230,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     }
 
     /// `OP_NOT_HSPACE` to `OP_VSPACE`, horizontal and vertical space.
-    pub(super) fn space(&mut self, op: u8) -> Outcome {
+    pub(super) fn space(&mut self, op: u8) -> StepResult {
         if let Err(outcome) = self.need_char() {
             return outcome;
         }
@@ -254,7 +248,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// The assertions of the start and the end of a line or of the
     /// subject.
-    pub(super) fn anchor(&mut self, op: u8) -> Outcome {
+    pub(super) fn anchor(&mut self, op: u8) -> StepResult {
         let eptr = self.fr().eptr();
         let moptions = self.mb.moptions;
         let ok = match op {
@@ -309,7 +303,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// The end of the subject or a newline at its end, `OP_EODN` and
     /// `ASSERT_NL_OR_EOS` of the original.
-    fn newline_or_end(&mut self) -> Outcome {
+    fn newline_or_end(&mut self) -> StepResult {
         let eptr = self.fr().eptr();
         let end = self.mb.true_end_subject;
         if eptr < end && (!self.is_newline(eptr) || eptr + self.mb.newline.nllen != end) {
@@ -349,7 +343,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// The word boundaries `\b` and `\B`, with the word characters of the
     /// tables or of Unicode. The earliest and the latest character looked
     /// at are noted.
-    pub(super) fn word_boundary(&mut self, op: u8) -> Outcome {
+    pub(super) fn word_boundary(&mut self, op: u8) -> StepResult {
         let ucp = op == OP_UCP_WORD_BOUNDARY || op == OP_NOT_UCP_WORD_BOUNDARY;
         let eptr = self.fr().eptr();
         let prev_is_word = if eptr == self.mb.check_subject {

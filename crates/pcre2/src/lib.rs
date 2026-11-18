@@ -67,8 +67,8 @@ pub use substitute::{
 };
 pub use substring::{
     substring_copy_byname, substring_copy_bynumber, substring_get_byname, substring_get_bynumber,
-    substring_length_byname, substring_length_bynumber, substring_list_get, substring_list_ref,
-    substring_nametable_scan, substring_number_from_name, substring_ref_byname,
+    substring_length_byname, substring_length_bynumber, substring_list_bytes, substring_list_get,
+    substring_list_ref, substring_nametable_scan, substring_number_from_name, substring_ref_byname,
     substring_ref_bynumber,
 };
 pub use tables::{maketables, Tables};

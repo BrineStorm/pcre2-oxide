@@ -217,6 +217,24 @@ pub fn substring_list_get<U: CodeUnit, D: Results<U> + ?Sized>(
         .collect())
 }
 
+/// The size in bytes of the block of `pcre2_substring_list_get()` for
+/// these strings after the memory functions at its start. It has the pointers to the strings with a null after
+/// them, their lengths when the caller asks for them, and the strings,
+/// each with a zero, pcre2_substring.c 395-404.
+pub fn substring_list_bytes<'a, U: CodeUnit + 'a>(
+    strings: impl Iterator<Item = &'a [U]> + Clone,
+    lengths: bool,
+) -> usize {
+    let count = strings.clone().count();
+    let units: usize = strings.map(|string| string.len() + 1).sum();
+    let lengths = if lengths {
+        count * size_of::<usize>()
+    } else {
+        0
+    };
+    (count + 1) * size_of::<usize>() + lengths + units * size_of::<U>()
+}
+
 /// The strings of `substring_list_get()` as parts of the subject, which
 /// take no memory.
 pub fn substring_list_ref<'a, U: CodeUnit, D: Results<U> + ?Sized>(

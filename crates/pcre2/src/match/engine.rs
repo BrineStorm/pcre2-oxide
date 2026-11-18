@@ -137,7 +137,7 @@ pub(crate) enum Step {
     Return(i32),
 }
 
-pub(crate) type Outcome = Result<Step, i32>;
+pub(crate) type StepResult = Result<Step, i32>;
 
 /// The arguments of `RMATCH`. A new frame goes on at `ecode`, with a group
 /// frame type or 0, and the current frame resumes at `rm` when it returns.
@@ -336,6 +336,17 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     pub fn ctypes(&self, c: u32) -> u8 {
         self.re.tables[CTYPES_OFFSET + c as usize]
+    }
+
+    /// The entry of a character in the table of character types, which is
+    /// 0 for a character above 255.
+    #[inline(always)]
+    pub fn ctype_bits(&self, c: u32) -> u8 {
+        if c <= 255 {
+            self.ctypes(c)
+        } else {
+            0
+        }
     }
 
     /// Tests for a newline at a position, `IS_NEWLINE`. A newline of a
@@ -610,7 +621,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// part of the loop of `run()`, as the opcodes of the original are
     /// cases of one function.
     #[inline(always)]
-    fn execute(&mut self) -> Outcome {
+    fn execute(&mut self) -> StepResult {
         let op = self.op(self.fr().ecode());
         self.fm().set_op(op);
         match op {
@@ -681,7 +692,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// the result of the frames after it. The `L_RM` labels of the
     /// original.
     #[inline(always)]
-    fn resume(&mut self, rm: u8, rrc: i32) -> Outcome {
+    fn resume(&mut self, rm: u8, rrc: i32) -> StepResult {
         match rm {
             RM1 => self.bra_resume(rrc),
             RM2 => self.group_loop_resume(rrc),

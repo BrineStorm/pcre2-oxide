@@ -72,7 +72,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     }
 
     /// The repeats of one character, `OP_STAR` to `OP_POSUPTOI`.
-    pub(super) fn char_repeat(&mut self, op: u8) -> Outcome {
+    pub(super) fn char_repeat(&mut self, op: u8) -> StepResult {
         let caseless = op >= OP_STARI;
         let first = if caseless { OP_STARI } else { OP_STAR };
         let (min, max, reptype, ecode) = self.single_repeat(op, first);
@@ -134,7 +134,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// A repeat of a character of several code units in UTF mode. Its other
     /// case may have another length.
-    fn wide_char_repeat(&mut self, fc: u32, caseless: bool, reptype: u8) -> Outcome {
+    fn wide_char_repeat(&mut self, fc: u32, caseless: bool, reptype: u8) -> StepResult {
         let othercase = ucd_othercase(fc);
         let mut buffer = [U::default(); 6];
         let oclength = if caseless && othercase != fc {
@@ -175,7 +175,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     }
 
     /// `RM202`, a minimizing repeat of a character of several code units.
-    pub(super) fn wide_char_min_resume(&mut self, rrc: i32) -> Outcome {
+    pub(super) fn wide_char_min_resume(&mut self, rrc: i32) -> StepResult {
         if rrc != MATCH_NOMATCH {
             return Ok(Step::Return(rrc));
         }
@@ -220,7 +220,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// A repeat of a character of one code unit in either case. In 8-bit
     /// UTF mode the character is below 128. In 16 and 32 bits a code unit
     /// above 127 is a character with the cases of Unicode in UTF mode too.
-    fn caseless_char_repeat(&mut self, reptype: u8) -> Outcome {
+    fn caseless_char_repeat(&mut self, reptype: u8) -> StepResult {
         let c = self.fr().char_repeat().c();
         let oc = if U::unicode_case(self.utf, self.ucp) && c > 127 {
             ucd_othercase(c)
@@ -232,14 +232,14 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     }
 
     /// A repeat of a character of one code unit with its case.
-    fn caseful_char_repeat(&mut self, reptype: u8) -> Outcome {
+    fn caseful_char_repeat(&mut self, reptype: u8) -> StepResult {
         self.char_repeat_tail(false, reptype)
     }
 
     /// The common part of the repeats of a character of one code unit. A
     /// caseful mismatch leaves the position after the character, as in the
     /// original.
-    fn char_repeat_tail(&mut self, caseless: bool, reptype: u8) -> Outcome {
+    fn char_repeat_tail(&mut self, caseless: bool, reptype: u8) -> StepResult {
         let repeat = self.fr().char_repeat();
         let (min, max) = (repeat.min(), repeat.max());
         for _ in 0..min {
@@ -272,7 +272,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     }
 
     /// One character of the least count. Gives the outcome of a failure.
-    fn char_min_step(&mut self, caseless: bool) -> Option<Outcome> {
+    fn char_min_step(&mut self, caseless: bool) -> Option<StepResult> {
         if self.fr().eptr() >= self.mb.end_subject {
             return Some(self.scheck_partial().map(|()| Step::Return(MATCH_NOMATCH)));
         }
@@ -284,7 +284,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     }
 
     /// `RM25` and `RM27`, after a try of a minimizing repeat of a character.
-    pub(super) fn char_min_resume(&mut self, rrc: i32) -> Outcome {
+    pub(super) fn char_min_resume(&mut self, rrc: i32) -> StepResult {
         if rrc != MATCH_NOMATCH {
             return Ok(Step::Return(rrc));
         }
@@ -301,7 +301,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Tries the rest of the pattern after a minimizing repeat of a
     /// character.
     #[inline(never)]
-    fn char_min_try(&mut self, caseless: bool) -> Outcome {
+    fn char_min_try(&mut self, caseless: bool) -> StepResult {
         self.lazy_try(if caseless { RM25 } else { RM27 }, move |m| {
             if !m.fm().char_repeat().count_up() {
                 return Some(Ok(Step::Return(MATCH_NOMATCH)));
@@ -312,7 +312,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// The backing off of a maximizing repeat of a character of one code
     /// unit.
-    fn char_back(&mut self, caseless: bool) -> Outcome {
+    fn char_back(&mut self, caseless: bool) -> StepResult {
         if self.fr().eptr() <= self.fr().char_repeat().start_eptr() {
             return Ok(Step::Next);
         }
@@ -326,7 +326,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// simple opcodes after the repeat is counted as a frame that is not
     /// made.
     #[inline(never)]
-    fn char_back_loop(&mut self, caseless: bool) -> Outcome {
+    fn char_back_loop(&mut self, caseless: bool) -> StepResult {
         let hot = self.hot();
         loop {
             if self.fr().eptr() <= self.fr().char_repeat().start_eptr() {
@@ -342,7 +342,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// `RM26` and `RM28`, after a try of a maximizing repeat of a character.
     /// The position moves back before the result is looked at.
-    pub(super) fn char_max_resume(&mut self, rrc: i32) -> Outcome {
+    pub(super) fn char_max_resume(&mut self, rrc: i32) -> StepResult {
         self.fm().sub_eptr(1);
         if rrc != MATCH_NOMATCH {
             return Ok(Step::Return(rrc));
@@ -353,7 +353,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// The repeats of a character that must not match, `OP_NOTSTAR` to
     /// `OP_NOTPOSUPTOI`.
-    pub(super) fn not_repeat(&mut self, op: u8) -> Outcome {
+    pub(super) fn not_repeat(&mut self, op: u8) -> StepResult {
         let caseless = op >= OP_NOTSTARI;
         let first = if caseless { OP_NOTSTARI } else { OP_NOTSTAR };
         let (min, max, reptype, mut ecode) = self.single_repeat(op, first);
@@ -425,7 +425,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// One character of the least count of a NOT repeat. Gives the outcome
     /// of a failure. The position after a failure is where the original
     /// leaves it.
-    fn not_min_step(&mut self, caseless: bool) -> Option<Outcome> {
+    fn not_min_step(&mut self, caseless: bool) -> Option<StepResult> {
         let eptr = self.fr().eptr();
         if eptr >= self.mb.end_subject {
             return Some(self.scheck_partial().map(|()| Step::Return(MATCH_NOMATCH)));
@@ -441,7 +441,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// `RM29`, `RM31`, `RM204` and `RM206`, after a try of a minimizing NOT
     /// repeat.
-    pub(super) fn not_min_resume(&mut self, rrc: i32) -> Outcome {
+    pub(super) fn not_min_resume(&mut self, rrc: i32) -> StepResult {
         if rrc != MATCH_NOMATCH {
             return Ok(Step::Return(rrc));
         }

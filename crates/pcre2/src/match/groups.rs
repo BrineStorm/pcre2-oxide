@@ -57,7 +57,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// `OP_CLOSE` before an (*ACCEPT) closes a capture group that is open.
     /// Its start is in the frame before the one that started the group.
     /// Captures are not passed out of a recursion.
-    pub(super) fn close(&mut self) -> Outcome {
+    pub(super) fn close(&mut self) -> StepResult {
         let frame = self.fr();
         if frame.current_recurse() == RECURSE_UNSET {
             let number = self.imm2(frame.ecode() + 1);
@@ -74,7 +74,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// `OP_END`, `OP_ACCEPT` and `OP_ASSERT_ACCEPT`. At the end of the
     /// pattern the match is recorded and `match()` returns at once.
-    pub(super) fn end(&mut self, op: u8) -> Outcome {
+    pub(super) fn end(&mut self, op: u8) -> StepResult {
         let frame = self.fr();
         let (eptr, start_match) = (frame.eptr(), frame.start_match());
         if op == OP_ASSERT_ACCEPT {
@@ -139,7 +139,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// string. Without (*THEN) in the pattern its last branch needs no
     /// backtracking point, except at the top level, where assertions and
     /// atomic groups need something to go back to.
-    pub(super) fn bra(&mut self) -> Outcome {
+    pub(super) fn bra(&mut self) -> StepResult {
         if self.mb.hasthen || self.fr().rdepth() == 0 {
             return self.group_loop(0);
         }
@@ -149,7 +149,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Tries the branches of `OP_BRA` before its last one. A branch that
     /// fails in the simple opcodes at its start is counted as a frame that
     /// is not made, and the next one is tried.
-    fn bra_branches(&mut self) -> Outcome {
+    fn bra_branches(&mut self) -> StepResult {
         let current = self.fr().ecode();
         let next = current + self.link(current + 1);
         if self.op(next) != OP_ALT {
@@ -165,7 +165,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     }
 
     #[inline(never)]
-    fn bra_alternatives(&mut self) -> Outcome {
+    fn bra_alternatives(&mut self) -> StepResult {
         let hot = self.hot();
         loop {
             let current = self.fr().ecode();
@@ -182,7 +182,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     }
 
     /// `RM1`, after a branch of `OP_BRA`.
-    pub(super) fn bra_resume(&mut self, rrc: i32) -> Outcome {
+    pub(super) fn bra_resume(&mut self, rrc: i32) -> StepResult {
         if rrc != MATCH_NOMATCH {
             return Ok(Step::Return(rrc));
         }
@@ -191,7 +191,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// `GROUPLOOP` of the original. Each branch runs in a frame of its own,
     /// which starts the group with a frame type.
-    pub(super) fn group_loop(&mut self, frame_type: u32) -> Outcome {
+    pub(super) fn group_loop(&mut self, frame_type: u32) -> StepResult {
         self.fm().op_bra().set_frame_type(frame_type);
         let ecode = self.fr().ecode();
         let branch = ecode + self.op_length(ecode);
@@ -206,7 +206,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// fails in the simple opcodes at its start. Such a branch is counted
     /// as a frame that is not made.
     #[inline(never)]
-    fn group_branches(&mut self) -> Outcome {
+    fn group_branches(&mut self) -> StepResult {
         let hot = self.hot();
         loop {
             let ecode = self.fr().ecode();
@@ -225,7 +225,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// `RM2`, after a branch of a group loop. (*THEN) in the branch moves
     /// to the next branch, unless it came from a group inside.
-    pub(super) fn group_loop_resume(&mut self, mut rrc: i32) -> Outcome {
+    pub(super) fn group_loop_resume(&mut self, mut rrc: i32) -> StepResult {
         let ecode = self.fr().ecode();
         let next = ecode + self.link(ecode + 1);
         if rrc == MATCH_THEN
@@ -405,7 +405,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// The closings `OP_KET`, `OP_KETRMIN`, `OP_KETRMAX` and `OP_KETRPOS`.
     /// Groups other than `OP_BRA` and `OP_COND` have a frame that started
     /// them, and the frame before it has the position at their start.
-    pub(super) fn ket(&mut self, op: u8) -> Outcome {
+    pub(super) fn ket(&mut self, op: u8) -> StepResult {
         let ecode = self.fr().ecode();
         let eptr = self.fr().eptr();
         let bracode = ecode

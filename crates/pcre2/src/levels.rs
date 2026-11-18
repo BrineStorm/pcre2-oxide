@@ -58,9 +58,8 @@ impl<'a, T: Copy + Default, M: Memory, const N: usize> Levels<'a, T, M, N> {
     pub(crate) fn push(&mut self, item: T) -> Result<(), NoMemory> {
         let at = self.len;
         if at < self.on_stack() {
-            if let Some(array) = self.arrays.get_mut(at / N).and_then(Option::as_mut) {
-                array[at % N] = Some(item);
-            }
+            let array = self.arrays.get_mut(at / N).and_then(Option::as_mut);
+            array.ok_or(NoMemory)?[at % N] = Some(item);
         } else {
             let index = at - self.on_stack();
             let room = self.far.as_ref().map_or(0, Block::capacity);

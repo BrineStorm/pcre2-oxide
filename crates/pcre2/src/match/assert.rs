@@ -37,7 +37,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// `RM3`, after a branch of a positive assertion failed or accepted.
     /// (*THEN) does not reach outside an assertion.
-    pub(super) fn assert_resume(&mut self, rrc: i32) -> Outcome {
+    pub(super) fn assert_resume(&mut self, rrc: i32) -> StepResult {
         if rrc == MATCH_ACCEPT {
             self.take_accepted_captures()?;
             let accepted = self.assert_accept_frame.ok_or(PCRE2_ERROR_INTERNAL)?;
@@ -156,7 +156,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// `RM38`, after a branch of a scan of a substring failed or accepted.
     /// A match that goes through the closing of the scan comes back here
     /// as well, after it left the scan.
-    pub(super) fn assert_scs_resume(&mut self, rrc: i32) -> Outcome {
+    pub(super) fn assert_scs_resume(&mut self, rrc: i32) -> StepResult {
         if rrc == MATCH_ACCEPT {
             self.take_accepted_captures()?;
             let accepted = self.assert_accept_frame.ok_or(PCRE2_ERROR_INTERNAL)?;
@@ -210,7 +210,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// `OP_COND` and `OP_SCOND`. The condition picks the first branch or
     /// the second one, which may be absent.
-    pub(super) fn cond(&mut self) -> Outcome {
+    pub(super) fn cond(&mut self) -> StepResult {
         let start = self.fr().ecode();
         // The way to the second branch, from the condition.
         let mut length = self.link(start + 1);
@@ -282,7 +282,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     }
 
     /// `RM5`, after a branch of an assertion that is a condition.
-    pub(super) fn cond_resume(&mut self, rrc: i32) -> Outcome {
+    pub(super) fn cond_resume(&mut self, rrc: i32) -> StepResult {
         let positive = self.fr().byte1() != 0;
         let condition = match rrc {
             MATCH_ACCEPT => {

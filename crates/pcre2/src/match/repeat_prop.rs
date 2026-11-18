@@ -53,7 +53,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// One character of the least count or of a minimizing repeat. Gives
     /// the outcome of a failure. A character that fails the test leaves
     /// the position after it, as in the original.
-    fn prop_step(&mut self) -> Option<Outcome> {
+    fn prop_step(&mut self) -> Option<StepResult> {
         if let Err(outcome) = self.need_char() {
             return Some(outcome);
         }
@@ -68,7 +68,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// A repeat of `OP_PROP` or `OP_NOTPROP`. The counts and the opcode of
     /// the test are in the frame, and the code position is at the type of
     /// the property.
-    pub(super) fn prop_repeat(&mut self, reptype: u8) -> Outcome {
+    pub(super) fn prop_repeat(&mut self, reptype: u8) -> StepResult {
         let ecode = self.fr().ecode();
         let ptype = self.op(ecode);
         let value = self.op(ecode + 1);
@@ -160,7 +160,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// `RM208` to `RM216` and `RM222` to `RM224`, after a try of a
     /// minimizing repeat of a property.
-    pub(super) fn prop_min_resume(&mut self, rm: u8, rrc: i32) -> Outcome {
+    pub(super) fn prop_min_resume(&mut self, rm: u8, rrc: i32) -> StepResult {
         if rrc != MATCH_NOMATCH {
             return Ok(Step::Return(rrc));
         }
@@ -174,7 +174,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     }
 
     /// A repeat of `OP_EXTUNI`. The counts are in the frame.
-    pub(super) fn extuni_repeat(&mut self, reptype: u8) -> Outcome {
+    pub(super) fn extuni_repeat(&mut self, reptype: u8) -> StepResult {
         let repeat = self.fr().type_repeat();
         let (min, max) = (repeat.min(), repeat.max());
         for _ in 0..min {
@@ -208,7 +208,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     }
 
     /// `RM217`, after a try of a minimizing repeat of `\X`.
-    pub(super) fn extuni_min_resume(&mut self, rrc: i32) -> Outcome {
+    pub(super) fn extuni_min_resume(&mut self, rrc: i32) -> StepResult {
         if rrc != MATCH_NOMATCH {
             return Ok(Step::Return(rrc));
         }

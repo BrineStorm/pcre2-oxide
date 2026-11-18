@@ -16,7 +16,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// `OP_RECURSE`. The called group is found by its offset in the code,
     /// which works for groups with the same number. The whole pattern has
     /// the number zero.
-    pub(super) fn recursion(&mut self) -> Outcome {
+    pub(super) fn recursion(&mut self) -> StepResult {
         let frame = self.fr();
         let bracode = self.link(frame.ecode() + 1);
         let number = if bracode == 0 {
@@ -88,7 +88,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// mark and the start of the match, which `\K` may have moved, from
     /// this frame. This is the one place where the frame changes without a
     /// return.
-    pub(super) fn accept_in_recursion(&mut self) -> Outcome {
+    pub(super) fn accept_in_recursion(&mut self) -> StepResult {
         let frame = self.fr();
         let (eptr, mark, start_match) = (frame.eptr(), frame.mark(), frame.start_match());
         let p = self

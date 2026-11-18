@@ -2,7 +2,7 @@
 //! repeats. After the cases `OP_PROP`, `OP_NOTPROP` and `OP_EXTUNI` of
 //! `match()` in pcre2_match.c.
 
-use super::engine::{Frames, Matcher, Outcome, Results, Step, MATCH_NOMATCH};
+use super::engine::{Frames, Matcher, Results, Step, StepResult, MATCH_NOMATCH};
 use crate::code_unit::CodeUnit;
 use crate::consts::PCRE2_ERROR_INTERNAL;
 use crate::extuni::extuni;
@@ -36,7 +36,7 @@ pub(crate) fn has_prop(c: u32, ptype: u8, value: u8) -> Option<bool> {
 
 impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// `OP_PROP` and `OP_NOTPROP`, a character with or without a property.
-    pub(super) fn prop(&mut self, op: u8) -> Outcome {
+    pub(super) fn prop(&mut self, op: u8) -> StepResult {
         if let Err(outcome) = self.need_char() {
             return outcome;
         }
@@ -56,7 +56,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Moves past one extended grapheme cluster, for `OP_EXTUNI` alone and
     /// for its repeats. Gives the outcome of a failure, which is the end of
     /// the subject before the cluster or a hard partial match after it.
-    pub(super) fn extuni_step(&mut self) -> Option<Outcome> {
+    pub(super) fn extuni_step(&mut self) -> Option<StepResult> {
         if let Err(outcome) = self.need_char() {
             return Some(outcome);
         }
@@ -74,7 +74,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     }
 
     /// `OP_EXTUNI`, an extended grapheme cluster, `\X`.
-    pub(super) fn extuni(&mut self) -> Outcome {
+    pub(super) fn extuni(&mut self) -> StepResult {
         if let Some(outcome) = self.extuni_step() {
             return outcome;
         }
