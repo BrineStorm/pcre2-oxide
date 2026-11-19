@@ -863,3 +863,104 @@ fn parsed_pattern_without_room_is_an_internal_error() {
     );
     assert_eq!(parsed_in(b"", 0, 0, 0), Err((ERR63, 0)));
 }
+
+/// The requests of a copy with tables and of a decode, compared with the
+/// lines of the corpus for the pattern and the pair that the original uses
+/// there. Gives the count of the lines compared.
+fn copies_and_decodes<U: CodeUnit>(corpus: &str) -> usize {
+    let width = U::WIDTH.to_string();
+    let lines: Vec<Vec<&str>> = corpus
+        .lines()
+        .map(|line| line.split('\t').collect())
+        .filter(|fields: &Vec<&str>| fields.len() == 5 && fields[0] == width)
+        .collect();
+    let expected = |kind: &str, name: &str| {
+        lines
+            .iter()
+            .find(|fields| fields[1] == kind && fields[2] == name)
+            .map(|fields| fields[3].to_string())
+            .unwrap_or_else(|| panic!("{width} bits, {kind}, {name}"))
+    };
+    let compiled = |memory: &Recorder| -> Code<U, Recorder> {
+        let code = compile_in(&units::<U>("(a)(b)c|d+"), 0, None, memory).expect("a pattern");
+        memory.take();
+        code
+    };
+
+    let memory = Recorder::default();
+    let code = compiled(&memory);
+    let made = memory.made.get();
+    let copy = code.copy().expect("memory");
+    assert_eq!(memory.take(), expected("copy", "code"));
+    let with_tables = code.try_copy_with_tables().expect("memory");
+    assert_eq!(memory.take(), expected("copy", "code with tables"));
+    let copy_of_it = with_tables.copy().expect("memory");
+    assert_eq!(
+        memory.take(),
+        expected("copy", "copy of the copy with tables")
+    );
+    drop(with_tables);
+    assert_eq!(memory.take(), expected("copy", "free the copy with tables"));
+    drop(copy_of_it);
+    assert_eq!(memory.take(), expected("copy", "free its copy"));
+    drop(copy);
+    assert_eq!(memory.take(), expected("copy", "free the copy"));
+    let mut count = 6;
+
+    // The budget counts the requests of the compile too.
+    for budget in 0..3 {
+        let memory = Recorder {
+            budget: Some(made + budget),
+            ..Recorder::default()
+        };
+        let code = compiled(&memory);
+        drop(code.try_copy_with_tables());
+        let name = format!("code with tables, memory for {budget} blocks");
+        let wanted = expected("copy", &name);
+        // A copy that is made goes back here, which the corpus leaves out.
+        let events = memory.take();
+        assert!(
+            events.starts_with(&wanted),
+            "{width} bits, {name}, {events}"
+        );
+        count += 1;
+    }
+
+    let first = crate::compile(&units::<U>("(a)(b)c|d+"), 0, None).expect("a pattern");
+    let second = crate::compile(&units::<U>("(?:a|b)+c"), 0, None).expect("a pattern");
+    let data = crate::serialize_encode(&[&first, &second]).expect("data");
+    for budget in [None, Some(0), Some(1), Some(2), Some(3)] {
+        let memory = Recorder {
+            budget,
+            ..Recorder::default()
+        };
+        let decoded = crate::serialize_decode_in::<U, Recorder>(&data, 2, &memory);
+        let name = match budget {
+            None => String::from("decode 2 patterns"),
+            Some(budget) => format!("decode, memory for {budget} blocks"),
+        };
+        assert_eq!(memory.take(), expected("serialize", &name), "{width} bits");
+        count += 1;
+        if budget.is_none() {
+            let mut decoded = decoded.expect("patterns").into_iter();
+            drop(decoded.next());
+            assert_eq!(memory.take(), expected("serialize", "free the first"));
+            drop(decoded.next());
+            assert_eq!(memory.take(), expected("serialize", "free the second"));
+            count += 2;
+        }
+    }
+    count
+}
+
+#[test]
+fn copies_with_tables_and_decodes_ask_for_the_memory_of_the_original() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/original_memory.txt"
+    );
+    let corpus = std::fs::read_to_string(path).expect("the corpus of memory requests");
+    assert_eq!(copies_and_decodes::<u8>(&corpus), 16);
+    assert_eq!(copies_and_decodes::<u16>(&corpus), 16);
+    assert_eq!(copies_and_decodes::<u32>(&corpus), 16);
+}

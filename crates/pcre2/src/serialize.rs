@@ -18,16 +18,14 @@
 //! cannot make a matcher read or jump anywhere. Data that fails a check is
 //! refused as bad serialized data.
 
-use std::sync::Arc;
-
 use crate::code_check::{self, CodeError};
 use crate::code_unit::CodeUnit;
-use crate::compile::{unit_bytes, Code, Header, RealCode, REAL_CODE_SIZE};
+use crate::compile::{unit_bytes, Code, Header, PatternTables, RealCode, REAL_CODE_SIZE};
 use crate::config::{MAX_NAME_COUNT, MAX_NAME_SIZE};
 use crate::consts::*;
 use crate::internal::{MAGIC_NUMBER, PCRE2_DEREF_TABLES, TABLES_LENGTH};
 use crate::memory::{Block, Heap, Memory};
-use crate::tables::Tables;
+
 use crate::{PCRE2_MAJOR, PCRE2_MINOR};
 
 /// A small check against data that is no serialized patterns.
@@ -240,18 +238,24 @@ pub fn serialize_decode_in<U: CodeUnit, M: Memory>(
     }
     let count = number_of_codes.min(serialized_data_count::<U>(bytes)? as usize);
 
+    // The list comes before the tables, so that after a failure the tables
+    // go back before the patterns, as in the original.
+    let mut codes = Vec::with_capacity(count);
     let tables_end = DATA_HEADER_SIZE + TABLES_LENGTH;
     let Some(tables) = bytes.get(DATA_HEADER_SIZE..tables_end) else {
         return Err(PCRE2_ERROR_BADSERIALIZEDDATA);
     };
-    let tables: Arc<[u8; TABLES_LENGTH]> =
-        Arc::new(tables.try_into().expect("the length of the tables"));
+    // The tables go to a block of the memory functions before the patterns,
+    // as in the original.
+    let tables = tables
+        .try_into()
+        .map_err(|_| PCRE2_ERROR_BADSERIALIZEDDATA)?;
+    let tables = PatternTables::own(tables, memory).ok_or(PCRE2_ERROR_NOMEMORY)?;
 
-    let mut codes = Vec::with_capacity(count);
     let mut src = tables_end;
     for _ in 0..count {
         let block = bytes.get(src..).unwrap_or_default();
-        let (code, blocksize) = decode_code(block, Tables::Shared(Arc::clone(&tables)), memory)?;
+        let (code, blocksize) = decode_code(block, tables.clone(), memory)?;
         codes.push(code);
         src += blocksize;
     }
@@ -262,7 +266,7 @@ pub fn serialize_decode_in<U: CodeUnit, M: Memory>(
 /// pattern and the size of its block.
 fn decode_code<U: CodeUnit, M: Memory>(
     block: &[u8],
-    tables: Tables,
+    tables: PatternTables<M>,
     memory: &M,
 ) -> Result<(Code<U, M>, usize), i32> {
     const BAD: i32 = PCRE2_ERROR_BADSERIALIZEDDATA;
@@ -387,7 +391,9 @@ mod tests {
     #[test]
     fn patterns_with_other_tables_are_refused() {
         let mut context = CompileContext::new();
-        context.set_character_tables(Some(Tables::Shared(Arc::new(crate::maketables()))));
+        context.set_character_tables(Some(crate::Tables::Shared(std::sync::Arc::new(
+            crate::maketables(),
+        ))));
         let other = crate::compile(b"abc", 0, Some(&context)).expect("a valid pattern");
         assert_eq!(
             serialize_encode(&[&pattern(b"x"), &other]).err(),
@@ -622,28 +628,30 @@ mod tests {
         let data = serialize_encode(&[&first, &second]).expect("data");
         let memory = Recorder::default();
         let codes = serialize_decode_in::<u8, _>(&data, 2, &memory).expect("patterns");
-        assert_eq!(memory.take(), "+186 +174");
+        assert_eq!(memory.take(), "+1096 +186 +174");
         assert_eq!(codes[1].real_code().code, second.real_code().code);
-        // The patterns go back into data. A pattern from data has tables
-        // of its own, which its flags tell, so the data is written twice.
+        // The tables come first, as in the original. The patterns go back
+        // into data. A pattern from data has tables of its own, which its
+        // flags tell, so the data is written twice. The tables go back with
+        // the last pattern, before its block.
         let again = serialize_encode(&[&codes[0], &codes[1]]).expect("data");
         drop(codes);
         let codes = serialize_decode_in::<u8, _>(&again, 2, &memory).expect("patterns");
         assert!(serialize_encode(&[&codes[0], &codes[1]]).as_ref() == Ok(&again));
-        assert_eq!(memory.take(), "-186 -174 +186 +174");
+        assert_eq!(memory.take(), "-186 -1096 -174 +1096 +186 +174");
         drop(codes);
-        assert_eq!(memory.take(), "-186 -174");
+        assert_eq!(memory.take(), "-186 -1096 -174");
 
         // Without memory for the second pattern the first one is given back.
         let memory = Recorder {
-            budget: Some(1),
+            budget: Some(2),
             ..Recorder::default()
         };
         assert_eq!(
             serialize_decode_in::<u8, _>(&data, 2, &memory).err(),
             Some(PCRE2_ERROR_NOMEMORY)
         );
-        assert_eq!(memory.take(), "+186 +174! -186");
+        assert_eq!(memory.take(), "+1096 +186 +174! -1096 -186");
     }
 
     #[test]

@@ -711,7 +711,7 @@ mod tests {
     use super::*;
     use crate::compile::{Code, Header};
     use crate::consts::{PCRE2_CASELESS, PCRE2_UCP};
-    use crate::tables::Tables;
+    use crate::internal::TABLES_LENGTH;
 
     fn compiled(pattern: &str, options: u32) -> Code {
         crate::compile(pattern.as_bytes(), options, None).expect("a valid pattern")
@@ -720,7 +720,7 @@ mod tests {
     /// The parts of a compiled pattern, which a test changes.
     struct Parts {
         header: Header,
-        tables: Tables,
+        tables: [u8; TABLES_LENGTH],
         name_table: Vec<u8>,
         char_lists: Vec<u8>,
         code: Vec<u8>,
@@ -745,7 +745,7 @@ mod tests {
         assert_eq!(check(re), Ok(()), "{pattern}");
         let mut re = Parts {
             header: *re.header,
-            tables: code.tables.clone(),
+            tables: *code.tables,
             name_table: re.name_table.to_vec(),
             char_lists: re.char_lists.to_vec(),
             code: re.code.to_vec(),

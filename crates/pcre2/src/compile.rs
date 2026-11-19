@@ -47,8 +47,9 @@ use crate::internal::{
 use crate::memory::{Block, Heap, Memory};
 use crate::newline::Newline;
 use crate::reader;
-use crate::tables::Tables;
+use crate::tables::{Tables, DEFAULT_TABLES};
 use crate::ucd::ucd_othercase;
+use std::sync::Arc;
 
 /// The option bits that are allowed together with `PCRE2_LITERAL`.
 const PUBLIC_LITERAL_COMPILE_OPTIONS: u32 = PCRE2_ANCHORED
@@ -194,11 +195,59 @@ impl CompileError {
 /// that keeps one there, as the C interface does.
 pub struct Code<U: CodeUnit = u8, M: Memory = Heap> {
     pub(crate) header: Header,
-    pub(crate) tables: Tables,
+    pub(crate) tables: PatternTables<M>,
     block: M::Block<U>,
     /// The memory functions of the block, which a copy takes its own from.
     memory: M,
     layout: Layout,
+}
+
+/// The character tables of a pattern. They are the ones of the compile
+/// context, or a block of the memory functions of the pattern that a copy
+/// with tables or a set of deserialized patterns has. Such a block has room
+/// for the count of its patterns after the tables, like the one of the
+/// original, which counts with `PCRE2_DEREF_TABLES` (pcre2_compile.c,
+/// pcre2_code_copy_with_tables). Here the count is the one of the `Arc`.
+pub(crate) enum PatternTables<M: Memory> {
+    Given(Tables),
+    Own(Arc<M::Block<u8>>),
+}
+
+/// The size of a block of tables with the count of its patterns.
+pub(crate) const TABLES_BLOCK_SIZE: usize = TABLES_LENGTH + std::mem::size_of::<usize>();
+
+impl<M: Memory> PatternTables<M> {
+    /// A block of the memory functions with a copy of `tables`, when there
+    /// is memory for it.
+    pub(crate) fn own(tables: &[u8; TABLES_LENGTH], memory: &M) -> Option<Self> {
+        let mut block = memory.block::<u8>(TABLES_BLOCK_SIZE)?;
+        block
+            .extend(TABLES_LENGTH)
+            .get_mut(..TABLES_LENGTH)?
+            .copy_from_slice(tables);
+        Some(PatternTables::Own(Arc::new(block)))
+    }
+}
+
+impl<M: Memory> Clone for PatternTables<M> {
+    fn clone(&self) -> Self {
+        match self {
+            PatternTables::Given(tables) => PatternTables::Given(tables.clone()),
+            PatternTables::Own(block) => PatternTables::Own(Arc::clone(block)),
+        }
+    }
+}
+
+impl<M: Memory> std::ops::Deref for PatternTables<M> {
+    type Target = [u8; TABLES_LENGTH];
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            PatternTables::Given(tables) => tables,
+            // A block is made with the tables in it.
+            PatternTables::Own(block) => block.ready().first_chunk().unwrap_or(&DEFAULT_TABLES),
+        }
+    }
 }
 
 /// Where the parts of the block of a pattern end, in code units. The table
@@ -244,7 +293,7 @@ impl<U: CodeUnit, M: Memory> Code<U, M> {
     /// describes parts that the block has.
     pub(crate) fn in_block(
         header: Header,
-        tables: Tables,
+        tables: PatternTables<M>,
         block: M::Block<U>,
         memory: &M,
     ) -> Option<Self> {
@@ -295,7 +344,7 @@ impl<U: CodeUnit, M: Memory> Code<U, M> {
     /// Nothing comes back without memory.
     pub fn try_copy_with_tables(&self) -> Option<Self> {
         let mut copy = self.copy()?;
-        copy.tables = Tables::Shared(std::sync::Arc::new(*copy.tables));
+        copy.tables = PatternTables::own(&copy.tables, &self.memory)?;
         copy.header.flags |= PCRE2_DEREF_TABLES;
         Some(copy)
     }
@@ -394,7 +443,7 @@ impl<U: CodeUnit> Code<U> {
         }
         Code {
             header,
-            tables,
+            tables: PatternTables::Given(tables),
             block,
             memory: Heap,
             layout,
@@ -1011,8 +1060,8 @@ pub fn compile_in<U: CodeUnit, M: Memory>(
     let default_context = CompileContext::new();
     let ccontext = ccontext.unwrap_or(&default_context);
     let (header, block) = compile_parts(upattern, options, ccontext, ccontext.parts(), memory)?;
-    Code::in_block(header, ccontext.character_tables(), block, memory)
-        .ok_or(CompileError::new(ERR23, 0))
+    let tables = PatternTables::Given(ccontext.character_tables());
+    Code::in_block(header, tables, block, memory).ok_or(CompileError::new(ERR23, 0))
 }
 
 /// `compile_in()` with the character tables and the stack guard apart from
