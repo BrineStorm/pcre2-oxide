@@ -101,6 +101,8 @@ def race(tool, before, after, seconds, cases, core):
         parts = line.split()
         if len(parts) == 6 and parts[2] == "us":
             ratios[parts[0]] = float(parts[3]) / float(parts[1])
+    if not ratios:
+        sys.exit(f"no case measured with --cases {cases}\n{output}")
     return ratios
 
 

@@ -1908,6 +1908,30 @@ mod tests {
         );
         // A callout before a condition runs before it.
         assert_eq!(run(b"(?(?C3)(?=a)a|b)", b"b", &[]).1, vec![(3, 0, 0, None)]);
+        // Its result fails the condition or ends the match.
+        assert_eq!(
+            run(b"(?(?C3)(?=a)a|b)", b"b", &[(3, 1)]).0,
+            PCRE2_ERROR_NOMATCH
+        );
+        assert_eq!(
+            run(b"(?(?C3)(?=a)a|b)", b"b", &[(3, PCRE2_ERROR_CALLOUT)]).0,
+            PCRE2_ERROR_CALLOUT
+        );
+        // A callout that gives the code of an (*ACCEPT) in an assertion
+        // takes the frame of an earlier (*ACCEPT), as the original does.
+        assert_eq!(
+            run(b"(?=a(*ACCEPT))(a)(?=(?C1)b)", b"ab", &[(1, MATCH_ACCEPT)]).0,
+            2
+        );
+        assert_eq!(
+            run(
+                b"(?=a(*ACCEPT))(a)(?(?=(?C1)b)b)",
+                b"ab",
+                &[(1, MATCH_ACCEPT)]
+            )
+            .0,
+            2
+        );
     }
 
     #[test]

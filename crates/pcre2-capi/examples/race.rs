@@ -32,6 +32,7 @@ mod windows {
         fn SetPriorityClass(process: *mut c_void, class: u32) -> c_int;
     }
 
+    const AUTO_CALLOUT: u32 = 0x0000_0004;
     const CASELESS: u32 = 0x0000_0008;
     const DOTALL: u32 = 0x0000_0020;
     const UTF: u32 = 0x0008_0000;
@@ -230,6 +231,14 @@ mod windows {
             // The cost of one call that finds a match at once.
             c("tiny-match", b"b", 0, b"abc", m),
             c("tiny-group", b"(a)(b)(c)", 0, b"abc", m),
+            // The items that the loop of the engine runs between views of
+            // the frames, and those around them.
+            c("auto-callouts", b"(?:a|b)+c", AUTO_CALLOUT, &ab, m),
+            c("assertion", br"\w+(?=\d)", 0, &text, m),
+            c("recursion", br"\((?:[^()]|(?R))*\)", 0, &text, m),
+            c("condition", br"(\w)?(?(1)\d|x)", 0, &text, m),
+            c("verbs", br"\w+(*SKIP)\d", 0, &text, m),
+            c("accept", br"\w(?:\w(*ACCEPT))?\d", 0, &text, m),
             // The search for the first code unit over a long text without it.
             c("scan-first", b"zebra", 0, &nozed, m),
             c(
@@ -289,7 +298,8 @@ mod windows {
             }
         }
 
-        fn run(&mut self) {
+        /// Runs the case once and gives the result of the call.
+        fn run(&mut self) -> i32 {
             let (library, case) = (self.library, self.case);
             let subject = &case.subject;
             let null = std::ptr::null_mut();
@@ -297,17 +307,15 @@ mod windows {
             // long as this value, and the lengths are theirs.
             unsafe {
                 match case.run {
-                    Run::Match => {
-                        (library.matcher)(
-                            self.code,
-                            subject.as_ptr(),
-                            subject.len(),
-                            0,
-                            0,
-                            self.data,
-                            null,
-                        );
-                    }
+                    Run::Match => (library.matcher)(
+                        self.code,
+                        subject.as_ptr(),
+                        subject.len(),
+                        0,
+                        0,
+                        self.data,
+                        null,
+                    ),
                     Run::Dfa => {
                         let workspace = &mut self.workspace;
                         (library.dfa)(
@@ -320,9 +328,12 @@ mod windows {
                             null,
                             workspace.as_mut_ptr(),
                             workspace.len(),
-                        );
+                        )
                     }
-                    Run::Compile => (library.free)(compiled(library, &case.pattern, case.options)),
+                    Run::Compile => {
+                        (library.free)(compiled(library, &case.pattern, case.options));
+                        0
+                    }
                     Run::Substitute(replacement) => {
                         let mut size = self.output.len();
                         let rc = (library.substitute)(
@@ -339,6 +350,7 @@ mod windows {
                             &mut size,
                         );
                         assert!(rc > 0, "substitute gives {rc}");
+                        rc
                     }
                 }
             }
@@ -375,9 +387,11 @@ mod windows {
 
     /// Times two calls in turn and gives the best time of a call of each,
     /// in microseconds.
+    /// Both libraries give the same result first, so that a revision
+    /// that fails a case fast does not read as faster.
     fn race<'a>(seconds: f64, a: &mut Ready<'a>, b: &mut Ready<'a>) -> (f64, f64) {
-        a.run();
-        b.run();
+        let (x, y) = (a.run(), b.run());
+        assert_eq!(x, y, "the libraries differ on {}", a.case.name);
         let probe = Instant::now();
         a.run();
         let once = probe.elapsed().as_secs_f64().max(1e-9);
@@ -410,10 +424,11 @@ mod windows {
         if let Some(core) = std::env::var("CORE")
             .ok()
             .and_then(|core| core.parse::<u32>().ok())
+            .and_then(|core| 1usize.checked_shl(core))
         {
             // SAFETY: plain calls on the current process.
             unsafe {
-                SetProcessAffinityMask(GetCurrentProcess(), 1 << core);
+                SetProcessAffinityMask(GetCurrentProcess(), core);
                 SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
             }
         }

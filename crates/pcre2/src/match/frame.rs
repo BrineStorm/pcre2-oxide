@@ -540,8 +540,10 @@ impl<'b> Stack<'b> {
         View(&mut *self.head)
     }
 
-    /// The frame at an offset in the buffer, for reading: the current one
-    /// or a frame before it, the start of a group.
+    /// The frame at an offset in the buffer, for reading. It is the current
+    /// one or a frame before it, the start of a group, as a rule. A frame
+    /// after the current one is read as well, as the original reads any
+    /// frame of its heap.
     #[inline(always)]
     pub(crate) fn frame(&self, at: usize) -> FrameRef<'_> {
         let f = self.below.len();
@@ -550,7 +552,7 @@ impl<'b> Stack<'b> {
         } else if at == f {
             View(&*self.head)
         } else {
-            no_frame()
+            View(header(self.above, self.index_above(at)))
         }
     }
 
@@ -563,7 +565,8 @@ impl<'b> Stack<'b> {
         } else if at == f {
             View(&mut *self.head)
         } else {
-            no_frame()
+            let at = self.index_above(at);
+            View(header_mut(self.above, at))
         }
     }
 
@@ -574,10 +577,21 @@ impl<'b> Stack<'b> {
         at.wrapping_sub(self.below.len() + HEADER_WORDS + self.ovec.len())
     }
 
-    /// A frame after the current one, which returned to it: the frame of
-    /// an (*ACCEPT) in an assertion.
-    pub(crate) fn frame_above(&self, at: usize) -> FrameRef<'_> {
-        View(header(self.above, self.index_above(at)))
+    /// The frame of an (*ACCEPT) in an assertion, after the current one as
+    /// a rule. A callout that returns the code of an (*ACCEPT) leaves the
+    /// frame of an earlier (*ACCEPT), which may be anywhere in the buffer.
+    /// The original reads what that frame has now, and so does this.
+    /// Nothing when the offset is outside the ready words.
+    pub(crate) fn accepted_frame(&self, at: usize) -> Option<FrameRef<'_>> {
+        let f = self.below.len();
+        let frame = if at < f {
+            self.below.get(at..)?.first_chunk()?
+        } else if at == f {
+            &*self.head
+        } else {
+            self.above.get(self.index_above(at)..)?.first_chunk()?
+        };
+        Some(View(frame))
     }
 
     /// The vector of offsets of the current frame, `Fovector`.
@@ -634,10 +648,17 @@ impl<'b> Stack<'b> {
         }
     }
 
-    /// Copies the offsets in `range` from the vector of a frame after the
-    /// current one, which returned to it, to the same places in the vector
-    /// of the current one.
-    pub(crate) fn take_offsets_above(&mut self, from: usize, range: Range<usize>) {
+    /// Copies the offsets in `range` from the vector of the frame of an
+    /// (*ACCEPT), wherever it is, to the same places in the vector of the
+    /// current one.
+    pub(crate) fn take_accepted_offsets(&mut self, from: usize, range: Range<usize>) {
+        let f = self.below.len();
+        if from < f {
+            return self.take_offsets(from, range);
+        }
+        if from == f {
+            return;
+        }
         let vector = self
             .above
             .get(self.index_above(from).saturating_add(HEADER_WORDS)..)
@@ -786,6 +807,85 @@ mod tests {
         OpAssertScs::check_fields();
         OpCond::check_fields();
         OpVreverse::check_fields();
+    }
+
+    /// Three frames of `HEADER_WORDS` and four offsets, the offsets of
+    /// each frame set to its number times ten and up.
+    fn three_frames() -> (Vec<Word>, usize) {
+        let words = HEADER_WORDS + 4;
+        let mut buffer = vec![Word::default(); 3 * words];
+        for (n, frame) in buffer.chunks_mut(words).enumerate() {
+            for (i, word) in frame[HEADER_WORDS..].iter_mut().enumerate() {
+                word.set_whole(10 * n + i);
+            }
+            frame[14].set_whole(n);
+        }
+        (buffer, words)
+    }
+
+    fn offsets(st: &Stack<'_>) -> Vec<usize> {
+        st.offsets().iter().map(Word::whole).collect()
+    }
+
+    #[test]
+    fn a_view_outside_the_buffer_is_none() {
+        let (mut buffer, words) = three_frames();
+        assert!(Stack::at(&mut buffer, 3 * words, words).is_none());
+        assert!(Stack::at(&mut buffer, 2 * words + 1, words).is_none());
+        assert!(Stack::at(&mut buffer, usize::MAX, words).is_none());
+        assert!(Stack::at(&mut buffer, 0, HEADER_WORDS - 1).is_none());
+        let mut st = Stack::at(&mut buffer, 2 * words, words).unwrap();
+        assert_eq!(st.f(), 2 * words);
+        // The last frame has no room after it.
+        assert!(st.new_frame().is_none());
+    }
+
+    #[test]
+    fn the_frame_of_an_accept_is_read_wherever_it_is() {
+        let (mut buffer, words) = three_frames();
+        let mut st = Stack::at(&mut buffer, words, words).unwrap();
+        for (at, top) in [(0, 0), (words, 1), (2 * words, 2)] {
+            assert_eq!(st.accepted_frame(at).unwrap().offset_top(), top);
+            assert_eq!(st.frame(at).offset_top(), top);
+        }
+        assert!(st.accepted_frame(3 * words).is_none());
+        assert!(st.accepted_frame(usize::MAX).is_none());
+        st.take_accepted_offsets(2 * words, 1..3);
+        assert_eq!(offsets(&st), [10, 21, 22, 13]);
+        st.take_accepted_offsets(0, 0..1);
+        assert_eq!(offsets(&st), [0, 21, 22, 13]);
+        // The current frame and places outside change nothing.
+        st.take_accepted_offsets(words, 0..4);
+        st.take_accepted_offsets(usize::MAX, 0..4);
+        st.take_accepted_offsets(2 * words, 3..9);
+        assert_eq!(offsets(&st), [0, 21, 22, 13]);
+    }
+
+    #[test]
+    fn copies_outside_the_buffer_do_nothing() {
+        let (mut buffer, words) = three_frames();
+        let before = buffer.clone();
+        let mut st = Stack::at(&mut buffer, words, words).unwrap();
+        st.take_offsets(usize::MAX, 0..4);
+        st.take_offsets(0, 2..9);
+        st.take_offsets(0, usize::MAX..usize::MAX);
+        st.give_offsets_back(usize::MAX, 4);
+        st.give_offsets_back(words, usize::MAX);
+        st.copy_tail_back(usize::MAX);
+        st.copy_tail_back(words);
+        assert!(!st.set_offset_pair(3, 1, 2));
+        assert!(!st.set_offset_pair(usize::MAX, 1, 2));
+        assert!(buffer == before);
+
+        // Copies inside go as far as the vectors go.
+        let mut st = Stack::at(&mut buffer, words, words).unwrap();
+        st.give_offsets_back(0, usize::MAX);
+        st.take_offsets(0, 0..2);
+        assert_eq!(offsets(&st), [10, 11, 12, 13]);
+        let mut st = Stack::at(&mut buffer, words, words).unwrap();
+        let mut frame = st.new_frame().unwrap();
+        frame.set_offset_top(9);
+        assert_eq!(buffer[2 * words + HEADER_WORDS].whole(), 10);
     }
 
     /// A pair of `uint32_t` as the word that has them in the order of

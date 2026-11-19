@@ -18,8 +18,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
     /// the current frame.
     fn take_accepted_captures(&mut self, st: &mut Stack<'_>) -> Result<(), i32> {
         let accepted = self.assert_accept_frame.ok_or(PCRE2_ERROR_INTERNAL)?;
-        let offset_top = st.frame_above(accepted).offset_top();
-        st.take_offsets_above(accepted, 0..offset_top);
+        let frame = st.accepted_frame(accepted);
+        let offset_top = frame.ok_or(PCRE2_ERROR_INTERNAL)?.offset_top();
+        st.take_accepted_offsets(accepted, 0..offset_top);
         st.fm().set_offset_top(offset_top);
         Ok(())
     }
@@ -41,7 +42,8 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
         if rrc == MATCH_ACCEPT {
             self.take_accepted_captures(st)?;
             let accepted = self.assert_accept_frame.ok_or(PCRE2_ERROR_INTERNAL)?;
-            let mark = st.frame_above(accepted).mark();
+            let frame = st.accepted_frame(accepted);
+            let mark = frame.ok_or(PCRE2_ERROR_INTERNAL)?.mark();
             st.fm().set_mark(mark);
             let after = self.after_group(st.fr().ecode());
             st.fm().set_ecode(after);
@@ -160,7 +162,8 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
         if rrc == MATCH_ACCEPT {
             self.take_accepted_captures(st)?;
             let accepted = self.assert_accept_frame.ok_or(PCRE2_ERROR_INTERNAL)?;
-            let mark = st.frame_above(accepted).mark();
+            let frame = st.accepted_frame(accepted);
+            let mark = frame.ok_or(PCRE2_ERROR_INTERNAL)?.mark();
             st.fm().set_mark(mark);
             self.leave_scs(st);
             let after = self.after_group(st.fr().ecode());
@@ -223,8 +226,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
         // The way to the second branch stays the same. The loop of the
         // engine runs the callout and comes here again with its result.
         if matches!(self.op(ecode), OP_CALLOUT | OP_CALLOUT_STR) {
-            let Some((rc, callout_length)) = self.callout_result.take() else {
-                self.callout_at = ecode;
+            let Some((rc, callout_length)) = self.callout_ready(ecode)? else {
                 return Ok(Step::Callout);
             };
             if rc > 0 {

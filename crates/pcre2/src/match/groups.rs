@@ -512,7 +512,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
                     st.fm().set_back_frame(back);
                     loop {
                         let pecode = st.frame(start).ecode();
-                        let y = self.link(pecode + 1);
+                        let y = self.branch_link(pecode)?;
                         if self.op(pecode + y) != OP_ALT {
                             break;
                         }

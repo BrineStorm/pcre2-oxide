@@ -3,6 +3,7 @@
 //! of pcre2.h.
 
 use crate::code_unit::CodeUnit;
+use crate::consts::PCRE2_ERROR_INTERNAL;
 use std::cell::Cell;
 use std::fmt;
 use std::sync::Arc;
@@ -151,13 +152,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// length of the callout item.
     pub(super) fn do_callout(&mut self, ecode: usize) -> (i32, usize) {
         let numbered = self.op(ecode) == OP_CALLOUT;
-        let length = if numbered {
-            U::OP_LENGTHS[usize::from(OP_CALLOUT)]
-        } else {
-            // A length of zero, which only damaged code has, would keep
-            // the match at this item.
-            self.link(ecode + 1 + 2 * U::LINK_SIZE).max(1)
-        };
+        let length = self.callout_length(ecode);
         let Some(callout) = self.callout else {
             return (0, length);
         };
@@ -212,14 +207,42 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 }
 
 impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
+    /// The length of the callout item at `ecode`.
+    fn callout_length(&self, ecode: usize) -> usize {
+        if self.op(ecode) == OP_CALLOUT {
+            U::OP_LENGTHS[usize::from(OP_CALLOUT)]
+        } else {
+            // A length of zero, which only damaged code has, would keep
+            // the match at this item.
+            self.link(ecode + 1 + 2 * U::LINK_SIZE).max(1)
+        }
+    }
+
+    /// The result and the length of the callout at `ecode`, or nothing
+    /// when the loop of the engine has to run it first. Without a callout
+    /// function the result is 0 at once, as `do_callout()` gives it. A
+    /// result that the loop ran for another item is an internal error.
+    pub(super) fn callout_ready(&mut self, ecode: usize) -> Result<Option<(i32, usize)>, i32> {
+        if self.callout.is_none() {
+            return Ok(Some((0, self.callout_length(ecode))));
+        }
+        match self.callout_result.take() {
+            Some(result) if self.callout_at == ecode => Ok(Some(result)),
+            Some(_) => Err(PCRE2_ERROR_INTERNAL),
+            None => {
+                self.callout_at = ecode;
+                Ok(None)
+            }
+        }
+    }
+
     /// `OP_CALLOUT` and `OP_CALLOUT_STR`. A positive result backtracks, a
     /// negative one passes back as an error. The callout gets the words
     /// of the frame as one slice, which a view has in two parts. So the
     /// loop of the engine runs it and comes to the opcode again with the
     /// result.
     pub(super) fn callout_op(&mut self, st: &mut Stack<'_>) -> Flow {
-        let Some((rc, length)) = self.callout_result.take() else {
-            self.callout_at = st.fr().ecode();
+        let Some((rc, length)) = self.callout_ready(st.fr().ecode())? else {
             return Err(Stop::Callout);
         };
         if rc > 0 {

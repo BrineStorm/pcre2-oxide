@@ -143,12 +143,12 @@ impl<'a, T: Copy + Default, M: Memory, const N: usize> Levels<'a, T, M, N> {
 
     /// Adds an array for `N` more levels on the stack. The levels in the
     /// block beyond the arrays are counted from the end of the arrays, so
-    /// an array comes only before the block has any.
+    /// an array comes only before the block has any. Later the levels go
+    /// on in the block, and the array is not taken.
     pub(crate) fn add_array(&mut self, array: &'a mut [Option<T>; N]) {
-        debug_assert!(
-            self.len <= self.on_stack(),
-            "an array after levels in the block"
-        );
+        if self.len > self.on_stack() {
+            return;
+        }
         if let Some(place) = self.arrays.get_mut(self.ready) {
             *place = Some(array);
             self.ready += 1;
