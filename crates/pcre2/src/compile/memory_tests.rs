@@ -950,6 +950,62 @@ fn copies_and_decodes<U: CodeUnit>(corpus: &str) -> usize {
             count += 2;
         }
     }
+
+    // Three patterns show the order in which the blocks go back after a
+    // failure, and a bad magic number in the second one shows that its
+    // block is asked for before the check.
+    let third = crate::compile(&units::<U>("xyz+"), 0, None).expect("a pattern");
+    let data = crate::serialize_encode(&[&first, &second, &third]).expect("data");
+    for budget in [None, Some(0), Some(1), Some(2), Some(3)] {
+        let memory = Recorder {
+            budget,
+            ..Recorder::default()
+        };
+        let decoded = crate::serialize_decode_in::<U, Recorder>(&data, 3, &memory);
+        let name = match budget {
+            None => String::from("decode 3, memory for 4 blocks"),
+            Some(budget) => format!("decode 3, memory for {budget} blocks"),
+        };
+        drop(decoded);
+        let events = memory.take();
+        let wanted = expected("serialize", &name);
+        // The patterns that are made go back here, which the corpus leaves out.
+        assert!(
+            events.starts_with(&wanted),
+            "{width} bits, {name}, {events}"
+        );
+        count += 1;
+    }
+    // The first pattern starts after the header of the data and the tables,
+    // and its size is at offset 72 of its header. The magic number of a
+    // pattern is at offset 88.
+    let mut damaged = data.to_vec();
+    let first_at = 16 + crate::internal::TABLES_LENGTH;
+    let size: [u8; 8] = damaged[first_at + 72..first_at + 80]
+        .try_into()
+        .expect("8 bytes");
+    let magic = first_at + u64::from_le_bytes(size) as usize + 88;
+    damaged[magic..magic + 4].fill(0);
+    for budget in [None, Some(2)] {
+        let memory = Recorder {
+            budget,
+            ..Recorder::default()
+        };
+        let decoded = crate::serialize_decode_in::<U, Recorder>(&damaged, 3, &memory);
+        let error = match budget {
+            None => PCRE2_ERROR_BADSERIALIZEDDATA,
+            Some(_) => PCRE2_ERROR_NOMEMORY,
+        };
+        assert_eq!(decoded.err(), Some(error), "{width} bits");
+        let name = match budget {
+            None => String::from("decode 3, bad magic in the second"),
+            Some(budget) => {
+                format!("decode 3, bad magic in the second, memory for {budget} blocks")
+            }
+        };
+        assert_eq!(memory.take(), expected("serialize", &name), "{width} bits");
+        count += 1;
+    }
     count
 }
 
@@ -960,7 +1016,7 @@ fn copies_with_tables_and_decodes_ask_for_the_memory_of_the_original() {
         "/../../tests/original_memory.txt"
     );
     let corpus = std::fs::read_to_string(path).expect("the corpus of memory requests");
-    assert_eq!(copies_and_decodes::<u8>(&corpus), 16);
-    assert_eq!(copies_and_decodes::<u16>(&corpus), 16);
-    assert_eq!(copies_and_decodes::<u32>(&corpus), 16);
+    assert_eq!(copies_and_decodes::<u8>(&corpus), 23);
+    assert_eq!(copies_and_decodes::<u16>(&corpus), 23);
+    assert_eq!(copies_and_decodes::<u32>(&corpus), 23);
 }

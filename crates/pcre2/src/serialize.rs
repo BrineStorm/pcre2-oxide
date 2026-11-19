@@ -238,9 +238,11 @@ pub fn serialize_decode_in<U: CodeUnit, M: Memory>(
     }
     let count = number_of_codes.min(serialized_data_count::<U>(bytes)? as usize);
 
-    // The list comes before the tables, so that after a failure the tables
-    // go back before the patterns, as in the original.
-    let mut codes = Vec::with_capacity(count);
+    // The blocks of the patterns wait in a list without the tables, which
+    // comes before them, so that after a failure the tables go back first
+    // and then the blocks in their order, as in the original. The count of
+    // the data is not trusted for the room of the list.
+    let mut blocks = Vec::with_capacity(count.min(bytes.len() / CODE_HEADER_SIZE));
     let tables_end = DATA_HEADER_SIZE + TABLES_LENGTH;
     let Some(tables) = bytes.get(DATA_HEADER_SIZE..tables_end) else {
         return Err(PCRE2_ERROR_BADSERIALIZEDDATA);
@@ -256,10 +258,16 @@ pub fn serialize_decode_in<U: CodeUnit, M: Memory>(
     for _ in 0..count {
         let block = bytes.get(src..).unwrap_or_default();
         let (code, blocksize) = decode_code(block, tables.clone(), memory)?;
-        codes.push(code);
+        blocks.push(code.into_parts());
         src += blocksize;
     }
-    Ok(codes)
+    blocks
+        .into_iter()
+        .map(|(header, block)| {
+            Code::in_block(header, tables.clone(), block, memory)
+                .ok_or(PCRE2_ERROR_BADSERIALIZEDDATA)
+        })
+        .collect()
 }
 
 /// Reads the block of one pattern at the start of `block`. Returns the
@@ -312,13 +320,13 @@ fn decode_code<U: CodeUnit, M: Memory>(
         code_start: code_start as u64,
         magic_number: word(MAGIC),
     };
+    // The pattern gets a block of the size that it has in the data, and
+    // what follows `pcre2_real_code` there goes to the same place here. The
+    // original asks for the block before it checks the header.
+    let mut copy = memory.block::<U>(blocksize).ok_or(PCRE2_ERROR_NOMEMORY)?;
     if !decoded_header_fits::<U>(&header) {
         return Err(BAD);
     }
-
-    // The pattern gets a block of the size that it has in the data, and
-    // what follows `pcre2_real_code` there goes to the same place here.
-    let mut copy = memory.block::<U>(blocksize).ok_or(PCRE2_ERROR_NOMEMORY)?;
     let units = copy.extend(blocksize / unit);
     let after_header = units.get_mut(CODE_HEADER_SIZE / unit..).ok_or(BAD)?;
     get_units(&block[CODE_HEADER_SIZE..], after_header);

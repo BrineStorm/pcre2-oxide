@@ -202,6 +202,15 @@ pub struct Code<U: CodeUnit = u8, M: Memory = Heap> {
     layout: Layout,
 }
 
+// A pattern in the memory of Rust can go to another thread and be shared
+// between threads, as a compiled pattern of the original can.
+const _: () = {
+    const fn shared<T: Send + Sync>() {}
+    shared::<Code<u8>>();
+    shared::<Code<u16>>();
+    shared::<Code<u32>>();
+};
+
 /// The character tables of a pattern. They are the ones of the compile
 /// context, or a block of the memory functions of the pattern that a copy
 /// with tables or a set of deserialized patterns has. Such a block has room
@@ -213,8 +222,10 @@ pub(crate) enum PatternTables<M: Memory> {
     Own(Arc<M::Block<u8>>),
 }
 
-/// The size of a block of tables with the count of its patterns.
-pub(crate) const TABLES_BLOCK_SIZE: usize = TABLES_LENGTH + std::mem::size_of::<usize>();
+/// The size of a block of tables with the count of its patterns, which is
+/// a `PCRE2_SIZE`. The port takes it as 8 bytes, as in the header of a
+/// pattern.
+pub(crate) const TABLES_BLOCK_SIZE: usize = TABLES_LENGTH + 8;
 
 impl<M: Memory> PatternTables<M> {
     /// A block of the memory functions with a copy of `tables`, when there

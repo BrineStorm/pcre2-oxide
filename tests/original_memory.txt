@@ -157,6 +157,16 @@
 8	serialize	free the first	-	ok
 8	serialize	free the second	-	ok
 8	serialize	free the data	-1488	ok
+8	serialize	xyz+	+165	ok
+8	serialize	encode 3 patterns	+1653	rc 3
+8	serialize	decode 3, memory for 0 blocks	+1096!	rc -48
+8	serialize	decode 3, memory for 1 blocks	+1096 +186! -1096	rc -48
+8	serialize	decode 3, memory for 2 blocks	+1096 +186 +174! -1096 -186	rc -48
+8	serialize	decode 3, memory for 3 blocks	+1096 +186 +174 +165! -1096 -186 -174	rc -48
+8	serialize	decode 3, memory for 4 blocks	+1096 +186 +174 +165	rc 3
+8	serialize	decode 3, bad magic in the second	+1096 +186 +174 -174 -1096 -186	rc -62
+8	serialize	decode 3, bad magic in the second, memory for 2 blocks	+1096 +186 +174! -1096 -186	rc -48
+8	serialize	free the data of 3	-1653	ok
 8	convert	glob	+45	rc 0
 8	convert	free	-45	ok
 8	convert	glob without a context	-	rc 0
@@ -4578,6 +4588,16 @@
 16	serialize	free the first	-	ok
 16	serialize	free the second	-	ok
 16	serialize	free the data	-1516	ok
+16	serialize	xyz+	+174	ok
+16	serialize	encode 3 patterns	+1690	rc 3
+16	serialize	decode 3, memory for 0 blocks	+1096!	rc -48
+16	serialize	decode 3, memory for 1 blocks	+1096 +202! -1096	rc -48
+16	serialize	decode 3, memory for 2 blocks	+1096 +202 +186! -1096 -202	rc -48
+16	serialize	decode 3, memory for 3 blocks	+1096 +202 +186 +174! -1096 -202 -186	rc -48
+16	serialize	decode 3, memory for 4 blocks	+1096 +202 +186 +174	rc 3
+16	serialize	decode 3, bad magic in the second	+1096 +202 +186 -186 -1096 -202	rc -62
+16	serialize	decode 3, bad magic in the second, memory for 2 blocks	+1096 +202 +186! -1096 -202	rc -48
+16	serialize	free the data of 3	-1690	ok
 16	convert	glob	+66	rc 0
 16	convert	free	-66	ok
 16	convert	glob without a context	-	rc 0
@@ -5175,6 +5195,16 @@
 32	serialize	free the first	-	ok
 32	serialize	free the second	-	ok
 32	serialize	free the data	-1600	ok
+32	serialize	xyz+	+196	ok
+32	serialize	encode 3 patterns	+1796	rc 3
+32	serialize	decode 3, memory for 0 blocks	+1096!	rc -48
+32	serialize	decode 3, memory for 1 blocks	+1096 +252! -1096	rc -48
+32	serialize	decode 3, memory for 2 blocks	+1096 +252 +220! -1096 -252	rc -48
+32	serialize	decode 3, memory for 3 blocks	+1096 +252 +220 +196! -1096 -252 -220	rc -48
+32	serialize	decode 3, memory for 4 blocks	+1096 +252 +220 +196	rc 3
+32	serialize	decode 3, bad magic in the second	+1096 +252 +220 -220 -1096 -252	rc -62
+32	serialize	decode 3, bad magic in the second, memory for 2 blocks	+1096 +252 +220! -1096 -252	rc -48
+32	serialize	free the data of 3	-1796	ok
 32	convert	glob	+108	rc 0
 32	convert	free	-108	ok
 32	convert	glob without a context	-	rc 0

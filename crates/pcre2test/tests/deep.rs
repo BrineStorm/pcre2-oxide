@@ -10,13 +10,18 @@
 //! whole pass. The file is written by `maint/original_deep.py`, which
 //! describes its format.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
-use pcre2_rs::{compile, CodeUnit};
+use pcre2_rs::{compile, CodeUnit, PCRE2_UTF};
 
 /// The flag of a pattern with a map of the code units that can start a
 /// match.
 const FIRSTMAPSET: u32 = 0x0000_0040;
+
+/// The count of patterns in each width and options, three widths without
+/// options and in UTF mode.
+const PATTERNS_IN_A_GROUP: usize = 33;
 
 /// The stack of the thread that compiles a pattern. The original compiles
 /// every pattern of the file on a thread with half of it. An unoptimized
@@ -83,11 +88,17 @@ fn deep_patterns_compile_on_a_small_stack_as_in_the_original() {
 
     let mut same = 0;
     let mut different = Vec::new();
+    let mut groups = BTreeMap::new();
     for line in text.lines() {
         let (width, rest) = line.split_once(' ').expect("a width");
         let (options, rest) = rest.split_once(' ').expect("options");
         let (pattern, result) = rest.split_once(' ').expect("a pattern");
         let options = u32::from_str_radix(options, 16).expect("hex options");
+        assert!(
+            matches!(width, "8" | "16" | "32"),
+            "a width of {width} bits"
+        );
+        *groups.entry((width, options)).or_insert(0) += 1;
         let pattern: Vec<u8> = (0..pattern.len())
             .step_by(2)
             .map(|i| u8::from_str_radix(&pattern[i..i + 2], 16).expect("hex digits"))
@@ -131,7 +142,12 @@ fn deep_patterns_compile_on_a_small_stack_as_in_the_original() {
         "original deep: {same} of {} patterns are the same",
         same + different.len()
     );
-    assert!(same > 0, "the file has no pattern");
+    let expected: BTreeMap<_, _> = ["8", "16", "32"]
+        .into_iter()
+        .flat_map(|width| [(width, 0), (width, PCRE2_UTF)])
+        .map(|group| (group, PATTERNS_IN_A_GROUP))
+        .collect();
+    assert_eq!(groups, expected, "patterns in each width and options");
     assert!(
         different.is_empty(),
         "{} patterns differ, the first ones:\n{}",

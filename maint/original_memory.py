@@ -31,6 +31,7 @@ freed, all of them in 8 bits and every tenth in 16 and 32 bits.
 
 import ctypes
 import pathlib
+import struct
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -411,6 +412,30 @@ def run_cases(t, failures):
     t.step("serialize", "free the first", lambda: t.code_free(decoded[0]))
     t.step("serialize", "free the second", lambda: t.code_free(decoded[1]))
     t.step("serialize", "free the data", lambda: t.serialize_free(data))
+
+    # Three patterns show the order in which the tables and the patterns go
+    # back after a failure, and a bad magic number in the second pattern
+    # shows that its block is asked for before the check.
+    third = compiled("xyz+", "xyz+", kind="serialize")
+    three = (P * 3)(code, loop, third)
+    t.step("serialize", "encode 3 patterns",
+           lambda: t.serialize_encode(three, 3, ctypes.byref(data), ctypes.byref(data_size), general), result=rc)
+    decoded = (P * 3)()
+    for budget in failing(range(5)):
+        r = t.step("serialize", f"decode 3, memory for {budget} blocks",
+                   lambda: t.serialize_decode(decoded, 3, data, general), fail=budget, result=rc)
+        if r > 0:
+            for one in decoded:
+                t.code_free(one)
+    damaged = ctypes.create_string_buffer(ctypes.string_at(data, data_size.value), data_size.value)
+    first_size = struct.unpack_from("<Q", damaged, 16 + 1088 + 72)[0]
+    struct.pack_into("<I", damaged, 16 + 1088 + first_size + 88, 0)
+    for budget in [None, *failing([2])]:
+        name = "decode 3, bad magic in the second" + (f", memory for {budget} blocks" if budget else "")
+        t.step("serialize", name, lambda: t.serialize_decode(decoded, 3, damaged, general), fail=budget,
+               result=rc)
+    t.step("serialize", "free the data of 3", lambda: t.serialize_free(data))
+    t.code_free(third)
 
     glob, glob_length = t.units("*.txt")
     converted, converted_length = P(), S()

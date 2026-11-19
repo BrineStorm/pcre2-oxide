@@ -11,6 +11,10 @@
 use std::collections::VecDeque;
 
 /// The memory functions of a caller.
+///
+/// A pattern shares its tables between its copies through an `Arc` of
+/// `Block<u8>`, so a pattern can go to another thread only when that block
+/// is `Send` and `Sync`, as the blocks of `Heap` are.
 pub trait Memory: Clone {
     /// A block of one request.
     type Block<T: Copy + Default>: Block<T>;
