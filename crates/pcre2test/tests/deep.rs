@@ -2,7 +2,8 @@
 //!
 //! `tests/original_deep.txt` has patterns in which the passes after the
 //! parser go deep, each with what the original compiles it to with its
-//! default optimizations. In the original these passes are functions that
+//! default optimizations, in the three widths without options and in UTF
+//! mode. In the original these passes are functions that
 //! call themselves, and the port keeps their levels in arrays that it adds
 //! as the depth grows. The patterns need several arrays, and two pairs of
 //! them are at the two sides of a limit that the original counts over the
@@ -11,7 +12,7 @@
 
 use std::path::Path;
 
-use pcre2_rs::compile;
+use pcre2_rs::{compile, CodeUnit};
 
 /// The flag of a pattern with a map of the code units that can start a
 /// match.
@@ -28,19 +29,39 @@ fn hex(data: &[u8]) -> String {
     data.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// What the port gives for a pattern, in the form of the file.
-fn result_of(options: u32, pattern: &[u8]) -> String {
-    match compile(pattern, options, None) {
+/// The FNV-1a hash of 64 bits, which the file gives for the code of 16
+/// and 32 bits.
+fn fnv1a(data: &[u8]) -> u64 {
+    data.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// What the port gives for a pattern of 8-bit text in a width, in the form
+/// of the file.
+fn result_of<U: CodeUnit>(options: u32, pattern: &[u8]) -> String {
+    let units: Vec<U> = pattern.iter().map(|&c| U::from_u32(c.into())).collect();
+    match compile(&units, options, None) {
         Err(error) => format!("E {} {}", error.code, error.offset),
         Ok(code) => {
             let re = code.real_code();
+            let bytes: Vec<u8> = re
+                .code
+                .iter()
+                .flat_map(|unit| unit.to_u32().to_le_bytes()[..U::WIDTH as usize / 8].to_vec())
+                .collect();
+            let code = if U::WIDTH == 8 {
+                hex(&bytes)
+            } else {
+                format!("{}:{:016x}", bytes.len(), fnv1a(&bytes))
+            };
             let bitmap = if re.flags & FIRSTMAPSET != 0 {
                 hex(&re.start_bitmap)
             } else {
                 "-".to_string()
             };
             format!(
-                "C {:08x} {:08x} {} {} {} {} {:x} {:x} {bitmap} {}",
+                "C {:08x} {:08x} {} {} {} {} {:x} {:x} {bitmap} {code}",
                 re.flags,
                 re.overall_options,
                 re.top_bracket,
@@ -49,7 +70,6 @@ fn result_of(options: u32, pattern: &[u8]) -> String {
                 re.minlength,
                 re.first_codeunit,
                 re.last_codeunit,
-                hex(re.code)
             )
         }
     }
@@ -64,7 +84,8 @@ fn deep_patterns_compile_on_a_small_stack_as_in_the_original() {
     let mut same = 0;
     let mut different = Vec::new();
     for line in text.lines() {
-        let (options, rest) = line.split_once(' ').expect("options");
+        let (width, rest) = line.split_once(' ').expect("a width");
+        let (options, rest) = rest.split_once(' ').expect("options");
         let (pattern, result) = rest.split_once(' ').expect("a pattern");
         let options = u32::from_str_radix(options, 16).expect("hex options");
         let pattern: Vec<u8> = (0..pattern.len())
@@ -75,7 +96,11 @@ fn deep_patterns_compile_on_a_small_stack_as_in_the_original() {
         let ours = std::thread::scope(|scope| {
             std::thread::Builder::new()
                 .stack_size(STACK_SIZE)
-                .spawn_scoped(scope, || result_of(options, &pattern))
+                .spawn_scoped(scope, || match width {
+                    "8" => result_of::<u8>(options, &pattern),
+                    "16" => result_of::<u16>(options, &pattern),
+                    _ => result_of::<u32>(options, &pattern),
+                })
                 .expect("a thread")
                 .join()
                 .expect("no panic")
@@ -93,7 +118,7 @@ fn deep_patterns_compile_on_a_small_stack_as_in_the_original() {
             let part =
                 |text: &str| text[at.saturating_sub(40)..text.len().min(at + 40)].to_string();
             different.push(format!(
-                "a pattern of {} bytes that starts with {:?} differs at {at}\n  ours:   {}\n  theirs: {}",
+                "a pattern of {} bytes in {width} bits, options {options:x}, that starts with {:?} differs at {at}\n  ours:   {}\n  theirs: {}",
                 pattern.len(),
                 String::from_utf8_lossy(&pattern[..pattern.len().min(40)]),
                 part(&ours),

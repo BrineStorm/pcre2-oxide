@@ -5,22 +5,27 @@ The test files of the original have no pattern in which the passes after
 the parser go deep: a lookbehind after hundreds of groups, a chain of
 groups that call one another, groups far inside one another, a long row of
 optional groups after a repeat. This script builds such patterns, compiles
-each by a shared library of the original with its default optimizations and
-reads the compiled pattern from the memory of the library. The result goes
-to tests/original_deep.txt, which a test compares with the port.
+each in the three widths, without options and in UTF mode, by the shared
+libraries of the original with their default optimizations and reads the
+compiled pattern from the memory of a library. The result goes to
+tests/original_deep.txt, which a test compares with the port.
 
 Usage: original_deep.py <libpcre2-8 shared library> [output file]
 
-The library must be the version of the original that the port follows,
-built for 64 bits with a link size of 2. The script checks both.
+The libraries of 16 and 32 bits are the ones beside the given one with
+-16 and -32 in place of -8 in the name. They must be the version of the
+original that the port follows, built for 64 bits with a link size of 2.
+The script checks both.
 
-A line of the output has the options in hex, the pattern in hex and the
-result. A result that starts with E is an error code and its offset. A
+A line of the output has the width, the options in hex, the pattern in
+hex and the result. A result that starts with E is an error code and its offset. A
 result that starts with C has, in this order: the flags and the overall
 options in hex, the highest capture group, the highest back reference, the
 longest lookbehind, the least length of a match, the first and the last
 code unit in hex, the map of the code units that can start a match in hex
-or a hyphen without a map, and the code in hex.
+or a hyphen without a map, and the code. The code of 8 bits is in hex.
+The code of 16 and 32 bits is its length in bytes and its FNV-1a hash of 64
+bits in hex, with a colon between them, which keeps the file small.
 """
 
 import ctypes
@@ -34,6 +39,15 @@ import original_code  # noqa: E402
 
 ROOT = original_code.ROOT
 FIRSTMAPSET = 0x00000040
+UTF = 0x00080000
+
+
+def fnv1a(data):
+    """The FNV-1a hash of 64 bits."""
+    value = 0xCBF29CE484222325
+    for byte in data:
+        value = ((value ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return value
 
 
 def chain(count, tail="(a)"):
@@ -115,37 +129,45 @@ def edge(compiled, pattern, past):
     sys.exit("a limit of the original is not where it is expected")
 
 
-def main():
-    if len(sys.argv) < 2:
-        sys.exit(__doc__)
-    library = ctypes.CDLL(sys.argv[1])
-    output = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else ROOT / "tests" / "original_deep.txt"
-
-    library.pcre2_config_8.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
-    library.pcre2_compile_8.restype = ctypes.c_void_p
-    library.pcre2_compile_8.argtypes = [
+def open_library(path, width):
+    """A library of a width with its compile functions, after the checks of
+    its version and link size."""
+    library = ctypes.CDLL(str(path))
+    config = getattr(library, f"pcre2_config_{width}")
+    config.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+    compile_function = getattr(library, f"pcre2_compile_{width}")
+    compile_function.restype = ctypes.c_void_p
+    compile_function.argtypes = [
         ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32,
         ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_size_t), ctypes.c_void_p,
     ]
-    library.pcre2_code_free_8.argtypes = [ctypes.c_void_p]
+    getattr(library, f"pcre2_code_free_{width}").argtypes = [ctypes.c_void_p]
 
     linksize = ctypes.c_uint32(0)
-    library.pcre2_config_8(original_code.PCRE2_CONFIG_LINKSIZE, ctypes.byref(linksize))
-    version = ctypes.create_string_buffer(64)
-    library.pcre2_config_8(original_code.PCRE2_CONFIG_VERSION, version)
-    if linksize.value != 2 or not version.value.decode().startswith(original_code.VERSION):
-        sys.exit(f"the library has link size {linksize.value} and version {version.value.decode()}")
-    if struct.calcsize("P") != 8:
-        sys.exit("the script needs a 64-bit library")
+    config(original_code.PCRE2_CONFIG_LINKSIZE, ctypes.byref(linksize))
+    # The version is a string of code units of the width.
+    version = ctypes.create_string_buffer(64 * width // 8)
+    config(original_code.PCRE2_CONFIG_VERSION, version)
+    text = version.raw.decode({8: "latin-1", 16: "utf-16-le", 32: "utf-32-le"}[width])
+    if linksize.value != 2 or not text.startswith(original_code.VERSION):
+        sys.exit(f"{path} has link size {linksize.value} and version {text.split(chr(0))[0]}")
+    return library
+
+
+def results_of(library, width, options):
+    """The lines of the output for a width and options."""
+    compile_function = getattr(library, f"pcre2_compile_{width}")
+    code_free = getattr(library, f"pcre2_code_free_{width}")
+    encoding = {8: "ascii", 16: "utf-16-le", 32: "utf-32-le"}[width]
 
     def compiled(pattern):
         """The fields of the header of a pattern with its code at their
         end, or the error code and its offset."""
-        text = pattern.encode("ascii")
+        text = pattern.encode(encoding)
         errorcode = ctypes.c_int(0)
         erroroffset = ctypes.c_size_t(0)
-        code = library.pcre2_compile_8(
-            text, len(text), 0, ctypes.byref(errorcode), ctypes.byref(erroroffset), None
+        code = compile_function(
+            text, len(pattern), options, ctypes.byref(errorcode), ctypes.byref(erroroffset), None
         )
         if not code:
             return errorcode.value, erroroffset.value
@@ -153,7 +175,7 @@ def main():
         if fields[6] != original_code.MAGIC_NUMBER:
             sys.exit("the layout of a compiled pattern is not the expected one")
         block = ctypes.string_at(code, fields[4])
-        library.pcre2_code_free_8(code)
+        code_free(code)
         return fields + (block[fields[5] :],)
 
     chosen = list(patterns())
@@ -167,11 +189,30 @@ def main():
             result = f"E {fields[0]} {fields[1]}"
         else:
             bitmap = fields[3].hex() if fields[10] & FIRSTMAPSET else "-"
+            code = fields[-1]
+            code = code.hex() if width == 8 else f"{len(code)}:{fnv1a(code):016x}"
             result = (
                 f"C {fields[10]:08x} {fields[8]:08x} {fields[20]} {fields[21]} {fields[18]} "
-                f"{fields[19]} {fields[14]:x} {fields[15]:x} {bitmap} {fields[-1].hex()}"
+                f"{fields[19]} {fields[14]:x} {fields[15]:x} {bitmap} {code}"
             )
-        results.append(f"{0:08x} {pattern.encode('ascii').hex()} {result}\n")
+        results.append(f"{width} {options:08x} {pattern.encode('ascii').hex()} {result}\n")
+    return results
+
+
+def main():
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    path = pathlib.Path(sys.argv[1])
+    output = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else ROOT / "tests" / "original_deep.txt"
+    if struct.calcsize("P") != 8:
+        sys.exit("the script needs a 64-bit library")
+
+    results = []
+    for width in (8, 16, 32):
+        name = path.name if width == 8 else path.name.replace("pcre2-8", f"pcre2-{width}")
+        library = open_library(path.with_name(name), width)
+        for options in (0, UTF):
+            results.extend(results_of(library, width, options))
 
     output.write_text("".join(results), encoding="ascii", newline="\n")
     print(f"{len(results)} patterns written to {output}")
