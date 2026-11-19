@@ -241,62 +241,59 @@ fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     }
 
     let mut matcher = Matcher {
-        frames,
-        f: 0,
-        core: Core {
-            re: &re,
-            code: re.code,
-            subject,
-            mb: MatchBlock {
-                heap_limit,
-                match_limit,
-                match_limit_depth,
-                match_call_count: 0,
-                hitend: false,
-                hasthen: re.flags & PCRE2_HASTHEN != 0,
-                allowemptypartial: re.max_lookbehind > 0 || re.flags & PCRE2_MATCH_EMPTY != 0,
-                allowlookaroundbsk: re.extra_options & PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK != 0,
-                start_offset,
-                end_offset_top: 0,
-                partial,
-                bsr_convention: re.bsr_convention,
-                check_subject,
-                end_subject,
-                true_end_subject,
-                end_match_ptr: 0,
-                start_used_ptr: 0,
-                last_used_ptr: 0,
-                mark: None,
-                nomatch_mark: None,
-                verb_ecode_ptr: 0,
-                verb_skip_ptr: 0,
-                verb_skip_name: 0,
-                verb_current_recurse: 0,
-                moptions: 0,
-                poptions: re.overall_options,
-                skip_arg_count: 0,
-                ignore_skip_arg: 0,
-                newline,
-                callout_flags: 0,
-            },
-            utf,
-            ucp,
-            data,
-            frame_words,
-            ovec_len,
-            heapframes_size,
-            frames_ready: 0,
-            assert_accept_frame: None,
-            branch_end: None,
-            rmatch: Default::default(),
-            callout: settings.callout,
-            callout_subject_length: end_subject,
-            callout_start_match: 0,
-            callout_at: 0,
-            callout_result: None,
+        re: &re,
+        code: re.code,
+        subject,
+        mb: MatchBlock {
+            heap_limit,
+            match_limit,
+            match_limit_depth,
+            match_call_count: 0,
+            hitend: false,
+            hasthen: re.flags & PCRE2_HASTHEN != 0,
+            allowemptypartial: re.max_lookbehind > 0 || re.flags & PCRE2_MATCH_EMPTY != 0,
+            allowlookaroundbsk: re.extra_options & PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK != 0,
+            start_offset,
+            end_offset_top: 0,
+            partial,
+            bsr_convention: re.bsr_convention,
+            check_subject,
+            end_subject,
+            true_end_subject,
+            end_match_ptr: 0,
+            start_used_ptr: 0,
+            last_used_ptr: 0,
+            mark: None,
+            nomatch_mark: None,
+            verb_ecode_ptr: 0,
+            verb_skip_ptr: 0,
+            verb_skip_name: 0,
+            verb_current_recurse: 0,
+            moptions: 0,
+            poptions: re.overall_options,
+            skip_arg_count: 0,
+            ignore_skip_arg: 0,
+            newline,
+            callout_flags: 0,
         },
+        utf,
+        ucp,
+        data,
+        frame_words,
+        ovec_len,
+        heapframes_size,
+        frames_ready: 0,
+        assert_accept_frame: None,
+        jump_to: 0,
+        branch_end: None,
+        rmatch: Default::default(),
+        callout: settings.callout,
+        callout_subject_length: end_subject,
+        callout_start_match: 0,
+        callout_at: 0,
+        callout_result: None,
     };
-    matcher.frames_ready = matcher.room_for_frames();
+    matcher.frames_ready = matcher.room_for_frames(&frames);
 
     // The start positions are tried one after another. The optimizations
     // of the start skip the ones where no match can begin.
@@ -355,7 +352,7 @@ fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             mb.skip_arg_count = 0;
 
             matcher.callout_start_match = start_match;
-            rc = matcher.run(start_match);
+            rc = matcher.run(&mut frames, start_match);
 
             let mb = &mut matcher.mb;
             if mb.hitend && start_partial.is_none() {
@@ -449,13 +446,12 @@ fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     }
 
     // The buffer of the frames goes back to the block for the next match.
-    let Matcher { core, frames, .. } = matcher;
-    let Core {
+    let Matcher {
         mb,
         data,
         heapframes_size,
         ..
-    } = core;
+    } = matcher;
     data.put(frames, heapframes_size);
 
     let mut outcome = Outcome {

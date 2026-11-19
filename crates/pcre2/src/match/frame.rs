@@ -17,10 +17,7 @@
 //! pair of `uint32_t` shares a word, each in its half, so that a count or
 //! a character is read and written on its own, without the other half.
 
-use super::engine::{Core, Matcher};
-use crate::code_unit::CodeUnit;
-use crate::match_data::{Frames, Results, Word};
-use crate::memory::Block;
+use crate::match_data::Word;
 use std::ops::{Deref, DerefMut, Range};
 
 /// The count of words of a frame before its vector of offsets,
@@ -705,89 +702,26 @@ impl<'b> Stack<'b> {
     }
 }
 
-impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
-    /// The core and a view of the frames at the current frame, for a
-    /// helper that works on a view when an opcode without one calls it.
-    #[inline(always)]
-    pub fn view(&mut self) -> (&mut Core<'a, U, D>, Stack<'_>) {
-        match Stack::at(self.frames.ready_mut(), self.f, self.core.frame_words) {
-            Some(st) => (&mut self.core, st),
-            None => no_frame(),
-        }
-    }
+/// The first frame of the buffer, where a match starts. Nothing when the
+/// buffer has no room for its fields.
+#[inline(always)]
+pub(super) fn first_frame(words: &mut [Word]) -> Option<FrameMut<'_>> {
+    words.first_chunk_mut().map(View)
 }
 
-impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
-    /// The current frame, for reading.
-    #[inline(always)]
-    pub fn fr(&self) -> FrameRef<'_> {
-        View(header(self.frames.ready(), self.f))
-    }
-
-    /// The current frame, for writing.
-    #[inline(always)]
-    pub fn fm(&mut self) -> FrameMut<'_> {
-        View(header_mut(self.frames.ready_mut(), self.f))
-    }
-
-    /// The frame at an offset in the buffer, for writing.
-    #[inline(always)]
-    pub fn frame_mut(&mut self, at: usize) -> FrameMut<'_> {
-        View(header_mut(self.frames.ready_mut(), at))
-    }
-
-    /// The place of the vector of offsets of a frame in the buffer.
-    #[inline(always)]
-    fn ovec(&self, frame: usize) -> Range<usize> {
-        frame + HEADER_WORDS..frame + self.frame_words
-    }
-
-    /// The words that a callout gets as its vector of offsets. They start
-    /// two words before the vector of the current frame, where the pair of
-    /// the whole match would be, as in `do_callout()` of the original.
-    /// Those two words are the last fields of the frame.
-    pub(super) fn callout_words(&self) -> &[Word] {
-        let place = self.ovec(self.f);
-        &self.frames.ready()[place.start - 2..place.end]
-    }
-
-    /// Puts a pair of words in front of the vector of offsets of the
-    /// current frame and gives the pair that was there, the last two
-    /// fields of the frame. The original keeps them over a callout in
-    /// `save0` and `save1`.
-    pub(super) fn swap_callout_pair(&mut self, pair: [Word; 2]) -> [Word; 2] {
-        let place = self.ovec(self.f).start - 2;
-        let words = &mut self.frames.ready_mut()[place..place + 2];
-        let before = [words[0], words[1]];
-        words.copy_from_slice(&pair);
-        before
-    }
-
-    /// Gives the current frame and the frame after it at `n`, a new frame.
-    /// The new one starts with the part of the current one that the
-    /// original copies in `RMATCH`, the fields from `eptr` on and the
-    /// vector of offsets.
-    #[inline(always)]
-    pub(super) fn frame_and_new(&mut self, n: usize) -> (FrameMut<'_>, FrameMut<'_>) {
-        let (before, after) = self.frames.ready_mut().split_at_mut(n);
-        let parent = before
-            .get_mut(self.f..)
-            .and_then(<[Word]>::split_first_chunk_mut::<HEADER_WORDS>);
-        let frame = after.split_first_chunk_mut::<HEADER_WORDS>();
-        let (Some((parent, offsets)), Some((frame, room))) = (parent, frame) else {
-            no_frame()
-        };
-        for (to, from) in frame[TAIL..].iter_mut().zip(&parent[TAIL..]) {
-            *to = *from;
-        }
-        // The vectors are short, and a loop saves the call of memmove().
-        // The room after the fields of the new frame is as long as a
-        // vector, which `make_room()` saw to.
-        for (to, from) in room.iter_mut().zip(offsets.iter()) {
-            *to = *from;
-        }
-        (View(parent), View(frame))
-    }
+/// The words that a callout gets as its vector of offsets, of the frame
+/// at `f` with `frame_words` words. They start two words before the vector
+/// of the frame, where the pair of the whole match would be, as in
+/// `do_callout()` of the original. Those two words are the last fields of
+/// the frame.
+pub(super) fn callout_words(
+    words: &mut [Word],
+    f: usize,
+    frame_words: usize,
+) -> Option<&mut [Word]> {
+    let start = f.checked_add(HEADER_WORDS - 2)?;
+    let end = f.checked_add(frame_words)?;
+    words.get_mut(start..end)
 }
 
 #[cfg(test)]

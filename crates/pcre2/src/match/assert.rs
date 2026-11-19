@@ -13,7 +13,7 @@ use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::internal::*;
 
-impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
+impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Takes the captures of the frame of an (*ACCEPT) in an assertion into
     /// the current frame.
     fn take_accepted_captures(&mut self, st: &mut Stack<'_>) -> Result<(), i32> {
@@ -95,7 +95,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
     /// start has captured, as if that part were the whole subject. The
     /// frame keeps the end of the subject, its true end, the options and
     /// the position from outside in `saved_end_subject`, `true_end_extra`,
-    /// `saved_moptions` and `saved_eptr`.
+    /// `saved_moptions` and `saved_eptr`. The opcode is a rare one, so the
+    /// loop of the engine calls it and stays free of its code.
+    #[inline(never)]
     pub(super) fn assert_scs(&mut self, st: &mut Stack<'_>) -> Step {
         let mut ecode = st.fr().ecode() + 1 + U::LINK_SIZE;
         let mut found = None;
@@ -354,7 +356,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
 
     /// `OP_VREVERSE` moves back by the greatest length of a branch of a
     /// lookbehind and tries the branch from there, then from each position
-    /// forward up to the least length.
+    /// forward up to the least length. The opcode is a rare one, so the
+    /// loop of the engine calls it and stays free of its code.
+    #[inline(never)]
     pub(super) fn vreverse(&mut self, st: &mut Stack<'_>) -> Step {
         let ecode = st.fr().ecode();
         let min = self.imm2(ecode + 1);

@@ -12,7 +12,7 @@ use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::internal::*;
 
-impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
+impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// `OP_RECURSE`. The called group is found by its offset in the code,
     /// which works for groups with the same number. The whole pattern has
     /// the number zero.
@@ -82,20 +82,17 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
         }
         self.rmatch(next + U::OP_LENGTHS[usize::from(OP_ALT)], RM11, frame_type)
     }
-}
 
-impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// `OP_ACCEPT` in a call ends the innermost call. The match goes on
     /// after `OP_RECURSE` in the frame of the call, with the position, the
     /// mark and the start of the match, which `\K` may have moved, from
     /// this frame. This is the one place where the frame changes without a
-    /// return.
-    pub(super) fn accept_in_recursion(&mut self) -> Result<(), i32> {
-        let (core, mut st) = self.view();
+    /// return, so the loop of the engine jumps to the frame of the call.
+    pub(super) fn accept_in_recursion(&mut self, st: &mut Stack<'_>) -> Flow {
         let frame = st.fr();
         let (eptr, mark, start_match) = (frame.eptr(), frame.mark(), frame.start_match());
-        let p = core
-            .open_group(&st, frame.last_group_offset(), |kind| {
+        let p = self
+            .open_group(st, frame.last_group_offset(), |kind| {
                 kind & GF_IDMASK == GF_RECURSE
             })?
             .ok_or(PCRE2_ERROR_INTERNAL)?;
@@ -104,12 +101,10 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         previous.set_mark(mark);
         previous.set_start_match(start_match);
         previous.add_ecode(1 + U::LINK_SIZE);
-        self.f = p;
-        Ok(())
+        self.jump_to = p;
+        Err(Stop::Jump)
     }
-}
 
-impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
     /// The end of a call at the closing of its group, `OP_KET` of the
     /// original. `p` is the frame at `OP_RECURSE`. The match goes on after
     /// the call in the current frame with the captures from before the

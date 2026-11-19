@@ -9,6 +9,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use super::engine::*;
+use super::frame::callout_words;
 use crate::internal::*;
 use crate::match_data::Word;
 
@@ -147,24 +148,39 @@ pub type Callout<U = u8> = Arc<CalloutFn<U>>;
 pub type CalloutFn<U = u8> = dyn Fn(&CalloutBlock<U>) -> i32 + Send + Sync;
 
 impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
-    /// Calls the callout function for the callout at `ecode`,
-    /// `do_callout()`. Gives its result, or 0 without a function, and the
-    /// length of the callout item.
-    pub(super) fn do_callout(&mut self, ecode: usize) -> (i32, usize) {
+    /// Calls the callout function for the callout at `ecode` in the frame
+    /// at `f` of the buffer `words`, `do_callout()`. Gives its result, or 0
+    /// without a function, and the length of the callout item.
+    pub(super) fn do_callout(
+        &mut self,
+        words: &mut [Word],
+        f: usize,
+        ecode: usize,
+    ) -> (i32, usize) {
         let numbered = self.op(ecode) == OP_CALLOUT;
         let length = self.callout_length(ecode);
         let Some(callout) = self.callout else {
             return (0, length);
         };
 
-        let frame = self.fr();
+        let Some(st) = Stack::at(words, f, self.frame_words) else {
+            return (PCRE2_ERROR_INTERNAL, length);
+        };
+        let frame = st.fr();
         let (offset_top, capture_last, eptr) =
             (frame.offset_top(), frame.capture_last(), frame.eptr());
         // The offsets start with an unset pair for the whole match. The
         // original passes its vector of offsets from two places before the
         // vector of the frame, where the last two fields of the frame are.
-        // They are unset for the call and put back after it.
-        let saved = self.swap_callout_pair([Word::UNSET; 2]);
+        // They are unset for the call and put back after it, as the
+        // original keeps them in `save0` and `save1`.
+        let Some(vector) = callout_words(words, f, self.frame_words) else {
+            return (PCRE2_ERROR_INTERNAL, length);
+        };
+        let Some(pair) = vector.first_chunk_mut::<2>() else {
+            return (PCRE2_ERROR_INTERNAL, length);
+        };
+        let saved = std::mem::replace(pair, [Word::UNSET; 2]);
         let mark = self
             .mb
             .nomatch_mark
@@ -186,7 +202,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             callout_number,
             capture_top: (offset_top / 2 + 1) as u32,
             capture_last,
-            offset_vector: OffsetVector::of_frame(self.callout_words()),
+            offset_vector: OffsetVector::of_frame(vector),
             mark,
             subject: &self.subject[..self.callout_subject_length],
             start_match: self.callout_start_match,
@@ -201,12 +217,14 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         };
         let rc = callout(&block);
         self.mb.callout_flags = 0;
-        self.swap_callout_pair(saved);
+        if let Some(pair) = vector.first_chunk_mut() {
+            *pair = saved;
+        }
         (rc, length)
     }
 }
 
-impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
+impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// The length of the callout item at `ecode`.
     fn callout_length(&self, ecode: usize) -> usize {
         if self.op(ecode) == OP_CALLOUT {

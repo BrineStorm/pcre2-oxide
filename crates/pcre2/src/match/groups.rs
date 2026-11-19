@@ -8,7 +8,7 @@ use crate::consts::*;
 use crate::internal::*;
 use crate::reader;
 
-impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
+impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// The frame before the frame that started the innermost open group.
     /// `n` is the offset of that frame, from `last_group_offset`.
     pub(super) fn group_start(&self, n: usize) -> Result<usize, i32> {
@@ -90,10 +90,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
             self.assert_accept_frame = Some(st.f());
             return Err(Stop::Return(MATCH_ACCEPT));
         }
-        // (*ACCEPT) in a call goes on in the frame of the call, which is
-        // no work for a view of this frame.
+        // (*ACCEPT) in a call goes on in the frame of the call.
         if op == OP_ACCEPT && frame.current_recurse() != RECURSE_UNSET {
-            return Err(Stop::Accept);
+            return self.accept_in_recursion(st);
         }
 
         // An empty match may be refused, everywhere or at the start.
@@ -300,7 +299,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
     }
 
     /// `OP_BRAMINZERO`, the lazy form. The rest of the pattern after the
-    /// group is tried first.
+    /// group is tried first. The loop of the engine calls it and stays
+    /// free of its code.
+    #[inline(never)]
     pub(super) fn braminzero(&mut self, st: &mut Stack<'_>) -> Step {
         st.fm().add_ecode(1);
         self.rmatch(self.after_group(st.fr().ecode()), RM10, 0)

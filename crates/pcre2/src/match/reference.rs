@@ -22,7 +22,7 @@ enum Reference {
     Partial,
 }
 
-impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
+impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Tells whether two characters are the same without case in UTF or
     /// UCP mode, with the sets of characters that have more than two cases.
     fn same_without_case(c: u32, d: u32, caseopts: u8) -> bool {

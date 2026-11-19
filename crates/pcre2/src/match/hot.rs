@@ -396,7 +396,7 @@ impl<'a, U: CodeUnit> Hot<'a, U> {
     }
 }
 
-impl<'a, U: CodeUnit, D: Frames + Results<U>> Core<'a, U, D> {
+impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
     /// The parts of the match that the simple opcodes read.
     #[inline(always)]
     pub(super) fn hot(&self) -> Hot<'a, U> {

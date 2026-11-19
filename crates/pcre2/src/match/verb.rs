@@ -10,7 +10,7 @@ use crate::code_unit::CodeUnit;
 use crate::internal::*;
 use crate::reader;
 
-impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
+impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// The code position after a verb, with its name if it has one.
     fn after_verb(&self, st: &Stack<'_>, op: u8) -> usize {
         let ecode = st.fr().ecode();

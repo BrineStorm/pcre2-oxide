@@ -16,7 +16,7 @@ use crate::internal::*;
 use crate::newline::NLTYPE_FIXED;
 use crate::xclass::{is_hspace, is_vspace};
 
-impl<U: CodeUnit, D: Frames + Results<U>> Core<'_, U, D> {
+impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Tells whether a character has a type that the tables or the lists of
     /// spaces define, from `OP_NOT_DIGIT` to `OP_VSPACE` without `OP_ANY`
     /// to `OP_ANYNL`. Another opcode gives nothing, and the original
