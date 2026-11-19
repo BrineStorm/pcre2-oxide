@@ -68,7 +68,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 return Ok(());
             }
         }
-        self.rmatch(next, rm, 0)
+        self.rmatch(st, next, rm, 0)
     }
 
     /// `RM12`, after the rest of the pattern behind a mark. A (*SKIP) with

@@ -522,7 +522,8 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
         next: impl Fn(&mut Self, &mut Stack<'_>) -> Flow,
     ) -> Flow {
         if !self.peekable(st.fr().ecode()) {
-            return self.rmatch(st.fr().ecode(), rm, 0);
+            let ecode = st.fr().ecode();
+            return self.rmatch(st, ecode, rm, 0);
         }
         self.lazy_loop(st, rm, next)
     }
@@ -537,7 +538,7 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
         let hot = self.hot();
         loop {
             if let Some(start) = self.rest_start(st, &hot)? {
-                return self.rmatch_at(start, rm, 0);
+                return self.rmatch_at(st, start, rm, 0);
             }
             next(self, st)?;
         }

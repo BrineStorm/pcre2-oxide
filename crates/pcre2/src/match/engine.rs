@@ -129,8 +129,9 @@ pub(crate) const READY_STEP: usize = 512;
 /// stays small enough to be returned in a register, which matters for each
 /// opcode.
 pub(crate) enum Stop {
-    /// `RMATCH`, made by `Matcher::rmatch()`, which keeps its arguments in
-    /// the matcher.
+    /// `RMATCH`, made by `Matcher::rmatch()`, which writes the place to
+    /// resume at in the current frame and keeps the other arguments in the
+    /// matcher.
     Recurse,
     /// `RRETURN`. The frame gives its result back to the frame before.
     Return(i32),
@@ -158,8 +159,8 @@ impl From<i32> for Stop {
     }
 }
 
-/// The arguments of `RMATCH`. A new frame goes on at `ecode`, with a group
-/// frame type or 0, and the current frame resumes at `rm` when it returns.
+/// The arguments of `RMATCH` for the new frame, which goes on at `ecode`
+/// with a group frame type or 0.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Rmatch {
     pub ecode: usize,
@@ -167,7 +168,6 @@ pub(crate) struct Rmatch {
     /// opcodes were run already. `PCRE2_UNSET` leaves the position of the
     /// current frame.
     pub eptr: usize,
-    pub rm: u8,
     pub group: u32,
 }
 
@@ -280,11 +280,11 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// `RMATCH`. A new frame goes on at `ecode`, with a group frame type
     /// or 0, and the current frame resumes at `rm` when it returns.
     #[inline(always)]
-    pub fn rmatch(&self, ecode: usize, rm: u8, group: u32) -> Flow {
+    pub fn rmatch(&mut self, st: &mut Stack<'_>, ecode: usize, rm: u8, group: u32) -> Flow {
+        st.fm().set_return_id(rm);
         self.rmatch.set(Rmatch {
             ecode,
             eptr: PCRE2_UNSET,
-            rm,
             group,
         });
         Err(Stop::Recurse)
@@ -293,13 +293,15 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// `RMATCH` after `frame_start()` ran the simple opcodes at the start
     /// of the new frame, to the positions after them.
     #[inline(always)]
-    pub fn rmatch_at(&self, (ecode, eptr): (usize, usize), rm: u8, group: u32) -> Flow {
-        self.rmatch.set(Rmatch {
-            ecode,
-            eptr,
-            rm,
-            group,
-        });
+    pub fn rmatch_at(
+        &mut self,
+        st: &mut Stack<'_>,
+        (ecode, eptr): (usize, usize),
+        rm: u8,
+        group: u32,
+    ) -> Flow {
+        st.fm().set_return_id(rm);
+        self.rmatch.set(Rmatch { ecode, eptr, group });
         Err(Stop::Recurse)
     }
 
@@ -621,7 +623,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 match stop {
                     Stop::Recurse if f + frame_words < self.frames_ready => {
                         f += frame_words;
-                        if let Err(rc) = self.recurse(&mut st, f) {
+                        if let Err(rc) = self.recurse(&mut st, f, self.rmatch.get()) {
                             return rc;
                         }
                         continue;
@@ -665,17 +667,10 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// Makes the frame after the current one at the offset `n`,
     /// `MATCH_RECURSE` of the original. The new frame takes the tail of the
-    /// current one and its captures, as the copy of the original does, and
-    /// the current one resumes at the place that `RMATCH` named.
+    /// current one and its captures, as the copy of the original does.
     #[inline(always)]
-    fn recurse(&mut self, st: &mut Stack<'_>, n: usize) -> Result<(), i32> {
-        let Rmatch {
-            ecode,
-            eptr,
-            rm,
-            group,
-        } = self.rmatch.get();
-        st.fm().set_return_id(rm);
+    fn recurse(&mut self, st: &mut Stack<'_>, n: usize, args: Rmatch) -> Result<(), i32> {
+        let Rmatch { ecode, eptr, group } = args;
         let rdepth = st.fr().rdepth() + 1;
         let Some(mut frame) = st.new_frame() else {
             return Err(PCRE2_ERROR_INTERNAL);
@@ -706,7 +701,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 let Some(mut st) = Stack::at(frames.ready_mut(), f, self.frame_words) else {
                     return Err(PCRE2_ERROR_INTERNAL);
                 };
-                self.recurse(&mut st, n)?;
+                self.recurse(&mut st, n, self.rmatch.get())?;
                 Ok(n)
             }
             // The opcode that asked comes again and finds the result.

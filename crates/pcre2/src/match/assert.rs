@@ -27,13 +27,13 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// Tries a branch of an assertion. The code position is at the start of
     /// the assertion or at an alternation.
-    fn assertion_branch(&self, start: usize, rm: u8, group: u32) -> Flow {
-        self.rmatch(start + self.op_length(start), rm, group)
+    fn assertion_branch(&mut self, st: &mut Stack<'_>, start: usize, rm: u8, group: u32) -> Flow {
+        self.rmatch(st, start + self.op_length(start), rm, group)
     }
 
     /// `OP_ASSERT`, `OP_ASSERTBACK`, `OP_ASSERT_NA` and `OP_ASSERTBACK_NA`.
     pub(super) fn assert(&mut self, st: &mut Stack<'_>) -> Flow {
-        self.assertion_branch(st.fr().ecode(), RM3, GF_NOCAPTURE)
+        self.assertion_branch(st, st.fr().ecode(), RM3, GF_NOCAPTURE)
     }
 
     /// `RM3`, after a branch of a positive assertion failed or accepted.
@@ -57,12 +57,12 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         if self.op(next) != OP_ALT {
             return FAIL;
         }
-        self.assertion_branch(next, RM3, GF_NOCAPTURE)
+        self.assertion_branch(st, next, RM3, GF_NOCAPTURE)
     }
 
     /// `OP_ASSERT_NOT` and `OP_ASSERTBACK_NOT`.
     pub(super) fn assert_not(&mut self, st: &mut Stack<'_>) -> Flow {
-        self.assertion_branch(st.fr().ecode(), RM4, GF_NOCAPTURE)
+        self.assertion_branch(st, st.fr().ecode(), RM4, GF_NOCAPTURE)
     }
 
     /// `RM4`, after a branch of a negative assertion. A branch that matches
@@ -76,7 +76,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 let next = ecode + self.link(ecode + 1);
                 if self.op(next) == OP_ALT {
                     st.fm().set_ecode(next);
-                    return self.assertion_branch(next, RM4, GF_NOCAPTURE);
+                    return self.assertion_branch(st, next, RM4, GF_NOCAPTURE);
                 }
                 st.fm().set_ecode(next + 1 + U::LINK_SIZE);
                 Ok(())
@@ -142,7 +142,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         self.mb.end_subject = end;
         self.mb.true_end_subject = end;
         self.mb.moptions &= !PCRE2_NOTEOL;
-        self.rmatch(ecode, RM38, GF_NOCAPTURE)
+        self.rmatch(st, ecode, RM38, GF_NOCAPTURE)
     }
 
     /// Puts back the end of the subject and the options from outside a
@@ -185,7 +185,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             self.leave_scs(st);
             return FAIL;
         }
-        self.rmatch(next + 1 + U::LINK_SIZE, RM38, GF_NOCAPTURE)
+        self.rmatch(st, next + 1 + U::LINK_SIZE, RM38, GF_NOCAPTURE)
     }
 
     /// `RM39`, after the rest of the pattern behind a scan of a substring.
@@ -267,7 +267,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 let mut state = frame.op_cond();
                 state.set_start_branch(ecode);
                 state.set_length(length);
-                return self.assertion_branch(ecode, RM5, GF_CONDASSERT);
+                return self.assertion_branch(st, ecode, RM5, GF_CONDASSERT);
             }
         };
         self.choose_branch(st, condition, length)
@@ -285,7 +285,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         };
         st.fm().set_ecode(next);
         if st.fr().op() == OP_SCOND {
-            return self.rmatch(next, RM35, GF_NOCAPTURE);
+            return self.rmatch(st, next, RM35, GF_NOCAPTURE);
         }
         Ok(())
     }
@@ -304,7 +304,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 let next = branch + self.link(branch + 1);
                 if self.op(next) == OP_ALT {
                     st.fm().op_cond().set_start_branch(next);
-                    return self.assertion_branch(next, RM5, GF_CONDASSERT);
+                    return self.assertion_branch(st, next, RM5, GF_CONDASSERT);
                 }
                 !positive
             }
@@ -389,7 +389,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let mut counts = frame.op_vreverse();
         counts.set_min(min);
         counts.set_max(max);
-        self.rmatch(ecode + 1 + 2 * U::IMM2_SIZE, RM37, 0)
+        self.rmatch(st, ecode + 1 + 2 * U::IMM2_SIZE, RM37, 0)
     }
 
     /// `RM37`, after a try of a branch of a lookbehind of varying length.
@@ -408,6 +408,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             eptr = self.across_char(eptr);
         }
         st.fm().set_eptr(eptr);
-        self.rmatch(st.fr().ecode() + 1 + 2 * U::IMM2_SIZE, RM37, 0)
+        let ecode = st.fr().ecode();
+        self.rmatch(st, ecode + 1 + 2 * U::IMM2_SIZE, RM37, 0)
     }
 }

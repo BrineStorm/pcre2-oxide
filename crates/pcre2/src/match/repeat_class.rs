@@ -202,7 +202,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let hot = self.hot();
         loop {
             if let Some(start) = self.rest_start(st, &hot)? {
-                return self.rmatch_at(start, rm, 0);
+                return self.rmatch_at(st, start, rm, 0);
             }
             // A try that fails at once backs off as its resume does.
             let eptr = st.fr().eptr();

@@ -49,7 +49,12 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let mut state = current.op_recurse();
         state.set_start_branch(bracode);
         state.set_frame_type(GF_RECURSE | number);
-        self.rmatch(bracode + self.op_length(bracode), RM11, GF_RECURSE | number)
+        self.rmatch(
+            st,
+            bracode + self.op_length(bracode),
+            RM11,
+            GF_RECURSE | number,
+        )
     }
 
     /// `RM11`, after a branch of a called group. A backtracking verb does
@@ -80,7 +85,12 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         if self.op(next) != OP_ALT {
             return FAIL;
         }
-        self.rmatch(next + U::OP_LENGTHS[usize::from(OP_ALT)], RM11, frame_type)
+        self.rmatch(
+            st,
+            next + U::OP_LENGTHS[usize::from(OP_ALT)],
+            RM11,
+            frame_type,
+        )
     }
 
     /// `OP_ACCEPT` in a call ends the innermost call. The match goes on
