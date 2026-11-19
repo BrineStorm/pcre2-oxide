@@ -428,7 +428,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                     _ if self.utf => RM220,
                     _ => RM34,
                 };
-                return self.rmatch_to_start(start, rm, 0);
+                return self.rmatch_at(start, rm, 0);
             }
             // A try that fails at once backs off as its resume does.
             self.type_back_off(st);

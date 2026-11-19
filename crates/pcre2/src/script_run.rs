@@ -78,6 +78,10 @@ fn digit_set(c: u32) -> usize {
 /// The part of `subject` from `start` to `end` is checked. Like in the
 /// original, a character that starts before `end` is read whole, also when
 /// it goes on after `end`. That happens after `\C` in UTF mode.
+///
+/// The check is long and rare, so the loop of the matching engine calls it
+/// and stays free of its code.
+#[inline(never)]
 pub fn script_run<U: CodeUnit>(subject: &[U], start: usize, end: usize, utf: bool) -> bool {
     let mut require_state = Required::Unset;
     let mut require_map = [0u32; FULL_MAPSIZE];

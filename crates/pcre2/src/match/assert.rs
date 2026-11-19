@@ -28,7 +28,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Tries a branch of an assertion. The code position is at the start of
     /// the assertion or at an alternation.
     fn assertion_branch(&self, start: usize, rm: u8, group: u32) -> Flow {
-        self.rmatch_to(start + self.op_length(start), rm, group)
+        self.rmatch(start + self.op_length(start), rm, group)
     }
 
     /// `OP_ASSERT`, `OP_ASSERTBACK`, `OP_ASSERT_NA` and `OP_ASSERTBACK_NA`.
@@ -142,7 +142,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         self.mb.end_subject = end;
         self.mb.true_end_subject = end;
         self.mb.moptions &= !PCRE2_NOTEOL;
-        self.rmatch_to(ecode, RM38, GF_NOCAPTURE)
+        self.rmatch(ecode, RM38, GF_NOCAPTURE)
     }
 
     /// Puts back the end of the subject and the options from outside a
@@ -185,7 +185,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             self.leave_scs(st);
             return FAIL;
         }
-        self.rmatch_to(next + 1 + U::LINK_SIZE, RM38, GF_NOCAPTURE)
+        self.rmatch(next + 1 + U::LINK_SIZE, RM38, GF_NOCAPTURE)
     }
 
     /// `RM39`, after the rest of the pattern behind a scan of a substring.
@@ -285,7 +285,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         };
         st.fm().set_ecode(next);
         if st.fr().op() == OP_SCOND {
-            return self.rmatch_to(next, RM35, GF_NOCAPTURE);
+            return self.rmatch(next, RM35, GF_NOCAPTURE);
         }
         Ok(())
     }
@@ -389,7 +389,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let mut counts = frame.op_vreverse();
         counts.set_min(min);
         counts.set_max(max);
-        self.rmatch_to(ecode + 1 + 2 * U::IMM2_SIZE, RM37, 0)
+        self.rmatch(ecode + 1 + 2 * U::IMM2_SIZE, RM37, 0)
     }
 
     /// `RM37`, after a try of a branch of a lookbehind of varying length.
@@ -408,6 +408,6 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             eptr = self.across_char(eptr);
         }
         st.fm().set_eptr(eptr);
-        self.rmatch_to(st.fr().ecode() + 1 + 2 * U::IMM2_SIZE, RM37, 0)
+        self.rmatch(st.fr().ecode() + 1 + 2 * U::IMM2_SIZE, RM37, 0)
     }
 }

@@ -125,40 +125,17 @@ pub(crate) const START_FRAMES_SIZE: usize = 20480;
 /// large buffer that no match reaches is left alone.
 pub(crate) const READY_STEP: usize = 512;
 
-/// What an opcode leaves for the engine to do. `Err` returns from the
-/// match at once with its code, which is a result or an error, as a direct
-/// return from `match()` of the original does.
-pub(crate) enum Step {
-    /// Go on with the opcode at the code position of the current frame.
-    Next,
-    /// `RMATCH`, made by `Matcher::rmatch()`, which keeps its arguments
-    /// in the matcher. The step stays small enough to be returned in a
-    /// register, which matters for each opcode.
-    Recurse,
-    /// `RRETURN`. The frame gives its result back to the frame before.
-    Return(i32),
-}
-
-pub(crate) type StepResult = Result<Step, i32>;
-
-/// The flow of an opcode that returns a step.
-#[inline(always)]
-pub(crate) fn flow(step: StepResult) -> Flow {
-    match step {
-        Ok(Step::Next) => Ok(()),
-        Ok(Step::Recurse) => Err(Stop::Recurse),
-        Ok(Step::Return(rrc)) => Err(Stop::Return(rrc)),
-        Err(rc) => Err(Stop::Exit(rc)),
-    }
-}
-
-/// What ends the run of the opcodes of a frame one after another.
+/// What ends the run of the opcodes of a frame one after another. It
+/// stays small enough to be returned in a register, which matters for each
+/// opcode.
 pub(crate) enum Stop {
-    /// `RMATCH`, whose arguments the matcher keeps.
+    /// `RMATCH`, made by `Matcher::rmatch()`, which keeps its arguments in
+    /// the matcher.
     Recurse,
     /// `RRETURN`. The frame gives its result back to the frame before.
     Return(i32),
-    /// A return from `match()` at once with a result or an error.
+    /// A return from `match()` at once with a result or an error, as a
+    /// direct return of the original.
     Exit(i32),
     /// The opcode asks for the callout at `callout_at` and comes again.
     Callout,
@@ -285,7 +262,7 @@ pub(crate) struct Matcher<'a, U: CodeUnit, D: Frames + Results<U>> {
     pub jump_to: usize,
     /// The end of the branch before the closing of a group.
     pub branch_end: Option<usize>,
-    /// The arguments of the last `Step::Recurse`.
+    /// The arguments of the last `Stop::Recurse`.
     pub rmatch: std::cell::Cell<Rmatch>,
     /// The callout function of the match context, the part of the subject
     /// that callouts see and the start of the current try.
@@ -300,11 +277,10 @@ pub(crate) struct Matcher<'a, U: CodeUnit, D: Frames + Results<U>> {
 }
 
 impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
-    /// `RMATCH` as the flow of an opcode. A new frame goes on at `ecode`,
-    /// with a group frame type or 0, and the current frame resumes at `rm`
-    /// when it returns.
+    /// `RMATCH`. A new frame goes on at `ecode`, with a group frame type
+    /// or 0, and the current frame resumes at `rm` when it returns.
     #[inline(always)]
-    pub fn rmatch_to(&self, ecode: usize, rm: u8, group: u32) -> Flow {
+    pub fn rmatch(&self, ecode: usize, rm: u8, group: u32) -> Flow {
         self.rmatch.set(Rmatch {
             ecode,
             eptr: PCRE2_UNSET,
@@ -314,11 +290,10 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         Err(Stop::Recurse)
     }
 
-    /// `RMATCH` as the flow of an opcode after `frame_start()` ran the
-    /// simple opcodes at the start of the new frame, to the positions after
-    /// them.
+    /// `RMATCH` after `frame_start()` ran the simple opcodes at the start
+    /// of the new frame, to the positions after them.
     #[inline(always)]
-    pub fn rmatch_to_start(&self, (ecode, eptr): (usize, usize), rm: u8, group: u32) -> Flow {
+    pub fn rmatch_at(&self, (ecode, eptr): (usize, usize), rm: u8, group: u32) -> Flow {
         self.rmatch.set(Rmatch {
             ecode,
             eptr,
@@ -326,19 +301,6 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             group,
         });
         Err(Stop::Recurse)
-    }
-
-    /// `RMATCH`. A new frame goes on at `ecode`, with a group frame type
-    /// or 0, and the current frame resumes at `rm` when it returns.
-    #[inline(always)]
-    pub fn rmatch(&self, ecode: usize, rm: u8, group: u32) -> Step {
-        self.rmatch.set(Rmatch {
-            ecode,
-            eptr: PCRE2_UNSET,
-            rm,
-            group,
-        });
-        Step::Recurse
     }
 
     /// The code unit at a position of the code.
@@ -512,7 +474,7 @@ macro_rules! go {
 macro_rules! execute {
     ($core:ident, $st:ident, $op:ident) => {
         match $op {
-            OP_CLOSE => go!(flow($core.close(&mut $st))),
+            OP_CLOSE => go!($core.close(&mut $st)),
             OP_ASSERT_ACCEPT | OP_ACCEPT | OP_END => go!($core.end(&mut $st, $op)),
             OP_ANY | OP_ALLANY | OP_ANYBYTE => go!($core.any(&mut $st, $op)),
             OP_CHAR => go!($core.char(&mut $st)),
@@ -552,11 +514,11 @@ macro_rules! execute {
             OP_MARK | OP_COMMIT | OP_COMMIT_ARG | OP_PRUNE | OP_PRUNE_ARG | OP_SKIP
             | OP_SKIP_ARG | OP_THEN | OP_THEN_ARG => go!($core.verb(&mut $st, $op)),
             OP_REF | OP_REFI | OP_DNREF | OP_DNREFI => go!($core.reference(&mut $st, $op)),
-            OP_BRAZERO => go!(flow(Ok($core.brazero(&mut $st)))),
-            OP_BRAMINZERO => go!(flow(Ok($core.braminzero(&mut $st)))),
-            OP_SKIPZERO => go!(flow(Ok($core.skipzero(&mut $st)))),
+            OP_BRAZERO => go!($core.brazero(&mut $st)),
+            OP_BRAMINZERO => go!($core.braminzero(&mut $st)),
+            OP_SKIPZERO => go!($core.skipzero(&mut $st)),
             OP_BRAPOSZERO | OP_BRAPOS | OP_SBRAPOS | OP_CBRAPOS | OP_SCBRAPOS => {
-                go!(flow(Ok($core.brapos(&mut $st, $op))))
+                go!($core.brapos(&mut $st, $op))
             }
             OP_KET | OP_KETRMIN | OP_KETRMAX | OP_KETRPOS => go!($core.ket(&mut $st, $op)),
             OP_CIRC | OP_SOD | OP_DOLL | OP_EOD | OP_EODN | OP_CIRCM | OP_DOLLM | OP_SOM => {
@@ -843,9 +805,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             RM4 => self.assert_not_resume(st, rrc),
             RM5 => self.cond_resume(st, rrc),
             RM6 | RM7 => self.ket_resume(st, rm, rrc),
-            RM8 => flow(Ok(self.brapos_resume(st, rrc))),
-            RM9 => flow(Ok(self.brazero_resume(st, rrc))),
-            RM10 => flow(Ok(self.braminzero_resume(rrc))),
+            RM8 => self.brapos_resume(st, rrc),
+            RM9 => self.brazero_resume(st, rrc),
+            RM10 => self.braminzero_resume(rrc),
             RM11 => self.recursion_resume(st, rrc),
             RM12 => self.mark_resume(st, rrc),
             RM13..=RM19 | RM36 => self.verb_resume(st, rm, rrc),

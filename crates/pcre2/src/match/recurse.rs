@@ -49,7 +49,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let mut state = current.op_recurse();
         state.set_start_branch(bracode);
         state.set_frame_type(GF_RECURSE | number);
-        self.rmatch_to(bracode + self.op_length(bracode), RM11, GF_RECURSE | number)
+        self.rmatch(bracode + self.op_length(bracode), RM11, GF_RECURSE | number)
     }
 
     /// `RM11`, after a branch of a called group. A backtracking verb does
@@ -80,7 +80,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         if self.op(next) != OP_ALT {
             return FAIL;
         }
-        self.rmatch_to(next + U::OP_LENGTHS[usize::from(OP_ALT)], RM11, frame_type)
+        self.rmatch(next + U::OP_LENGTHS[usize::from(OP_ALT)], RM11, frame_type)
     }
 
     /// `OP_ACCEPT` in a call ends the innermost call. The match goes on
@@ -88,6 +88,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// mark and the start of the match, which `\K` may have moved, from
     /// this frame. This is the one place where the frame changes without a
     /// return, so the loop of the engine jumps to the frame of the call.
+    /// It is a function of its own so that the end of a match, which calls
+    /// it, stays short.
+    #[inline(never)]
     pub(super) fn accept_in_recursion(&mut self, st: &mut Stack<'_>) -> Flow {
         let frame = st.fr();
         let (eptr, mark, start_match) = (frame.eptr(), frame.mark(), frame.start_match());

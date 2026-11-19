@@ -68,7 +68,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// `RMATCH` from the current code position.
     pub(super) fn try_rest(&self, st: &Stack<'_>, rm: u8) -> Flow {
-        self.rmatch_to(st.fr().ecode(), rm, 0)
+        self.rmatch(st.fr().ecode(), rm, 0)
     }
 
     /// The repeats of one character, `OP_STAR` to `OP_POSUPTOI`.
@@ -339,7 +339,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 return Ok(());
             }
             if let Some(start) = self.rest_start(st, &hot)? {
-                return self.rmatch_to_start(start, if caseless { RM26 } else { RM28 }, 0);
+                return self.rmatch_at(start, if caseless { RM26 } else { RM28 }, 0);
             }
             // A try that fails at once backs off as its resume does.
             st.fm().sub_eptr(1);
