@@ -93,20 +93,21 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// One character of the least count, or of a minimizing repeat. Gives
     /// the outcome of a failure.
-    fn class_step(&mut self, st: &mut Stack<'_>) -> Option<StepResult> {
+    fn class_step(&mut self, st: &mut Stack<'_>) -> Flow {
         if st.fr().eptr() >= self.mb.end_subject {
-            return Some(
-                self.scheck_partial(st)
-                    .map(|()| Step::Return(MATCH_NOMATCH)),
-            );
+            self.scheck_partial(st)?;
+            return FAIL;
         }
         let fc = self.next_char(st);
-        (!self.in_class(st, fc)).then_some(Ok(Step::Return(MATCH_NOMATCH)))
+        if !self.in_class(st, fc) {
+            return FAIL;
+        }
+        Ok(())
     }
 
     /// `OP_CLASS`, `OP_NCLASS`, `OP_XCLASS` and `OP_ECLASS`, with the
     /// repeat that may follow.
-    pub(super) fn class(&mut self, st: &mut Stack<'_>) -> StepResult {
+    pub(super) fn class(&mut self, st: &mut Stack<'_>) -> Flow {
         let start = st.fr().ecode();
         let (data, end) = match self.op(start) {
             // The item has its length after the opcode.
@@ -115,7 +116,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             OP_XCLASS | OP_ECLASS => {
                 let length = self.link(start + 1);
                 if length <= U::LINK_SIZE {
-                    return Err(crate::consts::PCRE2_ERROR_INTERNAL);
+                    return Err(Stop::Exit(crate::consts::PCRE2_ERROR_INTERNAL));
                 }
                 (start + 1 + U::LINK_SIZE, start + length)
             }
@@ -149,12 +150,10 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         repeat.set_max(max);
 
         for _ in 0..min {
-            if let Some(outcome) = self.class_step(st) {
-                return outcome;
-            }
+            self.class_step(st)?;
         }
         if min == max {
-            return Ok(Step::Next);
+            return Ok(());
         }
         let (min_resume, max_resume) = self.class_resumes(st);
         if reptype == REPTYPE_MIN {
@@ -180,7 +179,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             }
         }
         if reptype == REPTYPE_POS {
-            return Ok(Step::Next);
+            return Ok(());
         }
         // Unlike the repeats of a character, the last try takes a frame.
         self.class_back(st, max_resume)
@@ -188,9 +187,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// The backing off of a maximizing class repeat. The try at the start
     /// position is the last one.
-    fn class_back(&mut self, st: &mut Stack<'_>, rm: u8) -> StepResult {
+    fn class_back(&mut self, st: &mut Stack<'_>, rm: u8) -> Flow {
         if !self.peekable(st.fr().ecode()) {
-            return Ok(self.try_rest(st, rm));
+            return self.try_rest(st, rm);
         }
         self.class_back_loop(st, rm)
     }
@@ -199,16 +198,16 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// simple opcodes after the repeat is counted as a frame that is not
     /// made.
     #[inline(never)]
-    fn class_back_loop(&mut self, st: &mut Stack<'_>, rm: u8) -> StepResult {
+    fn class_back_loop(&mut self, st: &mut Stack<'_>, rm: u8) -> Flow {
         let hot = self.hot();
         loop {
             if let Some(start) = self.rest_start(st, &hot)? {
-                return Ok(self.rmatch_at(start, rm, 0));
+                return self.rmatch_to_start(start, rm, 0);
             }
             // A try that fails at once backs off as its resume does.
             let eptr = st.fr().eptr();
             if eptr <= st.fr().class_repeat().start_eptr() {
-                return Ok(Step::Return(MATCH_NOMATCH));
+                return FAIL;
             }
             let back = if self.utf {
                 back_char(self.subject, eptr - 1)
@@ -221,25 +220,23 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// `RM23`, `RM100`, `RM102` and `RM200`, after a try of a minimizing
     /// class repeat.
-    pub(super) fn class_min_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> StepResult {
+    pub(super) fn class_min_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> Flow {
         if rrc != MATCH_NOMATCH {
-            return Ok(Step::Return(rrc));
+            return Err(Stop::Return(rrc));
         }
         if !st.fm().class_repeat().count_up() {
-            return Ok(Step::Return(MATCH_NOMATCH));
+            return FAIL;
         }
-        if let Some(outcome) = self.class_step(st) {
-            return outcome;
-        }
+        self.class_step(st)?;
         self.class_min_try(st, self.class_resumes(st).0)
     }
 
     /// Tries the rest of the pattern after a minimizing class repeat.
     #[inline(never)]
-    fn class_min_try(&mut self, st: &mut Stack<'_>, rm: u8) -> StepResult {
+    fn class_min_try(&mut self, st: &mut Stack<'_>, rm: u8) -> Flow {
         self.lazy_try(st, rm, |m, st| {
             if !st.fm().class_repeat().count_up() {
-                return Some(Ok(Step::Return(MATCH_NOMATCH)));
+                return FAIL;
             }
             m.class_step(st)
         })
@@ -247,13 +244,13 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// `RM24`, `RM101`, `RM103` and `RM201`, after a try of a maximizing
     /// class repeat. The try at the start position is the last one.
-    pub(super) fn class_max_resume(&mut self, st: &mut Stack<'_>, rm: u8, rrc: i32) -> StepResult {
+    pub(super) fn class_max_resume(&mut self, st: &mut Stack<'_>, rm: u8, rrc: i32) -> Flow {
         if rrc != MATCH_NOMATCH {
-            return Ok(Step::Return(rrc));
+            return Err(Stop::Return(rrc));
         }
         let eptr = st.fr().eptr();
         if eptr <= st.fr().class_repeat().start_eptr() {
-            return Ok(Step::Return(MATCH_NOMATCH));
+            return FAIL;
         }
         let back = if self.utf {
             back_char(self.subject, eptr - 1)

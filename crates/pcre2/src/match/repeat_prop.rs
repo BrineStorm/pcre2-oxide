@@ -53,22 +53,20 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// One character of the least count or of a minimizing repeat. Gives
     /// the outcome of a failure. A character that fails the test leaves
     /// the position after it, as in the original.
-    fn prop_step(&mut self, st: &mut Stack<'_>) -> Option<StepResult> {
-        if let Err(outcome) = self.need_char(st) {
-            return Some(outcome);
-        }
+    fn prop_step(&mut self, st: &mut Stack<'_>) -> Flow {
+        self.need_char_or_fail(st)?;
         let fc = self.next_char(st);
-        match self.passes_prop(st, fc) {
-            Ok(true) => None,
-            Ok(false) => Some(Ok(Step::Return(MATCH_NOMATCH))),
-            Err(rc) => Some(Err(rc)),
+        if self.passes_prop(st, fc)? {
+            Ok(())
+        } else {
+            FAIL
         }
     }
 
     /// A repeat of `OP_PROP` or `OP_NOTPROP`. The counts and the opcode of
     /// the test are in the frame, and the code position is at the type of
     /// the property.
-    pub(super) fn prop_repeat(&mut self, st: &mut Stack<'_>, reptype: u8) -> StepResult {
+    pub(super) fn prop_repeat(&mut self, st: &mut Stack<'_>, reptype: u8) -> Flow {
         let ecode = st.fr().ecode();
         let ptype = self.op(ecode);
         let value = self.op(ecode + 1);
@@ -81,21 +79,19 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
         // A repeat of no characters never looks at the type.
         if max == 0 {
-            return Ok(Step::Next);
+            return Ok(());
         }
         let Some(min_resume) = prop_min_resume_point(ptype) else {
-            return Err(PCRE2_ERROR_INTERNAL);
+            return Err(Stop::Exit(PCRE2_ERROR_INTERNAL));
         };
         for _ in 0..min {
-            if let Some(outcome) = self.prop_step(st) {
-                return outcome;
-            }
+            self.prop_step(st)?;
         }
         if min == max {
-            return Ok(Step::Next);
+            return Ok(());
         }
         if reptype == REPTYPE_MIN {
-            return Ok(self.try_rest(st, min_resume));
+            return self.try_rest(st, min_resume);
         }
 
         let start = st.fr().eptr();
@@ -126,7 +122,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             self.scheck_partial(st)?;
         }
         if reptype == REPTYPE_POS {
-            return Ok(Step::Next);
+            return Ok(());
         }
         // The backing off is the one of the other character types, with
         // `RM221`.
@@ -160,33 +156,29 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// `RM208` to `RM216` and `RM222` to `RM224`, after a try of a
     /// minimizing repeat of a property.
-    pub(super) fn prop_min_resume(&mut self, st: &mut Stack<'_>, rm: u8, rrc: i32) -> StepResult {
+    pub(super) fn prop_min_resume(&mut self, st: &mut Stack<'_>, rm: u8, rrc: i32) -> Flow {
         if rrc != MATCH_NOMATCH {
-            return Ok(Step::Return(rrc));
+            return Err(Stop::Return(rrc));
         }
         if !st.fm().type_repeat().count_up() {
-            return Ok(Step::Return(MATCH_NOMATCH));
+            return FAIL;
         }
-        if let Some(outcome) = self.prop_step(st) {
-            return outcome;
-        }
-        Ok(self.try_rest(st, rm))
+        self.prop_step(st)?;
+        self.try_rest(st, rm)
     }
 
     /// A repeat of `OP_EXTUNI`. The counts are in the frame.
-    pub(super) fn extuni_repeat(&mut self, st: &mut Stack<'_>, reptype: u8) -> StepResult {
+    pub(super) fn extuni_repeat(&mut self, st: &mut Stack<'_>, reptype: u8) -> Flow {
         let repeat = st.fr().type_repeat();
         let (min, max) = (repeat.min(), repeat.max());
         for _ in 0..min {
-            if let Some(outcome) = self.extuni_step(st) {
-                return outcome;
-            }
+            self.extuni_step(st)?;
         }
         if min == max {
-            return Ok(Step::Next);
+            return Ok(());
         }
         if reptype == REPTYPE_MIN {
-            return Ok(self.try_rest(st, RM217));
+            return self.try_rest(st, RM217);
         }
 
         let start = st.fr().eptr();
@@ -197,36 +189,32 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 self.scheck_partial(st)?;
                 break;
             }
-            if let Some(outcome) = self.extuni_step(st) {
-                return outcome;
-            }
+            self.extuni_step(st)?;
         }
         if reptype == REPTYPE_POS {
-            return Ok(Step::Next);
+            return Ok(());
         }
-        Ok(self.extuni_back(st))
+        self.extuni_back(st)
     }
 
     /// `RM217`, after a try of a minimizing repeat of `\X`.
-    pub(super) fn extuni_min_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> StepResult {
+    pub(super) fn extuni_min_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> Flow {
         if rrc != MATCH_NOMATCH {
-            return Ok(Step::Return(rrc));
+            return Err(Stop::Return(rrc));
         }
         if !st.fm().type_repeat().count_up() {
-            return Ok(Step::Return(MATCH_NOMATCH));
+            return FAIL;
         }
-        if let Some(outcome) = self.extuni_step(st) {
-            return outcome;
-        }
-        Ok(self.try_rest(st, RM217))
+        self.extuni_step(st)?;
+        self.try_rest(st, RM217)
     }
 
     /// The backing off of a maximizing repeat of `\X`. The last try goes
     /// on in this frame. After `\C` in UTF mode the start of the run may be
     /// inside a character, so a position before it ends the run too.
-    fn extuni_back(&mut self, st: &mut Stack<'_>) -> Step {
+    fn extuni_back(&mut self, st: &mut Stack<'_>) -> Flow {
         if st.fr().eptr() <= st.fr().type_repeat().start_eptr() {
-            return Step::Next;
+            return Ok(());
         }
         self.try_rest(st, RM219)
     }
@@ -245,9 +233,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// gives back a whole grapheme cluster. It moves back over one
     /// character and then over the characters before it for as long as no
     /// break is allowed between two of them.
-    pub(super) fn extuni_max_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> Step {
+    pub(super) fn extuni_max_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> Flow {
         if rrc != MATCH_NOMATCH {
-            return Step::Return(rrc);
+            return Err(Stop::Return(rrc));
         }
         let start_eptr = st.fr().type_repeat().start_eptr();
         let (fc, mut eptr) = self.char_back_from(st.fr().eptr() - 1);

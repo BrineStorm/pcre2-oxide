@@ -141,18 +141,19 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// One more match of the reference of the current frame. Gives the
     /// outcome of a failure, after the check for a partial match.
-    fn ref_step(&mut self, st: &mut Stack<'_>) -> Option<StepResult> {
+    fn ref_step(&mut self, st: &mut Stack<'_>) -> Flow {
         match self.frame_ref(st) {
             Reference::Match(length) => {
                 st.fm().add_eptr(length);
-                None
+                Ok(())
             }
             found => {
                 if matches!(found, Reference::Partial) {
                     let end = self.mb.end_subject;
                     st.fm().set_eptr(end);
                 }
-                Some(self.check_partial(st).map(|()| Step::Return(MATCH_NOMATCH)))
+                self.check_partial(st)?;
+                FAIL
             }
         }
     }
@@ -160,7 +161,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// `OP_REF`, `OP_REFI`, `OP_DNREF` and `OP_DNREFI`, with the repeat that
     /// may follow. A reference by a duplicated name uses the first of its
     /// groups that is set, or the last one.
-    pub(super) fn reference(&mut self, st: &mut Stack<'_>, op: u8) -> StepResult {
+    pub(super) fn reference(&mut self, st: &mut Stack<'_>, op: u8) -> Flow {
         let mut ecode = st.fr().ecode();
         let caseless = op == OP_REFI || op == OP_DNREFI;
         let offset;
@@ -215,10 +216,8 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             _ => {
                 // A single reference.
                 st.fm().set_ecode(ecode);
-                if let Some(outcome) = self.ref_step(st) {
-                    return outcome;
-                }
-                return Ok(Step::Next);
+                self.ref_step(st)?;
+                return Ok(());
             }
         };
         let mut frame = st.fm();
@@ -232,22 +231,20 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let ovector = st.offsets();
         if offset < st.fr().offset_top() && ovector[offset].whole() != PCRE2_UNSET {
             if ovector[offset].whole() == ovector[offset + 1].whole() {
-                return Ok(Step::Next);
+                return Ok(());
             }
         } else if min == 0 || self.mb.poptions & PCRE2_MATCH_UNSET_BACKREF != 0 {
-            return Ok(Step::Next);
+            return Ok(());
         }
 
         for _ in 0..min {
-            if let Some(outcome) = self.ref_step(st) {
-                return outcome;
-            }
+            self.ref_step(st)?;
         }
         if min == max {
-            return Ok(Step::Next);
+            return Ok(());
         }
         if reptype == REPTYPE_MIN {
-            return Ok(self.try_rest(st, RM20));
+            return self.try_rest(st, RM20);
         }
 
         // A maximizing repeat takes as many as it can. When a caseless
@@ -294,34 +291,32 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             count += 1;
         }
         if reptype == REPTYPE_POS {
-            return Ok(Step::Next);
+            return Ok(());
         }
         if samelengths {
-            return Ok(self.try_rest(st, RM21));
+            return self.try_rest(st, RM21);
         }
         st.fm().ref_repeat().set_max(count);
-        Ok(self.try_rest(st, RM22))
+        self.try_rest(st, RM22)
     }
 
     /// `RM20`, after a try of a minimizing repeat of a reference.
-    pub(super) fn ref_min_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> StepResult {
+    pub(super) fn ref_min_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> Flow {
         if rrc != MATCH_NOMATCH {
-            return Ok(Step::Return(rrc));
+            return Err(Stop::Return(rrc));
         }
         if !st.fm().ref_repeat().count_up() {
-            return Ok(Step::Return(MATCH_NOMATCH));
+            return FAIL;
         }
-        if let Some(outcome) = self.ref_step(st) {
-            return outcome;
-        }
-        Ok(self.try_rest(st, RM20))
+        self.ref_step(st)?;
+        self.try_rest(st, RM20)
     }
 
     /// `RM21`, after a try of a maximizing repeat whose matches all had the
     /// length of the group. The position goes back by one match.
-    pub(super) fn ref_max_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> StepResult {
+    pub(super) fn ref_max_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> Flow {
         if rrc != MATCH_NOMATCH {
-            return Ok(Step::Return(rrc));
+            return Err(Stop::Return(rrc));
         }
         let repeat = st.fr().ref_repeat();
         let (start, length) = (repeat.start(), repeat.length());
@@ -329,7 +324,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         if length <= eptr - start {
             st.fm().set_eptr(eptr - length);
         } else if length <= isize::MAX as usize {
-            return Ok(Step::Return(MATCH_NOMATCH));
+            return FAIL;
         } else {
             // The wrapped length of a group that ends before it starts moves
             // the position forward, past the end of the subject in the end.
@@ -338,23 +333,23 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             // outside the subject, so here the limit is reached at once.
             let next = eptr + length.wrapping_neg();
             if next > self.mb.end_subject {
-                return Err(PCRE2_ERROR_MATCHLIMIT);
+                return Err(Stop::Exit(PCRE2_ERROR_MATCHLIMIT));
             }
             st.fm().set_eptr(next);
         }
-        Ok(self.try_rest(st, RM21))
+        self.try_rest(st, RM21)
     }
 
     /// `RM22`, after a try of a maximizing repeat whose matches had other
     /// lengths. The repeat is matched again with one match less.
-    pub(super) fn ref_lengths_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> Step {
+    pub(super) fn ref_lengths_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> Flow {
         if rrc != MATCH_NOMATCH {
-            return Step::Return(rrc);
+            return Err(Stop::Return(rrc));
         }
         let repeat = st.fr().ref_repeat();
         let (start, min, max) = (repeat.start(), repeat.min(), repeat.max());
         if st.fr().eptr() == start {
-            return Step::Return(MATCH_NOMATCH);
+            return FAIL;
         }
         let mut frame = st.fm();
         frame.set_eptr(start);

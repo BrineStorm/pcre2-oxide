@@ -519,10 +519,10 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
         &mut self,
         st: &mut Stack<'_>,
         rm: u8,
-        next: impl Fn(&mut Self, &mut Stack<'_>) -> Option<StepResult>,
-    ) -> StepResult {
+        next: impl Fn(&mut Self, &mut Stack<'_>) -> Flow,
+    ) -> Flow {
         if !self.peekable(st.fr().ecode()) {
-            return Ok(self.rmatch(st.fr().ecode(), rm, 0));
+            return self.rmatch_to(st.fr().ecode(), rm, 0);
         }
         self.lazy_loop(st, rm, next)
     }
@@ -532,16 +532,14 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
         &mut self,
         st: &mut Stack<'_>,
         rm: u8,
-        next: impl Fn(&mut Self, &mut Stack<'_>) -> Option<StepResult>,
-    ) -> StepResult {
+        next: impl Fn(&mut Self, &mut Stack<'_>) -> Flow,
+    ) -> Flow {
         let hot = self.hot();
         loop {
             if let Some(start) = self.rest_start(st, &hot)? {
-                return Ok(self.rmatch_at(start, rm, 0));
+                return self.rmatch_to_start(start, rm, 0);
             }
-            if let Some(outcome) = next(self, st) {
-                return outcome;
-            }
+            next(self, st)?;
         }
     }
 

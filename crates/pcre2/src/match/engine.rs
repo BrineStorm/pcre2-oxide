@@ -344,19 +344,6 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         Step::Recurse
     }
 
-    /// `RMATCH` after `frame_start()` ran the simple opcodes at the start
-    /// of the new frame, to the positions after them.
-    #[inline(always)]
-    pub fn rmatch_at(&self, (ecode, eptr): (usize, usize), rm: u8, group: u32) -> Step {
-        self.rmatch.set(Rmatch {
-            ecode,
-            eptr,
-            rm,
-            group,
-        });
-        Step::Recurse
-    }
-
     /// The code unit at a position of the code.
     pub fn op(&self, pos: usize) -> u8 {
         reader::op(self.code, pos)
@@ -534,12 +521,12 @@ macro_rules! execute {
             OP_CHAR => go!($core.char(&mut $st)),
             OP_CHARI => go!(flow($core.chari(&mut $st))),
             OP_NOT | OP_NOTI => go!(flow($core.not(&mut $st, $op))),
-            OP_STAR..=OP_POSUPTOI => go!(flow($core.char_repeat(&mut $st, $op))),
-            OP_NOTSTAR..=OP_NOTPOSUPTOI => go!(flow($core.not_repeat(&mut $st, $op))),
-            OP_TYPESTAR..=OP_TYPEPOSUPTO => go!(flow($core.type_repeat(&mut $st, $op))),
-            OP_CLASS | OP_NCLASS | OP_XCLASS | OP_ECLASS => go!(flow($core.class(&mut $st))),
-            OP_PROP | OP_NOTPROP => go!(flow($core.prop(&mut $st, $op))),
-            OP_EXTUNI => go!(flow($core.extuni(&mut $st))),
+            OP_STAR..=OP_POSUPTOI => go!($core.char_repeat(&mut $st, $op)),
+            OP_NOTSTAR..=OP_NOTPOSUPTOI => go!($core.not_repeat(&mut $st, $op)),
+            OP_TYPESTAR..=OP_TYPEPOSUPTO => go!($core.type_repeat(&mut $st, $op)),
+            OP_CLASS | OP_NCLASS | OP_XCLASS | OP_ECLASS => go!($core.class(&mut $st)),
+            OP_PROP | OP_NOTPROP => go!($core.prop(&mut $st, $op)),
+            OP_EXTUNI => go!($core.extuni(&mut $st)),
             OP_NOT_DIGIT..=OP_WORDCHAR => go!($core.char_type(&mut $st, $op)),
             OP_ANYNL => go!(flow($core.anynl(&mut $st))),
             OP_NOT_HSPACE..=OP_VSPACE => go!(flow($core.space(&mut $st, $op))),
@@ -567,7 +554,7 @@ macro_rules! execute {
             OP_CALLOUT | OP_CALLOUT_STR => go!($core.callout_op(&mut $st)),
             OP_MARK | OP_COMMIT | OP_COMMIT_ARG | OP_PRUNE | OP_PRUNE_ARG | OP_SKIP
             | OP_SKIP_ARG | OP_THEN | OP_THEN_ARG => go!(flow(Ok($core.verb(&mut $st, $op)))),
-            OP_REF | OP_REFI | OP_DNREF | OP_DNREFI => go!(flow($core.reference(&mut $st, $op))),
+            OP_REF | OP_REFI | OP_DNREF | OP_DNREFI => go!($core.reference(&mut $st, $op)),
             OP_BRAZERO => go!(flow(Ok($core.brazero(&mut $st)))),
             OP_BRAMINZERO => go!(flow(Ok($core.braminzero(&mut $st)))),
             OP_SKIPZERO => go!(flow(Ok($core.skipzero(&mut $st)))),
@@ -865,26 +852,26 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             RM11 => flow(Ok(self.recursion_resume(st, rrc))),
             RM12 => flow(Ok(self.mark_resume(st, rrc))),
             RM13..=RM19 | RM36 => flow(Ok(self.verb_resume(st, rm, rrc))),
-            RM20 => flow(self.ref_min_resume(st, rrc)),
-            RM21 => flow(self.ref_max_resume(st, rrc)),
-            RM22 => flow(Ok(self.ref_lengths_resume(st, rrc))),
-            RM23 | RM100 | RM102 | RM200 => flow(self.class_min_resume(st, rrc)),
-            RM24 | RM101 | RM103 | RM201 => flow(self.class_max_resume(st, rm, rrc)),
-            RM25 | RM27 => flow(self.char_min_resume(st, rrc)),
-            RM26 | RM28 => flow(self.char_max_resume(st, rrc)),
-            RM29 | RM31 | RM204 | RM206 => flow(self.not_min_resume(st, rrc)),
-            RM30 | RM32 | RM205 | RM207 => flow(Ok(self.not_max_resume(st, rrc))),
-            RM33 | RM218 => flow(self.type_min_resume(st, rrc)),
-            RM34 | RM220 | RM221 => flow(self.type_max_resume(st, rrc)),
+            RM20 => self.ref_min_resume(st, rrc),
+            RM21 => self.ref_max_resume(st, rrc),
+            RM22 => self.ref_lengths_resume(st, rrc),
+            RM23 | RM100 | RM102 | RM200 => self.class_min_resume(st, rrc),
+            RM24 | RM101 | RM103 | RM201 => self.class_max_resume(st, rm, rrc),
+            RM25 | RM27 => self.char_min_resume(st, rrc),
+            RM26 | RM28 => self.char_max_resume(st, rrc),
+            RM29 | RM31 | RM204 | RM206 => self.not_min_resume(st, rrc),
+            RM30 | RM32 | RM205 | RM207 => self.not_max_resume(st, rrc),
+            RM33 | RM218 => self.type_min_resume(st, rrc),
+            RM34 | RM220 | RM221 => self.type_max_resume(st, rrc),
             RM35 => flow(Ok(self.scond_resume(rrc))),
             RM37 => flow(Ok(self.vreverse_resume(st, rrc))),
             RM38 => flow(self.assert_scs_resume(st, rrc)),
             RM39 => flow(Ok(self.scs_ket_resume(st, rrc))),
-            RM202 => flow(self.wide_char_min_resume(st, rrc)),
-            RM203 => flow(Ok(self.wide_char_max_resume(st, rrc))),
-            RM208..=RM216 | RM222..=RM224 => flow(self.prop_min_resume(st, rm, rrc)),
-            RM217 => flow(self.extuni_min_resume(st, rrc)),
-            RM219 => flow(Ok(self.extuni_max_resume(st, rrc))),
+            RM202 => self.wide_char_min_resume(st, rrc),
+            RM203 => self.wide_char_max_resume(st, rrc),
+            RM208..=RM216 | RM222..=RM224 => self.prop_min_resume(st, rm, rrc),
+            RM217 => self.extuni_min_resume(st, rrc),
+            RM219 => self.extuni_max_resume(st, rrc),
             _ => Err(Stop::Exit(PCRE2_ERROR_INTERNAL)),
         }
     }

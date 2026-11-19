@@ -2,7 +2,7 @@
 //! repeats. After the cases `OP_PROP`, `OP_NOTPROP` and `OP_EXTUNI` of
 //! `match()` in pcre2_match.c.
 
-use super::engine::{Frames, Matcher, Results, Stack, Step, StepResult, MATCH_NOMATCH};
+use super::engine::{Flow, Frames, Matcher, Results, Stack, Stop, FAIL};
 use crate::code_unit::CodeUnit;
 use crate::consts::PCRE2_ERROR_INTERNAL;
 use crate::extuni::extuni;
@@ -36,44 +36,39 @@ pub(crate) fn has_prop(c: u32, ptype: u8, value: u8) -> Option<bool> {
 
 impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// `OP_PROP` and `OP_NOTPROP`, a character with or without a property.
-    pub(super) fn prop(&mut self, st: &mut Stack<'_>, op: u8) -> StepResult {
-        if let Err(outcome) = self.need_char(st) {
-            return outcome;
-        }
+    pub(super) fn prop(&mut self, st: &mut Stack<'_>, op: u8) -> Flow {
+        self.need_char_or_fail(st)?;
         let c = self.next_char(st);
         let ecode = st.fr().ecode();
         let (ptype, value) = (self.op(ecode + 1), self.op(ecode + 2));
         let Some(has) = has_prop(c, ptype, value) else {
-            return Err(PCRE2_ERROR_INTERNAL);
+            return Err(Stop::Exit(PCRE2_ERROR_INTERNAL));
         };
         if has == (op == OP_NOTPROP) {
-            return Ok(Step::Return(MATCH_NOMATCH));
+            return FAIL;
         }
         st.fm().set_ecode(ecode + 3);
-        Ok(Step::Next)
+        Ok(())
     }
 
     /// Moves past one extended grapheme cluster, for `OP_EXTUNI` alone and
     /// for its repeats. Gives the outcome of a failure, which is the end of
     /// the subject before the cluster or a hard partial match after it.
-    pub(super) fn extuni_step(&mut self, st: &mut Stack<'_>) -> Option<StepResult> {
-        if let Err(outcome) = self.need_char(st) {
-            return Some(outcome);
-        }
+    pub(super) fn extuni_step(&mut self, st: &mut Stack<'_>) -> Flow {
+        self.need_char_or_fail(st)?;
         let c = self.next_char(st);
         let subject = &self.subject[..self.mb.end_subject];
         let (eptr, _) = extuni(c, subject, st.fr().eptr(), self.mb.check_subject, self.utf);
         st.fm().set_eptr(eptr);
-        self.check_partial(st).err().map(Err)
+        self.check_partial(st)?;
+        Ok(())
     }
 
     /// `OP_EXTUNI`, an extended grapheme cluster, `\X`.
-    pub(super) fn extuni(&mut self, st: &mut Stack<'_>) -> StepResult {
-        if let Some(outcome) = self.extuni_step(st) {
-            return outcome;
-        }
+    pub(super) fn extuni(&mut self, st: &mut Stack<'_>) -> Flow {
+        self.extuni_step(st)?;
         st.fm().add_ecode(1);
-        Ok(Step::Next)
+        Ok(())
     }
 }
 
