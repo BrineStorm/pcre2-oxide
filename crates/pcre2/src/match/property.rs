@@ -37,7 +37,7 @@ pub(crate) fn has_prop(c: u32, ptype: u8, value: u8) -> Option<bool> {
 impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// `OP_PROP` and `OP_NOTPROP`, a character with or without a property.
     pub(super) fn prop(&mut self, st: &mut Stack<'_>, op: u8) -> Flow {
-        self.need_char_or_fail(st)?;
+        self.need_char(st)?;
         let c = self.next_char(st);
         let ecode = st.fr().ecode();
         let (ptype, value) = (self.op(ecode + 1), self.op(ecode + 2));
@@ -55,7 +55,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// for its repeats. Gives the outcome of a failure, which is the end of
     /// the subject before the cluster or a hard partial match after it.
     pub(super) fn extuni_step(&mut self, st: &mut Stack<'_>) -> Flow {
-        self.need_char_or_fail(st)?;
+        self.need_char(st)?;
         let c = self.next_char(st);
         let subject = &self.subject[..self.mb.end_subject];
         let (eptr, _) = extuni(c, subject, st.fr().eptr(), self.mb.check_subject, self.utf);

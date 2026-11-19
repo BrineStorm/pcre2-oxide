@@ -44,7 +44,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     }
 
     /// The verbs from `OP_MARK` to `OP_THEN_ARG`.
-    pub(super) fn verb(&mut self, st: &mut Stack<'_>, op: u8) -> Step {
+    pub(super) fn verb(&mut self, st: &mut Stack<'_>, op: u8) -> Flow {
         let rm = match op {
             OP_MARK => RM12,
             OP_COMMIT => RM13,
@@ -65,27 +65,27 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             self.mb.skip_arg_count += 1;
             if self.mb.skip_arg_count <= self.mb.ignore_skip_arg {
                 st.fm().set_ecode(next);
-                return Step::Next;
+                return Ok(());
             }
         }
-        self.rmatch(next, rm, 0)
+        self.rmatch_to(next, rm, 0)
     }
 
     /// `RM12`, after the rest of the pattern behind a mark. A (*SKIP) with
     /// the name of this mark skips to the position of the mark.
-    pub(super) fn mark_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> Step {
+    pub(super) fn mark_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> Flow {
         if rrc == MATCH_SKIP_ARG && self.same_name(st.fr().ecode() + 2, self.mb.verb_skip_name) {
             self.mb.verb_skip_ptr = st.fr().eptr();
-            return Step::Return(MATCH_SKIP);
+            return Err(Stop::Return(MATCH_SKIP));
         }
-        Step::Return(rrc)
+        Err(Stop::Return(rrc))
     }
 
     /// `RM13` to `RM19` and `RM36`. When the rest of the pattern fails, the
     /// verb passes its code back with what the levels above need.
-    pub(super) fn verb_resume(&mut self, st: &mut Stack<'_>, rm: u8, rrc: i32) -> Step {
+    pub(super) fn verb_resume(&mut self, st: &mut Stack<'_>, rm: u8, rrc: i32) -> Flow {
         if rrc != MATCH_NOMATCH {
-            return Step::Return(rrc);
+            return Err(Stop::Return(rrc));
         }
         self.mb.verb_current_recurse = st.fr().current_recurse();
         let code = match rm {
@@ -104,6 +104,6 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 MATCH_THEN
             }
         };
-        Step::Return(code)
+        Err(Stop::Return(code))
     }
 }

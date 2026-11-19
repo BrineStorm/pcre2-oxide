@@ -54,7 +54,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// the outcome of a failure. A character that fails the test leaves
     /// the position after it, as in the original.
     fn prop_step(&mut self, st: &mut Stack<'_>) -> Flow {
-        self.need_char_or_fail(st)?;
+        self.need_char(st)?;
         let fc = self.next_char(st);
         if self.passes_prop(st, fc)? {
             Ok(())

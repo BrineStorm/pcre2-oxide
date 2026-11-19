@@ -27,18 +27,18 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// Tries a branch of an assertion. The code position is at the start of
     /// the assertion or at an alternation.
-    fn assertion_branch(&self, start: usize, rm: u8, group: u32) -> Step {
-        self.rmatch(start + self.op_length(start), rm, group)
+    fn assertion_branch(&self, start: usize, rm: u8, group: u32) -> Flow {
+        self.rmatch_to(start + self.op_length(start), rm, group)
     }
 
     /// `OP_ASSERT`, `OP_ASSERTBACK`, `OP_ASSERT_NA` and `OP_ASSERTBACK_NA`.
-    pub(super) fn assert(&mut self, st: &mut Stack<'_>) -> Step {
+    pub(super) fn assert(&mut self, st: &mut Stack<'_>) -> Flow {
         self.assertion_branch(st.fr().ecode(), RM3, GF_NOCAPTURE)
     }
 
     /// `RM3`, after a branch of a positive assertion failed or accepted.
     /// (*THEN) does not reach outside an assertion.
-    pub(super) fn assert_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> StepResult {
+    pub(super) fn assert_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> Flow {
         if rrc == MATCH_ACCEPT {
             self.take_accepted_captures(st)?;
             let accepted = self.assert_accept_frame.ok_or(PCRE2_ERROR_INTERNAL)?;
@@ -47,31 +47,31 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             st.fm().set_mark(mark);
             let after = self.after_group(st.fr().ecode());
             st.fm().set_ecode(after);
-            return Ok(Step::Next);
+            return Ok(());
         }
         if rrc != MATCH_NOMATCH && rrc != MATCH_THEN {
-            return Ok(Step::Return(rrc));
+            return Err(Stop::Return(rrc));
         }
         let next = st.fr().ecode() + self.link(st.fr().ecode() + 1);
         st.fm().set_ecode(next);
         if self.op(next) != OP_ALT {
-            return Ok(Step::Return(MATCH_NOMATCH));
+            return FAIL;
         }
-        Ok(self.assertion_branch(next, RM3, GF_NOCAPTURE))
+        self.assertion_branch(next, RM3, GF_NOCAPTURE)
     }
 
     /// `OP_ASSERT_NOT` and `OP_ASSERTBACK_NOT`.
-    pub(super) fn assert_not(&mut self, st: &mut Stack<'_>) -> Step {
+    pub(super) fn assert_not(&mut self, st: &mut Stack<'_>) -> Flow {
         self.assertion_branch(st.fr().ecode(), RM4, GF_NOCAPTURE)
     }
 
     /// `RM4`, after a branch of a negative assertion. A branch that matches
     /// makes the assertion fail. A verb that forces a failure makes it
     /// succeed without the other branches.
-    pub(super) fn assert_not_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> Step {
+    pub(super) fn assert_not_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> Flow {
         let ecode = st.fr().ecode();
         match rrc {
-            MATCH_ACCEPT | MATCH_MATCH => Step::Return(MATCH_NOMATCH),
+            MATCH_ACCEPT | MATCH_MATCH => FAIL,
             MATCH_NOMATCH | MATCH_THEN => {
                 let next = ecode + self.link(ecode + 1);
                 if self.op(next) == OP_ALT {
@@ -79,14 +79,14 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                     return self.assertion_branch(next, RM4, GF_NOCAPTURE);
                 }
                 st.fm().set_ecode(next + 1 + U::LINK_SIZE);
-                Step::Next
+                Ok(())
             }
             MATCH_COMMIT | MATCH_SKIP | MATCH_PRUNE => {
                 let after = self.after_group(ecode);
                 st.fm().set_ecode(after);
-                Step::Next
+                Ok(())
             }
-            _ => Step::Return(rrc),
+            _ => Err(Stop::Return(rrc)),
         }
     }
 
@@ -98,7 +98,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// `saved_moptions` and `saved_eptr`. The opcode is a rare one, so the
     /// loop of the engine calls it and stays free of its code.
     #[inline(never)]
-    pub(super) fn assert_scs(&mut self, st: &mut Stack<'_>) -> Step {
+    pub(super) fn assert_scs(&mut self, st: &mut Stack<'_>) -> Flow {
         let mut ecode = st.fr().ecode() + 1 + U::LINK_SIZE;
         let mut found = None;
         loop {
@@ -118,7 +118,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             };
         }
         let Some(number) = found else {
-            return Step::Return(MATCH_NOMATCH);
+            return FAIL;
         };
 
         let at = 2 * number as usize - 2;
@@ -126,7 +126,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         // A capture never ends before its start or after the subject.
         // Damaged code alone could lead here with one that does.
         if start > end || end > self.subject.len() {
-            return Step::Return(MATCH_NOMATCH);
+            return FAIL;
         }
         let end_subject = self.mb.end_subject;
         let true_end_extra = self.mb.true_end_subject.saturating_sub(end_subject);
@@ -142,7 +142,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         self.mb.end_subject = end;
         self.mb.true_end_subject = end;
         self.mb.moptions &= !PCRE2_NOTEOL;
-        self.rmatch(ecode, RM38, GF_NOCAPTURE)
+        self.rmatch_to(ecode, RM38, GF_NOCAPTURE)
     }
 
     /// Puts back the end of the subject and the options from outside a
@@ -160,7 +160,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// `RM38`, after a branch of a scan of a substring failed or accepted.
     /// A match that goes through the closing of the scan comes back here
     /// as well, after it left the scan.
-    pub(super) fn assert_scs_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> StepResult {
+    pub(super) fn assert_scs_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> Flow {
         if rrc == MATCH_ACCEPT {
             self.take_accepted_captures(st)?;
             let accepted = self.assert_accept_frame.ok_or(PCRE2_ERROR_INTERNAL)?;
@@ -173,30 +173,30 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             let mut frame = st.fm();
             frame.set_ecode(after);
             frame.set_eptr(saved_eptr);
-            return Ok(Step::Next);
+            return Ok(());
         }
         if rrc != MATCH_NOMATCH && rrc != MATCH_THEN {
             self.leave_scs(st);
-            return Ok(Step::Return(rrc));
+            return Err(Stop::Return(rrc));
         }
         let next = st.fr().ecode() + self.link(st.fr().ecode() + 1);
         st.fm().set_ecode(next);
         if self.op(next) != OP_ALT {
             self.leave_scs(st);
-            return Ok(Step::Return(MATCH_NOMATCH));
+            return FAIL;
         }
-        Ok(self.rmatch(next + 1 + U::LINK_SIZE, RM38, GF_NOCAPTURE))
+        self.rmatch_to(next + 1 + U::LINK_SIZE, RM38, GF_NOCAPTURE)
     }
 
     /// `RM39`, after the rest of the pattern behind a scan of a substring.
     /// Backtracking goes into the scan, which works on the substring
     /// again. The original sets the true end of the subject to the end of
     /// the substring here.
-    pub(super) fn scs_ket_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> Step {
+    pub(super) fn scs_ket_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> Flow {
         let inside = st.fr().op_assert_scs().saved_end_subject();
         self.mb.end_subject = inside;
         self.mb.true_end_subject = inside;
-        Step::Return(rrc)
+        Err(Stop::Return(rrc))
     }
 
     /// Tells whether a capture group is set in the current frame.
@@ -215,7 +215,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// `OP_COND` and `OP_SCOND`. The condition picks the first branch or
     /// the second one, which may be absent.
-    pub(super) fn cond(&mut self, st: &mut Stack<'_>) -> StepResult {
+    pub(super) fn cond(&mut self, st: &mut Stack<'_>) -> Flow {
         let start = st.fr().ecode();
         // The way to the second branch, from the condition.
         let mut length = self.link(start + 1);
@@ -229,13 +229,13 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         // engine runs the callout and comes here again with its result.
         if matches!(self.op(ecode), OP_CALLOUT | OP_CALLOUT_STR) {
             let Some((rc, callout_length)) = self.callout_ready(ecode)? else {
-                return Ok(Step::Callout);
+                return Err(Stop::Callout);
             };
             if rc > 0 {
-                return Ok(Step::Return(MATCH_NOMATCH));
+                return FAIL;
             }
             if rc < 0 {
-                return Ok(Step::Return(rc));
+                return Err(Stop::Return(rc));
             }
             ecode += callout_length;
             length = length.saturating_sub(callout_length);
@@ -267,16 +267,16 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 let mut state = frame.op_cond();
                 state.set_start_branch(ecode);
                 state.set_length(length);
-                return Ok(self.assertion_branch(ecode, RM5, GF_CONDASSERT));
+                return self.assertion_branch(ecode, RM5, GF_CONDASSERT);
             }
         };
-        Ok(self.choose_branch(st, condition, length))
+        self.choose_branch(st, condition, length)
     }
 
     /// Goes on with the branch of a conditional group that the condition
     /// picks. A repeated group that may match an empty string starts a
     /// frame, so that its start is known at its closing.
-    fn choose_branch(&mut self, st: &mut Stack<'_>, condition: bool, length: usize) -> Step {
+    fn choose_branch(&mut self, st: &mut Stack<'_>, condition: bool, length: usize) -> Flow {
         let ecode = st.fr().ecode();
         let next = if condition {
             ecode + self.op_length(ecode)
@@ -285,13 +285,13 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         };
         st.fm().set_ecode(next);
         if st.fr().op() == OP_SCOND {
-            return self.rmatch(next, RM35, GF_NOCAPTURE);
+            return self.rmatch_to(next, RM35, GF_NOCAPTURE);
         }
-        Step::Next
+        Ok(())
     }
 
     /// `RM5`, after a branch of an assertion that is a condition.
-    pub(super) fn cond_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> StepResult {
+    pub(super) fn cond_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> Flow {
         let positive = st.fr().byte1() != 0;
         let condition = match rrc {
             MATCH_ACCEPT => {
@@ -304,12 +304,12 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 let next = branch + self.link(branch + 1);
                 if self.op(next) == OP_ALT {
                     st.fm().op_cond().set_start_branch(next);
-                    return Ok(self.assertion_branch(next, RM5, GF_CONDASSERT));
+                    return self.assertion_branch(next, RM5, GF_CONDASSERT);
                 }
                 !positive
             }
             MATCH_COMMIT | MATCH_SKIP | MATCH_PRUNE => !positive,
-            _ => return Ok(Step::Return(rrc)),
+            _ => return Err(Stop::Return(rrc)),
         };
         // A true condition goes on after the assertion.
         if condition {
@@ -317,17 +317,17 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             st.fm().set_ecode(end);
         }
         let length = st.fr().op_cond().length();
-        Ok(self.choose_branch(st, condition, length))
+        self.choose_branch(st, condition, length)
     }
 
     /// `RM35`, after a repeated conditional group. Its result goes back.
-    pub(super) fn scond_resume(&mut self, rrc: i32) -> Step {
-        Step::Return(rrc)
+    pub(super) fn scond_resume(&mut self, rrc: i32) -> Flow {
+        Err(Stop::Return(rrc))
     }
 
     /// `OP_REVERSE` moves back by the fixed length of a branch of a
     /// lookbehind. In UTF mode the length counts characters.
-    pub(super) fn reverse(&mut self, st: &mut Stack<'_>) -> Step {
+    pub(super) fn reverse(&mut self, st: &mut Stack<'_>) -> Flow {
         let ecode = st.fr().ecode();
         let number = self.imm2(ecode + 1) as usize;
         let mut eptr = st.fr().eptr();
@@ -335,13 +335,13 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             for _ in 0..number {
                 if eptr <= self.mb.check_subject {
                     st.fm().set_eptr(eptr);
-                    return Step::Return(MATCH_NOMATCH);
+                    return FAIL;
                 }
                 eptr = back_char(self.subject, eptr - 1);
             }
         } else {
             if number > eptr {
-                return Step::Return(MATCH_NOMATCH);
+                return FAIL;
             }
             eptr -= number;
         }
@@ -351,7 +351,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let mut frame = st.fm();
         frame.set_eptr(eptr);
         frame.set_ecode(ecode + 1 + U::IMM2_SIZE);
-        Step::Next
+        Ok(())
     }
 
     /// `OP_VREVERSE` moves back by the greatest length of a branch of a
@@ -359,7 +359,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// forward up to the least length. The opcode is a rare one, so the
     /// loop of the engine calls it and stays free of its code.
     #[inline(never)]
-    pub(super) fn vreverse(&mut self, st: &mut Stack<'_>) -> Step {
+    pub(super) fn vreverse(&mut self, st: &mut Stack<'_>) -> Flow {
         let ecode = st.fr().ecode();
         let min = self.imm2(ecode + 1);
         let mut max = self.imm2(ecode + 1 + U::IMM2_SIZE);
@@ -369,7 +369,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 if eptr <= self.mb.check_subject {
                     if i < min {
                         st.fm().set_eptr(eptr);
-                        return Step::Return(MATCH_NOMATCH);
+                        return FAIL;
                     }
                     max = i;
                     break;
@@ -379,7 +379,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         } else {
             let available = eptr.min(65535) as u32;
             if min > available {
-                return Step::Return(MATCH_NOMATCH);
+                return FAIL;
             }
             max = max.min(available);
             eptr -= max as usize;
@@ -389,18 +389,18 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let mut counts = frame.op_vreverse();
         counts.set_min(min);
         counts.set_max(max);
-        self.rmatch(ecode + 1 + 2 * U::IMM2_SIZE, RM37, 0)
+        self.rmatch_to(ecode + 1 + 2 * U::IMM2_SIZE, RM37, 0)
     }
 
     /// `RM37`, after a try of a branch of a lookbehind of varying length.
-    pub(super) fn vreverse_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> Step {
+    pub(super) fn vreverse_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> Flow {
         if rrc != MATCH_NOMATCH {
-            return Step::Return(rrc);
+            return Err(Stop::Return(rrc));
         }
         let mut counts = st.fm().op_vreverse();
         let max = counts.max();
         if max <= counts.min() {
-            return Step::Return(MATCH_NOMATCH);
+            return FAIL;
         }
         counts.set_max(max - 1);
         let mut eptr = st.fr().eptr() + 1;
@@ -408,6 +408,6 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             eptr = self.across_char(eptr);
         }
         st.fm().set_eptr(eptr);
-        self.rmatch(st.fr().ecode() + 1 + 2 * U::IMM2_SIZE, RM37, 0)
+        self.rmatch_to(st.fr().ecode() + 1 + 2 * U::IMM2_SIZE, RM37, 0)
     }
 }

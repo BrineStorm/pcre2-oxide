@@ -137,8 +137,6 @@ pub(crate) enum Step {
     Recurse,
     /// `RRETURN`. The frame gives its result back to the frame before.
     Return(i32),
-    /// The opcode asks for the callout at `callout_at` and comes again.
-    Callout,
 }
 
 pub(crate) type StepResult = Result<Step, i32>;
@@ -150,7 +148,6 @@ pub(crate) fn flow(step: StepResult) -> Flow {
         Ok(Step::Next) => Ok(()),
         Ok(Step::Recurse) => Err(Stop::Recurse),
         Ok(Step::Return(rrc)) => Err(Stop::Return(rrc)),
-        Ok(Step::Callout) => Err(Stop::Callout),
         Err(rc) => Err(Stop::Exit(rc)),
     }
 }
@@ -517,10 +514,10 @@ macro_rules! execute {
         match $op {
             OP_CLOSE => go!(flow($core.close(&mut $st))),
             OP_ASSERT_ACCEPT | OP_ACCEPT | OP_END => go!($core.end(&mut $st, $op)),
-            OP_ANY | OP_ALLANY | OP_ANYBYTE => go!(flow($core.any(&mut $st, $op))),
+            OP_ANY | OP_ALLANY | OP_ANYBYTE => go!($core.any(&mut $st, $op)),
             OP_CHAR => go!($core.char(&mut $st)),
-            OP_CHARI => go!(flow($core.chari(&mut $st))),
-            OP_NOT | OP_NOTI => go!(flow($core.not(&mut $st, $op))),
+            OP_CHARI => go!($core.chari(&mut $st)),
+            OP_NOT | OP_NOTI => go!($core.not(&mut $st, $op)),
             OP_STAR..=OP_POSUPTOI => go!($core.char_repeat(&mut $st, $op)),
             OP_NOTSTAR..=OP_NOTPOSUPTOI => go!($core.not_repeat(&mut $st, $op)),
             OP_TYPESTAR..=OP_TYPEPOSUPTO => go!($core.type_repeat(&mut $st, $op)),
@@ -528,8 +525,8 @@ macro_rules! execute {
             OP_PROP | OP_NOTPROP => go!($core.prop(&mut $st, $op)),
             OP_EXTUNI => go!($core.extuni(&mut $st)),
             OP_NOT_DIGIT..=OP_WORDCHAR => go!($core.char_type(&mut $st, $op)),
-            OP_ANYNL => go!(flow($core.anynl(&mut $st))),
-            OP_NOT_HSPACE..=OP_VSPACE => go!(flow($core.space(&mut $st, $op))),
+            OP_ANYNL => go!($core.anynl(&mut $st)),
+            OP_NOT_HSPACE..=OP_VSPACE => go!($core.space(&mut $st, $op)),
             OP_BRA => go!($core.bra(&mut $st)),
             OP_CBRA | OP_SCBRA => go!({
                 let number = $core.imm2($st.fr().ecode() + 1 + U::LINK_SIZE);
@@ -537,23 +534,23 @@ macro_rules! execute {
             }),
             OP_ONCE | OP_SCRIPT_RUN | OP_SBRA => go!($core.group_loop(&mut $st, GF_NOCAPTURE)),
             OP_ALT => go!($core.alt(&mut $st)),
-            OP_RECURSE => go!(flow($core.recursion(&mut $st))),
+            OP_RECURSE => go!($core.recursion(&mut $st)),
             // The list of groups after a call is read at the end of the
             // call. (*ACCEPT) in the call goes on at the list instead, for
             // which the original has no case.
             OP_CREF => Stop::Exit(PCRE2_ERROR_INTERNAL),
             OP_ASSERT | OP_ASSERTBACK | OP_ASSERT_NA | OP_ASSERTBACK_NA => {
-                go!(flow(Ok($core.assert(&mut $st))))
+                go!($core.assert(&mut $st))
             }
-            OP_ASSERT_NOT | OP_ASSERTBACK_NOT => go!(flow(Ok($core.assert_not(&mut $st)))),
-            OP_ASSERT_SCS => go!(flow(Ok($core.assert_scs(&mut $st)))),
-            OP_COND | OP_SCOND => go!(flow($core.cond(&mut $st))),
-            OP_REVERSE => go!(flow(Ok($core.reverse(&mut $st)))),
-            OP_VREVERSE => go!(flow(Ok($core.vreverse(&mut $st)))),
+            OP_ASSERT_NOT | OP_ASSERTBACK_NOT => go!($core.assert_not(&mut $st)),
+            OP_ASSERT_SCS => go!($core.assert_scs(&mut $st)),
+            OP_COND | OP_SCOND => go!($core.cond(&mut $st)),
+            OP_REVERSE => go!($core.reverse(&mut $st)),
+            OP_VREVERSE => go!($core.vreverse(&mut $st)),
             OP_FAIL => Stop::Return(MATCH_NOMATCH),
             OP_CALLOUT | OP_CALLOUT_STR => go!($core.callout_op(&mut $st)),
             OP_MARK | OP_COMMIT | OP_COMMIT_ARG | OP_PRUNE | OP_PRUNE_ARG | OP_SKIP
-            | OP_SKIP_ARG | OP_THEN | OP_THEN_ARG => go!(flow(Ok($core.verb(&mut $st, $op)))),
+            | OP_SKIP_ARG | OP_THEN | OP_THEN_ARG => go!($core.verb(&mut $st, $op)),
             OP_REF | OP_REFI | OP_DNREF | OP_DNREFI => go!($core.reference(&mut $st, $op)),
             OP_BRAZERO => go!(flow(Ok($core.brazero(&mut $st)))),
             OP_BRAMINZERO => go!(flow(Ok($core.braminzero(&mut $st)))),
@@ -842,16 +839,16 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         match rm {
             RM1 => self.bra_resume(st, rrc),
             RM2 => self.group_loop_resume(st, rrc),
-            RM3 => flow(self.assert_resume(st, rrc)),
-            RM4 => flow(Ok(self.assert_not_resume(st, rrc))),
-            RM5 => flow(self.cond_resume(st, rrc)),
+            RM3 => self.assert_resume(st, rrc),
+            RM4 => self.assert_not_resume(st, rrc),
+            RM5 => self.cond_resume(st, rrc),
             RM6 | RM7 => self.ket_resume(st, rm, rrc),
             RM8 => flow(Ok(self.brapos_resume(st, rrc))),
             RM9 => flow(Ok(self.brazero_resume(st, rrc))),
             RM10 => flow(Ok(self.braminzero_resume(rrc))),
-            RM11 => flow(Ok(self.recursion_resume(st, rrc))),
-            RM12 => flow(Ok(self.mark_resume(st, rrc))),
-            RM13..=RM19 | RM36 => flow(Ok(self.verb_resume(st, rm, rrc))),
+            RM11 => self.recursion_resume(st, rrc),
+            RM12 => self.mark_resume(st, rrc),
+            RM13..=RM19 | RM36 => self.verb_resume(st, rm, rrc),
             RM20 => self.ref_min_resume(st, rrc),
             RM21 => self.ref_max_resume(st, rrc),
             RM22 => self.ref_lengths_resume(st, rrc),
@@ -863,10 +860,10 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             RM30 | RM32 | RM205 | RM207 => self.not_max_resume(st, rrc),
             RM33 | RM218 => self.type_min_resume(st, rrc),
             RM34 | RM220 | RM221 => self.type_max_resume(st, rrc),
-            RM35 => flow(Ok(self.scond_resume(rrc))),
-            RM37 => flow(Ok(self.vreverse_resume(st, rrc))),
-            RM38 => flow(self.assert_scs_resume(st, rrc)),
-            RM39 => flow(Ok(self.scs_ket_resume(st, rrc))),
+            RM35 => self.scond_resume(rrc),
+            RM37 => self.vreverse_resume(st, rrc),
+            RM38 => self.assert_scs_resume(st, rrc),
+            RM39 => self.scs_ket_resume(st, rrc),
             RM202 => self.wide_char_min_resume(st, rrc),
             RM203 => self.wide_char_max_resume(st, rrc),
             RM208..=RM216 | RM222..=RM224 => self.prop_min_resume(st, rm, rrc),

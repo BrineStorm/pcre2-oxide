@@ -16,7 +16,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// `OP_RECURSE`. The called group is found by its offset in the code,
     /// which works for groups with the same number. The whole pattern has
     /// the number zero.
-    pub(super) fn recursion(&mut self, st: &mut Stack<'_>) -> StepResult {
+    pub(super) fn recursion(&mut self, st: &mut Stack<'_>) -> Flow {
         let frame = st.fr();
         let bracode = self.link(frame.ecode() + 1);
         let number = if bracode == 0 {
@@ -38,7 +38,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                     && self.mb.last_used_ptr == st.frame(p).recurse_last_used()
                     && self.mb.moptions & PCRE2_DISABLE_RECURSELOOP_CHECK == 0
                 {
-                    return Err(PCRE2_ERROR_RECURSELOOP);
+                    return Err(Stop::Exit(PCRE2_ERROR_RECURSELOOP));
                 }
             }
         }
@@ -49,13 +49,13 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let mut state = current.op_recurse();
         state.set_start_branch(bracode);
         state.set_frame_type(GF_RECURSE | number);
-        Ok(self.rmatch(bracode + self.op_length(bracode), RM11, GF_RECURSE | number))
+        self.rmatch_to(bracode + self.op_length(bracode), RM11, GF_RECURSE | number)
     }
 
     /// `RM11`, after a branch of a called group. A backtracking verb does
     /// not act beyond the call in which it stands, where it fails the whole
     /// call. A verb from after the end of the call is passed back.
-    pub(super) fn recursion_resume(&mut self, st: &mut Stack<'_>, mut rrc: i32) -> Step {
+    pub(super) fn recursion_resume(&mut self, st: &mut Stack<'_>, mut rrc: i32) -> Flow {
         let state = st.fr().op_recurse();
         let (start_branch, frame_type) = (state.start_branch(), state.frame_type());
         let next = start_branch + self.link(start_branch + 1);
@@ -69,18 +69,18 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             {
                 rrc = MATCH_NOMATCH;
             } else {
-                return Step::Return(MATCH_NOMATCH);
+                return FAIL;
             }
         }
 
         if rrc != MATCH_NOMATCH {
-            return Step::Return(rrc);
+            return Err(Stop::Return(rrc));
         }
         st.fm().op_recurse().set_start_branch(next);
         if self.op(next) != OP_ALT {
-            return Step::Return(MATCH_NOMATCH);
+            return FAIL;
         }
-        self.rmatch(next + U::OP_LENGTHS[usize::from(OP_ALT)], RM11, frame_type)
+        self.rmatch_to(next + U::OP_LENGTHS[usize::from(OP_ALT)], RM11, frame_type)
     }
 
     /// `OP_ACCEPT` in a call ends the innermost call. The match goes on
