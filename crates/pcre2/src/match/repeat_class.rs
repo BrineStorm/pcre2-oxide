@@ -31,6 +31,32 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         class_matches(op, fc, data, self.re.char_lists, self.utf)
     }
 
+    /// `OP_CLASS` or `OP_NCLASS` without a repeat, which tests one
+    /// character in the bitmap at `data` as the original does in its loop
+    /// over the least count, pcre2_match.c `OP_CLASS`. The match goes on at
+    /// `end`. The general test of a class costs a call per character.
+    #[inline(always)]
+    fn map_class_once(&mut self, st: &mut Stack<'_>, data: usize, end: usize) -> Flow {
+        if st.fr().eptr() >= self.mb.end_subject {
+            self.scheck_partial(st)?;
+            return FAIL;
+        }
+        let fc = self.next_char(st);
+        let found = match usize::try_from(fc) {
+            Ok(c) if c < 256 => self
+                .code
+                .get(data..)
+                .and_then(|map| U::byte_of(map, c / 8))
+                .is_some_and(|byte| byte & (1 << (c & 7)) != 0),
+            _ => st.fr().op() == OP_NCLASS,
+        };
+        if !found {
+            return FAIL;
+        }
+        st.fm().set_ecode(end);
+        Ok(())
+    }
+
     /// The longest run of up to `count` characters of a class with a bitmap
     /// alone, `OP_CLASS` or `OP_NCLASS`, from the current position, as the
     /// loop of the original over its byte map. The bitmap at `data` is
@@ -109,7 +135,8 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// repeat that may follow.
     pub(super) fn class(&mut self, st: &mut Stack<'_>) -> Flow {
         let start = st.fr().ecode();
-        let (data, end) = match self.op(start) {
+        let op = self.op(start);
+        let (data, end) = match op {
             // The item has its length after the opcode.
             // A length that ends before the data, which only damaged code
             // has, would keep the match at this item.
@@ -124,6 +151,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         };
         let mut ecode = end;
         let repeat = self.op(ecode);
+        if !(OP_CRSTAR..=OP_CRPOSRANGE).contains(&repeat) && matches!(op, OP_CLASS | OP_NCLASS) {
+            return self.map_class_once(st, data, end);
+        }
         let (min, max, reptype) = match repeat {
             OP_CRRANGE | OP_CRMINRANGE | OP_CRPOSRANGE => {
                 let min = self.imm2(ecode + 1);
