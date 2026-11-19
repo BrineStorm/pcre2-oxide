@@ -29,6 +29,7 @@ use crate::match_data::{MatchData, Outcome, Word, WORD_BYTES};
 use crate::memory::{Block, Memory};
 use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF};
 use engine::*;
+use hot::FirstLook;
 
 /// The options that a match accepts, `PUBLIC_MATCH_OPTIONS`.
 pub const PUBLIC_MATCH_OPTIONS: u32 = PCRE2_ANCHORED
@@ -240,6 +241,7 @@ fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         }
     }
 
+    let first_look = Matcher::<U, D>::first_look(re.code);
     let mut matcher = Matcher {
         re: &re,
         code: re.code,
@@ -278,6 +280,8 @@ fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         },
         utf,
         ucp,
+        first_look,
+        first_branch: (first_look == FirstLook::Frame).then_some((1 + U::LINK_SIZE, PCRE2_UNSET)),
         data,
         frame_words,
         ovec_len,
@@ -310,6 +314,16 @@ fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         start_partial = None;
         match_partial = None;
         matcher.mb.hitend = false;
+        // The optimizations of the start read the kind of the newline and
+        // the length of a fixed one, which a match does not change.
+        let at = StartSubject {
+            re: re.header,
+            subject,
+            end_subject,
+            utf,
+            partial: partial != 0,
+            newline,
+        };
         loop {
             // A scan of a substring puts back the end of the subject when it
             // ends. Taking the end from here as well keeps any way out of a
@@ -317,14 +331,6 @@ fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             matcher.mb.end_subject = end_subject;
             matcher.mb.true_end_subject = true_end_subject;
             if re.optimization_flags & PCRE2_OPTIM_START_OPTIMIZE != 0 {
-                let at = StartSubject {
-                    re: re.header,
-                    subject,
-                    end_subject: matcher.mb.end_subject,
-                    utf,
-                    partial: partial != 0,
-                    newline: matcher.mb.newline,
-                };
                 match units.skip(&at, start_match, start_offset, anchored, firstline) {
                     Some(next) => start_match = next,
                     None => {
@@ -352,7 +358,10 @@ fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             mb.skip_arg_count = 0;
 
             matcher.callout_start_match = start_match;
-            rc = matcher.run(&mut frames, start_match);
+            rc = match matcher.fails_at_once(start_match) {
+                Some(rc) => rc,
+                None => matcher.run(&mut frames, start_match),
+            };
 
             let mb = &mut matcher.mb;
             if mb.hitend && start_partial.is_none() {

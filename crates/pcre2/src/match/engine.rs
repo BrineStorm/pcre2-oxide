@@ -243,6 +243,14 @@ pub(crate) struct Matcher<'a, U: CodeUnit, D: Frames + Results<U>> {
     pub mb: MatchBlock,
     pub utf: bool,
     pub ucp: bool,
+    /// The look that a try can have before its first frame is made.
+    pub first_look: super::hot::FirstLook,
+    /// Where the frame of the first branch of the pattern starts in the
+    /// try that `run()` makes next, when that is known before the try: the
+    /// position in the code, and the position in the subject or
+    /// `PCRE2_UNSET` for the start of the try. `fails_at_once()` gives the
+    /// positions after the simple opcodes that it ran.
+    pub first_branch: Option<(usize, usize)>,
     /// The block of results, which gives a larger buffer when the frames
     /// need one and gets the offsets of a match.
     pub data: &'a mut D,
@@ -472,7 +480,9 @@ macro_rules! go {
 /// opcode that goes on with the next one continues the loop at once, as
 /// `break` in a case of the original does. A function that gives the flow
 /// of the opcode made the matches slower by 2 percent on average and a
-/// short match by 7 percent.
+/// short match by 7 percent. Each opcode has its name here, because the
+/// opcodes of a range pattern are told apart by compares after the jump of
+/// the table.
 macro_rules! execute {
     ($core:ident, $st:ident, $op:ident) => {
         match $op {
@@ -482,15 +492,37 @@ macro_rules! execute {
             OP_CHAR => go!($core.char(&mut $st)),
             OP_CHARI => go!($core.chari(&mut $st)),
             OP_NOT | OP_NOTI => go!($core.not(&mut $st, $op)),
-            OP_STAR..=OP_POSUPTOI => go!($core.char_repeat(&mut $st, $op)),
-            OP_NOTSTAR..=OP_NOTPOSUPTOI => go!($core.not_repeat(&mut $st, $op)),
-            OP_TYPESTAR..=OP_TYPEPOSUPTO => go!($core.type_repeat(&mut $st, $op)),
+            OP_STAR | OP_MINSTAR | OP_PLUS | OP_MINPLUS | OP_QUERY | OP_MINQUERY | OP_UPTO
+            | OP_MINUPTO | OP_EXACT | OP_POSSTAR | OP_POSPLUS | OP_POSQUERY | OP_POSUPTO
+            | OP_STARI | OP_MINSTARI | OP_PLUSI | OP_MINPLUSI | OP_QUERYI | OP_MINQUERYI
+            | OP_UPTOI | OP_MINUPTOI | OP_EXACTI | OP_POSSTARI | OP_POSPLUSI | OP_POSQUERYI
+            | OP_POSUPTOI => {
+                go!($core.char_repeat(&mut $st, $op))
+            }
+            OP_NOTSTAR | OP_NOTMINSTAR | OP_NOTPLUS | OP_NOTMINPLUS | OP_NOTQUERY
+            | OP_NOTMINQUERY | OP_NOTUPTO | OP_NOTMINUPTO | OP_NOTEXACT | OP_NOTPOSSTAR
+            | OP_NOTPOSPLUS | OP_NOTPOSQUERY | OP_NOTPOSUPTO | OP_NOTSTARI | OP_NOTMINSTARI
+            | OP_NOTPLUSI | OP_NOTMINPLUSI | OP_NOTQUERYI | OP_NOTMINQUERYI | OP_NOTUPTOI
+            | OP_NOTMINUPTOI | OP_NOTEXACTI | OP_NOTPOSSTARI | OP_NOTPOSPLUSI | OP_NOTPOSQUERYI
+            | OP_NOTPOSUPTOI => {
+                go!($core.not_repeat(&mut $st, $op))
+            }
+            OP_TYPESTAR | OP_TYPEMINSTAR | OP_TYPEPLUS | OP_TYPEMINPLUS | OP_TYPEQUERY
+            | OP_TYPEMINQUERY | OP_TYPEUPTO | OP_TYPEMINUPTO | OP_TYPEEXACT | OP_TYPEPOSSTAR
+            | OP_TYPEPOSPLUS | OP_TYPEPOSQUERY | OP_TYPEPOSUPTO => {
+                go!($core.type_repeat(&mut $st, $op))
+            }
             OP_CLASS | OP_NCLASS | OP_XCLASS | OP_ECLASS => go!($core.class(&mut $st)),
             OP_PROP | OP_NOTPROP => go!($core.prop(&mut $st, $op)),
             OP_EXTUNI => go!($core.extuni(&mut $st)),
-            OP_NOT_DIGIT..=OP_WORDCHAR => go!($core.char_type(&mut $st, $op)),
+            OP_NOT_DIGIT | OP_DIGIT | OP_NOT_WHITESPACE | OP_WHITESPACE | OP_NOT_WORDCHAR
+            | OP_WORDCHAR => {
+                go!($core.char_type(&mut $st, $op))
+            }
             OP_ANYNL => go!($core.anynl(&mut $st)),
-            OP_NOT_HSPACE..=OP_VSPACE => go!($core.space(&mut $st, $op)),
+            OP_NOT_HSPACE | OP_HSPACE | OP_NOT_VSPACE | OP_VSPACE => {
+                go!($core.space(&mut $st, $op))
+            }
             OP_BRA => go!($core.bra(&mut $st)),
             OP_CBRA | OP_SCBRA => go!({
                 let number = $core.imm2($st.fr().ecode() + 1 + U::LINK_SIZE);
@@ -597,6 +629,29 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
         // The offset of the current frame in the buffer, in words.
         let mut f = 0;
+        // The first frame has `OP_BRA` of the whole pattern, which makes a
+        // frame for its first branch, pcre2_match.c `OP_BRA` and
+        // `GROUPLOOP`. When the start of that frame is known, the try
+        // starts in it, with the first frame as the group loop leaves it.
+        if let Some((ecode, eptr)) = self.first_branch {
+            if frame_words < self.frames_ready {
+                first.set_op(OP_BRA);
+                first.set_return_id(RM2);
+                first.op_bra().set_frame_type(0);
+                let Some(mut st) = Stack::at(frames.ready_mut(), 0, frame_words) else {
+                    return PCRE2_ERROR_INTERNAL;
+                };
+                f = frame_words;
+                let branch = Rmatch {
+                    ecode,
+                    eptr,
+                    group: 0,
+                };
+                if let Err(rc) = self.recurse(&mut st, f, branch) {
+                    return rc;
+                }
+            }
+        }
         // The result of the frames after the current one, when the match
         // comes back to it.
         let mut resume = None;

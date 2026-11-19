@@ -3,7 +3,8 @@
 //! looks with them at the first opcode of a new frame. A frame whose first
 //! opcode fails at once changes nothing but the counts of frames, the room
 //! of the frames and the last character looked at, so it is counted
-//! without being made.
+//! without being made. A try at a start position is looked at in the same
+//! way before its first frame is made.
 //!
 //! Every case here gives what the full code of the opcode gives. A case
 //! that the full code treats in a special way, such as the end of the
@@ -43,6 +44,24 @@ pub(super) struct Hot<'a, U: CodeUnit> {
     /// not a partial one.
     pub plain_dot: bool,
     pub newline: Newline,
+}
+
+/// What `fails_at_once()` can do for a pattern, by the first opcode of its
+/// first branch.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum FirstLook {
+    /// Nothing. Only damaged code does not start with `OP_BRA`.
+    No,
+    /// Nothing, as a look would not pay. The first frame of the branch
+    /// starts at its first opcode.
+    Frame,
+    /// The branch starts with a character.
+    Chars,
+    /// The branch starts with another opcode that `simple_unit()` knows.
+    Unit,
+    /// The branch starts with another simple opcode, or with a repeat that
+    /// needs one character.
+    Simple,
 }
 
 /// Makes a table of opcodes with the given ones set.
@@ -162,11 +181,55 @@ impl<'a, U: CodeUnit> Hot<'a, U> {
         U::byte_of(map, (fc / 8) as usize).is_some_and(|byte| byte & (1 << (fc & 7)) != 0)
     }
 
+    /// Runs `OP_CHAR` with a character of one code unit. Gives nothing
+    /// for a character of several code units in UTF mode.
+    #[inline(always)]
+    fn plain_char(&self, ecode: usize, eptr: usize, subject: &[U]) -> Option<Simple> {
+        let (Some(&want), Some(&have)) = (self.code.get(ecode + 1), subject.get(eptr)) else {
+            return Some(Simple::Other);
+        };
+        if self.utf && U::extra_units(want) != 0 {
+            None
+        } else if want == have {
+            Some(Simple::Pass(ecode + 2, eptr + 1))
+        } else {
+            Some(Simple::Fail(eptr + 1))
+        }
+    }
+
+    /// Runs a simple opcode on a character of one code unit: the cases of
+    /// `simple()` that read no more than the code unit and the tables.
+    /// Any other case is left to it. A function that looks with this one
+    /// stays small.
+    #[inline(always)]
+    pub(super) fn simple_unit(&self, op: u8, ecode: usize, eptr: usize, subject: &[U]) -> Simple {
+        match op {
+            OP_CHAR => self
+                .plain_char(ecode, eptr, subject)
+                .unwrap_or(Simple::Other),
+            OP_NOT_DIGIT..=OP_WORDCHAR => match subject.get(eptr) {
+                Some(&unit) if !self.utf || U::extra_units(unit) == 0 => {
+                    if self.has_ctype(op, unit.to_u32()) {
+                        Simple::Pass(ecode + 1, eptr + 1)
+                    } else {
+                        Simple::Fail(eptr + 1)
+                    }
+                }
+                _ => Simple::Other,
+            },
+            // In UTF mode the code units that follow are looked at.
+            OP_ALLANY if !self.utf && eptr < subject.len() => Simple::Pass(ecode + 1, eptr + 1),
+            _ => Simple::Other,
+        }
+    }
+
     /// Runs a simple opcode at a code position and a subject position.
     /// `subject` is the part of the subject that the match may use.
     #[inline(always)]
     pub(super) fn simple(&self, op: u8, ecode: usize, eptr: usize, subject: &[U]) -> Simple {
         match op {
+            // As `plain_char()`, which is written out here: with a call of
+            // it the loops that back off run more instructions.
             OP_CHAR => {
                 let (Some(&want), Some(&have)) = (self.code.get(ecode + 1), subject.get(eptr))
                 else {
@@ -318,6 +381,33 @@ impl<'a, U: CodeUnit> Hot<'a, U> {
                 Simple::Fail(after) => return (ecode, eptr, Some(after)),
                 Simple::Other => return (ecode, eptr, None),
             }
+        }
+    }
+
+    /// Looks at the start of a frame at a code position and a subject
+    /// position. Runs the simple opcodes there and tries a repeat after
+    /// them that needs one character. Gives the positions after the simple
+    /// opcodes, or as an error the position that the frame has when it
+    /// fails in them.
+    #[inline(always)]
+    pub(super) fn look(
+        &self,
+        ecode: usize,
+        eptr: usize,
+        subject: &[U],
+    ) -> Result<(usize, usize), usize> {
+        let (next, after, failed) = self.run_simple(ecode, eptr, subject);
+        let failed = failed.or_else(|| {
+            let op = reader::op(self.code, next);
+            if PEEKABLE[usize::from(op)] {
+                self.repeat_fails(op, next, after, subject)
+            } else {
+                None
+            }
+        });
+        match failed {
+            Some(position) => Err(position),
+            None => Ok((next, after)),
         }
     }
 
@@ -489,25 +579,173 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
         if !PEEKABLE[usize::from(op)] {
             return Ok(Some((ecode, PCRE2_UNSET)));
         }
-        let subject = self.usable();
-        let (next, after, failed) = hot.run_simple(ecode, eptr, subject);
-        let failed = failed.or_else(|| {
-            // A repeat that needs one character may fail on it.
-            let op = reader::op(hot.code, next);
-            if PEEKABLE[usize::from(op)] {
-                hot.repeat_fails(op, next, after, subject)
-            } else {
-                None
-            }
-        });
-        match failed {
-            Some(position) => Ok(if self.virtual_frame(st, position)? {
+        match hot.look(ecode, eptr, self.usable()) {
+            Ok(start) => Ok(Some(start)),
+            Err(position) => Ok(if self.virtual_frame(st, position)? {
                 None
             } else {
                 Some((ecode, PCRE2_UNSET))
             }),
-            None => Ok(Some((next, after))),
         }
+    }
+
+    /// The look that a try of a pattern can have before its first frame.
+    pub(crate) fn first_look(code: &[U]) -> FirstLook {
+        let op = reader::op(code, 1 + U::LINK_SIZE);
+        if reader::op(code, 0) != OP_BRA {
+            FirstLook::No
+        } else if !PEEKABLE[usize::from(op)] {
+            FirstLook::Frame
+        } else if op == OP_CHAR {
+            FirstLook::Chars
+        } else if matches!(op, OP_ALLANY | OP_NOT_DIGIT..=OP_WORDCHAR) {
+            FirstLook::Unit
+        } else if !SIMPLE[usize::from(op)] && reader::op(code, reader::link(code, 1)) != OP_ALT {
+            // The search for the start of a match leaves little for a look
+            // to find in a pattern of one branch that starts with a repeat:
+            // the first character is one that the repeat takes, as a rule.
+            FirstLook::Frame
+        } else {
+            FirstLook::Simple
+        }
+    }
+
+    /// Looks at a try at a start position before its first frame is made,
+    /// and gives its result when every branch of the pattern fails in the
+    /// simple opcodes at its start. The original makes the first frame
+    /// and one more for each branch, pcre2_match.c `OP_BRA` and
+    /// `GROUPLOOP`, and returns no match from each. Here they are counted
+    /// in the same order without being made, as `frame_start()` counts
+    /// one of them. Otherwise gives nothing, and `run()` makes the try.
+    /// When the first branch does not fail, its frame starts after the
+    /// simple opcodes that were run here.
+    #[inline(always)]
+    pub(crate) fn fails_at_once(&mut self, start: usize) -> Option<i32> {
+        let look = self.first_look;
+        if matches!(look, FirstLook::No | FirstLook::Frame) {
+            return None;
+        }
+        self.first_branch = None;
+        // The frame of a branch needs its room, as in `virtual_frame()`.
+        if self.frame_words >= self.frames_ready {
+            return None;
+        }
+        match look {
+            FirstLook::Chars => self.units_fail_at_once::<true>(start),
+            FirstLook::Unit => self.units_fail_at_once::<false>(start),
+            _ => self.branch_fails_at_once(start, 1 + U::LINK_SIZE, start),
+        }
+    }
+
+    /// `fails_at_once()` for a pattern that starts with opcodes on a
+    /// character of one code unit, which are run here. Any other opcode
+    /// has the code that knows them all, which is a function of its own,
+    /// so that this one stays small. With `CHARS` it knows characters
+    /// alone, the most common start of a pattern, and is smaller still.
+    #[inline(never)]
+    fn units_fail_at_once<const CHARS: bool>(&mut self, start: usize) -> Option<i32> {
+        let hot = self.hot();
+        let subject = self.usable();
+        let (mut ecode, mut eptr) = (1 + U::LINK_SIZE, start);
+        let last = loop {
+            let op = reader::op(hot.code, ecode);
+            let done = if !CHARS {
+                hot.simple_unit(op, ecode, eptr, subject)
+            } else if op == OP_CHAR {
+                hot.plain_char(ecode, eptr, subject)
+                    .unwrap_or(Simple::Other)
+            } else {
+                Simple::Other
+            };
+            match done {
+                Simple::Pass(next, after) => (ecode, eptr) = (next, after),
+                Simple::Fail(after) => break after,
+                Simple::Other if !PEEKABLE[usize::from(op)] => {
+                    self.first_branch = Some((ecode, eptr));
+                    return None;
+                }
+                Simple::Other => return self.branch_fails_at_once(start, ecode, eptr),
+            }
+        };
+        self.first_branch_failed(start, last)
+    }
+
+    /// `fails_at_once()` with the first branch at the given positions,
+    /// for any opcode.
+    #[inline(never)]
+    fn branch_fails_at_once(&mut self, start: usize, ecode: usize, eptr: usize) -> Option<i32> {
+        match self.hot().look(ecode, eptr, self.usable()) {
+            Ok(positions) => {
+                self.first_branch = Some(positions);
+                None
+            }
+            Err(last) => self.first_branch_failed(start, last),
+        }
+    }
+
+    /// The end of `fails_at_once()` when the first branch fails with its
+    /// frame at the position `last`. The branches after it have a loop of
+    /// their own, so that a pattern of one branch does not pay for it.
+    #[inline(always)]
+    fn first_branch_failed(&mut self, start: usize, last: usize) -> Option<i32> {
+        // A link of zero, which only damaged code has, is left to the full
+        // code.
+        match reader::link(self.code, 1) {
+            0 => None,
+            next if reader::op(self.code, next) == OP_ALT => {
+                self.branches_fail_at_once(start, next, last)
+            }
+            _ => Some(self.count_failed_try(1, last)),
+        }
+    }
+
+    /// The rest of `fails_at_once()` for the branches from the `OP_ALT`
+    /// at `ecode` on. `last` is the position of the frame of the first
+    /// branch when it returns.
+    #[inline(never)]
+    fn branches_fail_at_once(
+        &mut self,
+        start: usize,
+        mut ecode: usize,
+        mut last: usize,
+    ) -> Option<i32> {
+        let hot = self.hot();
+        let subject = self.usable();
+        let mut branches = 1;
+        loop {
+            let position = hot.look(ecode + 1 + U::LINK_SIZE, start, subject).err()?;
+            last = last.max(position);
+            branches += 1;
+            // A link of zero, which only damaged code has, is left to the
+            // full code.
+            match reader::link(hot.code, ecode + 1) {
+                0 => return None,
+                link => ecode += link,
+            }
+            if reader::op(hot.code, ecode) != OP_ALT {
+                return Some(self.count_failed_try(branches, last));
+            }
+        }
+    }
+
+    /// Counts the frames of a try that `fails_at_once()`: the first frame
+    /// and one for each branch, with the limits in the order of the
+    /// original. `last` is the last position that the branches looked at.
+    #[inline(always)]
+    fn count_failed_try(&mut self, branches: u32, last: usize) -> i32 {
+        if let Err(rc) = self.count_frame(0) {
+            return rc;
+        }
+        for _ in 0..branches {
+            if let Err(rc) = self.count_frame(1) {
+                return rc;
+            }
+        }
+        if last > self.mb.last_used_ptr {
+            self.mb.last_used_ptr = last;
+        }
+        self.mb.callout_flags |= PCRE2_CALLOUT_BACKTRACK;
+        MATCH_NOMATCH
     }
 
     /// `RMATCH` to the rest of the pattern after a minimizing repeat, which

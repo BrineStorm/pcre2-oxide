@@ -1,7 +1,7 @@
 //! The search for a code unit in either of two cases, which the start of a
 //! match uses for its first code unit and for the code unit that a match
-//! requires. The original calls `memchr()` there. Bytes are compared eight
-//! at a time in a word, wider code units one by one.
+//! requires. The original calls `memchr()` there. Bytes are compared a
+//! block at a time, wider code units one by one.
 
 use crate::code_unit::CodeUnit;
 
@@ -17,36 +17,41 @@ pub(crate) fn find_unit<U: CodeUnit>(units: &[U], a: u32, b: u32) -> Option<usiz
     }
 }
 
-/// The first place of `a` or `b` in the bytes. Blocks without either are
-/// passed first, in a loop without a way out, which the compiler turns
-/// into vector compares. The place in the block that has one is then found
-/// eight bytes at a time in a word.
-fn find_byte(bytes: &[u8], a: u8, b: u8) -> Option<usize> {
-    const BLOCK: usize = 32;
-    const ONES: u64 = 0x0101_0101_0101_0101;
-    const HIGHS: u64 = 0x8080_8080_8080_8080;
+/// The first place of `a` or `b` in the whole blocks of `N` bytes at the
+/// start of the bytes, or else the count of the bytes in those blocks. A
+/// block gives a word with a bit for each of its bytes that is one of the
+/// two, which the compiler makes with vector compares.
+#[inline(always)]
+fn find_in_blocks<const N: usize>(bytes: &[u8], a: u8, b: u8) -> Result<usize, usize> {
     let mut offset = 0;
-    for block in bytes.as_chunks::<BLOCK>().0 {
-        let mut found = 0u8;
-        for &byte in block {
-            found |= u8::from(byte == a) | u8::from(byte == b);
+    for block in bytes.as_chunks::<N>().0 {
+        let mut hits = 0u32;
+        for (bit, &byte) in block.iter().enumerate() {
+            hits |= u32::from(byte == a || byte == b) << bit;
         }
-        if found != 0 {
-            break;
-        }
-        offset += BLOCK;
-    }
-    // The high bit of each byte of a word that is zero, and of no byte
-    // before the first of them.
-    let zeros = |word: u64| word.wrapping_sub(ONES) & !word & HIGHS;
-    let (wide_a, wide_b) = (ONES * u64::from(a), ONES * u64::from(b));
-    for &chunk in bytes[offset..].as_chunks::<8>().0 {
-        let word = u64::from_le_bytes(chunk);
-        let hits = zeros(word ^ wide_a) | zeros(word ^ wide_b);
         if hits != 0 {
-            return Some(offset + (hits.trailing_zeros() / 8) as usize);
+            return Ok(offset + hits.trailing_zeros() as usize);
         }
-        offset += 8;
+        offset += N;
+    }
+    Err(offset)
+}
+
+/// The first place of `a` or `b` in the bytes. Blocks of 32 bytes are
+/// passed first, then what is left of them in smaller blocks and at last
+/// byte by byte.
+fn find_byte(bytes: &[u8], a: u8, b: u8) -> Option<usize> {
+    let mut offset = match find_in_blocks::<32>(bytes, a, b) {
+        Ok(found) => return Some(found),
+        Err(passed) => passed,
+    };
+    match find_in_blocks::<16>(&bytes[offset..], a, b) {
+        Ok(found) => return Some(offset + found),
+        Err(passed) => offset += passed,
+    }
+    match find_in_blocks::<8>(&bytes[offset..], a, b) {
+        Ok(found) => return Some(offset + found),
+        Err(passed) => offset += passed,
     }
     bytes[offset..]
         .iter()

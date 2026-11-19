@@ -3,6 +3,7 @@
 //! and the closings from `OP_KET` to `OP_KETRPOS`.
 
 use super::engine::*;
+use super::hot::{Simple, SIMPLE};
 use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::internal::*;
@@ -206,10 +207,57 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         st.fm().op_bra().set_frame_type(frame_type);
         let ecode = st.fr().ecode();
         let branch = ecode + self.op_length(ecode);
-        if !self.branch_worth_a_look(st, branch) {
+        if !SIMPLE[usize::from(self.op(branch))] {
             return self.rmatch(st, branch, RM2, frame_type);
         }
-        self.group_branches(st)
+        self.group_first_branch(st, branch)
+    }
+
+    /// Looks at the branch of a group at `branch`, as `group_branches()`
+    /// does, with the opcodes on a character of one code unit alone. When
+    /// they pass up to an opcode that a look does not know, the frame of
+    /// the branch starts there. When one of them fails, the branch is
+    /// counted as a frame that is not made. Anything else is left to the
+    /// loop over the branches, which is a function of its own, so that
+    /// this one stays small.
+    #[inline(never)]
+    fn group_first_branch(&mut self, st: &mut Stack<'_>, branch: usize) -> Flow {
+        let hot = self.hot();
+        let subject = self.usable();
+        let (mut ecode, mut eptr) = (branch, st.fr().eptr());
+        loop {
+            let op = reader::op(hot.code, ecode);
+            match hot.simple_unit(op, ecode, eptr, subject) {
+                Simple::Pass(next, after) => (ecode, eptr) = (next, after),
+                Simple::Fail(position) if self.virtual_frame(st, position)? => {
+                    if !self.next_branch(st)? {
+                        return FAIL;
+                    }
+                    return self.group_branches(st);
+                }
+                Simple::Other if !self.peekable(ecode) => {
+                    let frame_type = st.fr().op_bra().frame_type();
+                    return self.rmatch_at(st, (ecode, eptr), RM2, frame_type);
+                }
+                // The loop over the branches looks where that can pay.
+                _ if ecode == branch && !self.branch_worth_a_look(st, branch) => {
+                    let frame_type = st.fr().op_bra().frame_type();
+                    return self.rmatch(st, branch, RM2, frame_type);
+                }
+                _ => return self.group_branches(st),
+            }
+        }
+    }
+
+    /// Moves the code position from a branch of a group that failed to
+    /// the next one, as the resume after no match does. False when it was
+    /// the last branch.
+    #[inline(always)]
+    fn next_branch(&mut self, st: &mut Stack<'_>) -> Result<bool, i32> {
+        let ecode = st.fr().ecode();
+        let next = ecode + self.branch_link(ecode)?;
+        st.fm().set_ecode(next);
+        Ok(self.op(next) == OP_ALT)
     }
 
     /// Tries the branch after the opening of a group or after `OP_ALT` at
@@ -225,10 +273,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             if let Some(start) = self.frame_start(st, &hot, branch)? {
                 return self.rmatch_at(st, start, RM2, st.fr().op_bra().frame_type());
             }
-            // As the resume after no match.
-            let next = ecode + self.branch_link(ecode)?;
-            st.fm().set_ecode(next);
-            if self.op(next) != OP_ALT {
+            if !self.next_branch(st)? {
                 return FAIL;
             }
         }
