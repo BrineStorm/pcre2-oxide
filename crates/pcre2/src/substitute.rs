@@ -32,6 +32,10 @@ use std::borrow::BorrowMut;
 use std::ops::Range;
 use std::sync::Arc;
 
+mod plan;
+
+use plan::{Plan, Planning};
+
 /// The most texts of `${n:+text}` and its like that can be nested, half of
 /// `PTR_STACK_SIZE`, which counts two pointers for each.
 const MAX_NESTED_TEXTS: usize = 10;
@@ -390,6 +394,11 @@ impl<U: CodeUnit> Output<'_, U> {
         self.buffer.len() - self.offset
     }
 
+    /// Whether a text of a length can be written.
+    fn has_room(&self, length: usize) -> bool {
+        !self.overflowed && length <= self.left()
+    }
+
     /// Appends a text when there is room for it, `CHECKMEMCPY`.
     fn copy(&mut self, from: &[U]) -> Result<(), i32> {
         let length = from.len();
@@ -558,6 +567,15 @@ struct Substitution<'a, U: CodeUnit> {
     /// there when the case changes again.
     casestart_offset: usize,
     casestart_extra_needed: usize,
+    /// Where the scan goes on after each nested text, and where that text
+    /// of the replacement ends, `ptrstack`. It is cleared once for the
+    /// call, as the original leaves it without a value, pcre2_substitute.c
+    /// 973.
+    stack: [(usize, usize); MAX_NESTED_TEXTS],
+    /// The items of the replacement, once `planning` says that they are
+    /// there.
+    plan: Plan,
+    planning: Planning,
 }
 
 impl<'a, U: CodeUnit> Substitution<'a, U> {
@@ -565,13 +583,23 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
         self.suboptions & bit != 0
     }
 
-    /// Appends a text of the result. The built-in change of case is done
-    /// at once, `CHECKCASECPY_DEFAULT`. For a case callout the text is
-    /// copied and changed later.
+    /// Appends a text of the result. Without a forced case, and for a case
+    /// callout, which changes the text later, this is the copy alone, as
+    /// `CHECKMEMCPY` stands in the code of the original, pcre2_substitute.c
+    /// 638-660.
+    #[inline(always)]
     fn put(&mut self, from: &[U]) -> Result<(), Failure> {
         if self.forcecase.to_case == CASE_NONE || self.case_callout.is_some() {
             return Ok(self.out.copy(from)?);
         }
+        self.put_in_case(from)
+    }
+
+    /// Appends a text in the forced case by the built-in change of case,
+    /// `CHECKCASECPY_DEFAULT`. It is apart from `put()`, so that a copy
+    /// does not pay for its frame.
+    #[inline(never)]
+    fn put_in_case(&mut self, from: &[U]) -> Result<(), Failure> {
         let out = &mut self.out;
         let room = if out.overflowed { 0 } else { out.left() };
         let length = default_case_copy(
@@ -592,16 +620,21 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
     }
 
     /// Lets the case callout change the text that was copied since the
-    /// case was set, `DELAYEDFORCECASE`. After an overflow the text is
+    /// case was set, `DELAYEDFORCECASE`. The test stands at each use, so
+    /// that a replacement without a forced case does not pay for a call.
+    #[inline(always)]
+    fn delayed_force_case(&mut self) -> Result<(), Failure> {
+        match self.case_callout {
+            Some(callout) if self.forcecase.to_case != CASE_NONE => self.force_case(callout),
+            _ => Ok(()),
+        }
+    }
+
+    /// The work of `delayed_force_case()`. After an overflow the text is
     /// gone, and its length is taken as an eighth more plus ten, as a
     /// change of case seldom makes a text longer.
-    fn delayed_force_case(&mut self) -> Result<(), Failure> {
-        let Some(callout) = self.case_callout else {
-            return Ok(());
-        };
-        if self.forcecase.to_case == CASE_NONE {
-            return Ok(());
-        }
+    #[inline(never)]
+    fn force_case(&mut self, callout: CaseCallout<'a, U>) -> Result<(), Failure> {
         let out = &mut self.out;
         let buffered = out.offset.saturating_sub(self.casestart_offset);
         let missing = out.extra_needed.saturating_sub(self.casestart_extra_needed);
@@ -660,14 +693,13 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
     ) -> Result<Next, Failure> {
         let code = self.code;
         let ovector = match_data.ovector();
-        let unknown_unset = self.option(PCRE2_SUBSTITUTE_UNKNOWN_UNSET);
 
         // Of the groups with one name the first one that is set is taken.
         // An unknown name can stand for a group that does not exist.
         let number = match *group {
             Group::Number(number) => number,
             Group::Name(name) => match substring_nametable_scan(code, name) {
-                Err(PCRE2_ERROR_NOSUBSTRING) if unknown_unset => {
+                Err(PCRE2_ERROR_NOSUBSTRING) if self.option(PCRE2_SUBSTITUTE_UNKNOWN_UNSET) => {
                     u32::from(code.real_code().top_bracket) + 1
                 }
                 Err(rc) => return Err(at(rc, ptr)),
@@ -689,6 +721,23 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
                 }
             },
         };
+        self.number_substitute(match_data, number, condition, ptr)
+    }
+
+    /// `group_substitute()` for a group whose number is known, which is
+    /// all of it for a reference by number. It stands in the code of each
+    /// caller, as `GROUP_SUBSTITUTE` does in the original.
+    #[inline(always)]
+    fn number_substitute<D: Results<U> + ?Sized>(
+        &mut self,
+        match_data: &D,
+        number: u32,
+        condition: Option<&Condition>,
+        ptr: usize,
+    ) -> Result<Next, Failure> {
+        let code = self.code;
+        let ovector = match_data.ovector();
+        let unknown_unset = self.option(PCRE2_SUBSTITUTE_UNKNOWN_UNSET);
 
         // A group that is unset is an error, or nothing with
         // PCRE2_SUBSTITUTE_UNSET_EMPTY, unless a condition asks about it.
@@ -1055,7 +1104,6 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
 
         let mut ptr = 0;
         let mut repend = replacement.len();
-        let mut stack = [(0, 0); MAX_NESTED_TEXTS];
         let mut depth = 0;
         loop {
             // At the end of a nested text the scan goes back to where the
@@ -1065,7 +1113,7 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
                     break;
                 }
                 depth -= 1;
-                (ptr, repend) = stack[depth];
+                (ptr, repend) = self.stack[depth];
                 continue;
             }
 
@@ -1097,7 +1145,7 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
                     if depth >= MAX_NESTED_TEXTS {
                         return Err(bad(ptr));
                     }
-                    stack[depth] = (ptr, repend);
+                    self.stack[depth] = (ptr, repend);
                     depth += 1;
                     (ptr, repend) = (start, end);
                 }
@@ -1118,16 +1166,19 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
         contexts: Contexts<'_, U, S>,
     ) -> Result<(i32, usize), Failure> {
         let code = self.code;
+        let defaults = &MatchSettings::default();
         let subject = self.subject;
         let replacement_only = self.option(PCRE2_SUBSTITUTE_REPLACEMENT_ONLY);
 
-        if self.utf && options & PCRE2_NO_UTF_CHECK == 0 {
+        let checked = options & PCRE2_NO_UTF_CHECK == 0;
+        if self.utf && checked {
             if let Err(error) = U::valid_utf(self.replacement) {
                 match_data.set_startchar(error.offset);
                 match_data.set_leftchar(0);
                 return Err(error.code.into());
             }
         }
+        self.planning = Planning::of(self.suboptions, !self.utf || checked);
         if start_offset > subject.len() {
             match_data.set_leftchar(0);
             return Err(PCRE2_ERROR_BADOFFSET.into());
@@ -1146,14 +1197,14 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
                 use_existing_match = false;
                 match_data.rc()
             } else {
-                let mut fresh = None;
-                let mcontext = contexts.get(&mut fresh);
+                let (mut fresh, mut made) = (None, None);
+                let mcontext = contexts.get(&mut fresh, &mut made, defaults);
                 match_in(
                     code,
                     subject,
                     start_offset,
                     options | goptions,
-                    &mcontext,
+                    mcontext,
                     match_data,
                 )
             };
@@ -1193,10 +1244,19 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
             }
             let output_start = self.out.offset;
             let extra_needed_start = self.out.extra_needed;
-            self.expand(match_data)?;
+            // The second match comes after a scan without an error, which
+            // a plan needs.
+            if self.planning == Planning::Wanted && subs > 1 {
+                self.make_plan();
+            }
+            if self.planning == Planning::Ready {
+                self.replay(match_data)?;
+            } else {
+                self.expand(match_data)?;
+            }
 
-            let mut fresh = None;
-            let mcontext = contexts.get(&mut fresh);
+            let (mut fresh, mut made) = (None, None);
+            let mcontext = contexts.get(&mut fresh, &mut made, defaults);
             if let Some(callout) = mcontext.substitute_callout {
                 if !self.out.overflowed {
                     let block = SubstituteCalloutBlock {
@@ -1437,18 +1497,27 @@ impl<U: CodeUnit, S> Copy for Contexts<'_, U, S> {}
 
 impl<'a, U: CodeUnit, S: LiveContext<U>> Contexts<'a, U, S> {
     /// The settings for one use. A context that is made for it stays in
-    /// `slot`.
-    fn get<'b>(self, slot: &'b mut Option<S>) -> MatchSettings<'b, U>
+    /// `slot` and its settings in `made`. Without a context the settings
+    /// are `defaults`, which the substitution makes once, as the original
+    /// reads its default values in place.
+    fn get<'b, 'c>(
+        self,
+        slot: &'b mut Option<S>,
+        made: &'c mut Option<MatchSettings<'b, U>>,
+        defaults: &'c MatchSettings<'b, U>,
+    ) -> &'c MatchSettings<'b, U>
     where
         'a: 'b,
+        'b: 'c,
     {
         match self {
-            Contexts::Fixed(settings) => *settings,
-            Contexts::Live(make) => {
-                *slot = make();
-                slot.as_ref()
-                    .map_or_else(MatchSettings::default, LiveContext::settings)
-            }
+            Contexts::Fixed(settings) => settings,
+            // Nothing is written without a context, so that this costs
+            // no more than the test of the original for one.
+            Contexts::Live(make) => match make() {
+                Some(context) => made.insert(slot.insert(context).settings()),
+                None => defaults,
+            },
         }
     }
 }
@@ -1481,8 +1550,9 @@ fn substitute_in<
 ) -> i32 {
     *blength = PCRE2_UNSET;
     // The case callout is read once at the start, as in the original.
-    let mut first = None;
-    let mcontext = contexts.get(&mut first);
+    let defaults = MatchSettings::default();
+    let (mut first, mut made) = (None, None);
+    let mcontext = contexts.get(&mut first, &mut made, &defaults);
 
     // A partial match cannot be replaced, and the text after one is not
     // known, so a partial match is allowed for the replacement alone.
@@ -1540,6 +1610,9 @@ fn substitute_in<
         forcecase: NO_CASE,
         casestart_offset: 0,
         casestart_extra_needed: 0,
+        stack: [(0, 0); MAX_NESTED_TEXTS],
+        plan: Plan::EMPTY,
+        planning: Planning::Off,
     };
     let run_options = options & !SUBSTITUTE_OPTIONS;
     // Both blocks are of one kind, so one engine matches in either.
@@ -2176,5 +2249,184 @@ mod tests {
             Err((PCRE2_ERROR_NOMEMORY, 16))
         );
         assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    /// What a substitution leaves behind.
+    #[derive(Debug, PartialEq)]
+    struct Outcome {
+        rc: i32,
+        length: usize,
+        buffer: Vec<u8>,
+        /// The return code and the offsets in the match data.
+        data: (i32, Vec<usize>),
+        /// The count, the pairs and the output offsets that each call of
+        /// the substitute callout got.
+        calls: Vec<(u32, u32, [usize; 2])>,
+    }
+
+    /// A substitution in a buffer of a size, by the scan of the
+    /// replacement alone or with a plan, and the number of replacements
+    /// that the plan made. The callout cancels the second substitution
+    /// and makes the fourth the last.
+    fn outcome(
+        code: &Code,
+        subject: &[u8],
+        options: u32,
+        replacement: &[u8],
+        size: usize,
+        (callout, scan): (bool, bool),
+    ) -> (Outcome, usize) {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = Arc::clone(&calls);
+        let mut context = MatchContext::new();
+        if callout {
+            context.set_substitute_callout(Some(Arc::new(
+                move |block: &SubstituteCalloutBlock| {
+                    let call = (block.subscount, block.oveccount, block.output_offsets);
+                    log.lock().unwrap().push(call);
+                    match block.subscount {
+                        2 => 1,
+                        4 => -1,
+                        _ => 0,
+                    }
+                },
+            )));
+        }
+        let mut data = MatchData::from_pattern(code);
+        let mut buffer = vec![0xcd; size];
+        let mut length = 0;
+        plan::SCAN_ALWAYS.set(scan);
+        plan::REPLAYS.set(0);
+        let rc = substitute(
+            code,
+            subject,
+            0,
+            options,
+            Some(&mut data),
+            Some(&context),
+            replacement,
+            &mut buffer,
+            &mut length,
+        );
+        plan::SCAN_ALWAYS.set(false);
+        let calls = calls.lock().unwrap().clone();
+        let outcome = Outcome {
+            rc,
+            length,
+            buffer,
+            data: (data.rc(), data.ovector().to_vec()),
+            calls,
+        };
+        (outcome, plan::REPLAYS.get())
+    }
+
+    #[test]
+    fn a_plan_gives_what_the_scan_gives() {
+        let plain = compile(b"(a)|(b)(c)?", 0, None).unwrap();
+        let utf = compile(r"(a)|(b)(\x{e7})?".as_bytes(), PCRE2_UTF, None).unwrap();
+        let cases = [
+            (&plain, &b"a bc b a-bc"[..]),
+            (&utf, "a b\u{e7} b a-b\u{e7}".as_bytes()),
+        ];
+        let replacements: [&[u8]; 22] = [
+            b"",
+            b"cat",
+            b"$2$1",
+            b"<$1>",
+            b"[$&]$0",
+            b"a$$b$$",
+            b"${2}.${1}",
+            b"$3|$2|$1",
+            b"$003${02}",
+            "\u{e9}$2\u{20ac}$$".as_bytes(),
+            // Eight items, which is the most, and nine.
+            b"$2$2$2$2$2$2$2$2",
+            b"$2$2$2$2$2$2$2$2.",
+            // Groups above the highest one.
+            b"$4",
+            b"-$2$12",
+            b"${9}",
+            // What the scan refuses or handles in its own way.
+            b"$2$",
+            b"$2${2",
+            b"$2$n",
+            b"$2$+$_",
+            b"$2${*MARK}",
+            // Not UTF.
+            b"\xff$2\xc3",
+            b"\xc3$2",
+        ];
+        let flags = [
+            PCRE2_SUBSTITUTE_OVERFLOW_LENGTH,
+            PCRE2_SUBSTITUTE_UNSET_EMPTY,
+            PCRE2_SUBSTITUTE_UNKNOWN_UNSET,
+            PCRE2_SUBSTITUTE_REPLACEMENT_ONLY,
+            PCRE2_NO_UTF_CHECK,
+        ];
+        let mut replays = 0;
+        for (code, subject) in cases {
+            for replacement in replacements {
+                for bits in 0..1 << flags.len() {
+                    let chosen = flags.iter().enumerate();
+                    let options = chosen
+                        .filter(|(index, _)| bits >> index & 1 != 0)
+                        .fold(GLOBAL, |options, (_, flag)| options | flag);
+                    for size in 0..24 {
+                        for callout in [false, true] {
+                            let run = |scan| {
+                                outcome(code, subject, options, replacement, size, (callout, scan))
+                            };
+                            let (scanned, none) = run(true);
+                            let (planned, count) = run(false);
+                            assert_eq!(none, 0);
+                            assert_eq!(
+                                planned, scanned,
+                                "{replacement:?} with {options:#x} in {size}"
+                            );
+                            replays += count;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(replays > 10_000, "{replays}");
+
+        // A plan is made for the second match of a global substitution
+        // whose replacement has up to eight plain items.
+        let unset_empty = GLOBAL | PCRE2_SUBSTITUTE_UNSET_EMPTY;
+        let count = |(code, subject): (&Code, &[u8]), options, replacement: &[u8]| {
+            let (outcome, count) = outcome(code, subject, options, replacement, 64, (false, false));
+            (outcome.rc, count)
+        };
+        assert_eq!(count(cases[0], unset_empty, b"$2$1"), (5, 4));
+        assert_eq!(count(cases[0], unset_empty, b"$2$2$2$2$2$2$2$2"), (5, 4));
+        assert_eq!(count(cases[0], unset_empty, b"$2$2$2$2$2$2$2$2."), (5, 0));
+        assert_eq!(count(cases[0], unset_empty, b"$2$+"), (5, 0));
+        assert_eq!(
+            count(
+                cases[0],
+                unset_empty | PCRE2_SUBSTITUTE_UNKNOWN_UNSET,
+                b"$4"
+            ),
+            (5, 0)
+        );
+        assert_eq!(count(cases[0], unset_empty | EXTENDED, b"$2$1"), (5, 0));
+        let literal = unset_empty | PCRE2_SUBSTITUTE_LITERAL;
+        assert_eq!(count(cases[0], literal, b"$2$1"), (5, 0));
+        assert_eq!(
+            count(cases[0], PCRE2_SUBSTITUTE_UNSET_EMPTY, b"$2$1"),
+            (1, 0)
+        );
+        // In UTF mode the replacement must be checked.
+        let text = "\u{e9}$2".as_bytes();
+        assert_eq!(count(cases[1], unset_empty, text), (5, 4));
+        assert_eq!(
+            count(cases[1], unset_empty | PCRE2_NO_UTF_CHECK, text),
+            (5, 0)
+        );
+        // An error of a group in a later match comes from the plan, with
+        // the offset after the reference.
+        let (later, replays) = outcome(&plain, b"bc b", GLOBAL, b"<$2$3>", 64, (false, false));
+        assert_eq!((later.rc, later.length, replays), (PCRE2_ERROR_UNSET, 5, 1));
     }
 }
