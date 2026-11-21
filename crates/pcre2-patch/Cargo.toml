@@ -1,0 +1,17 @@
+[package]
+# A [patch.crates-io] entry replaces a dependency only with a package of the
+# same name and of a version that meets the requirement of the dependency.
+# So this package has the name and the version of the pcre2 crate whose
+# interface it gives. It stays out of crates.io, where the name is taken.
+name = "pcre2"
+version = "0.2.11"
+description = "The pcre2 crate for a [patch.crates-io] entry, over the pure Rust port of PCRE2"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+doctest = false
+
+[dependencies]
+pcre2-oxide-compat = { path = "../pcre2-compat" }

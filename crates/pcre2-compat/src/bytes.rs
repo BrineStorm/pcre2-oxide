@@ -42,6 +42,12 @@ impl<'s> Match<'s> {
         self.subject.get(self.start..self.end).unwrap_or_default()
     }
 
+    /// The offsets as a pair, for the tests of the `pcre2` crate.
+    #[cfg(test)]
+    fn as_pair(&self) -> (usize, usize) {
+        (self.start, self.end)
+    }
+
     fn new(subject: &'s [u8], start: usize, end: usize) -> Match<'s> {
         Match {
             subject,
@@ -750,3 +756,5 @@ impl<'s> Iterator for CaptureMatches<'_, 's> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod upstream_tests;

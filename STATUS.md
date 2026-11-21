@@ -181,10 +181,13 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   the grep test script of the original for Windows, and every part passes.
   `maint/grep_test.sh` runs RunGrepTest, the script for Unix.
 
-- The interface of the `pcre2` crate 0.2.11 in `crates/pcre2-compat`, a package named
-  `pcre2` over the port. A `[patch.crates-io]` entry with its path or repository builds
-  crates such as `grep-pcre2` of ripgrep without C. JIT behaves as in that crate over a build
-  without JIT. Its iterators end after an error, where that crate repeats the error forever.
+- The interface of the `pcre2` crate 0.2.11 over the port. `crates/pcre2-compat` is the
+  package `pcre2-oxide-compat`, for a dependency renamed to `pcre2`. `crates/pcre2-patch`
+  gives it as the package `pcre2` 0.2.11 for a `[patch.crates-io]` entry, which builds crates
+  such as `grep-pcre2` of ripgrep without C. The tests of the original crate pass, and a test
+  checks every signature of its interface. `maint/compat_check.sh` runs the tests of ripgrep
+  with PCRE2 over the patch, and they pass. JIT behaves as in that crate over a build without
+  JIT. The iterators end after an error, where that crate repeats the error forever.
 
 - The passes of the compiler that the original runs as functions which call themselves run
   in loops with lists of their own. The first levels of a list are arrays on the stack for

@@ -1,11 +1,21 @@
-//! The interface of the `pcre2` crate, version 0.2, over the pure Rust port
-//! of PCRE2. Code written for that crate builds with this one unchanged.
-//! The package has the name `pcre2`, so that a patch replaces the crate in
-//! the dependencies of other crates too:
+//! The interface of the `pcre2` crate 0.2.11 over the pure Rust port of
+//! PCRE2. Code written for that crate builds with this one unchanged when
+//! the dependency takes the old name.
+//!
+//! ```toml
+//! [dependencies]
+//! pcre2 = { package = "pcre2-oxide-compat", version = "..." }
+//! ```
+//!
+//! A crate that depends on `pcre2` through other crates, such as ripgrep
+//! through `grep-pcre2`, needs a patch instead. Cargo patches a crate only
+//! with a package of the same name, so the package `pcre2` in
+//! `crates/pcre2-patch` of the repository of the port gives this crate
+//! under that name.
 //!
 //! ```toml
 //! [patch.crates-io]
-//! pcre2 = { path = "..." }
+//! pcre2 = { git = "..." }
 //! ```
 //!
 //! The port has no JIT. The functions about it behave as the `pcre2` crate

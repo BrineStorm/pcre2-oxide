@@ -6,7 +6,7 @@ version = 4
 name = "pcre2"
 version = "0.2.11"
 dependencies = [
- "pcre2-rs",
+ "pcre2-oxide-compat",
 ]
 
 [[package]]
@@ -21,6 +21,13 @@ name = "pcre2-dll"
 version = "0.0.0"
 dependencies = [
  "pcre2-capi",
+]
+
+[[package]]
+name = "pcre2-oxide-compat"
+version = "0.0.0"
+dependencies = [
+ "pcre2-rs",
 ]
 
 [[package]]
