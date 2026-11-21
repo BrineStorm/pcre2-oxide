@@ -3,6 +3,13 @@
 version = 4
 
 [[package]]
+name = "pcre2"
+version = "0.2.11"
+dependencies = [
+ "pcre2-rs",
+]
+
+[[package]]
 name = "pcre2-capi"
 version = "0.0.0"
 dependencies = [
