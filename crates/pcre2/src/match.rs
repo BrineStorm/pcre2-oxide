@@ -234,7 +234,7 @@ fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         .extend(READY_STEP.max(frame_words))
         .get_mut(..frame_words)
     {
-        Some(first) => first[HEADER_WORDS..].fill(Word::UNSET),
+        Some(first) => unset_captures(&mut first[HEADER_WORDS..]),
         None => {
             data.put(frames, heapframes_size);
             return Err(PCRE2_ERROR_INTERNAL);
@@ -455,13 +455,11 @@ fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     }
 
     // The buffer of the frames goes back to the block for the next match.
-    let Matcher {
-        mb,
-        data,
-        heapframes_size,
-        ..
-    } = matcher;
-    data.put(frames, heapframes_size);
+    // The results are read from the match block where it lies. Taking the
+    // block out of the matcher copies the fields that are read below.
+    matcher.data.put(frames, matcher.heapframes_size);
+    let mb = &matcher.mb;
+    let data = &mut *matcher.data;
 
     let mut outcome = Outcome {
         rc,
@@ -506,10 +504,40 @@ fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     Ok(outcome.rc)
 }
 
+/// Unsets the captures of the first frame, the `memset()` of pcre2_match.c
+/// 7522-7523. They are pairs of offsets. A pattern with up to three groups
+/// has its pairs written here, which takes less than the call.
+#[inline(always)]
+fn unset_captures(captures: &mut [Word]) {
+    // A function of its own, or the compiler joins the stores of the short
+    // vectors with this fill into one call.
+    #[inline(never)]
+    fn fill(captures: &mut [Word]) {
+        captures.fill(Word::UNSET);
+    }
+    const PAIR: [Word; 2] = [Word::UNSET; 2];
+    debug_assert!(captures.len().is_multiple_of(2));
+    match captures.as_chunks_mut::<2>().0 {
+        [] => {}
+        [first] => *first = PAIR,
+        [first, second] => {
+            *first = PAIR;
+            *second = PAIR;
+        }
+        [first, second, third] => {
+            *first = PAIR;
+            *second = PAIR;
+            *third = PAIR;
+        }
+        _ => fill(captures),
+    }
+}
+
 /// What the optimizations of the start read from a match: the header of
 /// the pattern, the subject with its end for this match, and the settings
-/// of the match. A match makes one for each start, so it has no more of
-/// the pattern than it reads.
+/// of the match. A match makes one for each fragment of its subject, and
+/// the tests for a newline are part of their callers, so that the fields
+/// stay in registers and the match writes none of them to memory.
 pub(crate) struct StartSubject<'a, U: CodeUnit = u8> {
     pub re: &'a Header,
     pub subject: &'a [U],
@@ -521,15 +549,26 @@ pub(crate) struct StartSubject<'a, U: CodeUnit = u8> {
 }
 
 impl<U: CodeUnit> StartSubject<'_, U> {
+    /// The newline as a value of its own for a test that is a call. The
+    /// call takes the address of its newline, and with the address of the
+    /// one here the match would keep all these fields in memory.
+    #[inline(always)]
+    fn newline(&self) -> Newline {
+        let Newline { nltype, nllen, nl } = self.newline;
+        Newline { nltype, nllen, nl }
+    }
+
     /// Tests for a newline at a position, `IS_NEWLINE`.
+    #[inline(always)]
     fn is_newline(&self, ptr: usize) -> bool {
         let text = &self.subject[..self.end_subject];
-        self.newline.at(text, ptr, self.utf).is_some()
+        self.newline().at(text, ptr, self.utf).is_some()
     }
 
     /// Tests for a newline before a position, `WAS_NEWLINE`.
+    #[inline(always)]
     fn was_newline(&self, ptr: usize) -> bool {
-        self.newline.before(self.subject, ptr, self.utf).is_some()
+        self.newline().before(self.subject, ptr, self.utf).is_some()
     }
 }
 
@@ -538,49 +577,56 @@ impl<U: CodeUnit> StartSubject<'_, U> {
 /// searches a thousand times more.
 const REQ_CU_MAX: usize = 5000;
 
+/// The other case of a code unit for the optimizations of the start. Only
+/// a caseless unit needs it, so it is a function of its own, and the rest
+/// of `StartUnits::of()` is small enough to be part of a match.
+#[inline(never)]
+fn other_case<U: CodeUnit>(tables: &[u8; TABLES_LENGTH], unit: u32, unicode_case: bool) -> u32 {
+    if unit > 127 && unicode_case {
+        U::from_u32(ucd_othercase(unit)).to_u32()
+    } else if unit < 256 {
+        u32::from(tables[FCC_OFFSET + unit as usize])
+    } else {
+        unit
+    }
+}
+
 /// What the optimizations of the start know from the compiled pattern: the
 /// first code unit of a match in its two cases, the map of the code units
 /// that can start a match, the code unit that a match must have, and
-/// whether a match must start a line. Both matchers use them.
-pub(crate) struct StartUnits {
+/// whether a match must start a line. Both matchers use them. The map
+/// stays in the pattern, as in the original, which reads it there.
+pub(crate) struct StartUnits<'a> {
     first: Option<(u32, u32)>,
-    start_bits: Option<[u8; 32]>,
+    start_bits: Option<&'a [u8; 32]>,
     required: Option<(u32, u32)>,
     startline: bool,
 }
 
-impl StartUnits {
+impl<'a> StartUnits<'a> {
     /// The units of a pattern, at the start of `pcre2_match()`. The code
     /// units are `PCRE2_UCHAR` there, so that a value and the other case
     /// of a character are cut to a code unit, as in the original. The other
     /// case of a code unit above 127 comes from Unicode in UCP mode, and in
     /// 16 and 32 bits also in UTF mode, where such a unit is a character.
     #[inline(always)]
-    pub(crate) fn of<U: CodeUnit>(re: RealCode<'_, U>, utf: bool, ucp: bool) -> Self {
-        let unit_of = |value: u32| U::from_u32(value).to_u32();
+    pub(crate) fn of<U: CodeUnit>(re: RealCode<'a, U>, utf: bool, ucp: bool) -> Self {
         let unicode_case = U::unicode_case(utf, ucp);
-        let other_case = |unit: u32, caseless: bool| {
-            if !caseless {
-                unit
-            } else if unit > 127 && unicode_case {
-                unit_of(ucd_othercase(unit))
-            } else if unit < 256 {
-                u32::from(re.tables[FCC_OFFSET + unit as usize])
+        let cases = |value: u32, caseless: bool| {
+            let unit = U::from_u32(value).to_u32();
+            if caseless {
+                (unit, other_case::<U>(re.tables, unit, unicode_case))
             } else {
-                unit
+                (unit, unit)
             }
         };
-        let first = (re.flags & PCRE2_FIRSTSET != 0).then(|| {
-            let unit = unit_of(re.first_codeunit);
-            (unit, other_case(unit, re.flags & PCRE2_FIRSTCASELESS != 0))
-        });
+        let first = (re.flags & PCRE2_FIRSTSET != 0)
+            .then(|| cases(re.first_codeunit, re.flags & PCRE2_FIRSTCASELESS != 0));
         let startline = re.flags & PCRE2_STARTLINE != 0;
         let start_bits = (first.is_none() && !startline && re.flags & PCRE2_FIRSTMAPSET != 0)
-            .then_some(re.start_bitmap);
-        let required = (re.flags & PCRE2_LASTSET != 0).then(|| {
-            let unit = unit_of(re.last_codeunit);
-            (unit, other_case(unit, re.flags & PCRE2_LASTCASELESS != 0))
-        });
+            .then_some(&re.header.start_bitmap);
+        let required = (re.flags & PCRE2_LASTSET != 0)
+            .then(|| cases(re.last_codeunit, re.flags & PCRE2_LASTCASELESS != 0));
         StartUnits {
             first,
             start_bits,
@@ -636,7 +682,7 @@ impl StartUnits {
                 let ok = start_match < end && {
                     let c = subject[start_match].to_u32();
                     self.first.is_some_and(|(cu, cu2)| c == cu || c == cu2)
-                        || self.start_bits.is_some_and(|bits| Self::in_bits(&bits, c))
+                        || self.start_bits.is_some_and(|bits| Self::in_bits(bits, c))
                 };
                 if !ok {
                     return None;
@@ -669,7 +715,7 @@ impl StartUnits {
                     start_match += 1;
                 }
             }
-        } else if let Some(bits) = &self.start_bits {
+        } else if let Some(bits) = self.start_bits {
             start_match = Self::find_in_bits(&subject[start_match..end], bits)
                 .map_or(end, |found| start_match + found);
             if !matcher.partial && start_match >= matcher.end_subject {
@@ -758,6 +804,31 @@ mod tests {
 
     fn rc(pattern: &[u8], subject: &[u8], options: u32) -> i32 {
         found_with(pattern, subject, options, 0).0
+    }
+
+    #[test]
+    fn captures_of_the_first_frame_are_unset_for_any_count_of_groups() {
+        for groups in 0..6 {
+            let mut captures = vec![Word::default(); 2 * groups];
+            unset_captures(&mut captures);
+            assert!(captures.iter().all(|word| word.whole() == U), "{groups}");
+        }
+        // A match in a buffer that an earlier match left its offsets in.
+        let mut data = MatchData::new(4);
+        let stale = b"(a)(b)(c)|(x)(y)";
+        assert_eq!(run_with(stale, b"abc", 0, 0, &mut data, None).0, 4);
+        for (pattern, offsets) in [
+            (&b"(a)|b"[..], vec![0, 1, U, U]),
+            (b"(a)|(c)|b", vec![0, 1, U, U, U, U]),
+            (b"(a)|(c)|(d)|b", vec![0, 1, U, U, U, U, U, U]),
+        ] {
+            let (rc, found, _) = run_with(pattern, b"b", 0, 0, &mut data, None);
+            assert_eq!(
+                (rc, &found[..offsets.len()]),
+                (1, &offsets[..]),
+                "{pattern:?}"
+            );
+        }
     }
 
     // The expected values come from the library of the original.

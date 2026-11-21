@@ -338,7 +338,7 @@ fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory, D: Results<U> 
 
 /// What the search over the start positions keeps from the start.
 struct Search<'a, U: CodeUnit> {
-    units: StartUnits,
+    units: StartUnits<'a>,
     at: StartSubject<'a, U>,
     anchored: bool,
     firstline: bool,

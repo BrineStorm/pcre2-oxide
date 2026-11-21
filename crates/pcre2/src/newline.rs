@@ -29,27 +29,36 @@ impl Newline {
     /// The form of a newline convention, one of the `PCRE2_NEWLINE_`
     /// values, or `None` for another value. The setup at the start of
     /// `pcre2_compile()`, `pcre2_match()` and `pcre2_dfa_match()`.
+    #[inline]
     pub(crate) fn from_convention(convention: u32) -> Option<Newline> {
-        let fixed = |units: &[u8]| Newline {
-            nltype: NLTYPE_FIXED,
-            nllen: units.len(),
-            nl: [units[0], units.get(1).copied().unwrap_or(0)],
-        };
+        const fn fixed(nllen: usize, nl: [u8; 2]) -> Newline {
+            Newline {
+                nltype: NLTYPE_FIXED,
+                nllen,
+                nl,
+            }
+        }
         // A newline of the other kinds has its length found at each one.
-        let varying = |nltype| Newline {
-            nltype,
-            nllen: 0,
-            nl: [0, 0],
+        const fn varying(nltype: u32) -> Newline {
+            Newline {
+                nltype,
+                nllen: 0,
+                nl: [0, 0],
+            }
+        }
+        // The forms by their convention less one. Every match takes its
+        // form at its start, which a table makes a few loads.
+        const FORMS: [Newline; 6] = {
+            let mut forms = [varying(NLTYPE_ANY); 6];
+            forms[PCRE2_NEWLINE_CR as usize - 1] = fixed(1, [b'\r', 0]);
+            forms[PCRE2_NEWLINE_LF as usize - 1] = fixed(1, [b'\n', 0]);
+            forms[PCRE2_NEWLINE_NUL as usize - 1] = fixed(1, [0, 0]);
+            forms[PCRE2_NEWLINE_CRLF as usize - 1] = fixed(2, *b"\r\n");
+            forms[PCRE2_NEWLINE_ANY as usize - 1] = varying(NLTYPE_ANY);
+            forms[PCRE2_NEWLINE_ANYCRLF as usize - 1] = varying(NLTYPE_ANYCRLF);
+            forms
         };
-        Some(match convention {
-            PCRE2_NEWLINE_CR => fixed(b"\r"),
-            PCRE2_NEWLINE_LF => fixed(b"\n"),
-            PCRE2_NEWLINE_NUL => fixed(b"\0"),
-            PCRE2_NEWLINE_CRLF => fixed(b"\r\n"),
-            PCRE2_NEWLINE_ANY => varying(NLTYPE_ANY),
-            PCRE2_NEWLINE_ANYCRLF => varying(NLTYPE_ANYCRLF),
-            _ => return None,
-        })
+        FORMS.get((convention as usize).wrapping_sub(1)).copied()
     }
 
     /// Tests for a newline at a position. Returns its length in code
@@ -191,6 +200,23 @@ mod tests {
         assert_eq!(was_newline(b"a\xc2\x85", 3, NLTYPE_ANY, true), Some(2));
         assert_eq!(was_newline(b"a\x85", 2, NLTYPE_ANY, false), Some(1));
         assert_eq!(was_newline(b"ab", 0, NLTYPE_ANY, false), None);
+    }
+
+    #[test]
+    fn every_convention_has_its_form() {
+        let form = |convention| {
+            let newline = Newline::from_convention(convention).unwrap();
+            (newline.nltype, newline.nllen, newline.nl)
+        };
+        assert_eq!(form(PCRE2_NEWLINE_CR), (NLTYPE_FIXED, 1, [b'\r', 0]));
+        assert_eq!(form(PCRE2_NEWLINE_LF), (NLTYPE_FIXED, 1, [b'\n', 0]));
+        assert_eq!(form(PCRE2_NEWLINE_CRLF), (NLTYPE_FIXED, 2, *b"\r\n"));
+        assert_eq!(form(PCRE2_NEWLINE_ANY), (NLTYPE_ANY, 0, [0, 0]));
+        assert_eq!(form(PCRE2_NEWLINE_ANYCRLF), (NLTYPE_ANYCRLF, 0, [0, 0]));
+        assert_eq!(form(PCRE2_NEWLINE_NUL), (NLTYPE_FIXED, 1, [0, 0]));
+        for convention in [0, 7, 8, u32::from(u16::MAX), u32::MAX] {
+            assert_eq!(Newline::from_convention(convention), None);
+        }
     }
 
     #[test]
