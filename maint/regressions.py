@@ -82,6 +82,17 @@ CASES = [
     (UCP, rb"\t+\s", 0, b"\t\t\t"),
     (0, rb"\x85+$", 0, b"\x85\x85"),
     (UCP | UTF, rb"[a-z]+[\p{L}\d]", 0, b"abc"),
+    # Capture groups of one branch, which have no frame of their own. A
+    # branch sets groups and fails, with calls, repeats and (*ACCEPT).
+    (0, rb"((a+)(b+))+c\d|aabb", 0, b"aabbaabbc"),
+    (0, rb"(a)(b)(c)(d)\d|(a)(b)", 0, b"abcd"),
+    (0, rb"(?>(a)(b)+)(c)x|abbc", 0, b"abbc"),
+    (0, rb"(a(b)?)(?1)(c)x|abab", 0, b"aacx"),
+    (0, rb"((a)(?2)(b))\1(c)x|aab", 0, b"aabaabc"),
+    (0, rb"(?:(a)(b))+?(c)x|abab", 0, b"ababcx"),
+    (0, rb"(a)(b)(c)", PARTIAL_HARD, b"ab"),
+    (0, rb"((a)(b)(*ACCEPT))(c)|(a)", 0, b"abc"),
+    (0, rb"(?>(a)bc(d))(*scs:(1)(*FAIL))|a", 0, b"abcd"),
     # Pattern conversion, with the extra unit of a negative class.
     ("V", GLOB_NO_WILD_SEPARATOR, b"[!a]", ord("/"), ord("\\")),
     ("V", GLOB, b"**/a[.-0]*", ord("/"), ord("\\")),

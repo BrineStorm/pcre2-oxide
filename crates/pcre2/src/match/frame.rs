@@ -36,10 +36,10 @@ const MARK: usize = 10;
 
 /// The words of a backtracking frame before its vector of offsets: 0
 /// `ecode`, 1 `back_frame`, 2 `rdepth` and `group_frame_type`, 3
-/// `return_id`, `op`, `byte1` and `byte2`, 4 to 7 the union `fields`, 8
-/// `eptr`, 9 `start_match`, 10 `mark`, 11 `recurse_last_used`, 12
-/// `current_recurse` and `capture_last`, 13 `last_group_offset`, 14
-/// `offset_top`.
+/// `return_id`, `op`, `byte1`, `byte2` and `extra`, which the original
+/// does not have, 4 to 7 the union `fields`, 8 `eptr`, 9 `start_match`,
+/// 10 `mark`, 11 `recurse_last_used`, 12 `current_recurse` and
+/// `capture_last`, 13 `last_group_offset`, 14 `offset_top`.
 pub(crate) type Frame = [Word; HEADER_WORDS];
 
 /// A view of a frame. `F` is a shared borrow for reading or a unique one
@@ -83,7 +83,8 @@ frame_fields! {
     0 Whole, ecode, set_ecode;
     /// The distance to the frame to go back to on `RRETURN`, in words.
     1 Whole, back_frame, set_back_frame;
-    /// The count of frames before this one.
+    /// The count of frames before this one in the original. A group that
+    /// the frame runs in place adds one, for the frame of its branch.
     2 Low, rdepth, set_rdepth;
     /// The kind of group that this frame starts, or 0.
     2 High, group_frame_type, set_group_frame_type;
@@ -95,6 +96,11 @@ frame_fields! {
     3 Byte<2>, byte1, set_byte1;
     /// Another small value, such as the length of the other case.
     3 Byte<3>, byte2, set_byte2;
+    /// The count of words after this frame that are the places of the
+    /// groups which the frame runs in place, one frame of words for each.
+    /// The original has the frame of the branch of such a group there. The
+    /// half of the word is padding in the original.
+    3 High, extra, set_extra;
     /// The position in the subject.
     8 Whole, eptr, set_eptr;
     /// The start of the match, which `\K` can move.
@@ -498,8 +504,9 @@ pub(crate) struct Stack<'b> {
     head: &'b mut Frame,
     /// The vector of offsets of the current frame, `Fovector`.
     ovec: &'b mut [Word],
-    /// The words after the current frame: the room for the next frame,
-    /// or the frames that returned to this one.
+    /// The words after the current frame: the places of the groups that
+    /// it runs in place, then the room for the next frame, or the frames
+    /// that returned to this one.
     above: &'b mut [Word],
 }
 
@@ -589,6 +596,22 @@ impl<'b> Stack<'b> {
             self.above.get(self.index_above(at)..)?.first_chunk()?
         };
         Some(View(frame))
+    }
+
+    /// The place of a group that the current frame runs in place, `extra`
+    /// words after the frame. The original has the frame of the branch of
+    /// the group there. The place has the fields that the closing of the
+    /// group reads: the kind of the group, the position at its start and
+    /// the open groups around it. Nothing when the words are not ready.
+    #[inline(always)]
+    pub(crate) fn place(&self, extra: usize) -> Option<FrameRef<'_>> {
+        self.above.get(extra..)?.first_chunk().map(View)
+    }
+
+    /// The place `extra` words after the current frame, for writing.
+    #[inline(always)]
+    pub(crate) fn place_mut(&mut self, extra: usize) -> Option<FrameMut<'_>> {
+        self.above.get_mut(extra..)?.first_chunk_mut().map(View)
     }
 
     /// The vector of offsets of the current frame, `Fovector`.
@@ -687,19 +710,37 @@ impl<'b> Stack<'b> {
     /// loop of the engine stays free of the code of the copy.
     #[inline(never)]
     pub(super) fn new_frame(&mut self) -> Option<FrameMut<'_>> {
-        let words = HEADER_WORDS + self.ovec.len();
-        let (frame, _) = self.above.split_at_mut_checked(words)?;
-        let (head, vector) = frame.split_first_chunk_mut::<HEADER_WORDS>()?;
-        head[TAIL..].copy_from_slice(&self.head[TAIL..]);
-        // A vector has two words for each group. The pairs are copied one
-        // by one, which is shorter than a call of memcpy() for the few
-        // groups that most patterns have.
-        let (pairs, _) = vector.as_chunks_mut::<2>();
-        for (to, from) in pairs.iter_mut().zip(self.ovec.as_chunks::<2>().0) {
-            *to = *from;
-        }
-        Some(View(head))
+        copy_frame(self.head, self.ovec, self.above)
     }
+
+    /// `new_frame()` for a frame that runs groups in place. The new frame
+    /// comes after the `extra` words of their places, where the original
+    /// has it. It is a function of its own so that a frame without such
+    /// groups does not pay for the step over them.
+    #[inline(never)]
+    pub(super) fn new_frame_after(&mut self, extra: usize) -> Option<FrameMut<'_>> {
+        copy_frame(self.head, self.ovec, self.above.get_mut(extra..)?)
+    }
+}
+
+/// Copies the part of a frame that a new frame starts with, the fields
+/// from `eptr` on and the vector of offsets, to the start of the words
+/// `above`, and gives the new frame. Nothing when the words have no room
+/// for it.
+#[inline(always)]
+fn copy_frame<'a>(from: &Frame, ovec: &[Word], above: &'a mut [Word]) -> Option<FrameMut<'a>> {
+    let words = HEADER_WORDS + ovec.len();
+    let (frame, _) = above.split_at_mut_checked(words)?;
+    let (head, vector) = frame.split_first_chunk_mut::<HEADER_WORDS>()?;
+    head[TAIL..].copy_from_slice(&from[TAIL..]);
+    // A vector has two words for each group. The pairs are copied one
+    // by one, which is shorter than a call of memcpy() for the few
+    // groups that most patterns have.
+    let (pairs, _) = vector.as_chunks_mut::<2>();
+    for (to, from) in pairs.iter_mut().zip(ovec.as_chunks::<2>().0) {
+        *to = *from;
+    }
+    Some(View(head))
 }
 
 /// The first frame of the buffer, where a match starts. Nothing when the
@@ -822,6 +863,52 @@ mod tests {
         assert_eq!(buffer[2 * words + HEADER_WORDS].whole(), 10);
     }
 
+    #[test]
+    fn a_place_is_in_the_words_after_the_frame() {
+        // Four frames of words after the first frame: two places and the
+        // room for one frame after them.
+        let words = HEADER_WORDS + 4;
+        let mut buffer = vec![Word::default(); 4 * words];
+        for (n, word) in buffer.iter_mut().enumerate() {
+            word.set_whole(n);
+        }
+        let mut st = Stack::at(&mut buffer, 0, words).unwrap();
+        // A place starts where the original has the frame of the branch.
+        for extra in [0, words, 2 * words] {
+            assert_eq!(st.place(extra).unwrap().ecode(), words + extra);
+            assert_eq!(st.frame(words + extra).ecode(), words + extra);
+        }
+        // The last place that fits ends with the buffer.
+        let last = 3 * words - HEADER_WORDS;
+        assert_eq!(st.place(last).unwrap().offset_top(), 4 * words - 1);
+        for outside in [last + 1, 3 * words, usize::MAX] {
+            assert!(st.place(outside).is_none());
+            assert!(st.place_mut(outside).is_none());
+        }
+
+        // A place takes the fields of the start of a group, and the words
+        // around them stay as they are.
+        let mut place = st.place_mut(words).unwrap();
+        place.set_back_frame(0);
+        place.set_eptr(7);
+        assert_eq!(st.frame(2 * words).eptr(), 7);
+        assert_eq!(st.place(0).unwrap().eptr(), words + TAIL);
+
+        // The new frame comes after the places, with the tail of the
+        // current frame, and leaves them alone.
+        assert!(st.new_frame_after(2 * words + 1).is_none());
+        assert!(st.new_frame_after(usize::MAX).is_none());
+        st.new_frame_after(2 * words).unwrap().set_ecode(99);
+        let whole = |at: usize| buffer[at].whole();
+        assert_eq!(whole(3 * words), 99);
+        assert_eq!(whole(3 * words + TAIL), TAIL);
+        assert_eq!(whole(4 * words - 1), words - 1);
+        assert_eq!(whole(2 * words + TAIL), 7);
+        assert_eq!(whole(2 * words + 1), 0);
+        assert_eq!(whole(3 * words - 1), 3 * words - 1);
+        assert_eq!(whole(words), words);
+    }
+
     /// A pair of `uint32_t` as the word that has them in the order of
     /// their addresses.
     fn pair(first: u32, second: u32) -> u64 {
@@ -892,9 +979,12 @@ mod tests {
         view.set_capture_last(14);
         view.set_last_group_offset(15);
         view.set_offset_top(16);
+        // The count of words of the places is in the half of word 3 that
+        // is padding in the original.
+        view.set_extra(17);
         let words: Vec<u64> = frame.iter().map(|word| word.whole() as u64).collect();
         let bytes = u64::from(u32::from_ne_bytes([5, 6, 7, 8]));
-        assert_eq!(words[..FIELDS], [1, 2, pair(3, 4), pair(bytes as u32, 0)]);
+        assert_eq!(words[..FIELDS], [1, 2, pair(3, 4), pair(bytes as u32, 17)]);
         assert_eq!(words[FIELDS..TAIL], [0; 4]);
         assert_eq!(words[TAIL..], [9, 10, 11, 12, pair(13, 14), 15, 16]);
 
@@ -905,6 +995,15 @@ mod tests {
         );
         assert_eq!((view.rdepth(), view.group_frame_type()), (3, 4));
         assert_eq!((view.current_recurse(), view.capture_last()), (13, 14));
+        assert_eq!(view.extra(), 17);
+        // The bytes beside the count keep their values.
+        View(&mut frame).set_extra(u32::MAX);
+        let view = View(&frame);
+        assert_eq!(
+            (view.return_id(), view.op(), view.byte1(), view.byte2()),
+            (5, 6, 7, 8)
+        );
+        assert_eq!(view.extra(), u32::MAX);
 
         // A frame without a mark has the null pointer of the original.
         assert_eq!(view.mark(), Some(11));

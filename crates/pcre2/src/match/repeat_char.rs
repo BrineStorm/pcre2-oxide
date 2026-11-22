@@ -334,7 +334,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// made.
     #[inline(never)]
     fn char_back_loop(&mut self, st: &mut Stack<'_>, caseless: bool) -> Flow {
-        let hot = self.hot();
+        let hot = self.hot_in(st);
         loop {
             if st.fr().eptr() <= st.fr().char_repeat().start_eptr() {
                 return Ok(());

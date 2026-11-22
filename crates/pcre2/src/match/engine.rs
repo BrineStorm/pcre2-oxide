@@ -268,10 +268,15 @@ pub(crate) struct Matcher<'a, U: CodeUnit, D: Frames + Results<U>> {
     pub assert_accept_frame: Option<usize>,
     /// The frame that goes on after `Stop::Jump`.
     pub jump_to: usize,
+    /// A capture group of one branch runs in the frame that opens it. Not
+    /// in a pattern with (*ACCEPT), which has a frame for each group as in
+    /// the original: after a callout that returns the code of an (*ACCEPT)
+    /// the match reads the frame of an earlier one, wherever it is.
+    pub in_place: bool,
     /// The end of the branch before the closing of a group.
     pub branch_end: Option<usize>,
     /// The arguments of the last `Stop::Recurse`.
-    pub rmatch: std::cell::Cell<Rmatch>,
+    pub rmatch: Rmatch,
     /// The callout function of the match context, the part of the subject
     /// that callouts see and the start of the current try.
     pub callout: Option<&'a super::callout::CalloutFn<U>>,
@@ -290,11 +295,11 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     #[inline(always)]
     pub fn rmatch(&mut self, st: &mut Stack<'_>, ecode: usize, rm: u8, group: u32) -> Flow {
         st.fm().set_return_id(rm);
-        self.rmatch.set(Rmatch {
+        self.rmatch = Rmatch {
             ecode,
             eptr: PCRE2_UNSET,
             group,
-        });
+        };
         Err(Stop::Recurse)
     }
 
@@ -309,7 +314,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         group: u32,
     ) -> Flow {
         st.fm().set_return_id(rm);
-        self.rmatch.set(Rmatch { ecode, eptr, group });
+        self.rmatch = Rmatch { ecode, eptr, group };
         Err(Stop::Recurse)
     }
 
@@ -524,10 +529,7 @@ macro_rules! execute {
                 go!($core.space(&mut $st, $op))
             }
             OP_BRA => go!($core.bra(&mut $st)),
-            OP_CBRA | OP_SCBRA => go!({
-                let number = $core.imm2($st.fr().ecode() + 1 + U::LINK_SIZE);
-                $core.group_loop(&mut $st, GF_CAPTURE | number)
-            }),
+            OP_CBRA | OP_SCBRA => go!($core.capture_group(&mut $st)),
             OP_ONCE | OP_SCRIPT_RUN | OP_SBRA => go!($core.group_loop(&mut $st, GF_NOCAPTURE)),
             OP_ALT => go!($core.alt(&mut $st)),
             OP_RECURSE => go!($core.recursion(&mut $st)),
@@ -613,6 +615,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             return PCRE2_ERROR_INTERNAL;
         };
         first.set_rdepth(0);
+        first.set_extra(0);
         first.set_capture_last(0);
         first.set_current_recurse(RECURSE_UNSET);
         first.set_start_match(start_eptr);
@@ -676,29 +679,51 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                     }
                 };
                 match stop {
-                    Stop::Recurse if f + frame_words < self.frames_ready => {
-                        f += frame_words;
-                        if let Err(rc) = self.recurse(&mut st, f, self.rmatch.get()) {
-                            return rc;
+                    // The new frame comes after the places of the groups
+                    // that the current one runs in place.
+                    Stop::Recurse => {
+                        let extra = st.fr().extra() as usize;
+                        if extra == 0 {
+                            if f + frame_words < self.frames_ready {
+                                f += frame_words;
+                                if let Err(rc) = self.recurse(&mut st, f, self.rmatch) {
+                                    return rc;
+                                }
+                                continue;
+                            }
+                        } else if f + frame_words + extra < self.frames_ready {
+                            f += frame_words + extra;
+                            if let Err(rc) = self.recurse_after(&mut st, extra, self.rmatch) {
+                                return rc;
+                            }
+                            continue;
                         }
-                        continue;
+                        Whole::Recurse
                     }
-                    Stop::Recurse => Whole::Recurse,
                     // RETURN_SWITCH of the original.
                     Stop::Return(rrc) => {
                         let frame = st.fr();
-                        let (eptr, rdepth, back_frame) =
-                            (frame.eptr(), frame.rdepth(), frame.back_frame());
+                        let (eptr, extra, back_frame) =
+                            (frame.eptr(), frame.extra(), frame.back_frame());
                         if eptr > self.mb.last_used_ptr {
                             self.mb.last_used_ptr = eptr;
                         }
-                        if rdepth == 0 {
-                            return rrc;
+                        // The frames of the groups that this one ran in
+                        // place return after it in the original, each
+                        // from the start of its group.
+                        if extra != 0 {
+                            self.passed_starts(&st, extra as usize);
                         }
-                        match f.checked_sub(back_frame) {
-                            Some(back) => f = back,
-                            None => return PCRE2_ERROR_INTERNAL,
+                        // A frame goes back to a frame before it. The first
+                        // frame, at the start of the buffer, has none, and
+                        // its return ends the try. Its depth does not tell
+                        // it, as a frame that ran a group in place has the
+                        // depth of the frame of the branch.
+                        let back = f.wrapping_sub(back_frame);
+                        if back >= f {
+                            return if f == 0 { rrc } else { PCRE2_ERROR_INTERNAL };
                         }
+                        f = back;
                         self.mb.callout_flags |= PCRE2_CALLOUT_BACKTRACK;
                         resume = Some(rrc);
                         continue;
@@ -731,11 +756,56 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             return Err(PCRE2_ERROR_INTERNAL);
         };
         frame.set_rdepth(rdepth);
+        frame.set_extra(0);
         start_frame(&mut frame, (n, self.frame_words), ecode, group);
         if eptr != PCRE2_UNSET {
             frame.set_eptr(eptr);
         }
         self.count_frame(rdepth)
+    }
+
+    /// `recurse()` from a frame that runs groups in place. The new frame
+    /// comes after the `extra` words of their places, and its way back
+    /// leads over them.
+    #[inline(always)]
+    fn recurse_after(&mut self, st: &mut Stack<'_>, extra: usize, args: Rmatch) -> Result<(), i32> {
+        let Rmatch { ecode, eptr, group } = args;
+        let rdepth = st.fr().rdepth() + 1;
+        let back = self.frame_words + extra;
+        let n = st.f() + back;
+        let Some(mut frame) = st.new_frame_after(extra) else {
+            return Err(PCRE2_ERROR_INTERNAL);
+        };
+        frame.set_rdepth(rdepth);
+        frame.set_extra(0);
+        start_frame(&mut frame, (n, back), ecode, group);
+        if eptr != PCRE2_UNSET {
+            frame.set_eptr(eptr);
+        }
+        self.count_frame(rdepth)
+    }
+
+    /// The returns of the frames of the original that the current frame
+    /// stands for, one for each group that it ran in place,
+    /// pcre2_match.c `RETURN_SWITCH`. Each notes the start of its group as
+    /// the last character looked at, and a backtrack for the callouts.
+    /// `extra` is the count of words of the places of the frame.
+    #[inline(never)]
+    fn passed_starts(&mut self, st: &Stack<'_>, extra: usize) {
+        // The first place tells where the starts that count begin. The
+        // closing of an atomic group or of an assertion in this frame
+        // dropped the frames of the groups before it.
+        let mut at = st.place(0).map_or(extra, |first| first.start_match());
+        while at < extra {
+            if let Some(place) = st.place(at) {
+                let start = place.eptr();
+                if start > self.mb.last_used_ptr {
+                    self.mb.last_used_ptr = start;
+                }
+            }
+            at += self.frame_words;
+        }
+        self.mb.callout_flags |= PCRE2_CALLOUT_BACKTRACK;
     }
 
     /// Does what the opcodes cannot do on a view of one frame, with the
@@ -750,13 +820,23 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         whole: Whole,
     ) -> Result<usize, i32> {
         match whole {
+            // The room is made where the new frame goes, after the
+            // places of the groups that the current one runs in place.
             Whole::Recurse => {
-                let n = f + self.frame_words;
+                let extra = match Stack::at(frames.ready_mut(), f, self.frame_words) {
+                    Some(st) => st.fr().extra() as usize,
+                    None => return Err(PCRE2_ERROR_INTERNAL),
+                };
+                let n = f + self.frame_words + extra;
                 self.make_room(frames, n)?;
                 let Some(mut st) = Stack::at(frames.ready_mut(), f, self.frame_words) else {
                     return Err(PCRE2_ERROR_INTERNAL);
                 };
-                self.recurse(&mut st, n, self.rmatch.get())?;
+                if extra == 0 {
+                    self.recurse(&mut st, n, self.rmatch)?;
+                } else {
+                    self.recurse_after(&mut st, extra, self.rmatch)?;
+                }
                 Ok(n)
             }
             // The opcode that asked comes again and finds the result.

@@ -417,7 +417,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// made.
     #[inline(never)]
     fn type_back_loop(&mut self, st: &mut Stack<'_>) -> Flow {
-        let hot = self.hot();
+        let hot = self.hot_in(st);
         loop {
             if st.fr().eptr() <= st.fr().type_repeat().start_eptr() {
                 return Ok(());

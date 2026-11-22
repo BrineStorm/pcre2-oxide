@@ -44,6 +44,10 @@ pub(super) struct Hot<'a, U: CodeUnit> {
     /// not a partial one.
     pub plain_dot: bool,
     pub newline: Newline,
+    /// The buffer has the room for a frame after the current one, which
+    /// `frame_start()` asks for. Only `hot_in()` tells, and `hot()` says
+    /// no, so that the frame is made.
+    pub room: bool,
 }
 
 /// What `fails_at_once()` can do for a pattern, by the first opcode of its
@@ -519,7 +523,26 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
             ucp: self.ucp,
             plain_dot: self.mb.partial == 0 && self.mb.newline.nltype == NLTYPE_FIXED,
             newline: self.mb.newline,
+            room: false,
         }
+    }
+
+    /// `hot()` for a loop in the frame of `st` that makes no frame and
+    /// opens no group. The room for a frame after the current one does
+    /// not change in such a loop, so it is looked up once.
+    #[inline(always)]
+    pub(super) fn hot_in(&self, st: &Stack<'_>) -> Hot<'a, U> {
+        Hot {
+            room: self.room_after(st),
+            ..self.hot()
+        }
+    }
+
+    /// Tells whether the buffer has the room for a frame after the current
+    /// one and the places of the groups that it runs in place.
+    #[inline(always)]
+    fn room_after(&self, st: &Stack<'_>) -> bool {
+        st.f() + self.frame_words + (st.fr().extra() as usize) < self.frames_ready
     }
 
     /// The part of the subject that the match may use.
@@ -538,16 +561,23 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
     /// original does and comes to the same failure.
     #[inline(always)]
     pub(super) fn virtual_frame(&mut self, st: &Stack<'_>, after: usize) -> Result<bool, i32> {
-        if st.f() + self.frame_words >= self.frames_ready {
+        if !self.room_after(st) {
             return Ok(false);
         }
+        self.count_virtual(st, after)?;
+        Ok(true)
+    }
+
+    /// The count of `virtual_frame()`, when the frame has its room.
+    #[inline(always)]
+    fn count_virtual(&mut self, st: &Stack<'_>, after: usize) -> Result<(), i32> {
         let rdepth = st.fr().rdepth() + 1;
         self.count_frame(rdepth)?;
         if after > self.mb.last_used_ptr {
             self.mb.last_used_ptr = after;
         }
         self.mb.callout_flags |= PCRE2_CALLOUT_BACKTRACK;
-        Ok(true)
+        Ok(())
     }
 
     /// Tells whether `frame_start()` knows the opcode at `ecode`.
@@ -588,6 +618,7 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
     /// opcodes at the start of the new frame, which change nothing but the
     /// positions. Gives nothing when the frame fails in them, and counts
     /// it then. Otherwise gives the positions at which the frame starts.
+    /// `hot` is from `hot_in()` for the frame of `st`.
     #[inline(always)]
     pub(super) fn frame_start(
         &mut self,
@@ -602,11 +633,11 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
         }
         match hot.look(ecode, eptr, self.usable()) {
             Ok(start) => Ok(Some(start)),
-            Err(position) => Ok(if self.virtual_frame(st, position)? {
-                None
-            } else {
-                Some((ecode, PCRE2_UNSET))
-            }),
+            Err(position) if hot.room => {
+                self.count_virtual(st, position)?;
+                Ok(None)
+            }
+            Err(_) => Ok(Some((ecode, PCRE2_UNSET))),
         }
     }
 
@@ -773,7 +804,7 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
         rm: u8,
         next: impl Fn(&mut Self, &mut Stack<'_>) -> Flow,
     ) -> Flow {
-        let hot = self.hot();
+        let hot = self.hot_in(st);
         loop {
             if let Some(start) = self.rest_start(st, &hot)? {
                 return self.rmatch_at(st, start, rm, 0);

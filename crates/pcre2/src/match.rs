@@ -387,6 +387,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         frames_ready: 0,
         assert_accept_frame: None,
         jump_to: 0,
+        in_place: re.flags & PCRE2_HASACCEPT == 0,
         branch_end: None,
         rmatch: Default::default(),
         callout: settings.callout,
@@ -1067,6 +1068,123 @@ mod tests {
         assert_eq!(found(b"(a|b)*+c", b"abc"), (2, vec![0, 3, 1, 2], (0, 3)));
         assert_eq!(found(b"(?:x)?+y", b"xy"), (1, vec![0, 2], (0, 2)));
         assert_eq!(found(b"(a|)*+b", b"aab"), (2, vec![0, 3, 2, 2], (0, 3)));
+    }
+
+    /// The return code, the pairs of offsets that it counts and the
+    /// leftmost and the rightmost code unit looked at.
+    fn found_pairs(pattern: &[u8], subject: &[u8]) -> Found {
+        let (rc, mut offsets, used) = found(pattern, subject);
+        offsets.truncate(2 * usize::try_from(rc).unwrap_or(0));
+        (rc, offsets, used)
+    }
+
+    #[test]
+    fn capture_groups_of_one_branch_match_like_the_original() {
+        // A capture group of one branch has no frame of its own. A branch
+        // sets groups and fails, and the next branch matches: the groups
+        // of the failed branch are unset, and the last character looked
+        // at is the one of the original, which returns from a frame at
+        // the start of each group. The answers are the ones of the
+        // original.
+        type Case = (
+            &'static [u8],
+            &'static [u8],
+            i32,
+            &'static [usize],
+            (usize, usize),
+        );
+        #[rustfmt::skip]
+        let cases: &[Case] = &[
+            (br"((a+)(b+))+c\d|aabb", b"aabbc", 1, &[0, 4], (0, 5)),
+            (br"((a+)(b+))+c\d|aabb", b"aabbaabbc1", 4, &[0, 10, 4, 8, 4, 6, 6, 8], (0, 10)),
+            (br"((a+)(b+))+c\d|aabb", b"xaabb", 1, &[1, 5], (1, 5)),
+            (br"(a)(b)(c)(d)\d|(a)(b)", b"abcd", 7, &[0, 2, U, U, U, U, U, U, U, U, 0, 1, 1, 2], (0, 4)),
+            (br"(a)(b)(c)(d)\d|(a)(b)", b"abcd5", 5, &[0, 5, 0, 1, 1, 2, 2, 3, 3, 4], (0, 5)),
+            (br"(a)(b)(c)(d)\d|(a)(b)", b"xab", 7, &[1, 3, U, U, U, U, U, U, U, U, 1, 2, 2, 3], (1, 3)),
+            (b"(?>(a)(b)+)(c)x|abbc", b"abbc", 1, &[0, 4], (0, 4)),
+            (b"(?>(a)(b)+)(c)x|abbc", b"abbcx", 4, &[0, 5, 0, 1, 2, 3, 3, 4], (0, 5)),
+            (b"(a(b)?)(?1)(c)x|abab", b"ababc", 1, &[0, 4], (0, 5)),
+            (b"(a(b)?)(?1)(c)x|abab", b"ababcx", 4, &[0, 6, 0, 2, 1, 2, 4, 5], (0, 6)),
+            (b"(a(b)?)(?1)(c)x|abab", b"aacx", 4, &[0, 4, 0, 1, U, U, 2, 3], (0, 4)),
+            (b"(a(b)?)(?1)(c)x|abab", b"abab", 1, &[0, 4], (0, 4)),
+            (br"((a)(?2)(b))\1(c)x|aab", b"aabaabc", 1, &[0, 3], (0, 7)),
+            (br"((a)(?2)(b))\1(c)x|aab", b"aabaabcx", 5, &[0, 8, 0, 3, 0, 1, 2, 3, 6, 7], (0, 8)),
+            (br"((a)(?2)(b))\1(c)x|aab", b"aab", 1, &[0, 3], (0, 3)),
+            (b"(?:(a)(b))+?(c)x|abab", b"ababc", 1, &[0, 4], (0, 5)),
+            (b"(?:(a)(b))+?(c)x|abab", b"ababcx", 4, &[0, 6, 2, 3, 3, 4, 4, 5], (0, 6)),
+            (b"(?:(a)(b))+?(c)x|abab", b"abcx", 4, &[0, 4, 0, 1, 1, 2, 2, 3], (0, 4)),
+            (b"(?:(a)(b))+?(c)x|abab", b"abab", 1, &[0, 4], (0, 4)),
+            // A pattern with (*ACCEPT) has a frame for each group.
+            (b"(a)(b(*ACCEPT)c)(d)|x", b"ab", 3, &[0, 2, 0, 1, 1, 2], (0, 2)),
+            (b"(a)(b(*ACCEPT)c)(d)|x", b"abcd", 3, &[0, 2, 0, 1, 1, 2], (0, 2)),
+            (b"(a)(b(*ACCEPT)c)(d)|x", b"x", 1, &[0, 1], (0, 1)),
+            (b"((a)(b)(*ACCEPT))(c)|(a)", b"abc", 4, &[0, 2, 0, 2, 0, 1, 1, 2], (0, 2)),
+            (b"((a)(b)(*ACCEPT))(c)|(a)", b"a", 6, &[0, 1, U, U, U, U, U, U, U, U, 0, 1], (0, 1)),
+            (b"(a)(?=(b)(*ACCEPT)c)(b)x|ab", b"abx", 4, &[0, 3, 0, 1, 1, 2, 1, 2], (0, 3)),
+            (b"(a)(?=(b)(*ACCEPT)c)(b)x|ab", b"ab", 1, &[0, 2], (0, 2)),
+            // A scan of a substring moves the position back, so the start
+            // of a group is the last character that its frame looked at.
+            // The closing of an atomic group or of an assertion drops the
+            // frames of the groups inside it.
+            (b"(?:(a)bcd(e(*scs:(1)(*FAIL)))|a)", b"abcde", 1, &[0, 1], (0, 4)),
+            (b"(?>(a)bc(d))(*scs:(1)(*FAIL))|a", b"abcd", 1, &[0, 1], (0, 1)),
+            (b"(?>(a)bc)(d)(*scs:(1)(*FAIL))|a", b"abcd", 1, &[0, 1], (0, 3)),
+            (b"(?=(a)bc(d))(*scs:(1)(*FAIL))|a", b"abcd", 1, &[0, 1], (0, 4)),
+        ];
+        for &(pattern, subject, rc, offsets, used) in cases {
+            assert_eq!(
+                found_pairs(pattern, subject),
+                (rc, offsets.to_vec(), used),
+                "{} on {}",
+                pattern.escape_ascii(),
+                subject.escape_ascii()
+            );
+        }
+        assert_eq!(rc(b"(?>(a)(b)+)(c)x|abbc", b"ab", 0), PCRE2_ERROR_NOMATCH);
+    }
+
+    #[test]
+    fn capture_groups_of_one_branch_count_as_frames_for_the_limits() {
+        // The least match limit, depth limit and heap limit in KiB that
+        // give the result, and the error below each of them, as in the
+        // original. A group that runs in place counts as the frame that
+        // the original makes for its branch, and the frames after it have
+        // the places of the original in the buffer.
+        type Least = (u32, i32);
+        type Case = (&'static [u8], &'static [u8], i32, [Least; 3]);
+        let cases: &[Case] = &[
+            (b"(a)(b)(c)", b"abc", 4, [(5, -47), (5, -53), (1, -63)]),
+            (
+                b"((a+)(b+))+c",
+                b"aabbabc",
+                4,
+                [(13, -47), (13, -53), (3, -63)],
+            ),
+            (
+                b"((a+)(b+))+c",
+                b"aabbaabbxc",
+                -1,
+                [(20, -47), (14, -53), (3, -63)],
+            ),
+        ];
+        let limited = |pattern: &[u8], subject: &[u8], kind: usize, limit: u32| {
+            let mut context = MatchContext::new();
+            match kind {
+                0 => context.set_match_limit(limit),
+                1 => context.set_depth_limit(limit),
+                _ => context.set_heap_limit(limit),
+            };
+            let code = compile(pattern, 0, None).unwrap();
+            let mut data = MatchData::from_pattern(&code);
+            match_pattern(&code, subject, 0, 0, &mut data, Some(&context))
+        };
+        for &(pattern, subject, rc, least) in cases {
+            for (kind, (limit, below)) in least.into_iter().enumerate() {
+                let name = format!("{} on {}", pattern.escape_ascii(), subject.escape_ascii());
+                assert_eq!(limited(pattern, subject, kind, limit), rc, "{name}");
+                assert_eq!(limited(pattern, subject, kind, limit - 1), below, "{name}");
+            }
+        }
     }
 
     #[test]

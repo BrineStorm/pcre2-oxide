@@ -229,7 +229,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// made.
     #[inline(never)]
     fn class_back_loop(&mut self, st: &mut Stack<'_>, rm: u8) -> Flow {
-        let hot = self.hot();
+        let hot = self.hot_in(st);
         loop {
             if let Some(start) = self.rest_start(st, &hot)? {
                 return self.rmatch_at(st, start, rm, 0);
