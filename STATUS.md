@@ -271,7 +271,9 @@ check the fixes.
 - `testinput3`, the test of a French locale, passes 26 of its 28 tests on Windows. The
   universal C runtime counts the superscript digits as alphanumeric, unlike the systems of
   the expected outputs. The test program of the original, built with MinGW, gives the same
-  output as the driver on Windows for this file and for `wintestinput3`.
+  output as the driver on Windows for this file and for `wintestinput3`. On Linux with the
+  `fr_FR` locale the driver passes `testinput3` in all three widths and gives the output of
+  the original built there for both files, which `maint/test3_linux.sh` checks.
 
 ## Known gaps
 
