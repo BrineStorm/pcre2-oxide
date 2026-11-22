@@ -338,3 +338,12 @@ fn a_regex_is_shared_by_threads_and_clones() {
     drop(re);
     assert_eq!(copy.captures(b"a42").unwrap().unwrap()[1], *b"42");
 }
+
+#[test]
+#[should_panic(expected = "ovector should never be too small")]
+fn locations_of_a_pattern_with_fewer_groups_panic_as_in_the_pcre2_crate() {
+    let few = Regex::new("a").unwrap();
+    let many = Regex::new("(a)(b)").unwrap();
+    let mut locs = few.capture_locations();
+    let _ = many.captures_read(&mut locs, b"ab");
+}

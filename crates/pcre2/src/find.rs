@@ -78,6 +78,25 @@ mod tests {
                 assert_eq!(find_unit(&text[start..], a.into(), b.into()), expected);
             }
         }
+        // One unit at each place of texts of each length, so that every
+        // size of block and the bytes after the blocks find it, and a
+        // second unit after it does not count.
+        for length in 0..100 {
+            for place in 0..length {
+                let mut text = vec![b'.'; length];
+                text[place] = b'x';
+                if place + 1 < length {
+                    text[place + 1] = b'y';
+                }
+                assert_eq!(find_unit(&text, u32::from(b'x'), 0), Some(place));
+                assert_eq!(find_unit(&text, 0, u32::from(b'x')), Some(place));
+                assert_eq!(
+                    find_unit(&text, u32::from(b'y'), u32::from(b'x')),
+                    Some(place)
+                );
+            }
+            assert_eq!(find_unit(&vec![b'.'; length], u32::from(b'x'), 0), None);
+        }
         let wide: Vec<u16> = vec![1, 2, 0x100, 3];
         assert_eq!(find_unit(&wide, 0x100, 0x100), Some(2));
         assert_eq!(find_unit(&wide, 7, 3), Some(3));

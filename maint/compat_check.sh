@@ -42,6 +42,10 @@ esac
 
 # The rg tests run each case with the default engine and again with --pcre2.
 # shellcheck disable=SC2086
-cargo test -q --features pcre2 -p grep-pcre2 -p ripgrep -- $skip 2>&1 |
-    grep -E '^test result|FAILED|panicked|^error'
+# The status of the script is the one of cargo test, the log only shows it.
+log=../compat-test.log
+status=0
+cargo test -q --features pcre2 -p grep-pcre2 -p ripgrep -- $skip >"$log" 2>&1 || status=$?
+grep -E '^test result|FAILED|panicked|^error' "$log" || true
 cargo tree -q -i pcre2 --features pcre2 | head -1
+exit $status

@@ -333,4 +333,44 @@ mod tests {
         // are back, and the match has its captures.
         assert_eq!(data.ovector(), [0, 2, unset, unset, 0, 1]);
     }
+
+    /// The callouts of a match on `subject` as the number, the position,
+    /// the start of the try and the flags.
+    fn callouts(pattern: &[u8], subject: &[u8]) -> Vec<(u32, usize, usize, u32)> {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let record = Arc::clone(&seen);
+        let callout: Callout = Arc::new(move |block: &CalloutBlock| {
+            record.lock().unwrap().push((
+                block.callout_number,
+                block.current_position,
+                block.start_match,
+                block.callout_flags,
+            ));
+            0
+        });
+        let mut context = MatchContext::new();
+        context.set_callout(Some(callout));
+        let code = compile(pattern, 0, None).unwrap();
+        let mut data = MatchData::from_pattern(&code);
+        match_pattern(&code, subject, 0, 0, &mut data, Some(&context));
+        let seen = seen.lock().unwrap().clone();
+        seen
+    }
+
+    #[test]
+    fn a_backtrack_shows_in_the_flags_after_branches_that_failed_at_once() {
+        // The tries at 0 fail in their first characters without frames. The
+        // flags of the original show the backtrack all the same.
+        assert_eq!(
+            callouts(b"ab(?C1)c|xb(?C2)", b"aabc"),
+            [(1, 3, 1, PCRE2_CALLOUT_STARTMATCH | PCRE2_CALLOUT_BACKTRACK)]
+        );
+        assert_eq!(
+            callouts(b"(?C1)(?:ab|ax)(?C2)c", b"axc"),
+            [
+                (1, 0, 0, PCRE2_CALLOUT_STARTMATCH),
+                (2, 2, 0, PCRE2_CALLOUT_BACKTRACK)
+            ]
+        );
+    }
 }

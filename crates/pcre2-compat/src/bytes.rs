@@ -332,12 +332,14 @@ fn search(code: &Code, data: &mut MatchData, subject: &[u8], start: usize) -> Re
     let rc = match_pattern(code, subject, start, 0, data, None);
     if rc == PCRE2_ERROR_NOMATCH {
         Ok(false)
-    } else if rc < 0 {
-        Err(Error::matching(rc))
-    } else {
-        // A block from the pattern has room for every group, so the count
-        // is never 0, which would mean a vector too small.
+    } else if rc > 0 {
         Ok(true)
+    } else {
+        // A count of 0 means a vector too small, which the pcre2 crate
+        // refuses with this panic. Its public interface lets the locations
+        // of another pattern with fewer groups come here.
+        assert!(rc != 0, "ovector should never be too small");
+        Err(Error::matching(rc))
     }
 }
 

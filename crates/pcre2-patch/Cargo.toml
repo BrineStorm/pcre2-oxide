@@ -10,8 +10,11 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+# Its library has the name of the one of pcre2-dll, so cargo doc of the
+# workspace documents only that one.
 [lib]
 doctest = false
+doc = false
 
 [dependencies]
 pcre2-oxide-compat = { path = "../pcre2-compat" }
