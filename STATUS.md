@@ -266,12 +266,15 @@ check the fixes.
 - The bytes of padding between the names and the lists of characters are zero. The
   original leaves them as the memory had them.
 
-## Known gaps
+## Differences of the system
 
 - `testinput3`, the test of a French locale, passes 26 of its 28 tests on Windows. The
   universal C runtime counts the superscript digits as alphanumeric, unlike the systems of
   the expected outputs. The test program of the original, built with MinGW, gives the same
   output as the driver on Windows for this file and for `wintestinput3`.
+
+## Known gaps
+
 - With `\=memory` the driver models the addresses that the heap of C gives, so that a
   request after a return that was not shown finds the stale entry of `my_malloc()` as the
   original does. The heap reuses an address depending on its history, so a long file may
