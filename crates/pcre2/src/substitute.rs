@@ -25,7 +25,7 @@ use crate::match_data::{mark_name, Frames, InternalBlocks, MatchData, Results};
 use crate::match_next::next_match;
 use crate::memory::Heap;
 use crate::name_table::NameTable;
-use crate::r#match::match_in;
+use crate::r#match::{match_prepared, Prepared};
 use crate::substring::{substring_length_bynumber, substring_nametable_scan};
 use crate::ucd::{ucd_chartype, ucd_othercase, UCP_GENTYPE, UCP_L, UCP_LL, UCP_LU, UCP_ND};
 use std::borrow::BorrowMut;
@@ -1192,6 +1192,10 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
         let mut subs = 0;
         let mut goptions = 0;
         let mut ovecsave = (0, 0);
+        // What a match takes from the pattern alone is made for the first
+        // match and serves the ones after it. The match context is read
+        // for each match, as in the original.
+        let mut prepared = None;
         loop {
             let rc = if use_existing_match {
                 use_existing_match = false;
@@ -1199,8 +1203,8 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
             } else {
                 let (mut fresh, mut made) = (None, None);
                 let mcontext = contexts.get(&mut fresh, &mut made, defaults);
-                match_in(
-                    code,
+                match_prepared(
+                    prepared.get_or_insert_with(|| Prepared::new(code)),
                     subject,
                     start_offset,
                     options | goptions,
@@ -2428,5 +2432,335 @@ mod tests {
         // the offset after the reference.
         let (later, replays) = outcome(&plain, b"bc b", GLOBAL, b"<$2$3>", 64, (false, false));
         assert_eq!((later.rc, later.length, replays), (PCRE2_ERROR_UNSET, 5, 1));
+    }
+
+    /// A substitution of `#` for the matches of a pattern with compile
+    /// options, from a start offset and with a match context.
+    fn marked(
+        compile_options: u32,
+        pattern: &[u8],
+        subject: &[u8],
+        start_offset: usize,
+        options: u32,
+        context: Option<&MatchContext>,
+    ) -> Result<(i32, Vec<u8>), i32> {
+        let code = compile(pattern, compile_options, None).unwrap();
+        let mut buffer = vec![0xcd; 64];
+        let mut length = 0;
+        let rc = substitute(
+            &code,
+            subject,
+            start_offset,
+            options,
+            None,
+            context,
+            b"#",
+            &mut buffer,
+            &mut length,
+        );
+        if rc < 0 {
+            return Err(rc);
+        }
+        Ok((rc, buffer[..length].to_vec()))
+    }
+
+    #[test]
+    fn every_match_of_a_substitution_starts_like_a_match_of_its_own() {
+        const I: u32 = PCRE2_CASELESS;
+        const M: u32 = PCRE2_MULTILINE;
+        const UTF: u32 = PCRE2_UTF;
+        const NOTBOL: u32 = GLOBAL | PCRE2_NOTBOL;
+        const NOTEMPTY: u32 = GLOBAL | PCRE2_NOTEMPTY;
+        const ANCHORED: u32 = GLOBAL | PCRE2_ANCHORED;
+        // The counts and the results are those of the original. The
+        // matches of one substitution find their starts in the ways that
+        // the patterns allow, and an empty match changes the options of
+        // the match after it.
+        type Case<'a> = (u32, &'a [u8], &'a [u8], u32, i32, &'a [u8]);
+        let cases: &[Case] = &[
+            (0, b"a", b"banana", GLOBAL, 3, b"b#n#n#"),
+            (0, b"a", b"banana", ANCHORED, 0, b"banana"),
+            (I, b"a", b"bAnana", GLOBAL, 3, b"b#n#n#"),
+            (I, b"\xe9", b"\xc9 \xe9 e", GLOBAL, 1, b"\xc9 # e"),
+            (I | PCRE2_UCP, b"\xe9", b"\xc9 \xe9 e", GLOBAL, 2, b"# # e"),
+            (0, b"[ab]x", b"ax bx cx ab", GLOBAL, 2, b"# # cx ab"),
+            (0, b"[ab]x", b"ax bx cx ab", ANCHORED, 1, b"# bx cx ab"),
+            (0, br"\d+", b"a1b22c333", GLOBAL, 3, b"a#b#c#"),
+            (M, b"^a", b"a\nab\nba\na", GLOBAL, 3, b"#\n#b\nba\n#"),
+            (M, b"^a", b"a\nab\nba\na", NOTBOL, 2, b"a\n#b\nba\n#"),
+            (M, b"^", b"a\nb\r\nc\n", GLOBAL, 3, b"#a\n#b\r\n#c\n"),
+            (M, b"^", b"a\nb\r\nc\n", NOTEMPTY, 0, b"a\nb\r\nc\n"),
+            (M, b"$", b"a\nb\r\nc\n", GLOBAL, 4, b"a#\nb\r#\nc#\n#"),
+            (
+                M,
+                b"(*CRLF)$",
+                b"a\nb\r\nc\r\n",
+                GLOBAL,
+                3,
+                b"a\nb#\r\nc#\r\n#",
+            ),
+            (
+                M,
+                b"(*ANYCRLF)^",
+                b"a\rb\r\nc\n",
+                GLOBAL,
+                3,
+                b"#a\r#b\r\n#c\n",
+            ),
+            (0, b"(*LF)(?m)^b", b"a\nb\rb\nb", GLOBAL, 2, b"a\n#\rb\n#"),
+            (PCRE2_FIRSTLINE, b"a", b"aba\naa", GLOBAL, 2, b"#b#\naa"),
+            (0, b"a.*z", b"az a-z b az", GLOBAL, 1, b"#"),
+            (0, b"^a", b"aaa", GLOBAL, 1, b"#aa"),
+            (0, b"^a", b"aaa", NOTBOL, 0, b"aaa"),
+            (0, br"\Ga", b"aaab a", GLOBAL, 3, b"###b a"),
+            (0, b"a*", b"baac", GLOBAL, 4, b"#b##c#"),
+            (0, b"a*", b"baac", NOTEMPTY, 1, b"b#c"),
+            (0, b"a*", b"baac", ANCHORED, 1, b"#baac"),
+            (0, b"a*?", b"baac", GLOBAL, 7, b"#b#####c#"),
+            (0, b"a*?", b"baac", NOTEMPTY, 2, b"b##c"),
+            (0, br"\b", b"ab cd", GLOBAL, 4, b"#ab# #cd#"),
+            (0, b"(?=a)", b"banana", GLOBAL, 3, b"b#an#an#a"),
+            (0, b"", b"abc", GLOBAL, 4, b"#a#b#c#"),
+            (0, b"x*", b"", GLOBAL, 1, b"#"),
+            (0, b"(*NOTEMPTY)a*", b"baac", GLOBAL, 1, b"b#c"),
+            (0, b"(*NOTEMPTY_ATSTART)a*", b"baac", GLOBAL, 2, b"b#c#"),
+            (0, br"a\Kb|", b"abab", GLOBAL, 3, b"a#a##"),
+            (0, br"a\Kb|", b"abab", NOTEMPTY, 2, b"a#a#"),
+            (0, br"(?<=a)b", b"abab b", GLOBAL, 2, b"a#a# b"),
+            (0, b"(?:a|b)+?c", b"abc bac c ac", GLOBAL, 3, b"# # c #"),
+            (0, b"(*COMMIT)a", b"baa", GLOBAL, 2, b"b##"),
+            (0, b"b(*SKIP)c|a", b"abab", GLOBAL, 2, b"#b#b"),
+            (PCRE2_DOTALL, b".", b"a\nb", GLOBAL, 3, b"###"),
+        ];
+        for &(compile_options, pattern, subject, options, count, text) in cases {
+            assert_eq!(
+                marked(compile_options, pattern, subject, 0, options, None),
+                Ok((count, text.to_vec())),
+                "{:?}",
+                (pattern, options)
+            );
+        }
+
+        // The subject is checked for UTF by the first match alone.
+        let accents = "\u{e9}t\u{e9} \u{c9}".as_bytes();
+        let utf: &[Case] = &[
+            (UTF, br"\x{e9}", accents, GLOBAL, 2, "#t# \u{c9}".as_bytes()),
+            (UTF | I, br"\x{e9}", accents, GLOBAL, 3, b"#t# #"),
+            (
+                UTF | I,
+                br"\x{e9}",
+                accents,
+                ANCHORED,
+                1,
+                "#t\u{e9} \u{c9}".as_bytes(),
+            ),
+            (UTF, br"\X", "e\u{301}a\u{e9}".as_bytes(), GLOBAL, 3, b"###"),
+            (
+                UTF,
+                b"",
+                "\u{e9}\u{20ac}".as_bytes(),
+                GLOBAL,
+                3,
+                "#\u{e9}#\u{20ac}#".as_bytes(),
+            ),
+            (
+                UTF | PCRE2_UCP | I,
+                br"\x{17f}",
+                "s S \u{17f}".as_bytes(),
+                GLOBAL,
+                3,
+                b"# # #",
+            ),
+        ];
+        for &(compile_options, pattern, subject, options, count, text) in utf {
+            assert_eq!(
+                marked(compile_options, pattern, subject, 0, options, None),
+                Ok((count, text.to_vec())),
+                "{:?}",
+                (pattern, options)
+            );
+        }
+    }
+
+    /// A match context with one of its limits set.
+    fn limited(set: fn(&mut MatchContext, u32) -> i32, limit: u32) -> MatchContext {
+        let mut context = MatchContext::new();
+        set(&mut context, limit);
+        context
+    }
+
+    #[test]
+    fn a_limit_that_a_later_match_reaches_ends_the_substitution() {
+        // The errors are those of the original. The first match stays
+        // within each limit, as the substitution of one match shows.
+        let busy: &[u8] = b"a a bbbbbbbbbbbbbbbbbbbbbbbbbbd a";
+        let first = Ok((1, b"# a bbbbbbbbbbbbbbbbbbbbbbbbbbd a".to_vec()));
+        let slow: &[u8] = b"a|(?:b+)+c";
+        let deep: &[u8] = b"a|(?:b)+c";
+        for (pattern, context, error) in [
+            (
+                slow,
+                limited(MatchContext::set_match_limit, 500),
+                PCRE2_ERROR_MATCHLIMIT,
+            ),
+            (
+                deep,
+                limited(MatchContext::set_depth_limit, 5),
+                PCRE2_ERROR_DEPTHLIMIT,
+            ),
+            (
+                deep,
+                limited(MatchContext::set_heap_limit, 1),
+                PCRE2_ERROR_HEAPLIMIT,
+            ),
+        ] {
+            assert_eq!(marked(0, pattern, busy, 0, 0, Some(&context)), first);
+            assert_eq!(
+                marked(0, pattern, busy, 0, GLOBAL, Some(&context)),
+                Err(error)
+            );
+        }
+        for (set, error) in [
+            (
+                MatchContext::set_match_limit as fn(&mut MatchContext, u32) -> i32,
+                PCRE2_ERROR_MATCHLIMIT,
+            ),
+            (MatchContext::set_depth_limit, PCRE2_ERROR_DEPTHLIMIT),
+            (MatchContext::set_heap_limit, PCRE2_ERROR_HEAPLIMIT),
+        ] {
+            let context = limited(set, 0);
+            for options in [0, GLOBAL] {
+                assert_eq!(
+                    marked(0, deep, busy, 0, options, Some(&context)),
+                    Err(error)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_heap_limit_below_one_frame_is_an_error_after_those_of_the_arguments() {
+        // The errors are those of the original, which finds the one of the
+        // heap limit after it has checked the options, the start offset,
+        // the offset limit and the subject, pcre2_match.c 7039-7498.
+        let tight = limited(MatchContext::set_heap_limit, 0);
+        let deep: &[u8] = b"a|(?:b)+c";
+        let run = |compile_options, subject: &[u8], start_offset, options| {
+            marked(
+                compile_options,
+                deep,
+                subject,
+                start_offset,
+                options,
+                Some(&tight),
+            )
+        };
+        assert_eq!(run(0, b"a a", 0, GLOBAL), Err(PCRE2_ERROR_HEAPLIMIT));
+        assert_eq!(run(0, b"a a", 4, GLOBAL), Err(PCRE2_ERROR_BADOFFSET));
+        assert_eq!(
+            run(0, b"a a", 0, GLOBAL | PCRE2_LITERAL),
+            Err(PCRE2_ERROR_BADOPTION)
+        );
+        for subject in [&b"a \xff b"[..], b"a a \xff b"] {
+            assert_eq!(
+                run(PCRE2_UTF, subject, 0, GLOBAL),
+                Err(PCRE2_ERROR_UTF8_ERR21)
+            );
+        }
+        assert_eq!(
+            run(PCRE2_UTF, b"a \xff b", 0, GLOBAL | PCRE2_NO_UTF_CHECK),
+            Err(PCRE2_ERROR_HEAPLIMIT)
+        );
+        let mut both = limited(MatchContext::set_heap_limit, 0);
+        both.set_offset_limit(3);
+        assert_eq!(
+            marked(0, deep, b"a a", 0, GLOBAL, Some(&both)),
+            Err(PCRE2_ERROR_BADOFFSETLIMIT)
+        );
+        // A bad subject is the error before a match limit as well.
+        let slow = limited(MatchContext::set_match_limit, 500);
+        assert_eq!(
+            marked(
+                PCRE2_UTF,
+                b"a|(?:b+)+c",
+                b"a \xff bbbbd",
+                0,
+                GLOBAL,
+                Some(&slow)
+            ),
+            Err(PCRE2_ERROR_UTF8_ERR21)
+        );
+        // An offset limit of the context stops the later matches.
+        let mut limit = MatchContext::new();
+        limit.set_offset_limit(2);
+        assert_eq!(
+            marked(
+                PCRE2_USE_OFFSET_LIMIT,
+                b"a",
+                b"aaaa",
+                0,
+                GLOBAL,
+                Some(&limit)
+            ),
+            Ok((3, b"###a".to_vec()))
+        );
+    }
+
+    #[test]
+    fn the_limits_of_the_context_are_read_for_each_match() {
+        use std::cell::Cell;
+        // The context is read at the start of a substitution, and then for
+        // each match and after each match. A callout of the original that
+        // changes a limit after the first substitution makes the second
+        // match fail with the error of that limit.
+        let code = compile(b"a", 0, None).unwrap();
+        let loose = MatchContext::new();
+        let run = |strict: &MatchContext, is_strict: &dyn Fn(u32) -> bool| {
+            let reads = Cell::new(0);
+            let context = || {
+                reads.set(reads.get() + 1);
+                Some(if is_strict(reads.get()) {
+                    strict
+                } else {
+                    &loose
+                })
+            };
+            let mut buffer = [0xcd; 16];
+            let mut length = 0;
+            let rc = substitute_live(
+                &code,
+                b"a a a a",
+                0,
+                GLOBAL,
+                None::<&mut MatchData>,
+                &context,
+                b"#",
+                &mut buffer,
+                &mut length,
+                &Heap,
+            );
+            if rc < 0 {
+                return Err(rc);
+            }
+            Ok((rc, buffer[..length].to_vec(), reads.get()))
+        };
+        for (set, error) in [
+            (
+                MatchContext::set_match_limit as fn(&mut MatchContext, u32) -> i32,
+                PCRE2_ERROR_MATCHLIMIT,
+            ),
+            (MatchContext::set_depth_limit, PCRE2_ERROR_DEPTHLIMIT),
+            (MatchContext::set_heap_limit, PCRE2_ERROR_HEAPLIMIT),
+        ] {
+            let strict = limited(set, 0);
+            // From the second match on, and for the third match alone.
+            assert_eq!(run(&strict, &|read| read >= 4), Err(error));
+            assert_eq!(run(&strict, &|read| read == 6), Err(error));
+            // The reads between the matches set no limit for a match.
+            assert_eq!(
+                run(&strict, &|read| read % 2 == 1),
+                Ok((4, b"# # # #".to_vec(), 10))
+            );
+        }
     }
 }

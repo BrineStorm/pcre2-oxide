@@ -29,7 +29,7 @@ use crate::match_data::{MatchData, Outcome, Word, WORD_BYTES};
 use crate::memory::{Block, Memory};
 use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF};
 use engine::*;
-use hot::FirstLook;
+use hot::{first_look, FirstLook};
 
 /// The options that a match accepts, `PUBLIC_MATCH_OPTIONS`.
 pub const PUBLIC_MATCH_OPTIONS: u32 = PCRE2_ANCHORED
@@ -72,7 +72,52 @@ pub fn match_in<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     settings: &MatchSettings<'_, U>,
     data: &mut D,
 ) -> i32 {
-    match run_match(code, subject, start_offset, options, settings, data) {
+    match_with(code, None, subject, start_offset, options, settings, data)
+}
+
+/// `match_in()` for the pattern of prepared parts. A substitution matches
+/// again and again with them.
+#[inline(always)]
+pub(crate) fn match_prepared<U: CodeUnit, D: Frames + Results<U>>(
+    prepared: &Prepared<'_, U>,
+    subject: &[U],
+    start_offset: usize,
+    options: u32,
+    settings: &MatchSettings<'_, U>,
+    data: &mut D,
+) -> i32 {
+    match_with(
+        prepared.re,
+        Some(prepared),
+        subject,
+        start_offset,
+        options,
+        settings,
+        data,
+    )
+}
+
+/// A match with or without prepared parts, which leaves the code of an
+/// error in the block of results.
+#[inline(always)]
+fn match_with<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
+    code: &'a P,
+    prepared: Option<&Prepared<'a, U>>,
+    subject: &[U],
+    start_offset: usize,
+    options: u32,
+    settings: &MatchSettings<'_, U>,
+    data: &mut D,
+) -> i32 {
+    match run_match(
+        code,
+        prepared,
+        subject,
+        start_offset,
+        options,
+        settings,
+        data,
+    ) {
         Ok(rc) => rc,
         Err(rc) => {
             data.set_rc(rc);
@@ -81,11 +126,57 @@ pub fn match_in<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     }
 }
 
+/// The parts that a match takes from its pattern alone, which
+/// `pcre2_match()` works out at its start, ready for many matches of the
+/// pattern. A match with other options, with another match context, at
+/// another start or of another subject takes the same. Whatever a match
+/// checks or asks for at its start is left to each match: the errors of
+/// its options and offsets, the check of its subject, its limits and the
+/// buffer of its frames.
+///
+/// A match without prepared parts works each one out where the original
+/// does. A match with them takes each one at that place, so that an error
+/// of a part comes after the errors that the original finds before it.
+pub(crate) struct Prepared<'a, U: CodeUnit = u8> {
+    re: &'a RealCode<'a, U>,
+    /// The form of the newline, or nothing for a pattern with a newline
+    /// convention that is not one, which is an error of the match, C
+    /// 7420-7455.
+    newline: Option<Newline>,
+    /// The look that a try can have before its first frame is made.
+    first_look: FirstLook,
+    /// What the optimizations of the start know from the pattern, C
+    /// 7534-7572.
+    units: StartUnits<'a>,
+}
+
+impl<'a, U: CodeUnit> Prepared<'a, U> {
+    /// The parts for a pattern.
+    pub(crate) fn new(re: &'a RealCode<'a, U>) -> Self {
+        let utf = re.overall_options & PCRE2_UTF != 0;
+        let ucp = re.overall_options & PCRE2_UCP != 0;
+        Prepared {
+            re,
+            newline: Newline::from_convention(u32::from(re.newline_convention)),
+            first_look: first_look(re.code),
+            units: StartUnits::of(*re, utf, ucp),
+        }
+    }
+}
+
 /// The body of `pcre2_match()`. An error that ends the call before the
 /// match comes back as `Err`, and the block of results gets nothing but
 /// the code. A match that ran writes its result to the block.
-fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
-    code: &P,
+///
+/// It is part of its callers, so that a match without prepared parts has
+/// none of the code that takes them. The release profile of the workspace
+/// does this without the attribute, but a build with the default profile
+/// of cargo keeps the `None` at run time and a short match pays about 20
+/// instructions more.
+#[inline(always)]
+fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
+    code: &'a P,
+    prepared: Option<&Prepared<'a, U>>,
     subject: &[U],
     start_offset: usize,
     options: u32,
@@ -196,7 +287,11 @@ fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         limit => limit,
     };
 
-    let Some(newline) = Newline::from_convention(u32::from(re.newline_convention)) else {
+    let newline = match prepared {
+        Some(prepared) => prepared.newline,
+        None => Newline::from_convention(u32::from(re.newline_convention)),
+    };
+    let Some(newline) = newline else {
         return Err(PCRE2_ERROR_INTERNAL);
     };
 
@@ -241,7 +336,10 @@ fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         }
     }
 
-    let first_look = Matcher::<U, D>::first_look(re.code);
+    let first_look = match prepared {
+        Some(prepared) => prepared.first_look,
+        None => first_look(re.code),
+    };
     let mut matcher = Matcher {
         re: &re,
         code: re.code,
@@ -301,7 +399,10 @@ fn run_match<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
 
     // The start positions are tried one after another. The optimizations
     // of the start skip the ones where no match can begin.
-    let units = StartUnits::of(re, utf, ucp);
+    let units = match prepared {
+        Some(prepared) => prepared.units,
+        None => StartUnits::of(re, utf, ucp),
+    };
     let mut req_cu_ptr = None;
     let mut start_partial;
     let mut match_partial;
@@ -596,6 +697,7 @@ fn other_case<U: CodeUnit>(tables: &[u8; TABLES_LENGTH], unit: u32, unicode_case
 /// that can start a match, the code unit that a match must have, and
 /// whether a match must start a line. Both matchers use them. The map
 /// stays in the pattern, as in the original, which reads it there.
+#[derive(Clone, Copy)]
 pub(crate) struct StartUnits<'a> {
     first: Option<(u32, u32)>,
     start_bits: Option<&'a [u8; 32]>,
@@ -2105,5 +2207,151 @@ mod tests {
             );
             assert_eq!((memory.take().as_str(), rc), (trace, PCRE2_ERROR_NOMEMORY));
         }
+    }
+
+    /// What a match leaves in its block of results.
+    fn left(data: &MatchData, code: &Code) -> (i32, Vec<usize>, [usize; 3], Option<Vec<u8>>) {
+        (
+            data.rc(),
+            data.ovector().to_vec(),
+            [data.startchar(), data.leftchar(), data.rightchar()],
+            data.mark(code).map(<[u8]>::to_vec),
+        )
+    }
+
+    #[test]
+    fn prepared_parts_serve_every_match_of_their_pattern() {
+        const I: u32 = PCRE2_CASELESS;
+        const M: u32 = PCRE2_MULTILINE;
+        const UTF: u32 = PCRE2_UTF;
+        // The patterns differ in what the start of a match knows: a first
+        // code unit in one or two cases, a map of the first code units, the
+        // start of a line, a code unit that a match must have, an anchor,
+        // the first look and the form of the newline.
+        let cases: &[(u32, &[u8], &[u8])] = &[
+            (0, b"a", b"banana"),
+            (I, b"a", b"bAnana"),
+            (I, b"\xe9", b"\xc9 \xe9 e"),
+            (I | PCRE2_UCP, b"\xe9", b"\xc9 \xe9 e"),
+            (0, b"[ab]x", b"ax bx cx ab"),
+            (0, br"\d+", b"a1b22c333"),
+            (M, b"^a", b"a\nab\nba\na"),
+            (M, b"(*CRLF)$", b"a\nb\r\nc\r\n"),
+            (M, b"(*ANYCRLF)^", b"a\rb\r\nc\n"),
+            (PCRE2_FIRSTLINE, b"a", b"b\naa"),
+            (0, b"a.*z", b"az a-z b az"),
+            (0, b"^a", b"aaa"),
+            (0, br"\Ga", b"aaab a"),
+            (0, b"a*", b"baac"),
+            (0, br"\b", b"ab cd"),
+            (0, b"", b"abc"),
+            (0, b"(*NOTEMPTY)a*", b"baac"),
+            (0, b"(*NOTEMPTY_ATSTART)a*", b"baac"),
+            (0, br"(?<=a)b", b"abab b"),
+            (0, b"(*MARK:m)a|(*MARK:n)b", b"cab"),
+            (0, b"(?:a|b)+?c", b"abc bac c ac"),
+            (0, b"a|(?:b+)+c", b"a bbbbbbbbbbd"),
+            (0, b"b(*SKIP)c|a", b"abab"),
+            (UTF, br"\x{e9}", "\u{e9}t\u{e9} \u{c9}".as_bytes()),
+            (UTF | I, br"\x{e9}", "\u{e9}t\u{e9} \u{c9}".as_bytes()),
+            (UTF, br"\X", "e\u{301}a\u{e9}".as_bytes()),
+            (UTF | PCRE2_UCP | I, br"\x{17f}", "s S \u{17f}".as_bytes()),
+            (UTF, b"a", b"a\xffa"),
+            (UTF | PCRE2_MATCH_INVALID_UTF, b"a.", b"ab\xffac"),
+        ];
+        let all_options = [
+            0,
+            PCRE2_NOTBOL,
+            PCRE2_NOTEOL,
+            PCRE2_NOTEMPTY,
+            PCRE2_NOTEMPTY_ATSTART | PCRE2_ANCHORED,
+            PCRE2_ENDANCHORED,
+            PCRE2_PARTIAL_SOFT,
+            PCRE2_PARTIAL_HARD,
+            PCRE2_PARTIAL_HARD | PCRE2_ENDANCHORED,
+            PCRE2_COPY_MATCHED_SUBJECT,
+            PCRE2_LITERAL,
+        ];
+        // The limits of a context change from one match to the next.
+        let limited = |set: fn(&mut MatchContext, u32) -> i32, limit| {
+            let mut context = MatchContext::new();
+            set(&mut context, limit);
+            context
+        };
+        let mut offset_limit = MatchContext::new();
+        offset_limit.set_offset_limit(1);
+        let contexts = [
+            MatchContext::new(),
+            limited(MatchContext::set_match_limit, 3),
+            limited(MatchContext::set_depth_limit, 1),
+            limited(MatchContext::set_heap_limit, 0),
+            limited(MatchContext::set_heap_limit, 1),
+            offset_limit,
+        ];
+
+        let mut count = 0;
+        for &(compile_options, pattern, subject) in cases {
+            let code = compile(pattern, compile_options, None).unwrap();
+            let re = code.real_code();
+            let prepared = Prepared::new(&re);
+            let mut single = MatchData::from_pattern(&code);
+            let mut ready = MatchData::from_pattern(&code);
+            for options in all_options {
+                for context in &contexts {
+                    for offset in 0..subject.len() + 2 {
+                        let settings = context.settings();
+                        let expected =
+                            match_in(&code, subject, offset, options, &settings, &mut single);
+                        let rc = match_prepared(
+                            &prepared, subject, offset, options, &settings, &mut ready,
+                        );
+                        let at = (pattern, options, offset);
+                        assert_eq!(rc, expected, "{at:?}");
+                        assert_eq!(left(&ready, &code), left(&single, &code), "{at:?}");
+                        count += 1;
+                    }
+                }
+            }
+        }
+        assert!(count > 10000);
+    }
+
+    #[test]
+    fn error_of_a_prepared_part_comes_at_its_place() {
+        // A pattern whose newline convention is none of the known ones is
+        // an internal error after the errors of the options, of the start
+        // offset and of the subject, and before the one of the heap limit,
+        // pcre2_match.c 7039-7498.
+        let code = compile(b"a", PCRE2_UTF, None).unwrap();
+        let re = code.real_code();
+        let prepared = Prepared {
+            newline: None,
+            ..Prepared::new(&re)
+        };
+        let mut data = MatchData::from_pattern(&code);
+        let mut tight = MatchContext::new();
+        tight.set_heap_limit(0);
+        let mut limit = MatchContext::new();
+        limit.set_offset_limit(1);
+        let free = MatchContext::new();
+        let mut run = |subject: &[u8], offset, options, context: &MatchContext| {
+            let settings = context.settings();
+            match_prepared(&prepared, subject, offset, options, &settings, &mut data)
+        };
+        assert_eq!(run(b"a", 0, 0, &free), PCRE2_ERROR_INTERNAL);
+        assert_eq!(run(b"a", 0, 0, &tight), PCRE2_ERROR_INTERNAL);
+        assert_eq!(run(b"a", 0, PCRE2_LITERAL, &tight), PCRE2_ERROR_BADOPTION);
+        assert_eq!(run(b"a", 2, 0, &tight), PCRE2_ERROR_BADOFFSET);
+        assert_eq!(run(b"a", 0, 0, &limit), PCRE2_ERROR_BADOFFSETLIMIT);
+        assert_eq!(run(b"a\xff", 0, 0, &tight), PCRE2_ERROR_UTF8_ERR21);
+        assert_eq!(
+            run(b"a\xff", 0, PCRE2_NO_UTF_CHECK, &tight),
+            PCRE2_ERROR_INTERNAL
+        );
+        // With the newline in place the heap limit is the error.
+        let prepared = Prepared::new(&re);
+        let settings = tight.settings();
+        let rc = match_prepared(&prepared, b"a", 0, 0, &settings, &mut data);
+        assert_eq!(rc, PCRE2_ERROR_HEAPLIMIT);
     }
 }

@@ -486,6 +486,27 @@ impl<'a, U: CodeUnit> Hot<'a, U> {
     }
 }
 
+/// The look that a try of a pattern can have before its first frame.
+pub(crate) fn first_look<U: CodeUnit>(code: &[U]) -> FirstLook {
+    let op = reader::op(code, 1 + U::LINK_SIZE);
+    if reader::op(code, 0) != OP_BRA {
+        FirstLook::No
+    } else if !PEEKABLE[usize::from(op)] {
+        FirstLook::Frame
+    } else if op == OP_CHAR {
+        FirstLook::Chars
+    } else if matches!(op, OP_ALLANY | OP_NOT_DIGIT..=OP_WORDCHAR) {
+        FirstLook::Unit
+    } else if !SIMPLE[usize::from(op)] && reader::op(code, reader::link(code, 1)) != OP_ALT {
+        // The search for the start of a match leaves little for a look
+        // to find in a pattern of one branch that starts with a repeat:
+        // the first character is one that the repeat takes, as a rule.
+        FirstLook::Frame
+    } else {
+        FirstLook::Simple
+    }
+}
+
 impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
     /// The parts of the match that the simple opcodes read.
     #[inline(always)]
@@ -586,27 +607,6 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
             } else {
                 Some((ecode, PCRE2_UNSET))
             }),
-        }
-    }
-
-    /// The look that a try of a pattern can have before its first frame.
-    pub(crate) fn first_look(code: &[U]) -> FirstLook {
-        let op = reader::op(code, 1 + U::LINK_SIZE);
-        if reader::op(code, 0) != OP_BRA {
-            FirstLook::No
-        } else if !PEEKABLE[usize::from(op)] {
-            FirstLook::Frame
-        } else if op == OP_CHAR {
-            FirstLook::Chars
-        } else if matches!(op, OP_ALLANY | OP_NOT_DIGIT..=OP_WORDCHAR) {
-            FirstLook::Unit
-        } else if !SIMPLE[usize::from(op)] && reader::op(code, reader::link(code, 1)) != OP_ALT {
-            // The search for the start of a match leaves little for a look
-            // to find in a pattern of one branch that starts with a repeat:
-            // the first character is one that the repeat takes, as a rule.
-            FirstLook::Frame
-        } else {
-            FirstLook::Simple
         }
     }
 
