@@ -23,6 +23,7 @@ OUTPUT = ROOT / "tests" / "regressions.txt"
 
 UTF, UCP, CASELESS, MULTILINE, FIRSTLINE = 0x80000, 0x20000, 0x8, 0x400, 0x100
 PARTIAL_HARD, PARTIAL_SOFT = 0x20, 0x10
+NO_AUTO_POSSESS = 0x4000
 GLOB, GLOB_NO_WILD_SEPARATOR, POSIX_BASIC = 0x10, 0x30, 0x04
 
 CASES = [
@@ -100,6 +101,14 @@ CASES = [
     (0, rb"(a)?(b)?c", 0, b"abxbc"),
     (0, rb"(?:(a)b)(*THEN)x|.(c)", 0, b"abc"),
     (0, rb"(?:(a)(?:b)(*THEN)c)x|ab(c)", 0, b"abc"),
+    # Greedy and possessive repeats of one character and of a type of the
+    # tables, which find their run in one scan, at the end of the subject.
+    (NO_AUTO_POSSESS, rb"b+c", PARTIAL_SOFT, b"xb"),
+    (0, rb"b{2}c", PARTIAL_HARD, b"bb"),
+    (NO_AUTO_POSSESS | CASELESS, rb"b{2,}c", PARTIAL_HARD, b"B"),
+    (NO_AUTO_POSSESS, rb"\w{2,3}!", PARTIAL_SOFT, b"-a"),
+    (0, rb"\w{2,3}+!", 0, b"abcd!"),
+    (NO_AUTO_POSSESS, rb"\D+x|", PARTIAL_HARD, b"ab"),
     # Pattern conversion, with the extra unit of a negative class.
     ("V", GLOB_NO_WILD_SEPARATOR, b"[!a]", ord("/"), ord("\\")),
     ("V", GLOB, b"**/a[.-0]*", ord("/"), ord("\\")),

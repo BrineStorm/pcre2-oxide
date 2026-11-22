@@ -3,7 +3,7 @@
 //! `OP_NOTI`, from `OP_NOT_DIGIT` to `OP_VSPACE`, `OP_CLASS` and the
 //! assertions from `OP_CIRC` to the word boundaries.
 
-use super::engine::{Flow, Frames, Matcher, Results, Stack, FAIL};
+use super::engine::{Flow, Frames, Matcher, Results, Stack, Stop, FAIL};
 use super::hot::has_ctype;
 use crate::code_unit::skip_continuation;
 use crate::code_unit::CodeUnit;
@@ -185,7 +185,18 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// tables define. Characters above 255 have none of the types.
     pub(super) fn char_type(&mut self, st: &mut Stack<'_>, op: u8) -> Flow {
         self.need_char(st)?;
-        let fc = self.next_char(st);
+        // Without UTF a character is one code unit, which is read here
+        // without the test for the mode of `next_char()`.
+        let fc = if self.utf {
+            self.next_char(st)
+        } else {
+            let eptr = st.fr().eptr();
+            let Some(unit) = self.subject.get(eptr) else {
+                return Err(Stop::Exit(PCRE2_ERROR_INTERNAL));
+            };
+            st.fm().set_eptr(eptr + 1);
+            unit.to_u32()
+        };
         if !has_ctype(op, self.ctype_bits(fc)) {
             return FAIL;
         }

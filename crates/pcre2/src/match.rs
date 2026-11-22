@@ -1252,6 +1252,154 @@ mod tests {
         }
     }
 
+    /// The return code, the first pair of offsets and the rightmost code
+    /// unit looked at, all zero without a match.
+    type RepeatAnswer = (i32, usize, usize, usize);
+    /// A pattern, its options, a subject and the answers: with an empty
+    /// branch after the pattern, the same with a hard partial match, and
+    /// the pattern alone with a soft partial match.
+    type RepeatRow = (&'static str, u32, &'static str, [RepeatAnswer; 3]);
+
+    fn repeat_answers<U: CodeUnit>(
+        pattern: &str,
+        options: u32,
+        subject: &str,
+    ) -> [RepeatAnswer; 3] {
+        // Without UTF a character is one code unit.
+        let units =
+            |text: &str| -> Vec<U> { text.chars().map(|c| U::from_u32(c.into())).collect() };
+        let subject = units(subject);
+        let answer = |pattern: &str, match_options: u32| {
+            let code = compile(&units(pattern), options, None).unwrap();
+            let mut data = MatchData::from_pattern(&code);
+            let rc = match_pattern(&code, &subject, 0, match_options, &mut data, None);
+            if rc < 0 && rc != PCRE2_ERROR_PARTIAL {
+                return (rc, 0, 0, 0);
+            }
+            (rc, data.ovector()[0], data.ovector()[1], data.rightchar())
+        };
+        let or_empty = format!("{pattern}|");
+        [
+            answer(&or_empty, 0),
+            answer(&or_empty, PCRE2_PARTIAL_HARD),
+            answer(pattern, PCRE2_PARTIAL_SOFT),
+        ]
+    }
+
+    #[test]
+    fn repeats_of_one_code_unit_match_like_the_original() {
+        // A greedy or possessive repeat of a character or of a type of the
+        // tables finds its run in one scan. The subjects fail the repeat
+        // at the start, in the middle and at the end. The empty branch
+        // shows the last character looked at: a caseful character that
+        // differs counts as looked at, and one that fails a caseless
+        // repeat or a type does not. A run that ends at the end of the
+        // subject is a partial match, but not after a count that is the
+        // least and the greatest one. The answers are the ones of the
+        // original, as maint/repeat_fuzz.py prints them.
+        #[rustfmt::skip]
+        let narrow: &[RepeatRow] = &[
+            (r"b+c", 0x4000, "xb", [(1, 0, 0, 1), (1, 0, 0, 1), (-2, 1, 2, 2)]),
+            (r"b+c", 0x4000, "bbx", [(1, 0, 0, 3), (1, 0, 0, 3), (-1, 0, 0, 0)]),
+            (r"b+c", 0x4000, "bb", [(1, 0, 0, 2), (-2, 0, 2, 2), (-2, 0, 2, 2)]),
+            (r"b++c", 0x0, "bbx", [(1, 0, 0, 3), (1, 0, 0, 3), (-1, 0, 0, 0)]),
+            (r"b++c", 0x0, "bb", [(1, 0, 0, 2), (-2, 0, 2, 2), (-2, 0, 2, 2)]),
+            (r"(?i)b+c", 0x4000, "xB", [(1, 0, 0, 0), (1, 0, 0, 0), (-2, 1, 2, 2)]),
+            (r"(?i)b+c", 0x4000, "bBx", [(1, 0, 0, 2), (1, 0, 0, 2), (-1, 0, 0, 0)]),
+            (r"(?i)b+c", 0x4000, "Bb", [(1, 0, 0, 2), (-2, 0, 2, 2), (-2, 0, 2, 2)]),
+            (r"b{2,}c", 0x4000, "bx", [(1, 0, 0, 2), (1, 0, 0, 2), (-1, 0, 0, 0)]),
+            (r"b{2,}c", 0x4000, "bbbx", [(1, 0, 0, 4), (1, 0, 0, 4), (-1, 0, 0, 0)]),
+            (r"b{2,}c", 0x4000, "b", [(1, 0, 0, 1), (-2, 0, 1, 1), (-2, 0, 1, 1)]),
+            (r"b{2,}c", 0x4000, "bbb", [(1, 0, 0, 3), (-2, 0, 3, 3), (-2, 0, 3, 3)]),
+            (r"b{2}c", 0x0, "bx", [(1, 0, 0, 2), (1, 0, 0, 2), (-1, 0, 0, 0)]),
+            (r"b{2}c", 0x0, "b", [(1, 0, 0, 1), (-2, 0, 1, 1), (-2, 0, 1, 1)]),
+            (r"b{2}c", 0x0, "bb", [(1, 0, 0, 2), (-2, 0, 2, 2), (-2, 0, 2, 2)]),
+            (r"b{1,2}", 0x4000, "b", [(1, 0, 1, 1), (-2, 0, 1, 1), (1, 0, 1, 1)]),
+            (r"b{1,2}", 0x4000, "bb", [(1, 0, 2, 2), (1, 0, 2, 2), (1, 0, 2, 2)]),
+            (r"b+b", 0x4000, "b", [(1, 0, 0, 1), (-2, 0, 1, 1), (-2, 0, 1, 1)]),
+            (r"b+b", 0x4000, "bb", [(1, 0, 2, 2), (-2, 0, 2, 2), (1, 0, 2, 2)]),
+            (r"(?i)b{2,}c", 0x4000, "Bx", [(1, 0, 0, 1), (1, 0, 0, 1), (-1, 0, 0, 0)]),
+            (r"(?i)b{2,}c", 0x4000, "B", [(1, 0, 0, 1), (-2, 0, 1, 1), (-2, 0, 1, 1)]),
+            (r"\d+x", 0x4000, "a1", [(1, 0, 0, 0), (1, 0, 0, 0), (-2, 1, 2, 2)]),
+            (r"\d+x", 0x4000, "12y", [(1, 0, 0, 3), (1, 0, 0, 3), (-1, 0, 0, 0)]),
+            (r"\d+x", 0x4000, "12", [(1, 0, 0, 2), (-2, 0, 2, 2), (-2, 0, 2, 2)]),
+            (r"\D+x", 0x4000, "1a", [(1, 0, 0, 0), (1, 0, 0, 0), (-2, 1, 2, 2)]),
+            (r"\D+x", 0x4000, "ab1", [(1, 0, 0, 3), (1, 0, 0, 3), (-1, 0, 0, 0)]),
+            (r"\D+x", 0x4000, "ab", [(1, 0, 0, 2), (-2, 0, 2, 2), (-2, 0, 2, 2)]),
+            (r"\w{2,3}!", 0x4000, "-a", [(1, 0, 0, 0), (1, 0, 0, 0), (-2, 1, 2, 2)]),
+            (r"\w{2,3}!", 0x4000, "a-", [(1, 0, 0, 1), (1, 0, 0, 1), (-1, 0, 0, 0)]),
+            (r"\w{2,3}!", 0x4000, "abcd!", [(1, 0, 0, 4), (1, 0, 0, 4), (1, 1, 5, 5)]),
+            (r"\w{2,3}!", 0x4000, "a", [(1, 0, 0, 1), (-2, 0, 1, 1), (-2, 0, 1, 1)]),
+            (r"\w{2,3}!", 0x4000, "abc", [(1, 0, 0, 3), (-2, 0, 3, 3), (-2, 0, 3, 3)]),
+            (r"\w{2,3}+!", 0x0, "a-", [(1, 0, 0, 1), (1, 0, 0, 1), (-1, 0, 0, 0)]),
+            (r"\w{2,3}+!", 0x0, "abcd!", [(1, 0, 0, 4), (1, 0, 0, 4), (1, 1, 5, 5)]),
+            (r"\w{2,3}+!", 0x0, "ab", [(1, 0, 0, 2), (-2, 0, 2, 2), (-2, 0, 2, 2)]),
+            (r"\w{2,3}+!", 0x0, "abc", [(1, 0, 0, 3), (-2, 0, 3, 3), (-2, 0, 3, 3)]),
+            (r"\d{1,2}", 0x4000, "1", [(1, 0, 1, 1), (-2, 0, 1, 1), (1, 0, 1, 1)]),
+            (r"\d{1,2}", 0x4000, "12", [(1, 0, 2, 2), (1, 0, 2, 2), (1, 0, 2, 2)]),
+            (r"\d+\d", 0x4000, "1", [(1, 0, 0, 1), (-2, 0, 1, 1), (-2, 0, 1, 1)]),
+            (r"\d+\d", 0x4000, "12", [(1, 0, 2, 2), (-2, 0, 2, 2), (1, 0, 2, 2)]),
+        ];
+        // Code units from 256 on have no entry in the tables: they have
+        // none of the types, and another case only with UCP.
+        #[rustfmt::skip]
+        let wide: &[RepeatRow] = &[
+            (r"\x{100}+c", 0x4000, "x\u{100}", [(1, 0, 0, 1), (1, 0, 0, 1), (-2, 1, 2, 2)]),
+            (r"\x{100}+c", 0x4000, "\u{100}\u{100}x", [(1, 0, 0, 3), (1, 0, 0, 3), (-1, 0, 0, 0)]),
+            (r"\x{100}+c", 0x4000, "\u{100}\u{100}", [(1, 0, 0, 2), (-2, 0, 2, 2), (-2, 0, 2, 2)]),
+            (r"(?i)\x{100}+c", 0x24000, "x\u{101}", [(1, 0, 0, 0), (1, 0, 0, 0), (-2, 1, 2, 2)]),
+            (r"(?i)\x{100}+c", 0x24000, "\u{101}\u{100}x", [(1, 0, 0, 2), (1, 0, 0, 2), (-1, 0, 0, 0)]),
+            (r"(?i)\x{100}+c", 0x24000, "\u{100}\u{101}", [(1, 0, 0, 2), (-2, 0, 2, 2), (-2, 0, 2, 2)]),
+            (r"(?i)\x{100}+c", 0x4000, "\u{100}\u{101}x", [(1, 0, 0, 1), (1, 0, 0, 1), (-1, 0, 0, 0)]),
+            (r"(?i)\x{100}+c", 0x4000, "\u{100}\u{100}", [(1, 0, 0, 2), (-2, 0, 2, 2), (-2, 0, 2, 2)]),
+            (r"\x{100}{2,}c", 0x4000, "\u{100}x", [(1, 0, 0, 2), (1, 0, 0, 2), (-1, 0, 0, 0)]),
+            (r"\x{100}{2,}c", 0x4000, "\u{100}", [(1, 0, 0, 1), (-2, 0, 1, 1), (-2, 0, 1, 1)]),
+            (r"\x{100}{2,}c", 0x4000, "\u{100}\u{100}\u{100}", [(1, 0, 0, 3), (-2, 0, 3, 3), (-2, 0, 3, 3)]),
+            (r"\x{100}{2}c", 0x0, "\u{100}x", [(1, 0, 0, 2), (1, 0, 0, 2), (-1, 0, 0, 0)]),
+            (r"\x{100}{2}c", 0x0, "\u{100}", [(1, 0, 0, 1), (-2, 0, 1, 1), (-2, 0, 1, 1)]),
+            (r"\x{100}{2}c", 0x0, "\u{100}\u{100}", [(1, 0, 0, 2), (-2, 0, 2, 2), (-2, 0, 2, 2)]),
+            (r"\d+x", 0x4000, "\u{131}1", [(1, 0, 0, 0), (1, 0, 0, 0), (-2, 1, 2, 2)]),
+            (r"\d+x", 0x4000, "1\u{131}", [(1, 0, 0, 2), (1, 0, 0, 2), (-1, 0, 0, 0)]),
+            (r"\d+x", 0x4000, "12", [(1, 0, 0, 2), (-2, 0, 2, 2), (-2, 0, 2, 2)]),
+            (r"\D+x", 0x4000, "1\u{100}", [(1, 0, 0, 0), (1, 0, 0, 0), (-2, 1, 2, 2)]),
+            (r"\D+x", 0x4000, "\u{100}\u{131}1", [(1, 0, 0, 3), (1, 0, 0, 3), (-1, 0, 0, 0)]),
+            (r"\D+x", 0x4000, "\u{100}\u{131}", [(1, 0, 0, 2), (-2, 0, 2, 2), (-2, 0, 2, 2)]),
+            (r"\W{2,3}!", 0x4000, "a\u{100}", [(1, 0, 0, 0), (1, 0, 0, 0), (-2, 1, 2, 2)]),
+            (r"\W{2,3}!", 0x4000, "\u{100}a", [(1, 0, 0, 1), (1, 0, 0, 1), (-1, 0, 0, 0)]),
+            (r"\W{2,3}!", 0x4000, "\u{100}\u{100}\u{100}\u{100}!", [(1, 0, 0, 4), (1, 0, 0, 4), (1, 1, 5, 5)]),
+            (r"\W{2,3}!", 0x4000, "\u{100}\u{100}", [(1, 0, 0, 2), (-2, 0, 2, 2), (-2, 0, 2, 2)]),
+            (r"\w{2,3}+!", 0x0, "a\u{100}", [(1, 0, 0, 1), (1, 0, 0, 1), (-1, 0, 0, 0)]),
+            (r"\w{2,3}+!", 0x0, "ab\u{100}", [(1, 0, 0, 3), (1, 0, 0, 3), (-1, 0, 0, 0)]),
+            (r"\w{2,3}+!", 0x0, "ab", [(1, 0, 0, 2), (-2, 0, 2, 2), (-2, 0, 2, 2)]),
+        ];
+        for &(pattern, options, subject, answers) in narrow {
+            let name = format!("{pattern} on {subject}");
+            assert_eq!(
+                repeat_answers::<u8>(pattern, options, subject),
+                answers,
+                "{name}"
+            );
+            assert_eq!(
+                repeat_answers::<u16>(pattern, options, subject),
+                answers,
+                "{name}"
+            );
+        }
+        for &(pattern, options, subject, answers) in wide {
+            let name = format!("{pattern} on {}", subject.escape_unicode());
+            assert_eq!(
+                repeat_answers::<u16>(pattern, options, subject),
+                answers,
+                "{name}"
+            );
+            assert_eq!(
+                repeat_answers::<u32>(pattern, options, subject),
+                answers,
+                "{name}"
+            );
+        }
+    }
+
     #[test]
     fn assertions_and_conditions_match_like_the_original() {
         // A lookahead counts the characters that it looked at.

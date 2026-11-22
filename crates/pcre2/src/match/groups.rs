@@ -160,6 +160,14 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         if self.mb.hasthen || st.fr().rdepth() == 0 {
             return self.bra_frames(st);
         }
+        // A group of one branch is the common one. Its branch goes on in
+        // this frame without the call that the branches before the last
+        // one take, pcre2_match.c `OP_BRA`.
+        let current = st.fr().ecode();
+        if self.op(current + self.link(current + 1)) != OP_ALT {
+            st.fm().set_ecode(current + 1 + U::LINK_SIZE);
+            return Ok(());
+        }
         self.bra_branches(st)
     }
 
@@ -594,15 +602,65 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     }
 
     /// The closings `OP_KET`, `OP_KETRMIN`, `OP_KETRMAX` and `OP_KETRPOS`.
-    /// Groups other than `OP_BRA` and `OP_COND` have a frame that started
-    /// them, and the frame before it has the position at their start. A
-    /// capture group that runs in place has its place for both.
+    /// The common ones are here: `OP_BRA`, which notes no start, and a
+    /// capture group that runs in place, whose place has the position and
+    /// the open groups from before the group. The others go to
+    /// `ket_frames()`, so that this function stays small.
     pub(super) fn ket(&mut self, st: &mut Stack<'_>, op: u8) -> Flow {
         let ecode = st.fr().ecode();
         let eptr = st.fr().eptr();
         let bracode = ecode
             .checked_sub(self.link(ecode + 1))
             .ok_or(PCRE2_ERROR_INTERNAL)?;
+        let bra = self.op(bracode);
+        if op == OP_KETRPOS {
+            return self.ket_frames(st, op, bracode);
+        }
+        // A repeated group that matched an empty string does not repeat,
+        // which only a group that notes its start can tell.
+        let mut empty = false;
+        match bra {
+            // The whole pattern that is called as group 0 ends its call at
+            // the closing before `OP_END`.
+            OP_BRA if st.fr().current_recurse() != 0 => {}
+            OP_CBRA | OP_SCBRA => {
+                let n = st.fr().last_group_offset();
+                if n == PCRE2_UNSET {
+                    return Err(Stop::Exit(PCRE2_ERROR_INTERNAL));
+                }
+                let group = st.frame(n);
+                let number = self.imm2(bracode + 1 + U::LINK_SIZE);
+                // A place has no way back. A group that is being called
+                // has a frame.
+                if group.back_frame() != 0 || st.fr().current_recurse() == number {
+                    return self.ket_frames(st, op, bracode);
+                }
+                let (outer, before) = (group.last_group_offset(), group.eptr());
+                st.fm().set_last_group_offset(outer);
+                self.capture(st, number, before)?;
+                empty = eptr == before;
+            }
+            _ => return self.ket_frames(st, op, bracode),
+        }
+        self.branch_end = None;
+        if op == OP_KET || empty {
+            st.fm().set_ecode(ecode + 1 + U::LINK_SIZE);
+            return Ok(());
+        }
+        if op == OP_KETRMIN {
+            return self.rmatch(st, ecode + 1 + U::LINK_SIZE, RM6, 0);
+        }
+        self.rmatch(st, bracode, RM7, 0)
+    }
+
+    /// The closings in full, pcre2_match.c `OP_KET` to `OP_KETRPOS`.
+    /// Groups other than `OP_BRA` and `OP_COND` have a frame that started
+    /// them, and the frame before it has the position at their start. A
+    /// capture group that runs in place has its place for both.
+    #[inline(never)]
+    fn ket_frames(&mut self, st: &mut Stack<'_>, op: u8, bracode: usize) -> Flow {
+        let ecode = st.fr().ecode();
+        let eptr = st.fr().eptr();
         let bra = self.op(bracode);
 
         // The start of the branch that ends here tells a lookbehind of

@@ -184,18 +184,25 @@ pub(super) static PEEKABLE: [bool; 256] = opcode_table(&[
 /// first, pcre2_match.c `OP_NOT_DIGIT` to `OP_WORDCHAR`.
 #[inline(always)]
 pub(super) fn has_ctype(op: u8, bits: u8) -> bool {
-    (bits & type_bit(op) != 0) == ((op - OP_NOT_DIGIT) % 2 == 1)
+    (bits & type_bit(op) != 0) == (op.wrapping_sub(OP_NOT_DIGIT) & 1 == 1)
 }
 
 /// The bit in the table of character types for a type from `OP_NOT_DIGIT`
-/// to `OP_WORDCHAR`.
+/// to `OP_WORDCHAR`. It comes from a table of the six opcodes, which
+/// takes no jump. Another opcode gets a bit without a meaning.
 #[inline(always)]
 pub(super) fn type_bit(ctype: u8) -> u8 {
-    match ctype {
-        OP_NOT_DIGIT | OP_DIGIT => CTYPE_DIGIT,
-        OP_NOT_WHITESPACE | OP_WHITESPACE => CTYPE_SPACE,
-        _ => CTYPE_WORD,
-    }
+    const BITS: [u8; 8] = [
+        CTYPE_DIGIT,
+        CTYPE_DIGIT,
+        CTYPE_SPACE,
+        CTYPE_SPACE,
+        CTYPE_WORD,
+        CTYPE_WORD,
+        CTYPE_WORD,
+        CTYPE_WORD,
+    ];
+    BITS[usize::from(ctype.wrapping_sub(OP_NOT_DIGIT) & 7)]
 }
 
 impl<'a, U: CodeUnit> Hot<'a, U> {

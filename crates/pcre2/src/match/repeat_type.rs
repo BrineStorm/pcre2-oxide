@@ -72,10 +72,13 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let ctype = self.op(ecode);
         let mut frame = st.fm();
         frame.set_ecode(ecode + 1);
-        let mut repeat = frame.type_repeat();
+        frame.type_repeat().set_ctype(u32::from(ctype));
+        if (OP_NOT_DIGIT..=OP_WORDCHAR).contains(&ctype) && !self.utf && reptype != REPTYPE_MIN {
+            return self.table_type_run(st, ctype, (min as usize, max as usize), reptype);
+        }
+        let mut repeat = st.fm().type_repeat();
         repeat.set_min(min);
         repeat.set_max(max);
-        repeat.set_ctype(u32::from(ctype));
         match ctype {
             OP_PROP | OP_NOTPROP => return self.prop_repeat(st, reptype),
             OP_EXTUNI => return self.extuni_repeat(st, reptype),
@@ -92,6 +95,67 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let start = st.fr().eptr();
         st.fm().type_repeat().set_start_eptr(start);
         self.type_max_scan(st, ctype, min, max)?;
+        if reptype == REPTYPE_POS {
+            return Ok(());
+        }
+        self.type_back(st)
+    }
+
+    /// A maximizing or possessive repeat of `\d`, `\s`, `\w` or one of
+    /// their negations without UTF, pcre2_match.c `OP_TYPESTAR` and
+    /// `REPEATTYPE`. The run of the type is found in one scan with the
+    /// table of types read once, and the frame gets what the loops of the
+    /// other types leave in it. After a failure of the least count the
+    /// position is at the character that fails. A run that ends at the
+    /// end of the subject before the greatest count is a partial match. A
+    /// code unit above 255 has none of the types. The frame needs no
+    /// counts, which only a minimizing repeat reads again.
+    fn table_type_run(
+        &mut self,
+        st: &mut Stack<'_>,
+        ctype: u8,
+        (min, max): (usize, usize),
+        reptype: u8,
+    ) -> Flow {
+        let end = self.mb.end_subject;
+        let start = st.fr().eptr();
+        let bit = type_bit(ctype);
+        let negated = matches!(ctype, OP_NOT_DIGIT | OP_NOT_WHITESPACE | OP_NOT_WORDCHAR);
+        let types = &self.re.tables[CTYPES_OFFSET..CTYPES_OFFSET + 256];
+        let rest = self
+            .subject
+            .get(..end)
+            .and_then(|usable| usable.get(start..))
+            .unwrap_or_default();
+        let room = rest.len().min(max);
+        let run = rest[..room]
+            .iter()
+            .position(|unit| {
+                let has = usize::try_from(unit.to_u32())
+                    .ok()
+                    .and_then(|c| types.get(c))
+                    .is_some_and(|&t| t & bit != 0);
+                has == negated
+            })
+            .unwrap_or(room);
+        let mut frame = st.fm();
+        frame.set_eptr(start + run);
+        // The run ends before the greatest count, so a run as long as the
+        // rest of the subject ends at its end.
+        let at_end = run < max && run == rest.len();
+        if run < min {
+            if at_end {
+                self.scheck_partial(st)?;
+            }
+            return FAIL;
+        }
+        if min == max {
+            return Ok(());
+        }
+        frame.type_repeat().set_start_eptr(start + min);
+        if at_end {
+            self.scheck_partial(st)?;
+        }
         if reptype == REPTYPE_POS {
             return Ok(());
         }
@@ -309,33 +373,6 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 self.is_newline(eptr);
             }
             st.fm().set_eptr(eptr);
-            return Ok(());
-        }
-
-        // `\d`, `\s`, `\w` and their negations without UTF, in a loop of
-        // their own over the subject with the table of types read once. A
-        // code unit above 255 has none of the types.
-        if !utf && (OP_NOT_DIGIT..=OP_WORDCHAR).contains(&ctype) {
-            let bit = type_bit(ctype);
-            let negated = matches!(ctype, OP_NOT_DIGIT | OP_NOT_WHITESPACE | OP_NOT_WORDCHAR);
-            let types = &self.re.tables[CTYPES_OFFSET..CTYPES_OFFSET + 256];
-            let start = st.fr().eptr();
-            let limit = count as usize;
-            let room = (end - start).min(limit);
-            let run = self.subject[start..start + room]
-                .iter()
-                .position(|unit| {
-                    let has = usize::try_from(unit.to_u32())
-                        .ok()
-                        .and_then(|c| types.get(c))
-                        .is_some_and(|&t| t & bit != 0);
-                    has == negated
-                })
-                .unwrap_or(room);
-            st.fm().set_eptr(start + run);
-            if run == room && start + room >= end && room < limit {
-                self.scheck_partial(st)?;
-            }
             return Ok(());
         }
 

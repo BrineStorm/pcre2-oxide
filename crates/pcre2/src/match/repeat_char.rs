@@ -46,24 +46,46 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// character, with the code position after the opcode and its count.
     /// `first` is the first opcode of its family. All families of single
     /// character repeats have the order of `OP_STAR` to `OP_POSUPTO`.
+    #[inline(always)]
     pub(super) fn single_repeat(&self, st: &Stack<'_>, op: u8, first: u8) -> (u32, u32, u8, usize) {
+        // The opcodes of a family in their order: * *? + +? ? ??, then the
+        // ones with a count {0,n} {0,n}? {n}, then *+ ++ ?+ {0,n}+. The
+        // counts and the kind come from tables, so that the common
+        // repeats take no jump and read no count.
+        const MIN: [u32; 13] = [0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0];
+        const MAX: [u32; 13] = [
+            UNLIMITED, UNLIMITED, UNLIMITED, UNLIMITED, 1, 1, 0, 0, 0, UNLIMITED, UNLIMITED, 1, 0,
+        ];
+        const TYP: [u8; 13] = [
+            REPTYPE_MAX,
+            REPTYPE_MIN,
+            REPTYPE_MAX,
+            REPTYPE_MIN,
+            REPTYPE_MAX,
+            REPTYPE_MIN,
+            REPTYPE_MAX,
+            REPTYPE_MIN,
+            REPTYPE_MAX,
+            REPTYPE_POS,
+            REPTYPE_POS,
+            REPTYPE_POS,
+            REPTYPE_POS,
+        ];
+        // 1 for a count in the code that is the greatest one, 2 for one
+        // that is the least one as well.
+        const COUNT: [u8; 13] = [0, 0, 0, 0, 0, 0, 1, 1, 2, 0, 0, 0, 1];
         let ecode = st.fr().ecode();
-        let count = self.imm2(ecode + 1);
-        let after_count = ecode + 1 + U::IMM2_SIZE;
-        match op - first {
-            // From * to ??, like the class repeats.
-            kind @ 0..=5 => {
-                let kind = usize::from(kind);
-                (REP_MIN[kind], REP_MAX[kind], REP_TYP[kind], ecode + 1)
+        let kind = usize::from(op.wrapping_sub(first)).min(12);
+        let (mut min, mut max) = (MIN[kind], MAX[kind]);
+        let mut after = ecode + 1;
+        if COUNT[kind] != 0 {
+            max = self.imm2(ecode + 1);
+            if COUNT[kind] == 2 {
+                min = max;
             }
-            6 => (0, count, REPTYPE_MAX, after_count),
-            7 => (0, count, REPTYPE_MIN, after_count),
-            8 => (count, count, REPTYPE_MAX, after_count),
-            9 => (0, UNLIMITED, REPTYPE_POS, ecode + 1),
-            10 => (1, UNLIMITED, REPTYPE_POS, ecode + 1),
-            11 => (0, 1, REPTYPE_POS, ecode + 1),
-            _ => (0, count, REPTYPE_POS, after_count),
+            after += U::IMM2_SIZE;
         }
+        (min, max, TYP[kind], after)
     }
 
     /// `RMATCH` from the current code position.
@@ -77,6 +99,11 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let caseless = op >= OP_STARI;
         let first = if caseless { OP_STARI } else { OP_STAR };
         let (min, max, reptype, ecode) = self.single_repeat(st, op, first);
+        if !self.utf && reptype != REPTYPE_MIN {
+            let c = crate::reader::unit(self.code, ecode);
+            st.fm().set_ecode(ecode + 1);
+            return self.char_run(st, c, caseless, (min as usize, max as usize), reptype);
+        }
         let mut repeat = st.fm().char_repeat();
         repeat.set_min(min);
         repeat.set_max(max);
@@ -102,6 +129,71 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         } else {
             self.caseful_char_repeat(st, reptype)
         }
+    }
+
+    /// A maximizing or possessive repeat of a character of one code unit
+    /// without UTF, pcre2_match.c `REPEATCHAR`. The run of the character
+    /// is found in one scan, and the frame gets what the loops of
+    /// `char_repeat_tail()` leave in it. After a failure of the least
+    /// count the position is after the character that differs for a
+    /// caseful repeat and at it for a caseless one. A run that ends at the
+    /// end of the subject before the greatest count is a partial match.
+    /// The frame needs neither the counts nor the character, which only a
+    /// minimizing repeat reads again.
+    fn char_run(
+        &mut self,
+        st: &mut Stack<'_>,
+        c: u32,
+        caseless: bool,
+        (min, max): (usize, usize),
+        reptype: u8,
+    ) -> Flow {
+        let oc = if !caseless {
+            c
+        } else if U::unicode_case(self.utf, self.ucp) && c > 127 {
+            ucd_othercase(c)
+        } else {
+            self.fcc(c)
+        };
+        let end = self.mb.end_subject;
+        let start = st.fr().eptr();
+        let rest = self
+            .subject
+            .get(..end)
+            .and_then(|usable| usable.get(start..))
+            .unwrap_or_default();
+        let room = rest.len().min(max);
+        let run = rest[..room]
+            .iter()
+            .position(|unit| {
+                let unit = unit.to_u32();
+                unit != c && unit != oc
+            })
+            .unwrap_or(room);
+        let mut frame = st.fm();
+        if run < min {
+            // The run ends before the greatest count, so a run as long as
+            // the rest of the subject ends at its end.
+            if run == rest.len() {
+                frame.set_eptr(start + run);
+                self.scheck_partial(st)?;
+            } else {
+                frame.set_eptr(start + run + usize::from(!caseless));
+            }
+            return FAIL;
+        }
+        frame.set_eptr(start + run);
+        if min == max {
+            return Ok(());
+        }
+        frame.char_repeat().set_start_eptr(start + min);
+        if run < max && run == rest.len() {
+            self.scheck_partial(st)?;
+        }
+        if reptype == REPTYPE_POS {
+            return Ok(());
+        }
+        self.char_back(st, caseless)
     }
 
     /// Matches a character of several code units, or its other case, at the
