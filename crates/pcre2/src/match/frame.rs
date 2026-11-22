@@ -750,6 +750,43 @@ pub(super) fn first_frame(words: &mut [Word]) -> Option<FrameMut<'_>> {
     words.first_chunk_mut().map(View)
 }
 
+/// The first place of the first frame, which has `frame_words` words, as
+/// `Stack::place_mut()` gives it.
+#[inline(always)]
+pub(super) fn first_place(words: &mut [Word], frame_words: usize) -> Option<FrameMut<'_>> {
+    words.get_mut(frame_words..)?.first_chunk_mut().map(View)
+}
+
+/// Unsets the captures of a frame, the `memset()` of pcre2_match.c
+/// 7522-7523 for the first frame. They are pairs of offsets. A pattern
+/// with up to three groups has its pairs written here, which takes less
+/// than the call.
+#[inline(always)]
+pub(crate) fn unset_captures(captures: &mut [Word]) {
+    // A function of its own, or the compiler joins the stores of the short
+    // vectors with this fill into one call.
+    #[inline(never)]
+    fn fill(captures: &mut [Word]) {
+        captures.fill(Word::UNSET);
+    }
+    const PAIR: [Word; 2] = [Word::UNSET; 2];
+    debug_assert!(captures.len().is_multiple_of(2));
+    match captures.as_chunks_mut::<2>().0 {
+        [] => {}
+        [first] => *first = PAIR,
+        [first, second] => {
+            *first = PAIR;
+            *second = PAIR;
+        }
+        [first, second, third] => {
+            *first = PAIR;
+            *second = PAIR;
+            *third = PAIR;
+        }
+        _ => fill(captures),
+    }
+}
+
 /// The words that a callout gets as its vector of offsets, of the frame
 /// at `f` with `frame_words` words. They start two words before the vector
 /// of the frame, where the pair of the whole match would be, as in
@@ -782,6 +819,20 @@ mod tests {
         OpAssertScs::check_fields();
         OpCond::check_fields();
         OpVreverse::check_fields();
+    }
+
+    #[test]
+    fn captures_are_unset_for_any_count_of_groups() {
+        for groups in 0..6 {
+            let mut captures = vec![Word::default(); 2 * groups];
+            unset_captures(&mut captures);
+            assert!(
+                captures
+                    .iter()
+                    .all(|word| word.whole() == crate::consts::PCRE2_UNSET),
+                "{groups}"
+            );
+        }
     }
 
     /// Three frames of `HEADER_WORDS` and four offsets, the offsets of

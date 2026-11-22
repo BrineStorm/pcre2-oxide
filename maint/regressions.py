@@ -93,6 +93,13 @@ CASES = [
     (0, rb"(a)(b)(c)", PARTIAL_HARD, b"ab"),
     (0, rb"((a)(b)(*ACCEPT))(c)|(a)", 0, b"abc"),
     (0, rb"(?>(a)bc(d))(*scs:(1)(*FAIL))|a", 0, b"abcd"),
+    # A pattern of one branch, which runs in the first frame of each try.
+    # A try sets a group and fails, and a later try matches without it.
+    (0, rb"(a)??(?:bx|(c))", 0, b"abc"),
+    (0, rb"(?:x|(a)y)??.(c)", 0, b"ab c"),
+    (0, rb"(a)?(b)?c", 0, b"abxbc"),
+    (0, rb"(?:(a)b)(*THEN)x|.(c)", 0, b"abc"),
+    (0, rb"(?:(a)(?:b)(*THEN)c)x|ab(c)", 0, b"abc"),
     # Pattern conversion, with the extra unit of a negative class.
     ("V", GLOB_NO_WILD_SEPARATOR, b"[!a]", ord("/"), ord("\\")),
     ("V", GLOB, b"**/a[.-0]*", ord("/"), ord("\\")),

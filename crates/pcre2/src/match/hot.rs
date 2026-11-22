@@ -68,6 +68,60 @@ pub(crate) enum FirstLook {
     Simple,
 }
 
+/// What `fails_at_once()` finds out about a try before its first frame is
+/// made: its result, or where `run()` starts it. Every try has one, and
+/// most tries of a search end with it, so it is two words, which come back
+/// in registers.
+#[derive(Clone, Copy)]
+pub(crate) struct TryStart {
+    /// The position in the code where the frame of the first branch of the
+    /// pattern starts. 0 when that is not known, and the try starts in its
+    /// first frame, at `OP_BRA` of the pattern. `PCRE2_UNSET` for a try
+    /// that is over.
+    ecode: usize,
+    /// The position in the subject where the frame of the first branch
+    /// starts, or `PCRE2_UNSET` for the start of the try. For a try that
+    /// is over, its result.
+    eptr: usize,
+}
+
+impl TryStart {
+    /// The try starts in its first frame, at `OP_BRA` of the pattern.
+    const FIRST_FRAME: Self = TryStart {
+        ecode: 0,
+        eptr: PCRE2_UNSET,
+    };
+
+    /// The frame of the first branch starts at these positions.
+    #[inline(always)]
+    fn branch(ecode: usize, eptr: usize) -> Self {
+        TryStart { ecode, eptr }
+    }
+
+    /// Every branch of the pattern failed in the simple opcodes at its
+    /// start. The try is counted, and `rc` is its result.
+    #[inline(always)]
+    fn failed(rc: i32) -> Self {
+        TryStart {
+            ecode: PCRE2_UNSET,
+            eptr: rc as usize,
+        }
+    }
+
+    /// The result of the try, when it is over.
+    #[inline(always)]
+    pub(crate) fn result(self) -> Option<i32> {
+        (self.ecode == PCRE2_UNSET).then_some(self.eptr as i32)
+    }
+
+    /// The positions in the code and in the subject where the frame of the
+    /// first branch starts, when they are known.
+    #[inline(always)]
+    pub(crate) fn first_branch(self) -> Option<(usize, usize)> {
+        (self.ecode != 0).then_some((self.ecode, self.eptr))
+    }
+}
+
 /// Makes a table of opcodes with the given ones set.
 const fn opcode_table(known: &[u8]) -> [bool; 256] {
     let mut table = [false; 256];
@@ -490,25 +544,30 @@ impl<'a, U: CodeUnit> Hot<'a, U> {
     }
 }
 
-/// The look that a try of a pattern can have before its first frame.
-pub(crate) fn first_look<U: CodeUnit>(code: &[U]) -> FirstLook {
-    let op = reader::op(code, 1 + U::LINK_SIZE);
+/// The look that a try of a pattern can have before its first frame, and
+/// whether the pattern has one branch, which the first frame of a try can
+/// run itself.
+pub(crate) fn first_look<U: CodeUnit>(code: &[U]) -> (FirstLook, bool) {
     if reader::op(code, 0) != OP_BRA {
-        FirstLook::No
-    } else if !PEEKABLE[usize::from(op)] {
+        return (FirstLook::No, false);
+    }
+    let one_branch = reader::op(code, reader::link(code, 1)) != OP_ALT;
+    let op = reader::op(code, 1 + U::LINK_SIZE);
+    let look = if !PEEKABLE[usize::from(op)] {
         FirstLook::Frame
     } else if op == OP_CHAR {
         FirstLook::Chars
     } else if matches!(op, OP_ALLANY | OP_NOT_DIGIT..=OP_WORDCHAR) {
         FirstLook::Unit
-    } else if !SIMPLE[usize::from(op)] && reader::op(code, reader::link(code, 1)) != OP_ALT {
+    } else if !SIMPLE[usize::from(op)] && one_branch {
         // The search for the start of a match leaves little for a look
         // to find in a pattern of one branch that starts with a repeat:
         // the first character is one that the repeat takes, as a rule.
         FirstLook::Frame
     } else {
         FirstLook::Simple
-    }
+    };
+    (look, one_branch)
 }
 
 impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
@@ -647,19 +706,23 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
     /// and one more for each branch, pcre2_match.c `OP_BRA` and
     /// `GROUPLOOP`, and returns no match from each. Here they are counted
     /// in the same order without being made, as `frame_start()` counts
-    /// one of them. Otherwise gives nothing, and `run()` makes the try.
-    /// When the first branch does not fail, its frame starts after the
-    /// simple opcodes that were run here.
+    /// one of them. Otherwise `run()` makes the try. When the first
+    /// branch does not fail, its frame starts after the simple opcodes
+    /// that were run here.
     #[inline(always)]
-    pub(crate) fn fails_at_once(&mut self, start: usize) -> Option<i32> {
+    pub(crate) fn fails_at_once(&mut self, start: usize) -> TryStart {
         let look = self.first_look;
+        // Without a look the frame of the first branch starts at its first
+        // opcode. Damaged code has no first branch, and position 0 is the
+        // start in the first frame. The position is worked out without a
+        // jump, so that a try with a look pays for one test here.
         if matches!(look, FirstLook::No | FirstLook::Frame) {
-            return None;
+            let known = usize::from(look == FirstLook::Frame);
+            return TryStart::branch(known * (1 + U::LINK_SIZE), PCRE2_UNSET);
         }
-        self.first_branch = None;
         // The frame of a branch needs its room, as in `virtual_frame()`.
         if self.frame_words >= self.frames_ready {
-            return None;
+            return TryStart::FIRST_FRAME;
         }
         match look {
             FirstLook::Chars => self.units_fail_at_once::<true>(start),
@@ -674,7 +737,7 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
     /// so that this one stays small. With `CHARS` it knows characters
     /// alone, the most common start of a pattern, and is smaller still.
     #[inline(never)]
-    fn units_fail_at_once<const CHARS: bool>(&mut self, start: usize) -> Option<i32> {
+    fn units_fail_at_once<const CHARS: bool>(&mut self, start: usize) -> TryStart {
         let hot = self.hot();
         let subject = self.usable();
         let (mut ecode, mut eptr) = (1 + U::LINK_SIZE, start);
@@ -692,8 +755,7 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
                 Simple::Pass(next, after) => (ecode, eptr) = (next, after),
                 Simple::Fail(after) => break after,
                 Simple::Other if !PEEKABLE[usize::from(op)] => {
-                    self.first_branch = Some((ecode, eptr));
-                    return None;
+                    return TryStart::branch(ecode, eptr);
                 }
                 Simple::Other => return self.branch_fails_at_once(start, ecode, eptr),
             }
@@ -704,12 +766,9 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
     /// `fails_at_once()` with the first branch at the given positions,
     /// for any opcode.
     #[inline(never)]
-    fn branch_fails_at_once(&mut self, start: usize, ecode: usize, eptr: usize) -> Option<i32> {
+    fn branch_fails_at_once(&mut self, start: usize, ecode: usize, eptr: usize) -> TryStart {
         match self.hot().look(ecode, eptr, self.usable()) {
-            Ok(positions) => {
-                self.first_branch = Some(positions);
-                None
-            }
+            Ok((ecode, eptr)) => TryStart::branch(ecode, eptr),
             Err(last) => self.first_branch_failed(start, last),
         }
     }
@@ -718,15 +777,15 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
     /// frame at the position `last`. The branches after it have a loop of
     /// their own, so that a pattern of one branch does not pay for it.
     #[inline(always)]
-    fn first_branch_failed(&mut self, start: usize, last: usize) -> Option<i32> {
+    fn first_branch_failed(&mut self, start: usize, last: usize) -> TryStart {
         // A link of zero, which only damaged code has, is left to the full
         // code.
         match reader::link(self.code, 1) {
-            0 => None,
+            0 => TryStart::FIRST_FRAME,
             next if reader::op(self.code, next) == OP_ALT => {
                 self.branches_fail_at_once(start, next, last)
             }
-            _ => Some(self.count_failed_try(1, last)),
+            _ => TryStart::failed(self.count_failed_try(1, last)),
         }
     }
 
@@ -739,22 +798,26 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
         start: usize,
         mut ecode: usize,
         mut last: usize,
-    ) -> Option<i32> {
+    ) -> TryStart {
         let hot = self.hot();
         let subject = self.usable();
         let mut branches = 1;
         loop {
-            let position = hot.look(ecode + 1 + U::LINK_SIZE, start, subject).err()?;
+            // A branch that does not fail here is left to the full code,
+            // which comes to it through the branches before it.
+            let Err(position) = hot.look(ecode + 1 + U::LINK_SIZE, start, subject) else {
+                return TryStart::FIRST_FRAME;
+            };
             last = last.max(position);
             branches += 1;
             // A link of zero, which only damaged code has, is left to the
             // full code.
             match reader::link(hot.code, ecode + 1) {
-                0 => return None,
+                0 => return TryStart::FIRST_FRAME,
                 link => ecode += link,
             }
             if reader::op(hot.code, ecode) != OP_ALT {
-                return Some(self.count_failed_try(branches, last));
+                return TryStart::failed(self.count_failed_try(branches, last));
             }
         }
     }
@@ -821,5 +884,58 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
         hot: &Hot<'a, U>,
     ) -> Result<Option<(usize, usize)>, i32> {
         self.frame_start(st, hot, st.fr().ecode())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compile::compile;
+
+    #[test]
+    fn the_start_of_a_try_tells_its_kinds_apart() {
+        // The results that a look can give: no match, and the errors of
+        // the limits on the frames that it counts.
+        for rc in [
+            MATCH_NOMATCH,
+            PCRE2_ERROR_MATCHLIMIT,
+            PCRE2_ERROR_DEPTHLIMIT,
+        ] {
+            assert_eq!(TryStart::failed(rc).result(), Some(rc));
+        }
+        let start = TryStart::FIRST_FRAME;
+        assert_eq!((start.result(), start.first_branch()), (None, None));
+        for positions in [
+            (1 + <u8 as CodeUnit>::LINK_SIZE, PCRE2_UNSET),
+            (7, 0),
+            (9, 4),
+        ] {
+            let start = TryStart::branch(positions.0, positions.1);
+            assert_eq!(
+                (start.result(), start.first_branch()),
+                (None, Some(positions))
+            );
+        }
+    }
+
+    #[test]
+    fn the_first_look_tells_a_pattern_of_one_branch() {
+        let look = |pattern: &[u8]| {
+            let code = compile(pattern, 0, None).unwrap();
+            first_look(code.real_code().code)
+        };
+        assert_eq!(look(b"abc"), (FirstLook::Chars, true));
+        assert_eq!(look(b"abc|d"), (FirstLook::Chars, false));
+        assert_eq!(look(br"\dx"), (FirstLook::Unit, true));
+        assert_eq!(look(br"\dx|y|z"), (FirstLook::Unit, false));
+        assert_eq!(look(b"[ab]c"), (FirstLook::Simple, true));
+        assert_eq!(look(b"(a|b)c"), (FirstLook::Frame, true));
+        assert_eq!(look(b"(a)|b"), (FirstLook::Frame, false));
+        // A repeat at the start has a look only with more branches.
+        assert_eq!(look(br"\w+a"), (FirstLook::Frame, true));
+        assert_eq!(look(br"\w+a|b"), (FirstLook::Simple, false));
+        // Code that does not start with `OP_BRA` is damaged.
+        assert_eq!(first_look::<u8>(&[]), (FirstLook::No, false));
+        assert_eq!(first_look(&[OP_CHAR, 0, 3, OP_END]), (FirstLook::No, false));
     }
 }

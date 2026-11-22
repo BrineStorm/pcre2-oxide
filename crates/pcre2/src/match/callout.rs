@@ -373,4 +373,20 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn a_backtrack_shows_in_the_flags_after_a_try_in_the_first_frame() {
+        // The first frame runs the one branch of the pattern. When the try
+        // at 0 fails, the original returns from the frame of the branch to
+        // the first frame, which is a backtrack for the first callout of
+        // the next try. The answers are the ones of the original.
+        const START: u32 = PCRE2_CALLOUT_STARTMATCH;
+        const BACK: u32 = PCRE2_CALLOUT_BACKTRACK;
+        let both = [(1, 0, 0, START), (2, 1, 0, 0), (1, 2, 2, START | BACK)];
+        let all = [both[0], both[1], both[2], (2, 3, 2, 0)];
+        assert_eq!(callouts(b"(?C1)(a)(?C2)b", b"acab"), all);
+        assert_eq!(callouts(b"(?C1)a(?C2)b", b"acab"), all);
+        assert_eq!(callouts(b"(?C1)(a)(*THEN)(?C2)b", b"acab"), all);
+        assert_eq!(callouts(br"(?C1)\b(a)(?C2)b", b"acab"), both);
+    }
 }

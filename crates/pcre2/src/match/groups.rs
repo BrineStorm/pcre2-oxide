@@ -158,9 +158,26 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// atomic groups need something to go back to.
     pub(super) fn bra(&mut self, st: &mut Stack<'_>) -> Flow {
         if self.mb.hasthen || st.fr().rdepth() == 0 {
-            return self.group_loop(st, 0);
+            return self.bra_frames(st);
         }
         self.bra_branches(st)
+    }
+
+    /// `OP_BRA` with a backtracking point for each branch, `GROUPLOOP` of
+    /// the original with a frame type of 0. A group of one branch runs in
+    /// the current frame, as a capture group of one branch does. It is a
+    /// function of its own so that `bra()` stays small.
+    #[inline(never)]
+    fn bra_frames(&mut self, st: &mut Stack<'_>) -> Flow {
+        let ecode = st.fr().ecode();
+        if self.in_place
+            && self.op(ecode + self.link(ecode + 1)) != OP_ALT
+            && self.open_in_place(st, 0)?
+        {
+            st.fm().set_ecode(ecode + 1 + U::LINK_SIZE);
+            return Ok(());
+        }
+        self.group_loop(st, 0)
     }
 
     /// Tries the branches of `OP_BRA` before its last one. A branch that
@@ -245,7 +262,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         if self.in_place
             && self.op(ecode + link) != OP_ALT
             && st.fr().current_recurse() != number
-            && self.open_in_place(st, number)?
+            && self.open_in_place(st, GF_CAPTURE | number)?
         {
             st.fm().set_ecode(branch);
             return Ok(());
@@ -253,22 +270,25 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         self.group_loop_from(st, GF_CAPTURE | number, branch)
     }
 
-    /// Opens a capture group of one branch in the current frame. The
-    /// original makes a frame for the branch, and the frame that opened
-    /// the group only passes on what the branch returns, pcre2_match.c
-    /// `GROUPLOOP` and `RM2`. Here the current frame goes on as the frame
-    /// of the branch. The words where the original has that frame stay
-    /// free of frames, so that the frames after them have the offsets of
-    /// the original and the buffer grows as it does there. They are the
-    /// place of the group, which keeps what the closing of the group reads
-    /// in the original from the frame of the branch and from the frame
-    /// before it: the kind of the group, the position at its start and the
+    /// Opens a group of one branch in the current frame. `frame_type` is
+    /// the one of a capture group, or 0 for `OP_BRA` and for the whole
+    /// pattern in the first frame. The original makes a frame for the
+    /// branch, and the frame that opened the group only passes on what the
+    /// branch returns, pcre2_match.c `GROUPLOOP` and `RM2`. Here the
+    /// current frame goes on as the frame of the branch. The words where
+    /// the original has that frame stay free of frames, so that the frames
+    /// after them have the offsets of the original and the buffer grows as
+    /// it does there. They are the place of the group. It has the position
+    /// at the start of the group, from which the frame that opened it
+    /// returns in the original. For a capture group it also has what the
+    /// closing of the group reads in the original from the frame of the
+    /// branch and from the frame before it: the kind of the group and the
     /// open groups around it. The branch counts as a frame that is made,
     /// `NEW_FRAME` of the original. False when the buffer has no room for
     /// the place. The frame of the branch is made then, which gets the
     /// room as the original does.
     #[inline(always)]
-    fn open_in_place(&mut self, st: &mut Stack<'_>, number: u32) -> Result<bool, i32> {
+    fn open_in_place(&mut self, st: &mut Stack<'_>, frame_type: u32) -> Result<bool, i32> {
         let frame = st.fr();
         let extra = frame.extra() as usize;
         let taken = extra + self.frame_words;
@@ -285,22 +305,28 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let Some(mut place) = st.place_mut(extra) else {
             return Err(PCRE2_ERROR_INTERNAL);
         };
-        place.set_group_frame_type(GF_CAPTURE | number);
-        // A place has no way back, which tells it from a frame.
-        place.set_back_frame(0);
         // The frame that opened the group returns from this position in
         // the original, so it counts as looked at when this frame returns.
         place.set_eptr(eptr);
-        place.set_last_group_offset(outer);
         // The first place of a frame notes from which place on the starts
         // of the groups count when the frame returns.
         if extra == 0 {
             place.set_start_match(0);
         }
+        // Only a group with a frame type is among the open groups, which
+        // its closing reads.
+        if frame_type != 0 {
+            place.set_group_frame_type(frame_type);
+            // A place has no way back, which tells it from a frame.
+            place.set_back_frame(0);
+            place.set_last_group_offset(outer);
+        }
         let mut frame = st.fm();
         frame.set_rdepth(rdepth);
         frame.set_extra(new_extra);
-        frame.set_last_group_offset(n);
+        if frame_type != 0 {
+            frame.set_last_group_offset(n);
+        }
         Ok(true)
     }
 

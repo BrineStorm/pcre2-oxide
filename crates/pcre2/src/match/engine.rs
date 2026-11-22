@@ -18,8 +18,9 @@ use crate::memory::Block;
 use crate::newline::{Newline, NLTYPE_FIXED};
 use crate::reader;
 
-use super::frame::first_frame;
+use super::frame::{first_frame, first_place, unset_captures};
 pub(crate) use super::frame::{FrameMut, Stack, HEADER_WORDS};
+use super::hot::TryStart;
 pub(crate) use crate::match_data::{Frames, Results};
 
 /// The results of `match()` and of its inner steps. The negative ones pass
@@ -245,12 +246,6 @@ pub(crate) struct Matcher<'a, U: CodeUnit, D: Frames + Results<U>> {
     pub ucp: bool,
     /// The look that a try can have before its first frame is made.
     pub first_look: super::hot::FirstLook,
-    /// Where the frame of the first branch of the pattern starts in the
-    /// try that `run()` makes next, when that is known before the try: the
-    /// position in the code, and the position in the subject or
-    /// `PCRE2_UNSET` for the start of the try. `fails_at_once()` gives the
-    /// positions after the simple opcodes that it ran.
-    pub first_branch: Option<(usize, usize)>,
     /// The block of results, which gives a larger buffer when the frames
     /// need one and gets the offsets of a match.
     pub data: &'a mut D,
@@ -273,6 +268,9 @@ pub(crate) struct Matcher<'a, U: CodeUnit, D: Frames + Results<U>> {
     /// the original: after a callout that returns the code of an (*ACCEPT)
     /// the match reads the frame of an earlier one, wherever it is.
     pub in_place: bool,
+    /// The pattern has one branch, which the first frame of a try runs in
+    /// place as a group does. It is `in_place` for the whole pattern.
+    pub first_in_place: bool,
     /// The end of the branch before the closing of a group.
     pub branch_end: Option<usize>,
     /// The arguments of the last `Stop::Recurse`.
@@ -604,12 +602,26 @@ fn start_frame(frame: &mut FrameMut<'_>, (index, words): (usize, usize), ecode: 
 impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Runs the pattern at one start position with its frames in `frames`.
     /// Returns `MATCH_MATCH`, `MATCH_NOMATCH`, a verb that reached the top
-    /// or an error.
-    pub fn run(&mut self, frames: &mut D::Buffer, start_eptr: usize) -> i32 {
+    /// or an error. `start` is what `fails_at_once()` found out about the
+    /// try.
+    pub fn run(&mut self, frames: &mut D::Buffer, start_eptr: usize, start: TryStart) -> i32 {
         // The ways out before the loop are cold ones. The compiler weighs
         // the opcodes in the loop against the entry of the function, and
         // it leaves the ones that look rare out of line.
         let frame_words = self.frame_words;
+        // The frame of a branch starts as a copy of the first frame, whose
+        // captures are never set in the original, pcre2_match.c 7522. Here
+        // the first frame runs the one branch of the pattern itself, so an
+        // earlier try may have set them.
+        if self.first_in_place {
+            match frames.ready_mut().get_mut(HEADER_WORDS..frame_words) {
+                Some(captures) => unset_captures(captures),
+                None => {
+                    std::hint::cold_path();
+                    return PCRE2_ERROR_INTERNAL;
+                }
+            }
+        }
         let Some(mut first) = first_frame(frames.ready_mut()) else {
             std::hint::cold_path();
             return PCRE2_ERROR_INTERNAL;
@@ -634,26 +646,56 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let mut f = 0;
         // The first frame has `OP_BRA` of the whole pattern, which makes a
         // frame for its first branch, pcre2_match.c `OP_BRA` and
-        // `GROUPLOOP`. When the start of that frame is known, the try
-        // starts in it, with the first frame as the group loop leaves it.
-        if let Some((ecode, eptr)) = self.first_branch {
-            if frame_words < self.frames_ready {
-                first.set_op(OP_BRA);
-                first.set_return_id(RM2);
-                first.op_bra().set_frame_type(0);
-                let Some(mut st) = Stack::at(frames.ready_mut(), 0, frame_words) else {
-                    return PCRE2_ERROR_INTERNAL;
-                };
-                f = frame_words;
-                let branch = Rmatch {
-                    ecode,
-                    eptr,
-                    group: 0,
-                };
-                if let Err(rc) = self.recurse(&mut st, f, branch) {
-                    return rc;
+        // `GROUPLOOP`. When the start of that frame is known and the
+        // buffer has its room, the try starts in it. Otherwise it starts
+        // at `OP_BRA`, which makes the room.
+        match start.first_branch() {
+            Some((ecode, eptr)) if frame_words < self.frames_ready => {
+                if self.first_in_place {
+                    // The first frame goes on as the frame of the one
+                    // branch of the pattern, as `open_in_place()` does it
+                    // for a group. The branch counts as a frame that is
+                    // made.
+                    if let Err(rc) = self.count_frame(1) {
+                        std::hint::cold_path();
+                        return rc;
+                    }
+                    first.set_rdepth(1);
+                    // A frame has two words for each of 65535 groups at
+                    // most.
+                    first.set_extra(frame_words as u32);
+                    first.set_ecode(ecode);
+                    if eptr != PCRE2_UNSET {
+                        first.set_eptr(eptr);
+                    }
+                    // The place of the branch has the start of the try,
+                    // from which the first frame returns in the original.
+                    // It is the first place of the frame.
+                    let Some(mut place) = first_place(frames.ready_mut(), frame_words) else {
+                        return PCRE2_ERROR_INTERNAL;
+                    };
+                    place.set_eptr(start_eptr);
+                    place.set_start_match(0);
+                } else {
+                    // The first frame stays as the group loop leaves it.
+                    first.set_op(OP_BRA);
+                    first.set_return_id(RM2);
+                    first.op_bra().set_frame_type(0);
+                    let Some(mut st) = Stack::at(frames.ready_mut(), 0, frame_words) else {
+                        return PCRE2_ERROR_INTERNAL;
+                    };
+                    f = frame_words;
+                    let branch = Rmatch {
+                        ecode,
+                        eptr,
+                        group: 0,
+                    };
+                    if let Err(rc) = self.recurse(&mut st, f, branch) {
+                        return rc;
+                    }
                 }
             }
+            _ => {}
         }
         // The result of the frames after the current one, when the match
         // comes back to it.

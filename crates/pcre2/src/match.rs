@@ -25,10 +25,11 @@ use crate::consts::*;
 use crate::context::{MatchContext, MatchSettings};
 use crate::find::find_unit;
 use crate::internal::*;
-use crate::match_data::{MatchData, Outcome, Word, WORD_BYTES};
+use crate::match_data::{MatchData, Outcome, WORD_BYTES};
 use crate::memory::{Block, Memory};
 use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF};
 use engine::*;
+use frame::unset_captures;
 use hot::{first_look, FirstLook};
 
 /// The options that a match accepts, `PUBLIC_MATCH_OPTIONS`.
@@ -145,6 +146,9 @@ pub(crate) struct Prepared<'a, U: CodeUnit = u8> {
     newline: Option<Newline>,
     /// The look that a try can have before its first frame is made.
     first_look: FirstLook,
+    /// The pattern has one branch, which the first frame of a try can run
+    /// itself.
+    one_branch: bool,
     /// What the optimizations of the start know from the pattern, C
     /// 7534-7572.
     units: StartUnits<'a>,
@@ -155,10 +159,12 @@ impl<'a, U: CodeUnit> Prepared<'a, U> {
     pub(crate) fn new(re: &'a RealCode<'a, U>) -> Self {
         let utf = re.overall_options & PCRE2_UTF != 0;
         let ucp = re.overall_options & PCRE2_UCP != 0;
+        let (first_look, one_branch) = first_look(re.code);
         Prepared {
             re,
             newline: Newline::from_convention(u32::from(re.newline_convention)),
-            first_look: first_look(re.code),
+            first_look,
+            one_branch,
             units: StartUnits::of(*re, utf, ucp),
         }
     }
@@ -323,12 +329,21 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         return Err(PCRE2_ERROR_INTERNAL);
     };
 
+    let (first_look, one_branch) = match prepared {
+        Some(prepared) => (prepared.first_look, prepared.one_branch),
+        None => first_look(re.code),
+    };
+    let in_place = re.flags & PCRE2_HASACCEPT == 0;
+    let first_in_place = in_place && one_branch;
+
     // The captures of the first frame are unset, which the frames after
-    // it start with.
+    // it start with. A first frame that runs the one branch of the pattern
+    // has them unset at the start of each try.
     match frames
         .extend(READY_STEP.max(frame_words))
         .get_mut(..frame_words)
     {
+        Some(_) if first_in_place => {}
         Some(first) => unset_captures(&mut first[HEADER_WORDS..]),
         None => {
             data.put(frames, heapframes_size);
@@ -336,10 +351,6 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         }
     }
 
-    let first_look = match prepared {
-        Some(prepared) => prepared.first_look,
-        None => first_look(re.code),
-    };
     let mut matcher = Matcher {
         re: &re,
         code: re.code,
@@ -379,7 +390,6 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         utf,
         ucp,
         first_look,
-        first_branch: (first_look == FirstLook::Frame).then_some((1 + U::LINK_SIZE, PCRE2_UNSET)),
         data,
         frame_words,
         ovec_len,
@@ -387,7 +397,8 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         frames_ready: 0,
         assert_accept_frame: None,
         jump_to: 0,
-        in_place: re.flags & PCRE2_HASACCEPT == 0,
+        in_place,
+        first_in_place,
         branch_end: None,
         rmatch: Default::default(),
         callout: settings.callout,
@@ -460,9 +471,10 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             mb.skip_arg_count = 0;
 
             matcher.callout_start_match = start_match;
-            rc = match matcher.fails_at_once(start_match) {
+            let start = matcher.fails_at_once(start_match);
+            rc = match start.result() {
                 Some(rc) => rc,
-                None => matcher.run(&mut frames, start_match),
+                None => matcher.run(&mut frames, start_match, start),
             };
 
             let mb = &mut matcher.mb;
@@ -604,35 +616,6 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     }
     data.set(&outcome);
     Ok(outcome.rc)
-}
-
-/// Unsets the captures of the first frame, the `memset()` of pcre2_match.c
-/// 7522-7523. They are pairs of offsets. A pattern with up to three groups
-/// has its pairs written here, which takes less than the call.
-#[inline(always)]
-fn unset_captures(captures: &mut [Word]) {
-    // A function of its own, or the compiler joins the stores of the short
-    // vectors with this fill into one call.
-    #[inline(never)]
-    fn fill(captures: &mut [Word]) {
-        captures.fill(Word::UNSET);
-    }
-    const PAIR: [Word; 2] = [Word::UNSET; 2];
-    debug_assert!(captures.len().is_multiple_of(2));
-    match captures.as_chunks_mut::<2>().0 {
-        [] => {}
-        [first] => *first = PAIR,
-        [first, second] => {
-            *first = PAIR;
-            *second = PAIR;
-        }
-        [first, second, third] => {
-            *first = PAIR;
-            *second = PAIR;
-            *third = PAIR;
-        }
-        _ => fill(captures),
-    }
 }
 
 /// What the optimizations of the start read from a match: the header of
@@ -911,26 +894,108 @@ mod tests {
 
     #[test]
     fn captures_of_the_first_frame_are_unset_for_any_count_of_groups() {
-        for groups in 0..6 {
-            let mut captures = vec![Word::default(); 2 * groups];
-            unset_captures(&mut captures);
-            assert!(captures.iter().all(|word| word.whole() == U), "{groups}");
-        }
         // A match in a buffer that an earlier match left its offsets in.
+        // A pattern of one branch runs in the first frame, which has them
+        // unset at the start of each try.
         let mut data = MatchData::new(4);
         let stale = b"(a)(b)(c)|(x)(y)";
         assert_eq!(run_with(stale, b"abc", 0, 0, &mut data, None).0, 4);
-        for (pattern, offsets) in [
-            (&b"(a)|b"[..], vec![0, 1, U, U]),
-            (b"(a)|(c)|b", vec![0, 1, U, U, U, U]),
-            (b"(a)|(c)|(d)|b", vec![0, 1, U, U, U, U, U, U]),
+        for (pattern, subject, offsets) in [
+            (&b"(a)|b"[..], &b"b"[..], vec![0, 1, U, U]),
+            (b"(a)|(c)|b", b"b", vec![0, 1, U, U, U, U]),
+            (b"(a)|(c)|(d)|b", b"b", vec![0, 1, U, U, U, U, U, U]),
+            (b"(a)?(b)?c", b"c", vec![0, 1, U, U, U, U]),
+            (b"(a)?b", b"cb", vec![1, 2, U, U]),
+            (b"(a)?(b)?(d)?(e)?c", b"c", vec![0, 1, U, U, U, U, U, U]),
         ] {
-            let (rc, found, _) = run_with(pattern, b"b", 0, 0, &mut data, None);
+            let (rc, found, _) = run_with(pattern, subject, 0, 0, &mut data, None);
             assert_eq!(
                 (rc, &found[..offsets.len()]),
                 (1, &offsets[..]),
                 "{pattern:?}"
             );
+        }
+    }
+
+    #[test]
+    fn the_first_frame_runs_a_pattern_of_one_branch_like_the_original() {
+        // The first frame of a try runs the one branch of a pattern itself.
+        // A capture that an earlier try set in it is not seen by the next
+        // try, as the original starts the frame of the branch from a first
+        // frame that no try writes to. The answers are the ones of the
+        // original.
+        type Case = (
+            &'static [u8],
+            &'static [u8],
+            i32,
+            &'static [usize],
+            (usize, usize),
+        );
+        #[rustfmt::skip]
+        let cases: &[Case] = &[
+            (b"(a)??(?:bx|(c))", b"abc", 3, &[2, 3, U, U, 2, 3], (2, 3)),
+            (b"(a)??(?:bx|(c))", b"abx", 2, &[0, 3, 0, 1], (0, 3)),
+            (b"(?:x|(a)y)??.(c)", b"ab c", 3, &[2, 4, U, U, 3, 4], (2, 4)),
+            (b"(?:x|(a)y)??.(c)", b"ayc", 3, &[1, 3, U, U, 2, 3], (1, 3)),
+            (b"(a)(b)x", b"ab abx", 3, &[3, 6, 3, 4, 4, 5], (3, 6)),
+            (b"(a)?(b)?c", b"abxbc", 3, &[3, 5, U, U, 3, 4], (3, 5)),
+            (b"(a)?(b)?c", b"abxc", 1, &[3, 4], (3, 4)),
+            // With (*THEN) in the pattern a group without capture has a
+            // backtracking point, and one of a single branch runs in its
+            // frame too.
+            (b"(a)b(*THEN)x|(c)", b"abc", 3, &[2, 3, U, U, 2, 3], (2, 3)),
+            (b"(?:(a)b)(*THEN)x|.(c)", b"abc", 3, &[1, 3, U, U, 2, 3], (1, 3)),
+            (b"(?:(a)(?:b)(*THEN)c)x|ab(c)", b"abc", 3, &[0, 3, U, U, 2, 3], (0, 3)),
+            (b"^(?:(a)|b)(?1)?+c", b"bac", 1, &[0, 3], (0, 3)),
+        ];
+        for &(pattern, subject, rc, offsets, used) in cases {
+            assert_eq!(
+                found_pairs(pattern, subject),
+                (rc, offsets.to_vec(), used),
+                "{} on {}",
+                pattern.escape_ascii(),
+                subject.escape_ascii()
+            );
+        }
+    }
+
+    #[test]
+    fn the_branch_of_a_pattern_counts_as_a_frame_for_the_limits() {
+        // The results with a match limit and with a depth limit of 1, 2
+        // and 3, as in the original. The one branch of a pattern counts as
+        // the frame that the original makes for it after the first frame,
+        // whether the first frame runs it or a look before the try fails.
+        const NSO: u32 = PCRE2_NO_START_OPTIMIZE;
+        type Case = (&'static [u8], &'static [u8], u32, [i32; 3], [i32; 3]);
+        #[rustfmt::skip]
+        let cases: &[Case] = &[
+            (b"ab", b"ab", 0, [-47, 1, 1], [-53, 1, 1]),
+            (b"ab", b"xab", NSO, [-47, 1, 1], [-53, 1, 1]),
+            (br"\bab", b"xx ab", 0, [-47, 1, 1], [-53, 1, 1]),
+            (b"a+b", b"aab", 0, [-47, 1, 1], [-53, 1, 1]),
+            (b"a(*THEN)b", b"ab", 0, [-47, -47, 1], [-53, -53, 1]),
+            (b"(?:a(*THEN)b)c", b"abc", 0, [-47, -47, -47], [-53, -53, -53]),
+            (b"a|b", b"b", NSO, [-47, -47, 1], [-53, 1, 1]),
+        ];
+        let limited = |pattern: &[u8], subject: &[u8], options: u32, depth: bool, limit: u32| {
+            let mut context = MatchContext::new();
+            if depth {
+                context.set_depth_limit(limit);
+            } else {
+                context.set_match_limit(limit);
+            }
+            let code = compile(pattern, options, None).unwrap();
+            let mut data = MatchData::from_pattern(&code);
+            match_pattern(&code, subject, 0, 0, &mut data, Some(&context))
+        };
+        for &(pattern, subject, options, by_match, by_depth) in cases {
+            let name = format!("{} on {}", pattern.escape_ascii(), subject.escape_ascii());
+            for (limit, (by_match, by_depth)) in (1..).zip(by_match.into_iter().zip(by_depth)) {
+                let rc = limited(pattern, subject, options, false, limit);
+                assert_eq!(rc, by_match, "{name} with a match limit of {limit}");
+                let rc = limited(pattern, subject, options, true, limit);
+                assert_eq!(rc, by_depth, "{name} with a depth limit of {limit}");
+            }
         }
     }
 
@@ -2370,6 +2435,9 @@ mod tests {
             (0, b"(?:a|b)+?c", b"abc bac c ac"),
             (0, b"a|(?:b+)+c", b"a bbbbbbbbbbd"),
             (0, b"b(*SKIP)c|a", b"abab"),
+            (0, b"(a)??(?:bx|(c))", b"abc abx"),
+            (0, b"(a)(b)x", b"ab abx"),
+            (0, b"(a)b(*THEN)x|(c)", b"abc"),
             (UTF, br"\x{e9}", "\u{e9}t\u{e9} \u{c9}".as_bytes()),
             (UTF | I, br"\x{e9}", "\u{e9}t\u{e9} \u{c9}".as_bytes()),
             (UTF, br"\X", "e\u{301}a\u{e9}".as_bytes()),
