@@ -253,3 +253,142 @@ fn reused_locations() {
     let error = one.captures_read_at(&mut locs, b"b", 2).unwrap_err();
     assert_eq!(error.code(), PCRE2_ERROR_BADOFFSET);
 }
+
+fn all(regex: &Regex, subject: &[u8]) -> Vec<(usize, usize)> {
+    regex
+        .find_iter(subject)
+        .map(|m| m.map(|m| (m.start(), m.end())).unwrap())
+        .collect()
+}
+
+#[test]
+fn iterators_give_the_matches_of_a_global_search() {
+    assert_eq!(
+        all(&Regex::new("a*").unwrap(), b"baaab"),
+        [(0, 0), (1, 4), (4, 4), (5, 5)]
+    );
+    // A CRLF is one newline, so no empty match falls between its bytes.
+    let empty = Regex::new("").unwrap();
+    assert_eq!(
+        all(&empty, b"a\r\nb"),
+        [(0, 0), (1, 1), (2, 2), (3, 3), (4, 4)]
+    );
+    let crlf = build("", |b| b.crlf(true));
+    assert_eq!(all(&crlf, b"a\r\nb"), [(0, 0), (1, 1), (3, 3), (4, 4)]);
+    // In UTF the search moves on by characters.
+    let utf = build("", |b| b.utf(true));
+    assert_eq!(all(&utf, "éx".as_bytes()), [(0, 0), (2, 2), (3, 3)]);
+    // `\K` in a lookaround gives matches that end before they start. The
+    // original finds some of them twice, and so does the port.
+    let ahead = build(r"(?=ab\K)", |b| {
+        b.extra_options(PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK)
+    });
+    assert_eq!(all(&ahead, b"abab"), [(2, 0), (4, 2), (4, 2)]);
+    let behind = build(r"(?<=\Ka)", |b| {
+        b.extra_options(PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK)
+    });
+    assert_eq!(all(&behind, b"aaa"), [(0, 1), (0, 1), (1, 2), (2, 3)]);
+    let first = ahead.find_iter(b"abab").next().unwrap().unwrap();
+    assert_eq!(first.as_bytes(), b"");
+}
+
+#[test]
+fn iterators_end_after_an_error() {
+    let regex = build("x", |b| b.utf(true));
+    let mut matches = regex.find_iter(b"\xffx");
+    let error = matches.next().unwrap().unwrap_err();
+    assert_eq!(error.code(), PCRE2_ERROR_UTF8_ERR21);
+    assert_eq!(error.offset(), Some(0));
+    assert!(matches.next().is_none());
+    assert!(matches.next().is_none());
+
+    let mut captures = regex.captures_iter(b"x\xff");
+    assert!(captures.next().unwrap().unwrap_err().code() < 0);
+    assert!(captures.next().is_none());
+    // A limit stops a search in the middle of the subject.
+    let limited = build(r"\d|(a+)+$", |b| b.match_limit(1000));
+    let mut matches = limited.find_iter(b"1 aaaaaaaaaaaaaaaaaaaaaaaaab");
+    assert_eq!(matches.next().unwrap().unwrap().range(), 0..1);
+    let error = matches.next().unwrap().unwrap_err();
+    assert_eq!(error.code(), PCRE2_ERROR_MATCHLIMIT);
+    assert!(matches.next().is_none());
+}
+
+#[test]
+fn captures_iter_keeps_the_groups_of_each_match() {
+    let regex = Regex::new(r"(\d)(x)?").unwrap();
+    let found: Vec<Captures> = regex.captures_iter(b"1x2").map(Result::unwrap).collect();
+    assert_eq!(found.len(), 2);
+    assert_eq!(found[0].get(0).unwrap().range(), 0..2);
+    assert_eq!(found[0].get(2).unwrap().as_bytes(), b"x");
+    assert_eq!(found[1].get(1).unwrap().as_bytes(), b"2");
+    assert!(found[1].get(2).is_none());
+}
+
+#[test]
+fn replacements() {
+    let group = Regex::new("(b)").unwrap();
+    assert_eq!(group.replace(b"abc", b"[$1a]").unwrap(), b"a[ba]c");
+    // A result longer than the first buffer takes a second call.
+    let a = Regex::new("a").unwrap();
+    assert_eq!(a.replace_all(b"aaaa", b"xyz").unwrap(), b"xyzxyzxyzxyz");
+    assert_eq!(a.replace(b"aaaa", b"xyz").unwrap(), b"xyzaaa");
+    let long = vec![b'y'; 5000];
+    let result = a.replace_all(b"aa", &long).unwrap();
+    assert_eq!(result.len(), 10_000);
+    assert_eq!(
+        Regex::new("a+")
+            .unwrap()
+            .replace_all(b"baaab", b"")
+            .unwrap(),
+        b"bb"
+    );
+    assert_eq!(
+        Regex::new("a*")
+            .unwrap()
+            .replace_all(b"baaab", b"-")
+            .unwrap(),
+        b"-b--b-"
+    );
+    assert_eq!(
+        Regex::new("z").unwrap().replace_all(b"abc", b"x").unwrap(),
+        b"abc"
+    );
+    let extended = Regex::new("(a)|b").unwrap();
+    let options = PCRE2_SUBSTITUTE_GLOBAL | PCRE2_SUBSTITUTE_EXTENDED;
+    assert_eq!(
+        extended
+            .substitute(b"ab", br"${1:+yes:no}\U$0", options)
+            .unwrap(),
+        b"yesAnoB"
+    );
+}
+
+#[test]
+fn replacement_errors() {
+    let error = Regex::new("(a)")
+        .unwrap()
+        .replace(b"abc", b"x$2y")
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Substitute);
+    assert_eq!(error.code(), PCRE2_ERROR_NOSUBSTRING);
+    assert_eq!(error.offset(), Some(3));
+
+    // The original gives no offset for a replacement that is no valid
+    // UTF-8, and the port finds it.
+    let utf = build("a", |b| b.utf(true));
+    let error = utf.replace(b"abc", b"ok\xff").unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Substitute);
+    assert_eq!(error.code(), PCRE2_ERROR_UTF8_ERR21);
+    assert_eq!(error.offset(), Some(2));
+    let error = utf.replace(b"x\xffa", b"b").unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Match);
+    assert_eq!(error.code(), PCRE2_ERROR_UTF8_ERR21);
+    assert_eq!(error.offset(), Some(1));
+
+    let error = Regex::new("a")
+        .unwrap()
+        .substitute(b"a", b"b", PCRE2_SUBSTITUTE_MATCHED)
+        .unwrap_err();
+    assert_eq!(error.code(), PCRE2_ERROR_NULL);
+}

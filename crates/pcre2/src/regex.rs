@@ -4,7 +4,9 @@
 mod builder;
 mod captures;
 mod error;
+mod iter;
 mod pool;
+mod replace;
 #[cfg(test)]
 mod tests;
 
@@ -15,6 +17,7 @@ use std::sync::Arc;
 pub use builder::RegexBuilder;
 pub use captures::{CaptureLocations, Captures};
 pub use error::{Error, ErrorKind};
+pub use iter::{CaptureMatches, Matches};
 
 use crate::compile::Code;
 use crate::consts::*;
@@ -125,7 +128,7 @@ impl Regex {
     /// Lookbehinds and `\b` see the bytes before `start`.
     pub fn is_match_at(&self, subject: &[u8], start: usize) -> Result<bool, Error> {
         let mut guard = self.pool.get();
-        self.search(guard.data(), subject, start)
+        self.search(guard.data(), subject, start, 0)
     }
 
     /// The first match in `subject`.
@@ -138,7 +141,7 @@ impl Regex {
     pub fn find_at<'s>(&self, subject: &'s [u8], start: usize) -> Result<Option<Match<'s>>, Error> {
         let mut guard = self.pool.get();
         let data = guard.data();
-        if !self.search(data, subject, start)? {
+        if !self.search(data, subject, start, 0)? {
             return Ok(None);
         }
         Ok(Some(whole(data, subject)))
@@ -179,7 +182,7 @@ impl Regex {
             *locs = self.capture_locations();
         }
         locs.matched = false;
-        locs.matched = self.search(&mut locs.data, subject, start)?;
+        locs.matched = self.search(&mut locs.data, subject, start, 0)?;
         Ok(locs.matched.then(|| whole(&locs.data, subject)))
     }
 
@@ -199,14 +202,75 @@ impl Regex {
         CaptureLocations::new(&self.code)
     }
 
-    /// One search with `pcre2_match()` and no options. True for a match,
-    /// false for none.
-    fn search(&self, data: &mut MatchData, subject: &[u8], start: usize) -> Result<bool, Error> {
+    /// All matches in `subject`, in the order of a global search of the
+    /// original. Perl with `/g`, `pcre2test` with `/g` and a substitution
+    /// with `PCRE2_SUBSTITUTE_GLOBAL` find the same matches.
+    ///
+    /// After an empty match the search tries the same place again for a
+    /// match with some bytes and moves on after that. So `a*` on `baaab`
+    /// gives the matches at 0..0, 1..4, 4..4 and 5..5. The `regex` crate
+    /// leaves out the empty match at 4..4, which touches the match before
+    /// it.
+    ///
+    /// An error is given once, and the iterator ends after it.
+    pub fn find_iter<'r, 's>(&'r self, subject: &'s [u8]) -> Matches<'r, 's> {
+        Matches::new(self, subject)
+    }
+
+    /// All matches in `subject` with their groups, in the order of
+    /// [`find_iter`](Regex::find_iter).
+    pub fn captures_iter<'r, 's>(&'r self, subject: &'s [u8]) -> CaptureMatches<'r, 's> {
+        CaptureMatches::new(self, subject)
+    }
+
+    /// A copy of `subject` with the first match replaced. Without a match
+    /// the copy is the subject.
+    ///
+    /// The replacement has the syntax of `pcre2_substitute()`. `$1` or
+    /// `${1}` is a group by number, `${name}` a group by name and `$$` a
+    /// dollar. `$1a` is group 1 with an `a` after it, where the `regex`
+    /// crate reads a group with the name `1a`.
+    pub fn replace(&self, subject: &[u8], replacement: &[u8]) -> Result<Vec<u8>, Error> {
+        self.substitute(subject, replacement, 0)
+    }
+
+    /// A copy of `subject` with every match replaced. The matches are the
+    /// ones of [`find_iter`](Regex::find_iter).
+    pub fn replace_all(&self, subject: &[u8], replacement: &[u8]) -> Result<Vec<u8>, Error> {
+        self.substitute(subject, replacement, PCRE2_SUBSTITUTE_GLOBAL)
+    }
+
+    /// A substitution with any `PCRE2_SUBSTITUTE_` and match options of
+    /// [`raw`](crate::raw). `PCRE2_SUBSTITUTE_EXTENDED` turns on the
+    /// conditions such as `${1:+yes:no}` and the case escapes such as `\U`.
+    ///
+    /// An error in the replacement has the kind [`ErrorKind::Substitute`]
+    /// and its offset in the replacement. Any other error has the kind
+    /// [`ErrorKind::Match`]. The number of substitutions and a match of the
+    /// caller with `PCRE2_SUBSTITUTE_MATCHED` need
+    /// [`raw::substitute`](crate::raw::substitute).
+    pub fn substitute(
+        &self,
+        subject: &[u8],
+        replacement: &[u8],
+        options: u32,
+    ) -> Result<Vec<u8>, Error> {
+        replace::substitute(self, subject, replacement, options)
+    }
+
+    /// One search with `pcre2_match()`. True for a match, false for none.
+    fn search(
+        &self,
+        data: &mut MatchData,
+        subject: &[u8],
+        start: usize,
+        options: u32,
+    ) -> Result<bool, Error> {
         let rc = match_pattern(
             &*self.code,
             subject,
             start,
-            0,
+            options,
             data,
             self.context.as_deref(),
         );

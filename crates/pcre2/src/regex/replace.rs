@@ -1,0 +1,84 @@
+//! Substitution into a new vector.
+
+use super::{match_error, Error, ErrorKind, Regex};
+use crate::consts::*;
+use crate::substitute::substitute as raw_substitute;
+use crate::utf::valid_utf;
+
+/// Sets the length of the buffer, with an error of memory when the system
+/// has no room for it.
+fn resize(buffer: &mut Vec<u8>, length: usize) -> Result<(), Error> {
+    buffer
+        .try_reserve_exact(length.saturating_sub(buffer.len()))
+        .map_err(|_| Error::new(ErrorKind::Substitute, PCRE2_ERROR_NOMEMORY, None))?;
+    buffer.resize(length, 0);
+    Ok(())
+}
+
+/// `pcre2_substitute()` into a buffer that grows to the result.
+///
+/// The original writes into a buffer of the caller. With
+/// `PCRE2_SUBSTITUTE_OVERFLOW_LENGTH` a buffer that is too small gives the
+/// length that the result needs, and the second call gets a buffer of that
+/// length, as pcre2_substitute.c, pcre2_substitute() expects of its callers.
+pub(super) fn substitute(
+    regex: &Regex,
+    subject: &[u8],
+    replacement: &[u8],
+    options: u32,
+) -> Result<Vec<u8>, Error> {
+    let options = options | PCRE2_SUBSTITUTE_OVERFLOW_LENGTH;
+    let mut guard = regex.pool.get();
+    // A block of the pool has no match of the caller. With
+    // PCRE2_SUBSTITUTE_MATCHED the call goes without a block and gives
+    // PCRE2_ERROR_NULL, the error of the original for a match that is
+    // missing.
+    let mut data = (options & PCRE2_SUBSTITUTE_MATCHED == 0).then(|| guard.data());
+    let mut call = |buffer: &mut [u8], length: &mut usize| {
+        raw_substitute(
+            &*regex.code,
+            subject,
+            0,
+            options,
+            data.as_deref_mut(),
+            regex.context.as_deref(),
+            replacement,
+            buffer,
+            length,
+        )
+    };
+    let room = subject.len().saturating_add(replacement.len());
+    let mut buffer = Vec::new();
+    resize(&mut buffer, room.saturating_add(1))?;
+    let mut length = 0;
+    let mut rc = call(&mut buffer, &mut length);
+    // The length that the first call asks for is the length of the result
+    // with its zero, so the second call is the last one.
+    if rc == PCRE2_ERROR_NOMEMORY && length != PCRE2_UNSET {
+        resize(&mut buffer, length)?;
+        rc = call(&mut buffer, &mut length);
+    }
+    if rc >= 0 {
+        buffer.truncate(length);
+        return Ok(buffer);
+    }
+    let in_replacement = |offset| Error::new(ErrorKind::Substitute, rc, offset);
+    if rc == PCRE2_ERROR_NOMEMORY {
+        return Err(in_replacement(None));
+    }
+    if length != PCRE2_UNSET {
+        return Err(in_replacement(Some(length)));
+    }
+    // The original checks a UTF replacement before the subject and passes
+    // no length back for it. A UTF error with a bad replacement is the
+    // error of the replacement.
+    if (PCRE2_ERROR_UTF8_ERR21..=PCRE2_ERROR_UTF8_ERR1).contains(&rc) {
+        if let Err(error) = valid_utf(replacement) {
+            return Err(in_replacement(Some(error.offset)));
+        }
+    }
+    Err(match data {
+        Some(data) => match_error(rc, data),
+        None => Error::new(ErrorKind::Match, rc, None),
+    })
+}

@@ -54,7 +54,8 @@ mod utf;
 mod xclass;
 
 pub use regex::{
-    escape, version, CaptureLocations, Captures, Error, ErrorKind, Match, Regex, RegexBuilder,
+    escape, version, CaptureLocations, CaptureMatches, Captures, Error, ErrorKind, Match, Matches,
+    Regex, RegexBuilder,
 };
 
 // The modules of the crate name the items of `raw` from the root, as they did

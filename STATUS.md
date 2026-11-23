@@ -26,7 +26,8 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   and the workspace needs Rust 1.97 or newer. `Error` gives the number, the offset and the
   message of the original, with `Display` and `std::error::Error`. `Regex` and `RegexBuilder`
   compile with options and limits, find the first match from any offset and give its groups
-  by number and by name.
+  by number and by name. `find_iter` and `captures_iter` give the matches of a global search
+  of the original, and `replace`, `replace_all` and `substitute` return a new vector.
 - The core and the compat crate contain copies of `LICENCE.md` and `AUTHORS.md`. The core names
   the licence of Unicode for its tables, and `pcre2grep` the licences of zlib and bzip2 for
   its decoders.
@@ -62,20 +63,6 @@ Every step ends with `cargo fmt --check`, `cargo clippy --all-targets -- -D warn
 `tests/PASSING.txt` loses no test. A step marked `hard` goes to a separate agent. Steps 12
 to 15 wait for decisions of the author and stay at the end.
 
-5. **`Regex`, iterators and substitution.** `hard`
-   - Files: new `crates/pcre2/src/regex/iter.rs` and `regex/replace.rs`, `regex/tests.rs`,
-     `crates/pcre2test/tests/substitute.rs`, `crates/pcre2test/tests/matching.rs`. The
-     original is `pcre2_match_next.c:96-171` and `pcre2_substitute.c:1679-1772`.
-   - Do: `find_iter` and `captures_iter` walk a subject with `next_match`, so they give the
-     matches of a global search of the original, and they end after an error. `replace`,
-     `replace_all` and `substitute` with options return a new vector. They call
-     `raw::substitute` with `PCRE2_SUBSTITUTE_OVERFLOW_LENGTH` and repeat the call with the
-     length it asks for.
-   - Check: fixed cases with empty matches, CRLF, UTF and `\K` in a lookaround, with the
-     values of the library of the original. A test compares `find_iter` with a loop over
-     `match_pattern` and `next_match` for the 8-bit cases of `tests/original_match.txt`.
-     A test runs `Regex::substitute` on the 8-bit cases of `tests/original_substitute.txt`
-     and compares the results, with replacements longer and shorter than the first buffer.
 6. **The compat crate over `Regex`.** `hard`
    - Files: `crates/pcre2-compat/src/bytes.rs`, `error.rs`, `lib.rs` and `Cargo.toml`.
    - Do: `pcre2-oxide-compat` wraps `pcre2_oxide::Regex`. It keeps what the `pcre2` crate

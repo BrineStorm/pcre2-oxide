@@ -7,7 +7,8 @@
 
 use std::path::Path;
 
-use pcre2_oxide::raw::{compile, substitute, Code, PCRE2_UNSET};
+use pcre2_oxide::raw::{compile, substitute, Code, PCRE2_ERROR_NOMEMORY, PCRE2_UNSET};
+use pcre2_oxide::{ErrorKind, Regex, RegexBuilder};
 
 fn bytes(hex: &str) -> Vec<u8> {
     if hex == "-" {
@@ -92,6 +93,89 @@ fn substitutions_give_the_results_of_the_original() {
     }
 
     assert!(checked > 10_000, "the corpus has {checked} substitutions");
+    assert!(
+        wrong.is_empty(),
+        "{} of {checked} substitutions differ, the first ones:\n{}",
+        wrong.len(),
+        wrong[..wrong.len().min(8)].join("\n")
+    );
+}
+
+/// `Regex::substitute` on the cases of the corpus. A buffer that was too
+/// small for the original is no case here, as the method grows its buffer.
+#[test]
+fn regex_substitute_gives_the_results_of_the_original() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let corpus = std::fs::read_to_string(root.join("tests/original_substitute.txt"))
+        .expect("tests/original_substitute.txt, written by maint/original_substitute.py");
+
+    let mut replacements: Vec<Vec<u8>> = Vec::new();
+    let mut regex: Option<Regex> = None;
+    let mut subject = Vec::new();
+    let (mut checked, mut longer, mut shorter) = (0, 0, 0);
+    let mut wrong = Vec::new();
+    for line in corpus.lines() {
+        let fields: Vec<&str> = line.split(' ').collect();
+        match fields[0] {
+            "T" => replacements.push(bytes(fields[1])),
+            "P" => {
+                let options = u32::from_str_radix(fields[1], 16).expect("hex options");
+                regex = String::from_utf8(bytes(fields[2])).ok().map(|pattern| {
+                    RegexBuilder::new()
+                        .options(options)
+                        .build(&pattern)
+                        .expect("a valid pattern")
+                });
+            }
+            "S" => subject = bytes(fields[1]),
+            "R" => {
+                let rc: i32 = fields[4].parse().expect("a return code");
+                let Some(regex) = regex.as_ref().filter(|_| rc != PCRE2_ERROR_NOMEMORY) else {
+                    continue;
+                };
+                let replacement = &replacements[fields[1].parse::<usize>().expect("a number")];
+                let options = u32::from_str_radix(fields[2], 16).expect("hex options");
+                let ours = regex.substitute(&subject, replacement, options);
+                let fits = match &ours {
+                    Ok(result) if rc >= 0 => {
+                        // The first buffer has room for the subject and the
+                        // replacement.
+                        if result.len() > subject.len() + replacement.len() {
+                            longer += 1;
+                        } else {
+                            shorter += 1;
+                        }
+                        *result == bytes(fields[6])
+                    }
+                    Err(error) if rc < 0 => {
+                        error.code() == rc
+                            && (fields[5] == "-"
+                                || (error.kind() == ErrorKind::Substitute
+                                    && error.offset().map(|at| at.to_string()).as_deref()
+                                        == Some(fields[5])))
+                    }
+                    _ => false,
+                };
+                checked += 1;
+                if !fits {
+                    wrong.push(format!(
+                        "/{}/ on {:?} with {:?}\n  original {line}\n  port     {ours:?}",
+                        regex.as_str(),
+                        String::from_utf8_lossy(&subject),
+                        String::from_utf8_lossy(replacement),
+                    ));
+                }
+            }
+            _ => panic!("an unknown line: {line}"),
+        }
+    }
+
+    println!("Regex::substitute: {checked} cases, {longer} longer than the first buffer");
+    assert!(checked > 5_000, "the corpus has {checked} substitutions");
+    assert!(
+        longer > 100 && shorter > 100,
+        "{longer} longer, {shorter} shorter"
+    );
     assert!(
         wrong.is_empty(),
         "{} of {checked} substitutions differ, the first ones:\n{}",
