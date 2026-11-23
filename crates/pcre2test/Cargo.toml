@@ -5,7 +5,7 @@ description = "A test driver compatible with pcre2test from PCRE2"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-publish.workspace = true
+publish = false
 
 # The integration tests share one executable, tests/main.rs with its modules.
 autotests = false

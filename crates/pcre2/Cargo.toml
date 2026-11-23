@@ -1,11 +1,15 @@
 [package]
 name = "pcre2-oxide"
-version = "0.0.0"
+version = "0.1.0"
 description = "A port of the PCRE2 regular expression library to pure Rust"
 edition.workspace = true
 rust-version.workspace = true
 license = "BSD-3-Clause WITH PCRE2-exception AND Unicode-3.0"
-publish.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["regex", "pcre", "pcre2", "perl", "regexp"]
+categories = ["text-processing"]
+exclude = ["examples/bench.rs"]
 
 [lib]
 doctest = false

@@ -25,11 +25,11 @@ dependencies = [
 
 [[package]]
 name = "pcre2-oxide"
-version = "0.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "pcre2-oxide-compat"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pcre2-oxide",
 ]

@@ -30,6 +30,8 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
 - The core and the compat crate contain copies of `LICENCE.md` and `AUTHORS.md`. The core names
   the licence of Unicode for its tables, and `pcre2grep` the licences of zlib and bzip2 for
   its decoders.
+- `pcre2-oxide` and `pcre2-oxide-compat` 0.1.0 are ready to package. The tests of the core
+  that read the original and its corpora do nothing in an unpacked package.
 
 ## Checks
 
@@ -95,18 +97,6 @@ to 15 wait for decisions of the author and stay at the end.
      `cargo doc --no-deps --workspace` without warnings. Doctest executables start from the
      temporary folder of the system, so set `TMP` and `TEMP` to a folder inside `target/`
      for the test run.
-9. **Package metadata and contents.**
-   - Files: every `Cargo.toml`, `crates/pcre2/src/compile/escape.rs:1469-1505`,
-     `crates/pcre2/src/compile/meta.rs:351-417`,
-     `crates/pcre2/src/compile/memory_tests.rs:149-234,1015`.
-   - Do: Version 0.1.0 for the core and the compat crate, with `repository`, `readme`,
-     `keywords` and `categories`. `publish = false` moves from the workspace to the crates
-     that stay out of crates.io. The compat crate names the version of the core.
-     `examples/bench.rs` stays out of the package. The tests that read the corpora and the
-     sources of the original skip their work outside the workspace.
-   - Check: `cargo package -p pcre2-oxide` builds the package.
-     `cargo package --list -p pcre2-oxide-compat` shows its files. `cargo test` passes in
-     the unpacked package under `target/`.
 10. **README and project files.**
     - Files: `README.md`, new `CHANGELOG.md`, `SECURITY.md` and `CONTRIBUTING.md`,
       `crates/pcre2test/tests/packaging.rs`.

@@ -145,11 +145,11 @@ fn corpus_cases<U: CodeUnit>(corpus: &str) -> usize {
 
 #[test]
 fn first_pass_asks_for_the_memory_of_the_original() {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/original_memory.txt"
-    );
-    let corpus = std::fs::read_to_string(path).expect("the corpus of memory requests");
+    let Some(root) = crate::tests_workspace::root() else {
+        return;
+    };
+    let corpus = std::fs::read_to_string(root.join("tests/original_memory.txt"))
+        .expect("the corpus of memory requests");
     // Every case of the kind but the six of the C interface. 14 of them
     // have requests that fail.
     assert_eq!(corpus_cases::<u8>(&corpus), 50);
@@ -159,9 +159,9 @@ fn first_pass_asks_for_the_memory_of_the_original() {
 
 /// The patterns of the corpus of code with their options, as
 /// `maint/original_memory.py` reads them.
-fn code_patterns() -> Vec<(u32, Vec<u8>)> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/original_code.txt");
-    let corpus = std::fs::read_to_string(path).expect("the corpus of code");
+fn code_patterns(root: &std::path::Path) -> Vec<(u32, Vec<u8>)> {
+    let corpus =
+        std::fs::read_to_string(root.join("tests/original_code.txt")).expect("the corpus of code");
     let hex = |text: &str| -> Vec<u8> {
         let digits = if text == "-" { "" } else { text };
         (0..digits.len() / 2)
@@ -229,12 +229,12 @@ fn corpus_patterns<U: CodeUnit>(corpus: &str, patterns: &[(u32, Vec<u8>)]) -> us
 
 #[test]
 fn patterns_of_the_corpus_of_code_ask_for_the_memory_of_the_original() {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/original_memory.txt"
-    );
-    let corpus = std::fs::read_to_string(path).expect("the corpus of memory requests");
-    let patterns = code_patterns();
+    let Some(root) = crate::tests_workspace::root() else {
+        return;
+    };
+    let corpus = std::fs::read_to_string(root.join("tests/original_memory.txt"))
+        .expect("the corpus of memory requests");
+    let patterns = code_patterns(&root);
     // Every pattern in 8 bits and every tenth in 16 and 32 bits.
     assert_eq!(corpus_patterns::<u8>(&corpus, &patterns), patterns.len());
     assert!(corpus_patterns::<u16>(&corpus, &patterns) > 400);
@@ -1011,11 +1011,11 @@ fn copies_and_decodes<U: CodeUnit>(corpus: &str) -> usize {
 
 #[test]
 fn copies_with_tables_and_decodes_ask_for_the_memory_of_the_original() {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/original_memory.txt"
-    );
-    let corpus = std::fs::read_to_string(path).expect("the corpus of memory requests");
+    let Some(root) = crate::tests_workspace::root() else {
+        return;
+    };
+    let corpus = std::fs::read_to_string(root.join("tests/original_memory.txt"))
+        .expect("the corpus of memory requests");
     assert_eq!(copies_and_decodes::<u8>(&corpus), 23);
     assert_eq!(copies_and_decodes::<u16>(&corpus), 23);
     assert_eq!(copies_and_decodes::<u32>(&corpus), 23);

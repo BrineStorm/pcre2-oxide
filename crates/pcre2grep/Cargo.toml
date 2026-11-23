@@ -5,7 +5,7 @@ description = "A grep with the regular expressions of the PCRE2 port, compatible
 edition.workspace = true
 rust-version.workspace = true
 license = "BSD-3-Clause WITH PCRE2-exception AND Zlib AND bzip2-1.0.6"
-publish.workspace = true
+publish = false
 
 [[bin]]
 name = "pcre2grep"

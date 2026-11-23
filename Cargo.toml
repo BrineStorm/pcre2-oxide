@@ -6,7 +6,7 @@ members = ["crates/pcre2", "crates/pcre2-capi", "crates/pcre2-compat", "crates/p
 edition = "2021"
 rust-version = "1.97"
 license = "BSD-3-Clause WITH PCRE2-exception"
-publish = false
+repository = "https://github.com/BrineStorm/pcre2-oxide"
 
 [profile.dev]
 debug = "line-tables-only"

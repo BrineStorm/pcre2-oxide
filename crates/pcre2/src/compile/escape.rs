@@ -1465,8 +1465,7 @@ mod tests {
     }
 
     /// Reads a source file of the original.
-    fn original(path: &str) -> String {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    fn original(root: &std::path::Path, path: &str) -> String {
         let bytes = std::fs::read(root.join(path))
             .unwrap_or_else(|_| panic!("{path} is missing, clone the original"));
         String::from_utf8_lossy(&bytes).into_owned()
@@ -1474,6 +1473,9 @@ mod tests {
 
     #[test]
     fn escape_values_and_table_match_the_original() {
+        let Some(workspace) = crate::tests_workspace::root() else {
+            return;
+        };
         // The values of the port by name, from its own source.
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let source = std::fs::read_to_string(root.join("src/compile/escape.rs")).unwrap();
@@ -1489,7 +1491,7 @@ mod tests {
             .collect();
 
         // The enumeration of the original numbers the escapes from 1.
-        let header = original("upstream/src/pcre2_internal.h");
+        let header = original(&workspace, "upstream/src/pcre2_internal.h");
         let start = header.find("enum { ESC_A = 1,").expect("the escapes");
         let end = start + header[start..].find("};").unwrap();
         let names: Vec<&str> = header[start + "enum {".len()..end]
@@ -1502,7 +1504,7 @@ mod tests {
         }
 
         // The table of the original for the characters from 0 to z.
-        let compile = original("upstream/src/pcre2_compile.c");
+        let compile = original(&workspace, "upstream/src/pcre2_compile.c");
         let start = compile
             .find("static const short int escapes[] = {")
             .expect("the escape table");

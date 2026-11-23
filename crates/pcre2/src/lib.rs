@@ -41,6 +41,8 @@ mod study;
 mod substitute;
 mod substring;
 mod tables;
+#[cfg(test)]
+mod tests_workspace;
 mod ucd;
 mod utf;
 mod xclass;

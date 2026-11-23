@@ -313,7 +313,6 @@ pub(crate) fn parsed_skip(parsed: &[u32], mut pptr: usize, skiptype: Skip) -> Op
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::path::Path;
 
     use super::super::test_support::{block, parse_regex, LF};
     use super::*;
@@ -348,7 +347,9 @@ mod tests {
 
     #[test]
     fn meta_codes_match_the_original() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let Some(root) = crate::tests_workspace::root() else {
+            return;
+        };
         let header = std::fs::read(root.join("upstream/src/pcre2_compile.h"))
             .expect("upstream/src/pcre2_compile.h is missing, clone the original");
         let theirs = definitions(&String::from_utf8_lossy(&header), "#define ");
@@ -412,7 +413,9 @@ mod tests {
 
     #[test]
     fn table_of_extra_lengths_matches_the_original() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let Some(root) = crate::tests_workspace::root() else {
+            return;
+        };
         let source = std::fs::read(root.join("upstream/src/pcre2_compile.c"))
             .expect("upstream/src/pcre2_compile.c is missing, clone the original");
         let source = String::from_utf8_lossy(&source);
