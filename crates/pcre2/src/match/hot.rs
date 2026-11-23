@@ -660,11 +660,13 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
         }
     }
 
-    /// Tells whether the buffer has the room for a frame after the current
-    /// one and the places of the groups that it runs in place.
+    /// Tells whether a frame after the current one can be counted without
+    /// being made. The buffer must have the room for it and the places of
+    /// the groups that the current frame runs in place. Never in a pattern
+    /// with (*ACCEPT), as `virtual_words` tells.
     #[inline(always)]
     fn room_after(&self, st: &Stack<'_>) -> bool {
-        st.f() + self.frame_words + (st.fr().extra() as usize) < self.frames_ready
+        st.f() + self.virtual_words + (st.fr().extra() as usize) < self.frames_ready
     }
 
     /// The part of the subject that the match may use.

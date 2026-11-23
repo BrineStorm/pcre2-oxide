@@ -112,6 +112,13 @@ def accept(counts):
         for options, subject, answers in itertools.product(
                 OPTIONS[:2], [b"aac", b"aab1", b"aa1", b"a1", b"aaab", b"ab"], [(-999,), (0, -999)]):
             counts.run(pattern, options, subject, 0, NO_LIMITS, answers)
+    # A repeat that backs off before a simple opcode writes over the frame of the (*ACCEPT)
+    # with each try, and so does a group whose branch fails in its simple opcodes.
+    for rest in ["a*b", "a+?b", "[ab]*b", "[ab]+?1", r"\w*b", r"\w{1,3}?b", "a*(?:b|1)", "(?:b|a1)"]:
+        pattern = ("(?:(?:(?=(a)(*ACCEPT))zz|(?:a|x)" + rest + "|q)|a)(?=(?C1)x)").encode()
+        for options, subject, answers in itertools.product(
+                OPTIONS[:2], [b"aac", b"aab1", b"aa1", b"a1", b"aaab", b"ab"], [(-999,), (0, -999)]):
+            counts.run(pattern, options, subject, 0, NO_LIMITS, answers)
 
 
 def room(counts):

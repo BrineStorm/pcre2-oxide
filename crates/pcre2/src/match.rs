@@ -398,6 +398,11 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         assert_accept_frame: None,
         jump_to: 0,
         in_place,
+        virtual_words: if in_place {
+            frame_words
+        } else {
+            usize::MAX / 2
+        },
         first_in_place,
         branch_end: None,
         rmatch: Default::default(),

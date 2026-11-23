@@ -268,6 +268,12 @@ pub(crate) struct Matcher<'a, U: CodeUnit, D: Frames + Results<U>> {
     /// the original: after a callout that returns the code of an (*ACCEPT)
     /// the match reads the frame of an earlier one, wherever it is.
     pub in_place: bool,
+    /// `frame_words` for the room of a frame that is counted without being
+    /// made, and more than any buffer in a pattern with (*ACCEPT). After a
+    /// callout that returns the code of an (*ACCEPT) the match reads the
+    /// frame of an earlier one, and the original writes over it with each
+    /// frame that it makes there.
+    pub virtual_words: usize,
     /// The pattern has one branch, which the first frame of a try runs in
     /// place as a group does. It is `in_place` for the whole pattern.
     pub first_in_place: bool,

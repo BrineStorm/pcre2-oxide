@@ -414,4 +414,22 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn a_callout_with_the_code_of_accept_reads_the_frame_written_over_it() {
+        // The code of (*ACCEPT) from a callout takes the captures of the
+        // frame of an earlier (*ACCEPT) in a lookahead. The tries of the
+        // repeat before `b` make frames at its place, and the last one
+        // has group 1 unset, as in the original.
+        let callout: Callout = Arc::new(|_: &CalloutBlock| -999);
+        let mut context = MatchContext::new();
+        context.set_callout(Some(callout));
+        for rest in ["a*b", "[ab]*b", "(?:b|a1)"] {
+            let pattern = format!("(?:(?:(?=(a)(*ACCEPT))zz|(?:a|x){rest}|q)|a)(?=(?C1)x)");
+            let code = compile(pattern.as_bytes(), PCRE2_NO_AUTO_POSSESS, None).unwrap();
+            let mut data = MatchData::from_pattern(&code);
+            let rc = match_pattern(&code, b"aac", 0, 0, &mut data, Some(&context));
+            assert_eq!((rc, &data.ovector()[..2]), (1, &[0, 1][..]), "{rest}");
+        }
+    }
 }
