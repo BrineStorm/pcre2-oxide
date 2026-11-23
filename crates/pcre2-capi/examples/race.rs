@@ -159,6 +159,9 @@ mod windows {
         let aabb = [b"aabb".repeat(30), b"c".to_vec()].concat();
         let lazy = [vec![b'x'; 300], b"<tag>".to_vec()].concat();
         let letters = [vec![b'a'; 2000], b".".to_vec()].concat();
+        // 130 groups that never run make each frame wider than 256 words.
+        let wide = |tail: &str| format!("(?:{}){{0}}{tail}", "(q)".repeat(130)).into_bytes();
+        let (wide_nested, wide_frames) = (wide("((a+)(b+))+c"), wide(r"^(?:\w)+\d"));
         let mut nozed: Vec<u8> = text
             .iter()
             .map(|&unit| if unit == b'z' { b's' } else { unit })
@@ -228,6 +231,8 @@ mod windows {
             c("frames-lazy", br"^\w+?\d", 0, &letters, m),
             c("frames-group", br"^(?:\w)+\d", 0, &letters, m),
             c("frames-cgroup", br"^(\w)+\d", 0, &letters, m),
+            c("wide-nested", &wide_nested, 0, &aabb, m),
+            c("wide-frames", &wide_frames, 0, &letters, m),
             // The cost of one call that finds a match at once.
             c("tiny-match", b"b", 0, b"abc", m),
             c("tiny-group", b"(a)(b)(c)", 0, b"abc", m),
@@ -235,6 +240,8 @@ mod windows {
             // the frames, and those around them.
             c("auto-callouts", b"(?:a|b)+c", AUTO_CALLOUT, &ab, m),
             c("assertion", br"\w+(?=\d)", 0, &text, m),
+            c("assertion-not", br"\w+(?!\d)", 0, &text, m),
+            c("assertion-long", br"\w+(?=\d+x)", 0, &text, m),
             c("recursion", br"\((?:[^()]|(?R))*\)", 0, &text, m),
             c("condition", br"(\w)?(?(1)\d|x)", 0, &text, m),
             c("verbs", br"\w+(*SKIP)\d", 0, &text, m),
