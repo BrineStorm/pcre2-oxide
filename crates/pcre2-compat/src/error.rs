@@ -33,34 +33,26 @@ pub enum ErrorKind {
     Option,
 }
 
-impl Error {
-    pub(crate) fn compile(code: c_int, offset: usize) -> Error {
+impl From<pcre2_oxide::Error> for Error {
+    /// The error of the core with the kind of the `pcre2` crate. That crate
+    /// gives a match error no offset, even for a subject with invalid UTF-8.
+    fn from(err: pcre2_oxide::Error) -> Error {
+        let (kind, offset) = match err.kind() {
+            pcre2_oxide::ErrorKind::Compile => (ErrorKind::Compile, err.offset()),
+            _ => (ErrorKind::Match, None),
+        };
         Error {
-            kind: ErrorKind::Compile,
-            code,
-            offset: Some(offset),
+            kind,
+            code: err.code(),
+            offset,
         }
     }
+}
 
+impl Error {
     pub(crate) fn jit(code: c_int) -> Error {
         Error {
             kind: ErrorKind::JIT,
-            code,
-            offset: None,
-        }
-    }
-
-    pub(crate) fn matching(code: c_int) -> Error {
-        Error {
-            kind: ErrorKind::Match,
-            code,
-            offset: None,
-        }
-    }
-
-    pub(crate) fn info(code: c_int) -> Error {
-        Error {
-            kind: ErrorKind::Info,
             code,
             offset: None,
         }

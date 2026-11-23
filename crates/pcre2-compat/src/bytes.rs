@@ -1,17 +1,14 @@
 //! Regular expressions that search subjects of bytes, the `bytes` module of
-//! the `pcre2` crate.
+//! the `pcre2` crate. The searches are the ones of `pcre2_oxide::Regex`, and
+//! this module keeps what the `pcre2` crate does in its own way, such as its
+//! panics, the order of its iterators and its lookup of names.
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
 
-use pcre2_oxide::raw::{
-    compile, match_pattern, pattern_info, Code, CompileContext, MatchData, PatternInfo,
-    PCRE2_CASELESS, PCRE2_DOTALL, PCRE2_ERROR_BADOPTION, PCRE2_ERROR_JIT_BADOPTION,
-    PCRE2_ERROR_NOMATCH, PCRE2_EXTENDED, PCRE2_INFO_CAPTURECOUNT, PCRE2_INFO_NAMECOUNT,
-    PCRE2_INFO_NAMEENTRYSIZE, PCRE2_INFO_NAMETABLE, PCRE2_MATCH_INVALID_UTF, PCRE2_MULTILINE,
-    PCRE2_NEWLINE_ANYCRLF, PCRE2_UCP, PCRE2_UNSET, PCRE2_UTF,
-};
+use pcre2_oxide::raw::{PCRE2_ERROR_JIT_BADOPTION, PCRE2_MATCH_INVALID_UTF, PCRE2_UCP, PCRE2_UTF};
 
 use crate::error::Error;
 
@@ -54,6 +51,10 @@ impl<'s> Match<'s> {
             start,
             end,
         }
+    }
+
+    fn of(subject: &'s [u8], m: pcre2_oxide::Match<'_>) -> Match<'s> {
+        Match::new(subject, m.start(), m.end())
     }
 }
 
@@ -110,42 +111,30 @@ impl RegexBuilder {
     /// error of kind `JIT`, as PCRE2 built without JIT does.
     pub fn build(&self, pattern: &str) -> Result<Regex, Error> {
         let c = &self.config;
-        let mut options = 0;
-        for (on, option) in [
-            (c.caseless, PCRE2_CASELESS),
-            (c.dotall, PCRE2_DOTALL),
-            (c.extended, PCRE2_EXTENDED),
-            (c.multi_line, PCRE2_MULTILINE),
-            (c.ucp, PCRE2_UCP | PCRE2_UTF | PCRE2_MATCH_INVALID_UTF),
-            (c.utf, PCRE2_UTF),
-        ] {
-            if on {
-                options |= option;
-            }
+        let mut builder = pcre2_oxide::RegexBuilder::new();
+        builder
+            .caseless(c.caseless)
+            .dotall(c.dotall)
+            .extended(c.extended)
+            .multi_line(c.multi_line)
+            .crlf(c.crlf)
+            .utf(c.utf);
+        if c.ucp {
+            builder.options(PCRE2_UCP | PCRE2_UTF | PCRE2_MATCH_INVALID_UTF);
         }
-        let mut context = CompileContext::new();
-        if c.crlf {
-            context.set_newline(PCRE2_NEWLINE_ANYCRLF);
-        }
-        let code = compile(pattern.as_bytes(), options, Some(&context))
-            .map_err(|e| Error::compile(e.code, e.offset))?;
+        let inner = builder.build(pattern)?;
         // pcre2_jit_compile.c, pcre2_jit_compile(), the answer of a build
         // without JIT.
         if let JitChoice::Always = c.jit {
             return Err(Error::jit(PCRE2_ERROR_JIT_BADOPTION));
         }
-        let capture_names = capture_names(&code)?;
-        let capture_names_idx = capture_names
-            .iter()
-            .enumerate()
+        // A later group with the same name replaces an earlier one, as in
+        // the `pcre2` crate.
+        let capture_names_idx = (inner.capture_names().iter().enumerate())
             .filter_map(|(i, name)| Some((name.clone()?, i)))
             .collect();
-        let code = Arc::new(code);
         Ok(Regex {
-            pattern: pattern.to_string(),
-            pool: Pool::new(Arc::clone(&code)),
-            code,
-            capture_names: Arc::new(capture_names),
+            inner: AssertUnwindSafe(inner),
             capture_names_idx: Arc::new(capture_names_idx),
         })
     }
@@ -234,148 +223,39 @@ impl RegexBuilder {
     }
 }
 
-/// The names of the capture groups from the name table of the pattern,
-/// with a slot for each group and one for the whole match, which has no
-/// name.
-fn capture_names(code: &Code) -> Result<Vec<Option<String>>, Error> {
-    let number = |what| match pattern_info(code, what) {
-        Ok(PatternInfo::Number(n)) => Ok(n as usize),
-        Ok(_) => Err(Error::info(PCRE2_ERROR_BADOPTION)),
-        Err(rc) => Err(Error::info(rc)),
-    };
-    let mut names = vec![None; number(PCRE2_INFO_CAPTURECOUNT)? + 1];
-    let count = number(PCRE2_INFO_NAMECOUNT)?;
-    let size = number(PCRE2_INFO_NAMEENTRYSIZE)?;
-    let table = match pattern_info(code, PCRE2_INFO_NAMETABLE) {
-        Ok(PatternInfo::NameTable(table)) => table,
-        Ok(_) => return Err(Error::info(PCRE2_ERROR_BADOPTION)),
-        Err(rc) => return Err(Error::info(rc)),
-    };
-    // An entry is the number of the group in two bytes, high byte first,
-    // and then the name, ended by a zero byte.
-    for entry in table.chunks_exact(size.max(1)).take(count) {
-        let (number, name) = match entry {
-            [high, low, name @ ..] => (usize::from(*high) << 8 | usize::from(*low), name),
-            _ => continue,
-        };
-        let name = name.split(|&b| b == 0).next().unwrap_or_default();
-        if let Some(slot) = names.get_mut(number) {
-            *slot = Some(String::from_utf8_lossy(name).into_owned());
-        }
-    }
-    Ok(names)
-}
-
-/// Blocks of match data for the searches of one `Regex`, kept between
-/// searches so that the vector of offsets and the frames of the matcher
-/// are allocated once for each thread that searches at the same time.
-struct Pool {
-    code: Arc<Code>,
-    free: Mutex<Vec<MatchData>>,
-}
-
-impl Pool {
-    fn new(code: Arc<Code>) -> Pool {
-        Pool {
-            code,
-            free: Mutex::new(Vec::new()),
-        }
-    }
-
-    fn get(&self) -> PoolGuard<'_> {
-        let data = self
-            .free
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pop();
-        PoolGuard {
-            pool: self,
-            data: Some(data.unwrap_or_else(|| MatchData::from_pattern(&*self.code))),
-        }
-    }
-}
-
-/// A block of match data that goes back to its pool when dropped.
-struct PoolGuard<'p> {
-    pool: &'p Pool,
-    data: Option<MatchData>,
-}
-
-impl PoolGuard<'_> {
-    fn data(&mut self) -> &mut MatchData {
-        self.data
-            .get_or_insert_with(|| MatchData::from_pattern(&*self.pool.code))
-    }
-}
-
-impl Drop for PoolGuard<'_> {
-    fn drop(&mut self) {
-        if let Some(data) = self.data.take() {
-            self.pool
-                .free
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(data);
-        }
-    }
-}
-
-/// One search with `pcre2_match()` and no options. True for a match, false
-/// for none.
-fn search(code: &Code, data: &mut MatchData, subject: &[u8], start: usize) -> Result<bool, Error> {
+/// The `pcre2` crate refuses a start past the end with this panic, where
+/// `pcre2_oxide` gives the error `PCRE2_ERROR_BADOFFSET`.
+fn check_start(subject: &[u8], start: usize) {
     assert!(
         start <= subject.len(),
         "start ({}) must be <= subject.len() ({})",
         start,
         subject.len()
     );
-    let rc = match_pattern(code, subject, start, 0, data, None);
-    if rc == PCRE2_ERROR_NOMATCH {
-        Ok(false)
-    } else if rc > 0 {
-        Ok(true)
-    } else {
-        // A count of 0 means a vector too small, which the pcre2 crate
-        // refuses with this panic. Its public interface lets the locations
-        // of another pattern with fewer groups come here.
-        assert!(rc != 0, "ovector should never be too small");
-        Err(Error::matching(rc))
-    }
-}
-
-/// The whole match of the last search.
-fn whole<'s>(data: &MatchData, subject: &'s [u8]) -> Match<'s> {
-    match data.ovector() {
-        [start, end, ..] => Match::new(subject, *start, *end),
-        _ => Match::new(subject, 0, 0),
-    }
 }
 
 /// A compiled pattern. A `Regex` can search from many threads at once.
 pub struct Regex {
-    pattern: String,
-    code: Arc<Code>,
-    capture_names: Arc<Vec<Option<String>>>,
+    // The `pcre2` crate gives a `Regex` that is unwind safe. The core one is
+    // not, as its match context may have callbacks of the caller, and a
+    // pattern of this crate never has any.
+    inner: AssertUnwindSafe<pcre2_oxide::Regex>,
+    // The tests of the `pcre2` crate read this map by its name.
     capture_names_idx: Arc<HashMap<String, usize>>,
-    pool: Pool,
 }
 
 impl Clone for Regex {
-    /// Shares the compiled pattern and starts an empty pool of match data.
     fn clone(&self) -> Regex {
         Regex {
-            pattern: self.pattern.clone(),
-            code: Arc::clone(&self.code),
-            capture_names: Arc::clone(&self.capture_names),
+            inner: AssertUnwindSafe(self.inner.0.clone()),
             capture_names_idx: Arc::clone(&self.capture_names_idx),
-            pool: Pool::new(Arc::clone(&self.code)),
         }
     }
 }
 
 impl fmt::Debug for Regex {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Regex({:?})", self.pattern)
+        write!(f, "Regex({:?})", self.inner.as_str())
     }
 }
 
@@ -401,7 +281,6 @@ impl Regex {
     pub fn find_iter<'r, 's>(&'r self, subject: &'s [u8]) -> Matches<'r, 's> {
         Matches {
             re: self,
-            data: self.pool.get(),
             subject,
             progress: Progress::new(),
         }
@@ -411,11 +290,7 @@ impl Regex {
     pub fn captures<'s>(&self, subject: &'s [u8]) -> Result<Option<Captures<'s>>, Error> {
         let mut locs = self.capture_locations();
         let found = self.captures_read(&mut locs, subject)?.is_some();
-        Ok(found.then(|| Captures {
-            subject,
-            locs,
-            idx: Arc::clone(&self.capture_names_idx),
-        }))
+        Ok(found.then(|| self.captures_of(subject, locs)))
     }
 
     /// All matches in `subject` with the captured groups, in the order of
@@ -435,7 +310,8 @@ impl Regex {
     ///
     /// When `start` is past the end of `subject`.
     pub fn is_match_at(&self, subject: &[u8], start: usize) -> Result<bool, Error> {
-        search(&self.code, self.pool.get().data(), subject, start)
+        check_start(subject, start);
+        Ok(self.inner.is_match_at(subject, start)?)
     }
 
     /// The first match in `subject` from offset `start`. The bytes before
@@ -445,7 +321,9 @@ impl Regex {
     ///
     /// When `start` is past the end of `subject`.
     pub fn find_at<'s>(&self, subject: &'s [u8], start: usize) -> Result<Option<Match<'s>>, Error> {
-        find_with(&self.code, self.pool.get().data(), subject, start)
+        check_start(subject, start);
+        let found = self.inner.find_at(subject, start)?;
+        Ok(found.map(|m| Match::of(subject, m)))
     }
 
     /// Searches `subject` and puts the offsets of the groups in `locs`,
@@ -462,74 +340,90 @@ impl Regex {
     ///
     /// # Panics
     ///
-    /// When `start` is past the end of `subject`.
+    /// When `start` is past the end of `subject`, and when `locs` belong to
+    /// a pattern with fewer groups than the match sets.
     pub fn captures_read_at<'s>(
         &self,
         locs: &mut CaptureLocations,
         subject: &'s [u8],
         start: usize,
     ) -> Result<Option<Match<'s>>, Error> {
-        find_with(&self.code, &mut locs.data, subject, start)
+        check_start(subject, start);
+        if locs.len() == self.captures_len() {
+            let found = self
+                .inner
+                .captures_read_at(&mut locs.inner, subject, start)?;
+            return Ok(found.map(|m| Match::of(subject, m)));
+        }
+        // The `pcre2` crate searches with the locations of another pattern
+        // as they are and keeps their number of groups. A match that sets a
+        // group past their end makes pcre2_match() return 0, which that
+        // crate refuses with this panic.
+        let mut fresh = self.inner.capture_locations();
+        let found = self.inner.captures_read_at(&mut fresh, subject, start)?;
+        if found.is_some() {
+            let top = (0..fresh.len()).rev().find(|&i| fresh.get(i).is_some());
+            assert!(
+                top.is_none_or(|top| top < locs.len()),
+                "ovector should never be too small"
+            );
+        }
+        locs.inner = fresh;
+        Ok(found.map(|m| Match::of(subject, m)))
     }
 
     /// The pattern as given to `new` or `build`.
     pub fn as_str(&self) -> &str {
-        &self.pattern
+        self.inner.as_str()
     }
 
     /// The name of each capture group, with `None` for a group without one.
     /// Slot 0 is the whole match, which has no name.
     pub fn capture_names(&self) -> &[Option<String>] {
-        &self.capture_names
+        self.inner.capture_names()
     }
 
     /// The number of capture groups with the whole match, so at least 1.
     pub fn captures_len(&self) -> usize {
-        self.capture_names.len()
+        self.inner.captures_len()
     }
 
     /// An empty set of group offsets for `captures_read`.
     pub fn capture_locations(&self) -> CaptureLocations {
+        let inner = self.inner.capture_locations();
         CaptureLocations {
-            code: Arc::clone(&self.code),
-            data: MatchData::from_pattern(&*self.code),
+            len: inner.len(),
+            inner,
         }
     }
-}
 
-fn find_with<'s>(
-    code: &Code,
-    data: &mut MatchData,
-    subject: &'s [u8],
-    start: usize,
-) -> Result<Option<Match<'s>>, Error> {
-    Ok(search(code, data, subject, start)?.then(|| whole(data, subject)))
+    fn captures_of<'s>(&self, subject: &'s [u8], locs: CaptureLocations) -> Captures<'s> {
+        Captures {
+            subject,
+            locs,
+            names: Arc::clone(&self.capture_names_idx),
+        }
+    }
 }
 
 /// The offsets of the capture groups of a search, which `captures_read`
 /// fills.
+#[derive(Clone)]
 pub struct CaptureLocations {
-    code: Arc<Code>,
-    data: MatchData,
-}
-
-impl Clone for CaptureLocations {
-    /// A new empty set of offsets for the same pattern.
-    fn clone(&self) -> CaptureLocations {
-        CaptureLocations {
-            code: Arc::clone(&self.code),
-            data: MatchData::from_pattern(&*self.code),
-        }
-    }
+    inner: pcre2_oxide::CaptureLocations,
+    // The number of groups of the pattern that made the locations, which
+    // stays when a search of another pattern fills them.
+    len: usize,
 }
 
 impl fmt::Debug for CaptureLocations {
+    /// The vector of offsets with a start and an end for each group, as the
+    /// `pcre2` crate prints it.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let offsets = self
-            .data
-            .ovector()
-            .iter()
-            .map(|&o| (o != PCRE2_UNSET).then_some(o));
+        let offsets = (0..self.len()).flat_map(|i| match self.get(i) {
+            Some((start, end)) => [Some(start), Some(end)],
+            None => [None, None],
+        });
         write!(f, "CaptureLocations(")?;
         f.debug_list().entries(offsets).finish()?;
         write!(f, ")")
@@ -542,17 +436,17 @@ impl CaptureLocations {
     /// The start and end of group `i`, if it took part in the match.
     #[inline]
     pub fn get(&self, i: usize) -> Option<(usize, usize)> {
-        let at = i.checked_mul(2)?;
-        match self.data.ovector().get(at..at.checked_add(2)?)? {
-            &[start, end] if start != PCRE2_UNSET && end != PCRE2_UNSET => Some((start, end)),
-            _ => None,
+        if i < self.len {
+            self.inner.get(i)
+        } else {
+            None
         }
     }
 
     /// The number of groups with the whole match.
     #[inline]
     pub fn len(&self) -> usize {
-        self.data.ovector().len() / 2
+        self.len
     }
 }
 
@@ -561,7 +455,7 @@ impl CaptureLocations {
 pub struct Captures<'s> {
     subject: &'s [u8],
     locs: CaptureLocations,
-    idx: Arc<HashMap<String, usize>>,
+    names: Arc<HashMap<String, usize>>,
 }
 
 // The interface is the one of the `pcre2` crate, which has `len` alone.
@@ -574,9 +468,11 @@ impl<'s> Captures<'s> {
             .map(|(s, e)| Match::new(self.subject, s, e))
     }
 
-    /// The group with the name, if it took part in the match.
+    /// The group with the name, if it took part in the match. A name that
+    /// several groups share stands for the last of them, as in the `pcre2`
+    /// crate.
     pub fn name(&self, name: &str) -> Option<Match<'s>> {
-        self.idx.get(name).and_then(|&i| self.get(i))
+        self.get(*self.names.get(name)?)
     }
 
     /// The number of groups with the whole match.
@@ -588,21 +484,21 @@ impl<'s> Captures<'s> {
 
 impl fmt::Debug for Captures<'_> {
     /// A map from the name or number of each group to its bytes, with the
-    /// bytes outside printable ASCII escaped.
+    /// bytes outside printable ASCII escaped. A name that several groups
+    /// share labels the last of them.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         struct Groups<'c, 's>(&'c Captures<'s>);
         impl fmt::Debug for Groups<'_, '_> {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                let names: HashMap<usize, &String> =
-                    self.0.idx.iter().map(|(name, &i)| (i, name)).collect();
+                let caps = self.0;
                 let mut map = f.debug_map();
-                for slot in 0..self.0.len() {
-                    let text = self
-                        .0
+                for slot in 0..caps.len() {
+                    let text = caps
                         .get(slot)
                         .map(|m| m.as_bytes().escape_ascii().to_string());
-                    match names.get(&slot) {
-                        Some(name) => map.entry(name, &text),
+                    let name = caps.names.iter().find(|&(_, &i)| i == slot);
+                    match name.map(|(name, _)| name) {
+                        Some(name) => map.entry(&name, &text),
                         None => map.entry(&slot, &text),
                     };
                 }
@@ -653,42 +549,6 @@ struct Progress {
     last_match: Option<usize>,
 }
 
-/// The iterator of `Regex::find_iter`.
-pub struct Matches<'r, 's> {
-    re: &'r Regex,
-    data: PoolGuard<'r>,
-    subject: &'s [u8],
-    progress: Progress,
-}
-
-impl<'s> Iterator for Matches<'_, 's> {
-    type Item = Result<Match<'s>, Error>;
-
-    fn next(&mut self) -> Option<Result<Match<'s>, Error>> {
-        loop {
-            if self.progress.last_end > self.subject.len() {
-                return None;
-            }
-            let m = match find_with(
-                &self.re.code,
-                self.data.data(),
-                self.subject,
-                self.progress.last_end,
-            ) {
-                Err(err) => {
-                    self.progress.stop(self.subject);
-                    return Some(Err(err));
-                }
-                Ok(None) => return None,
-                Ok(Some(m)) => m,
-            };
-            if self.progress.advance(&m) {
-                return Some(Ok(m));
-            }
-        }
-    }
-}
-
 impl Progress {
     fn new() -> Progress {
         Progress {
@@ -715,6 +575,48 @@ impl Progress {
         self.last_match = Some(m.end());
         true
     }
+
+    /// The next item of an iterator over `subject`. `search` finds the
+    /// first match from an offset, and `item` makes the item of a match.
+    fn next<'s, T>(
+        &mut self,
+        subject: &'s [u8],
+        mut search: impl FnMut(usize) -> Result<Option<(Match<'s>, T)>, Error>,
+    ) -> Option<Result<T, Error>> {
+        while self.last_end <= subject.len() {
+            match search(self.last_end) {
+                Err(err) => {
+                    self.stop(subject);
+                    return Some(Err(err));
+                }
+                Ok(None) => return None,
+                Ok(Some((m, item))) => {
+                    if self.advance(&m) {
+                        return Some(Ok(item));
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+/// The iterator of `Regex::find_iter`.
+pub struct Matches<'r, 's> {
+    re: &'r Regex,
+    subject: &'s [u8],
+    progress: Progress,
+}
+
+impl<'s> Iterator for Matches<'_, 's> {
+    type Item = Result<Match<'s>, Error>;
+
+    fn next(&mut self) -> Option<Result<Match<'s>, Error>> {
+        let (re, subject) = (self.re, self.subject);
+        self.progress.next(subject, |start| {
+            Ok(re.find_at(subject, start)?.map(|m| (m, m)))
+        })
+    }
 }
 
 /// The iterator of `Regex::captures_iter`.
@@ -728,31 +630,12 @@ impl<'s> Iterator for CaptureMatches<'_, 's> {
     type Item = Result<Captures<'s>, Error>;
 
     fn next(&mut self) -> Option<Result<Captures<'s>, Error>> {
-        loop {
-            if self.progress.last_end > self.subject.len() {
-                return None;
-            }
-            let mut locs = self.re.capture_locations();
-            let m = match self
-                .re
-                .captures_read_at(&mut locs, self.subject, self.progress.last_end)
-            {
-                Err(err) => {
-                    self.progress.stop(self.subject);
-                    return Some(Err(err));
-                }
-                Ok(None) => return None,
-                Ok(Some(m)) => m,
-            };
-            if self.progress.advance(&m) {
-                let idx = Arc::clone(&self.re.capture_names_idx);
-                return Some(Ok(Captures {
-                    subject: self.subject,
-                    locs,
-                    idx,
-                }));
-            }
-        }
+        let (re, subject) = (self.re, self.subject);
+        self.progress.next(subject, |start| {
+            let mut locs = re.capture_locations();
+            let found = re.captures_read_at(&mut locs, subject, start)?;
+            Ok(found.map(|m| (m, re.captures_of(subject, locs))))
+        })
     }
 }
 

@@ -347,3 +347,28 @@ fn locations_of_a_pattern_with_fewer_groups_panic_as_in_the_pcre2_crate() {
     let mut locs = few.capture_locations();
     let _ = many.captures_read(&mut locs, b"ab");
 }
+
+#[test]
+fn locations_of_another_pattern_keep_their_number_of_groups() {
+    let one = Regex::new("(a)").unwrap();
+    let two = Regex::new("(a)(b)?").unwrap();
+    // The match sets no group past the end of the locations.
+    let mut locs = one.capture_locations();
+    two.captures_read(&mut locs, b"a").unwrap().unwrap();
+    assert_eq!(
+        (locs.len(), locs.get(1), locs.get(2)),
+        (2, Some((0, 1)), None)
+    );
+    // Locations with more groups have the rest unset.
+    let mut locs = two.capture_locations();
+    two.captures_read(&mut locs, b"ab").unwrap().unwrap();
+    Regex::new("x")
+        .unwrap()
+        .captures_read(&mut locs, b"x")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (locs.len(), locs.get(0), locs.get(1)),
+        (3, Some((0, 1)), None)
+    );
+}

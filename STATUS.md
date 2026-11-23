@@ -16,9 +16,9 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   `tests/original_memory.txt` records.
 - `pcre2grep`, with its own decoders for `.gz` and `.bz2` files. Every part of
   RunGrepTest.bat passes.
-- The interface of the `pcre2` crate 0.2.11 in `crates/pcre2-compat`, and
-  `crates/pcre2-patch` for a `[patch.crates-io]` entry. The tests of ripgrep with PCRE2 pass
-  over the patch.
+- The interface of the `pcre2` crate 0.2.11 in `crates/pcre2-compat` over `Regex` of the
+  core, and `crates/pcre2-patch` for a `[patch.crates-io]` entry. The tests of ripgrep with
+  PCRE2 pass over the patch.
 - The passes of the compiler run in loops with lists of their own, so a deep pattern
   compiles on a small stack.
 - The speed against the original is in `PERFORMANCE.md`.
@@ -68,15 +68,6 @@ Every step ends with `cargo fmt --check`, `cargo clippy --all-targets -- -D warn
 `tests/PASSING.txt` loses no test. A step marked `hard` goes to a separate agent. Steps 12
 to 15 wait for decisions of the author and stay at the end.
 
-6. **The compat crate over `Regex`.** `hard`
-   - Files: `crates/pcre2-compat/src/bytes.rs`, `error.rs`, `lib.rs` and `Cargo.toml`.
-   - Do: `pcre2-oxide-compat` wraps `pcre2_oxide::Regex`. It keeps what the `pcre2` crate
-     does in its own way, which is the JIT options, `ucp` with UTF and invalid UTF, the
-     panics for a start past the end and for locations that are too small, `Index` on the
-     captures, the order of its iterators and the texts of its errors. The pool, the table
-     of names and the search code leave the crate.
-   - Check: `bytes/tests.rs`, `bytes/upstream_tests.rs` and `crates/pcre2-patch/src/tests.rs`
-     pass unchanged. `maint/compat_check.sh` passes the tests of ripgrep.
 12. **Packages of the C interface and of `pcre2grep`.** Waits for the name of the C
     interface crate on crates.io and for the decision whether `pcre2grep` is in the first
     release.
