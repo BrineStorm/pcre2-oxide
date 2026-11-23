@@ -716,7 +716,7 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
     /// that returns the code of an (*ACCEPT) the match reads the frame of
     /// an earlier one, which a frame that is made there writes over.
     #[inline(always)]
-    pub(super) fn lookahead(&self, ecode: usize) -> bool {
+    pub(super) fn is_lookahead(&self, ecode: usize) -> bool {
         matches!(self.op(ecode), OP_ASSERT | OP_ASSERT_NOT) && self.in_place
     }
 
@@ -974,7 +974,7 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
     ) -> Flow {
         if !self.peekable(st.fr().ecode()) {
             let ecode = st.fr().ecode();
-            if self.lookahead(ecode) {
+            if self.is_lookahead(ecode) {
                 return self.lazy_loop::<true>(st, rm, next);
             }
             return self.rmatch(st, ecode, rm, 0);

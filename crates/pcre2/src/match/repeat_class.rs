@@ -219,7 +219,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// position is the last one.
     fn class_back(&mut self, st: &mut Stack<'_>, rm: u8) -> Flow {
         if !self.peekable(st.fr().ecode()) {
-            if self.lookahead(st.fr().ecode()) {
+            if self.is_lookahead(st.fr().ecode()) {
                 return self.class_back_loop::<true>(st, rm);
             }
             return self.try_rest(st, rm);

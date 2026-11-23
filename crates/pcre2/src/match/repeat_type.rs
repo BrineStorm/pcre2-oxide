@@ -444,17 +444,24 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             return Ok(());
         }
         if !self.peekable(st.fr().ecode()) {
-            if self.lookahead(st.fr().ecode()) {
+            if self.is_lookahead(st.fr().ecode()) {
                 return self.type_back_loop::<true>(st);
             }
-            let rm = match st.fr().type_repeat().ctype() as u8 {
-                OP_PROP | OP_NOTPROP => RM221,
-                _ if self.utf => RM220,
-                _ => RM34,
-            };
-            return self.try_rest(st, rm);
+            return self.try_rest(st, self.type_rm(st));
         }
         self.type_back_loop::<false>(st)
+    }
+
+    /// The resume of a maximizing repeat of a character type, as the
+    /// original numbers it: one for properties, one for the other types
+    /// with UTF and one without.
+    #[inline(always)]
+    fn type_rm(&self, st: &Stack<'_>) -> u8 {
+        match st.fr().type_repeat().ctype() as u8 {
+            OP_PROP | OP_NOTPROP => RM221,
+            _ if self.utf => RM220,
+            _ => RM34,
+        }
     }
 
     /// The backing off before a simple opcode or, with `AHEAD`, before a
@@ -468,12 +475,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 return Ok(());
             }
             if let Some(start) = self.rest_start::<AHEAD>(st, &hot)? {
-                let rm = match st.fr().type_repeat().ctype() as u8 {
-                    OP_PROP | OP_NOTPROP => RM221,
-                    _ if self.utf => RM220,
-                    _ => RM34,
-                };
-                return self.rmatch_at(st, start, rm, 0);
+                return self.rmatch_at(st, start, self.type_rm(st), 0);
             }
             // A try that fails at once backs off as its resume does.
             self.type_back_off(st);

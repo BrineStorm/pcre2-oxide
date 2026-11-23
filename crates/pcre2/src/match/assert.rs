@@ -49,7 +49,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// `OP_ASSERT`, `OP_ASSERTBACK`, `OP_ASSERT_NA` and `OP_ASSERTBACK_NA`.
     pub(super) fn assert(&mut self, st: &mut Stack<'_>) -> Flow {
         let ecode = st.fr().ecode();
-        if self.lookahead(ecode) && self.lookahead_branch(st, ecode)? == Some(false) {
+        if self.is_lookahead(ecode) && self.lookahead_branch(st, ecode)? == Some(false) {
             return self.assert_resume(st, MATCH_NOMATCH);
         }
         self.assertion_branch(st, ecode, RM3, GF_NOCAPTURE)
@@ -82,7 +82,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// `OP_ASSERT_NOT` and `OP_ASSERTBACK_NOT`.
     pub(super) fn assert_not(&mut self, st: &mut Stack<'_>) -> Flow {
         let ecode = st.fr().ecode();
-        if self.lookahead(ecode) {
+        if self.is_lookahead(ecode) {
             if let Some(matched) = self.lookahead_branch(st, ecode)? {
                 let rrc = if matched { MATCH_MATCH } else { MATCH_NOMATCH };
                 return self.assert_not_resume(st, rrc);

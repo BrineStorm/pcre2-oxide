@@ -421,7 +421,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             return Ok(());
         }
         if !self.peekable(st.fr().ecode()) {
-            if self.lookahead(st.fr().ecode()) {
+            if self.is_lookahead(st.fr().ecode()) {
                 return self.char_back_loop::<true>(st, caseless);
             }
             return self.try_rest(st, if caseless { RM26 } else { RM28 });
