@@ -1208,6 +1208,12 @@ mod tests {
         assert_eq!(rc(b"(?>(a)(b)+)(c)x|abbc", b"ab", 0), PCRE2_ERROR_NOMATCH);
     }
 
+    /// A limit and the error that the match gives below it.
+    type Least = (u32, i32);
+    /// A pattern, a subject, the result of the match and the least match
+    /// limit, depth limit and heap limit in KiB that give it.
+    type LeastCase = (&'static [u8], &'static [u8], i32, [Least; 3]);
+
     #[test]
     fn capture_groups_of_one_branch_count_as_frames_for_the_limits() {
         // The least match limit, depth limit and heap limit in KiB that
@@ -1215,9 +1221,7 @@ mod tests {
         // original. A group that runs in place counts as the frame that
         // the original makes for its branch, and the frames after it have
         // the places of the original in the buffer.
-        type Least = (u32, i32);
-        type Case = (&'static [u8], &'static [u8], i32, [Least; 3]);
-        let cases: &[Case] = &[
+        assert_least_limits(&[
             (b"(a)(b)(c)", b"abc", 4, [(5, -47), (5, -53), (1, -63)]),
             (
                 b"((a+)(b+))+c",
@@ -1231,7 +1235,12 @@ mod tests {
                 -1,
                 [(20, -47), (14, -53), (3, -63)],
             ),
-        ];
+        ]);
+    }
+
+    /// Checks that each limit of a case gives its result and that one
+    /// less gives the error.
+    fn assert_least_limits(cases: &[LeastCase]) {
         let limited = |pattern: &[u8], subject: &[u8], kind: usize, limit: u32| {
             let mut context = MatchContext::new();
             match kind {
@@ -1396,6 +1405,96 @@ mod tests {
                 repeat_answers::<u32>(pattern, options, subject),
                 answers,
                 "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn lookaheads_that_fail_at_once_match_like_the_original() {
+        // A lookahead whose first branch fails or matches in the simple
+        // opcodes at its start has no frame for the branch, and none for
+        // itself after a repeat that backs off or steps forward. The
+        // subjects fail the branch on its first opcode, on its last one
+        // and at the end of the subject, where a partial match shows. A
+        // lookahead with more branches and one in a pattern with
+        // (*ACCEPT) have their frames. The answers are the ones of the
+        // original, as maint/lookahead_fuzz.py prints them.
+        #[rustfmt::skip]
+        let rows: &[RepeatRow] = &[
+            (r"\w+(?=\d)", 0x4000, "ab", [(1, 0, 0, 2), (-2, 0, 2, 2), (-2, 0, 2, 2)]),
+            (r"\w+(?=\d)", 0x4000, "ab1", [(1, 0, 2, 3), (-2, 0, 3, 3), (1, 0, 2, 3)]),
+            (r"\w+(?=\d)", 0x4000, "a1b", [(1, 0, 1, 3), (-2, 0, 3, 3), (1, 0, 1, 3)]),
+            (r"\w+(?=\d)", 0x4000, "ab ", [(1, 0, 0, 3), (1, 0, 0, 3), (-1, 0, 0, 0)]),
+            (r"\w+(?=\d\d)", 0x4000, "a1b", [(1, 0, 0, 3), (-2, 0, 3, 3), (-2, 0, 3, 3)]),
+            (r"\w+(?=\d\d)", 0x4000, "ab12", [(1, 0, 2, 4), (-2, 0, 4, 4), (1, 0, 2, 4)]),
+            (r"\w+(?=\d\d)", 0x4000, "ab1", [(1, 0, 0, 3), (-2, 0, 3, 3), (-2, 0, 3, 3)]),
+            (r"\w+(?=\d+x)", 0x4000, "a1y", [(1, 0, 0, 3), (-2, 0, 3, 3), (-2, 0, 3, 3)]),
+            (r"\w+(?=\d+x)", 0x4000, "a12x", [(1, 0, 2, 4), (-2, 0, 4, 4), (1, 0, 2, 4)]),
+            (r"\w+(?=\d|-)", 0x4000, "ab-", [(1, 0, 2, 3), (1, 0, 2, 3), (1, 0, 2, 3)]),
+            (r"\w+(?=\d|-)", 0x4000, "ab!", [(1, 0, 0, 3), (1, 0, 0, 3), (-1, 0, 0, 0)]),
+            (r"\w+?(?=\d)", 0x4000, "ab1", [(1, 0, 2, 3), (1, 0, 2, 3), (1, 0, 2, 3)]),
+            (r"\w+?(?=\d)", 0x4000, "ab", [(1, 0, 0, 2), (-2, 0, 2, 2), (-2, 0, 2, 2)]),
+            (r"[ab]+(?=c)", 0x4000, "abd", [(1, 0, 0, 3), (1, 0, 0, 3), (-1, 0, 0, 0)]),
+            (r"[ab]+(?=c)", 0x4000, "abc", [(1, 0, 2, 3), (1, 0, 2, 3), (1, 0, 2, 3)]),
+            (r"a+(?=b)", 0x4000, "aac", [(1, 0, 0, 3), (1, 0, 0, 3), (-1, 0, 0, 0)]),
+            (r"a+(?=b)", 0x4000, "aab", [(1, 0, 2, 3), (1, 0, 2, 3), (1, 0, 2, 3)]),
+            (r"a+(?!b)", 0x4000, "aab", [(1, 0, 1, 3), (1, 0, 1, 3), (1, 0, 1, 3)]),
+            (r"a+(?!b)", 0x4000, "aa", [(1, 0, 2, 2), (-2, 0, 2, 2), (1, 0, 2, 2)]),
+            (r"a+(?!b)", 0x4000, "ab", [(1, 0, 0, 2), (1, 0, 0, 2), (-1, 0, 0, 0)]),
+            (r"\w+(?!bc)", 0x4000, "abc", [(1, 0, 3, 3), (-2, 0, 3, 3), (1, 0, 3, 3)]),
+            (r"\w+(?!bc)", 0x4000, "abd", [(1, 0, 3, 3), (-2, 0, 3, 3), (1, 0, 3, 3)]),
+            (r"\w+(?!bc)", 0x4000, "ab", [(1, 0, 2, 2), (-2, 0, 2, 2), (1, 0, 2, 2)]),
+            (r"\w+(?!\w|-)", 0x4000, "ab-", [(1, 0, 0, 3), (1, 0, 0, 3), (-1, 0, 0, 0)]),
+            (r"\w+(?!\w|-)", 0x4000, "ab!", [(1, 0, 2, 3), (1, 0, 2, 3), (1, 0, 2, 3)]),
+            (r"a+?(?!b)", 0x4000, "aab", [(1, 0, 1, 2), (1, 0, 1, 2), (1, 0, 1, 2)]),
+            (r"a+?(?!b)", 0x4000, "aac", [(1, 0, 1, 2), (1, 0, 1, 2), (1, 0, 1, 2)]),
+            (r"(?=\d)\w", 0x0, "a1", [(1, 0, 0, 1), (1, 0, 0, 1), (1, 1, 2, 2)]),
+            (r"(?=\d)\w", 0x0, "a", [(1, 0, 0, 1), (1, 0, 0, 1), (-1, 0, 0, 0)]),
+            (r"a(?!b)", 0x0, "ab", [(1, 0, 0, 2), (1, 0, 0, 2), (-1, 0, 0, 0)]),
+            (r"a(?!b)", 0x0, "ac", [(1, 0, 1, 2), (1, 0, 1, 2), (1, 0, 1, 2)]),
+            (r"a(?!b)", 0x0, "a", [(1, 0, 1, 1), (-2, 0, 1, 1), (1, 0, 1, 1)]),
+            (r"a(?!b)", 0x0, "abac", [(1, 0, 0, 2), (1, 0, 0, 2), (1, 2, 3, 4)]),
+            (r"(?!a|b)\w", 0x0, "abc", [(1, 0, 0, 1), (1, 0, 0, 1), (1, 2, 3, 3)]),
+            (r"(?!a|b)\w", 0x0, "ab", [(1, 0, 0, 1), (1, 0, 0, 1), (-1, 0, 0, 0)]),
+            (r"\w+(?=\d(*ACCEPT))", 0x4000, "ab1", [(1, 0, 2, 3), (-2, 0, 3, 3), (1, 0, 2, 3)]),
+            (r"\w+(?=\d(*ACCEPT))", 0x4000, "ab", [(1, 0, 0, 2), (-2, 0, 2, 2), (-2, 0, 2, 2)]),
+        ];
+        for &(pattern, options, subject, answers) in rows {
+            assert_eq!(
+                repeat_answers::<u8>(pattern, options, subject),
+                answers,
+                "{pattern} on {subject}"
+            );
+        }
+        // The frames that are not made count for the limits in the order
+        // of the original.
+        assert_least_limits(&[
+            (br"\w+(?=\d)", b"ab1", 1, [(6, -47), (4, -53), (1, -63)]),
+            (br"\w+(?=\d)", b"abc", -1, [(7, -47), (4, -53), (1, -63)]),
+            (br"\w+?(?!\d)", b"a12", 1, [(8, -47), (4, -53), (1, -63)]),
+            (b"a(?!b)", b"ac", 1, [(3, -47), (3, -53), (1, -63)]),
+            (b"a(?!b)", b"ab", -1, [(3, -47), (3, -53), (1, -63)]),
+        ]);
+        // A mark in the branch is set only when the match gets to it.
+        type Marked = (&'static [u8], &'static [u8], i32, Option<&'static [u8]>);
+        let marked: &[Marked] = &[
+            (br"(*MARK:A)\w+(?=\d)", b"ab1", 1, Some(b"A")),
+            (br"(*MARK:A)\w+(?=\d)", b"ab", -1, Some(b"A")),
+            (br"\w+(?=\d)(*MARK:B)", b"ab1", 1, Some(b"B")),
+            (br"\w+(?!\d(*MARK:B))(*MARK:C)", b"a1", 1, Some(b"C")),
+            (b"a(?!b(*MARK:B))(*MARK:C)", b"ac", 1, Some(b"C")),
+            (b"a(?!b(*MARK:B))(*MARK:C)", b"ab", -1, Some(b"B")),
+        ];
+        for &(pattern, subject, rc, mark) in marked {
+            let code = compile(pattern, 0, None).unwrap();
+            let mut data = MatchData::from_pattern(&code);
+            let found = match_pattern(&code, subject, 0, 0, &mut data, None);
+            assert_eq!(
+                (found, data.mark(&code)),
+                (rc, mark),
+                "{} on {}",
+                pattern.escape_ascii(),
+                subject.escape_ascii()
             );
         }
     }
@@ -2441,6 +2540,11 @@ mod tests {
             .0,
             2
         );
+        // A lookahead in a pattern with (*ACCEPT) has its frames. The
+        // frame of the branch of `(?!a)` writes over the frame of the
+        // (*ACCEPT), so its capture is gone, as in the original.
+        let stale: &[u8] = b"(?:(?:(?=(a)(*ACCEPT))zz|(?:a|x)(?!a)|q)|a)(?=(?C1)x)";
+        assert_eq!(run(stale, b"aac", &[(1, MATCH_ACCEPT)]).0, 1);
     }
 
     #[test]

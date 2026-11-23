@@ -109,6 +109,17 @@ CASES = [
     (NO_AUTO_POSSESS, rb"\w{2,3}!", PARTIAL_SOFT, b"-a"),
     (0, rb"\w{2,3}+!", 0, b"abcd!"),
     (NO_AUTO_POSSESS, rb"\D+x|", PARTIAL_HARD, b"ab"),
+    # Lookaheads whose first branch fails or matches in its simple opcodes,
+    # which have no frames of their own, after repeats and in a frame.
+    (NO_AUTO_POSSESS, rb"\w+(?=\d)", 0, b"ab1c"),
+    (NO_AUTO_POSSESS, rb"\w+(?=\d\d)", PARTIAL_SOFT, b"ab1"),
+    (NO_AUTO_POSSESS, rb"\w+?(?=\d+x)", 0, b"a12x"),
+    (NO_AUTO_POSSESS, rb"a+(?!b)", 0, b"aab"),
+    (NO_AUTO_POSSESS, rb"\w+(?!bc)(.)", 0, b"abcd"),
+    (NO_AUTO_POSSESS, rb"[ab]+?(?!c|d)(.)", PARTIAL_HARD, b"abda"),
+    (0, rb"(?=\d)\w+|(?!a)(.)", 0, b"ab1"),
+    (0, rb"(a)(?!b)|(?=(a)b).", 0, b"ab"),
+    (NO_AUTO_POSSESS, rb"\w+(?=\d(*ACCEPT)x)", 0, b"ab1"),
     # Pattern conversion, with the extra unit of a negative class.
     ("V", GLOB_NO_WILD_SEPARATOR, b"[!a]", ord("/"), ord("\\")),
     ("V", GLOB, b"**/a[.-0]*", ord("/"), ord("\\")),

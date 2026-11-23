@@ -219,19 +219,22 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// position is the last one.
     fn class_back(&mut self, st: &mut Stack<'_>, rm: u8) -> Flow {
         if !self.peekable(st.fr().ecode()) {
+            if self.lookahead(st.fr().ecode()) {
+                return self.class_back_loop::<true>(st, rm);
+            }
             return self.try_rest(st, rm);
         }
-        self.class_back_loop(st, rm)
+        self.class_back_loop::<false>(st, rm)
     }
 
-    /// The backing off before a simple opcode. A try that fails in the
-    /// simple opcodes after the repeat is counted as a frame that is not
-    /// made.
+    /// The backing off before a simple opcode or, with `AHEAD`, before a
+    /// lookahead. A try that fails in the simple opcodes after the repeat
+    /// is counted as a frame that is not made.
     #[inline(never)]
-    fn class_back_loop(&mut self, st: &mut Stack<'_>, rm: u8) -> Flow {
+    fn class_back_loop<const AHEAD: bool>(&mut self, st: &mut Stack<'_>, rm: u8) -> Flow {
         let hot = self.hot_in(st);
         loop {
-            if let Some(start) = self.rest_start(st, &hot)? {
+            if let Some(start) = self.rest_start::<AHEAD>(st, &hot)? {
                 return self.rmatch_at(st, start, rm, 0);
             }
             // A try that fails at once backs off as its resume does.
@@ -264,12 +267,17 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Tries the rest of the pattern after a minimizing class repeat.
     #[inline(never)]
     fn class_min_try(&mut self, st: &mut Stack<'_>, rm: u8) -> Flow {
-        self.lazy_try(st, rm, |m, st| {
-            if !st.fm().class_repeat().count_up() {
-                return FAIL;
-            }
-            m.class_step(st)
-        })
+        self.lazy_try(
+            st,
+            rm,
+            #[inline(always)]
+            |m, st| {
+                if !st.fm().class_repeat().count_up() {
+                    return FAIL;
+                }
+                m.class_step(st)
+            },
+        )
     }
 
     /// `RM24`, `RM101`, `RM103` and `RM201`, after a try of a maximizing

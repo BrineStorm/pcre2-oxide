@@ -4,7 +4,8 @@
 //! opcode fails at once changes nothing but the counts of frames, the room
 //! of the frames and the last character looked at, so it is counted
 //! without being made. A try at a start position is looked at in the same
-//! way before its first frame is made.
+//! way before its first frame is made, and so is the first branch of a
+//! lookahead.
 //!
 //! Every case here gives what the full code of the opcode gives. A case
 //! that the full code treats in a special way, such as the end of the
@@ -476,6 +477,61 @@ impl<'a, U: CodeUnit> Hot<'a, U> {
         }
     }
 
+    /// Looks at the first branch of the lookahead at `ecode`, `OP_ASSERT`
+    /// or `OP_ASSERT_NOT`, whose frame starts at `eptr`. Gives whether the
+    /// branch matches, and the position of its frame when it returns. The
+    /// branch fails when `look()` says so. It matches when its simple
+    /// opcodes pass up to its end, which only a negative lookahead is
+    /// told. Its frame returns the match from the closing, pcre2_match.c
+    /// `OP_ASSERT_NOT` in `OP_KET`, and a positive one goes on in that
+    /// frame. Gives nothing when the simple opcodes do not decide it.
+    ///
+    /// The opcodes on a character of one code unit are run here. Any
+    /// other opcode has the code that knows them all, which is a function
+    /// of its own, so that the common lookahead of one character pays
+    /// for little.
+    #[inline(always)]
+    pub(super) fn lookahead(
+        &self,
+        ecode: usize,
+        mut eptr: usize,
+        subject: &[U],
+    ) -> Option<(bool, usize)> {
+        let mut at = ecode + 1 + U::LINK_SIZE;
+        loop {
+            let op = reader::op(self.code, at);
+            match self.simple_unit(op, at, eptr, subject) {
+                Simple::Pass(next, after) => (at, eptr) = (next, after),
+                Simple::Fail(position) => return Some((false, position)),
+                Simple::Other => return self.lookahead_rest(ecode, at, eptr, subject),
+            }
+        }
+    }
+
+    /// `lookahead()` from the positions `at` and `eptr` in the first
+    /// branch on, for any opcode.
+    #[inline(never)]
+    fn lookahead_rest(
+        &self,
+        ecode: usize,
+        at: usize,
+        eptr: usize,
+        subject: &[U],
+    ) -> Option<(bool, usize)> {
+        let end = ecode + reader::link(self.code, ecode + 1);
+        match self.look(at, eptr, subject) {
+            Err(position) => Some((false, position)),
+            Ok((next, after))
+                if next == end
+                    && reader::op(self.code, ecode) == OP_ASSERT_NOT
+                    && matches!(reader::op(self.code, end), OP_KET | OP_ALT) =>
+            {
+                Some((true, after))
+            }
+            Ok(_) => None,
+        }
+    }
+
     /// Tells whether a repeat that needs one character at least fails on
     /// the first one, and gives the position that its frame has then.
     #[inline(never)]
@@ -652,6 +708,16 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
         PEEKABLE[usize::from(self.op(ecode))]
     }
 
+    /// Tells whether a lookahead starts at `ecode` whose frames can be
+    /// counted without being made. Not in a pattern with (*ACCEPT), which
+    /// has every frame of a lookahead as in the original. After a callout
+    /// that returns the code of an (*ACCEPT) the match reads the frame of
+    /// an earlier one, which a frame that is made there writes over.
+    #[inline(always)]
+    pub(super) fn lookahead(&self, ecode: usize) -> bool {
+        matches!(self.op(ecode), OP_ASSERT | OP_ASSERT_NOT) && self.in_place
+    }
+
     /// Tells whether a look at the branch of a group at `ecode` can pay.
     /// The branch starts with a simple opcode. When that is a character
     /// of one code unit which is there, the opcode after it is simple
@@ -705,6 +771,48 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
             }
             Err(_) => Ok(Some((ecode, PCRE2_UNSET))),
         }
+    }
+
+    /// `frame_start()` for a frame that starts with a lookahead, which
+    /// takes the frame itself and one more for each branch, pcre2_match.c
+    /// `OP_ASSERT` and `OP_ASSERT_NOT`. When the look at the first branch
+    /// tells that the lookahead fails, both frames return no match. They
+    /// are counted then in the order of the original without being made.
+    /// A positive lookahead fails with its only branch, a negative one
+    /// with a branch that matches. False in any other case, and the
+    /// frame is made.
+    #[inline(never)]
+    pub(super) fn lookahead_start(
+        &mut self,
+        st: &Stack<'_>,
+        hot: &Hot<'a, U>,
+        ecode: usize,
+    ) -> Result<bool, i32> {
+        let made = Ok(false);
+        let frame = st.fr();
+        let Some((matched, last)) = hot.lookahead(ecode, frame.eptr(), self.usable()) else {
+            return made;
+        };
+        // After a branch that fails a positive lookahead tries its next
+        // branch, and a negative one goes on behind its last one.
+        let more = reader::op(hot.code, ecode + reader::link(hot.code, ecode + 1)) == OP_ALT;
+        if !matched && (more || reader::op(hot.code, ecode) == OP_ASSERT_NOT) {
+            return made;
+        }
+        // The frame of the branch comes after the frame of the lookahead,
+        // and both need their room.
+        let after_both = st.f() + 2 * self.frame_words + frame.extra() as usize;
+        if after_both >= self.frames_ready {
+            return made;
+        }
+        let rdepth = frame.rdepth() + 1;
+        self.count_frame(rdepth)?;
+        self.count_frame(rdepth + 1)?;
+        if last > self.mb.last_used_ptr {
+            self.mb.last_used_ptr = last;
+        }
+        self.mb.callout_flags |= PCRE2_CALLOUT_BACKTRACK;
+        Ok(true)
     }
 
     /// Looks at a try at a start position before its first frame is made,
@@ -852,7 +960,9 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
     /// `RMATCH` to the rest of the pattern after a minimizing repeat, which
     /// resumes at `rm`. While the rest fails in the simple opcodes at its
     /// start, `next` takes one more item for the repeat as the resume
-    /// does, and gives the outcome when it cannot.
+    /// does, and gives the outcome when it cannot. The loop has a copy for
+    /// a rest that starts with a lookahead, so the callers mark `next` to
+    /// go into both. A closure with two callers stays a call otherwise.
     #[inline(always)]
     pub(super) fn lazy_try(
         &mut self,
@@ -862,13 +972,16 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
     ) -> Flow {
         if !self.peekable(st.fr().ecode()) {
             let ecode = st.fr().ecode();
+            if self.lookahead(ecode) {
+                return self.lazy_loop::<true>(st, rm, next);
+            }
             return self.rmatch(st, ecode, rm, 0);
         }
-        self.lazy_loop(st, rm, next)
+        self.lazy_loop::<false>(st, rm, next)
     }
 
     #[inline(never)]
-    fn lazy_loop(
+    fn lazy_loop<const AHEAD: bool>(
         &mut self,
         st: &mut Stack<'_>,
         rm: u8,
@@ -876,21 +989,30 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
     ) -> Flow {
         let hot = self.hot_in(st);
         loop {
-            if let Some(start) = self.rest_start(st, &hot)? {
+            if let Some(start) = self.rest_start::<AHEAD>(st, &hot)? {
                 return self.rmatch_at(st, start, rm, 0);
             }
             next(self, st)?;
         }
     }
 
-    /// `RMATCH` from the current code position, as `frame_start()`.
+    /// `RMATCH` from the current code position, as `frame_start()`, or
+    /// as `lookahead_start()` with `AHEAD`. A loop that backs off has one
+    /// copy for each, so that the one before a simple opcode stays as
+    /// small as it is without the lookaheads.
     #[inline(always)]
-    pub(super) fn rest_start(
+    pub(super) fn rest_start<const AHEAD: bool>(
         &mut self,
         st: &mut Stack<'_>,
         hot: &Hot<'a, U>,
     ) -> Result<Option<(usize, usize)>, i32> {
-        self.frame_start(st, hot, st.fr().ecode())
+        if AHEAD {
+            let ecode = st.fr().ecode();
+            let failed = self.lookahead_start(st, hot, ecode)?;
+            Ok((!failed).then_some((ecode, PCRE2_UNSET)))
+        } else {
+            self.frame_start(st, hot, st.fr().ecode())
+        }
     }
 }
 

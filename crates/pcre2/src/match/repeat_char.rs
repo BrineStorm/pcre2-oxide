@@ -401,12 +401,17 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// character.
     #[inline(never)]
     fn char_min_try(&mut self, st: &mut Stack<'_>, caseless: bool) -> Flow {
-        self.lazy_try(st, if caseless { RM25 } else { RM27 }, move |m, st| {
-            if !st.fm().char_repeat().count_up() {
-                return FAIL;
-            }
-            m.char_min_step(st, caseless)
-        })
+        self.lazy_try(
+            st,
+            if caseless { RM25 } else { RM27 },
+            #[inline(always)]
+            move |m, st| {
+                if !st.fm().char_repeat().count_up() {
+                    return FAIL;
+                }
+                m.char_min_step(st, caseless)
+            },
+        )
     }
 
     /// The backing off of a maximizing repeat of a character of one code
@@ -416,22 +421,25 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             return Ok(());
         }
         if !self.peekable(st.fr().ecode()) {
+            if self.lookahead(st.fr().ecode()) {
+                return self.char_back_loop::<true>(st, caseless);
+            }
             return self.try_rest(st, if caseless { RM26 } else { RM28 });
         }
-        self.char_back_loop(st, caseless)
+        self.char_back_loop::<false>(st, caseless)
     }
 
-    /// The backing off before a simple opcode. A try that fails in the
-    /// simple opcodes after the repeat is counted as a frame that is not
-    /// made.
+    /// The backing off before a simple opcode or, with `AHEAD`, before a
+    /// lookahead. A try that fails in the simple opcodes after the repeat
+    /// is counted as a frame that is not made.
     #[inline(never)]
-    fn char_back_loop(&mut self, st: &mut Stack<'_>, caseless: bool) -> Flow {
+    fn char_back_loop<const AHEAD: bool>(&mut self, st: &mut Stack<'_>, caseless: bool) -> Flow {
         let hot = self.hot_in(st);
         loop {
             if st.fr().eptr() <= st.fr().char_repeat().start_eptr() {
                 return Ok(());
             }
-            if let Some(start) = self.rest_start(st, &hot)? {
+            if let Some(start) = self.rest_start::<AHEAD>(st, &hot)? {
                 return self.rmatch_at(st, start, if caseless { RM26 } else { RM28 }, 0);
             }
             // A try that fails at once backs off as its resume does.

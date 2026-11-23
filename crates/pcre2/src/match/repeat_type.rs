@@ -271,13 +271,18 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Tries the rest of the pattern after a minimizing type repeat.
     #[inline(never)]
     fn type_min_try(&mut self, st: &mut Stack<'_>) -> Flow {
-        self.lazy_try(st, self.type_min_resume_point(), |m, st| {
-            if m.type_min_next(st)? {
-                Ok(())
-            } else {
-                FAIL
-            }
-        })
+        self.lazy_try(
+            st,
+            self.type_min_resume_point(),
+            #[inline(always)]
+            |m, st| {
+                if m.type_min_next(st)? {
+                    Ok(())
+                } else {
+                    FAIL
+                }
+            },
+        )
     }
 
     /// Takes one more character for a minimizing type repeat after a try
@@ -439,6 +444,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             return Ok(());
         }
         if !self.peekable(st.fr().ecode()) {
+            if self.lookahead(st.fr().ecode()) {
+                return self.type_back_loop::<true>(st);
+            }
             let rm = match st.fr().type_repeat().ctype() as u8 {
                 OP_PROP | OP_NOTPROP => RM221,
                 _ if self.utf => RM220,
@@ -446,20 +454,20 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             };
             return self.try_rest(st, rm);
         }
-        self.type_back_loop(st)
+        self.type_back_loop::<false>(st)
     }
 
-    /// The backing off before a simple opcode. A try that fails in the
-    /// simple opcodes after the repeat is counted as a frame that is not
-    /// made.
+    /// The backing off before a simple opcode or, with `AHEAD`, before a
+    /// lookahead. A try that fails in the simple opcodes after the repeat
+    /// is counted as a frame that is not made.
     #[inline(never)]
-    fn type_back_loop(&mut self, st: &mut Stack<'_>) -> Flow {
+    fn type_back_loop<const AHEAD: bool>(&mut self, st: &mut Stack<'_>) -> Flow {
         let hot = self.hot_in(st);
         loop {
             if st.fr().eptr() <= st.fr().type_repeat().start_eptr() {
                 return Ok(());
             }
-            if let Some(start) = self.rest_start(st, &hot)? {
+            if let Some(start) = self.rest_start::<AHEAD>(st, &hot)? {
                 let rm = match st.fr().type_repeat().ctype() as u8 {
                     OP_PROP | OP_NOTPROP => RM221,
                     _ if self.utf => RM220,

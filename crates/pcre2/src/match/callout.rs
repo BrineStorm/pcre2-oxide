@@ -389,4 +389,29 @@ mod tests {
         assert_eq!(callouts(b"(?C1)(a)(*THEN)(?C2)b", b"acab"), all);
         assert_eq!(callouts(br"(?C1)\b(a)(?C2)b", b"acab"), both);
     }
+
+    #[test]
+    fn a_backtrack_shows_in_the_flags_after_a_lookahead_that_failed_at_once() {
+        // A lookahead whose branch fails or matches in its simple opcodes
+        // has no frame for the branch. A callout in the branch runs only
+        // after the opcodes before it pass, and the one after the
+        // lookahead sees the backtrack out of the branch. The answers are
+        // the ones of the original, as maint/lookahead_fuzz.py prints them.
+        type Seen = &'static [(u32, usize, usize, u32)];
+        #[rustfmt::skip]
+        let cases: &[(&[u8], &[u8], Seen)] = &[
+            (br"(?C1)\w+(?=\d(?C2))(?C3)", b"ab c1", &[(1, 0, 0, 1), (1, 1, 1, 3), (1, 3, 3, 3), (2, 5, 3, 2), (3, 4, 3, 0)]),
+            (br"(?C1)\w+(?!\d(?C2))(?C3)", b"a1 b", &[(1, 0, 0, 1), (3, 2, 0, 2)]),
+            (b"a(?!b)(?C1)", b"abac", &[(1, 3, 2, 3)]),
+            (br"\w+?(?=\d)(?C1)", b"ab1", &[(1, 2, 0, 3)]),
+        ];
+        for &(pattern, subject, seen) in cases {
+            assert_eq!(
+                callouts(pattern, subject),
+                seen,
+                "{}",
+                pattern.escape_ascii()
+            );
+        }
+    }
 }

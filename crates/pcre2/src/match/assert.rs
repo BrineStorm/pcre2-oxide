@@ -31,9 +31,28 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         self.rmatch(st, start + self.op_length(start), rm, group)
     }
 
+    /// Looks at the first branch of the lookahead at `ecode` before its
+    /// frame is made. When the simple opcodes at its start tell whether
+    /// it matches, the frame is counted without being made, as
+    /// `virtual_frame()` counts one. Gives whether the branch matched, or
+    /// nothing when its frame is to be made. The lookaheads are rare
+    /// among the opcodes, so the loop of the engine stays free of this.
+    #[inline(never)]
+    fn lookahead_branch(&mut self, st: &Stack<'_>, ecode: usize) -> Result<Option<bool>, i32> {
+        let eptr = st.fr().eptr();
+        let Some((matched, last)) = self.hot().lookahead(ecode, eptr, self.usable()) else {
+            return Ok(None);
+        };
+        Ok(self.virtual_frame(st, last)?.then_some(matched))
+    }
+
     /// `OP_ASSERT`, `OP_ASSERTBACK`, `OP_ASSERT_NA` and `OP_ASSERTBACK_NA`.
     pub(super) fn assert(&mut self, st: &mut Stack<'_>) -> Flow {
-        self.assertion_branch(st, st.fr().ecode(), RM3, GF_NOCAPTURE)
+        let ecode = st.fr().ecode();
+        if self.lookahead(ecode) && self.lookahead_branch(st, ecode)? == Some(false) {
+            return self.assert_resume(st, MATCH_NOMATCH);
+        }
+        self.assertion_branch(st, ecode, RM3, GF_NOCAPTURE)
     }
 
     /// `RM3`, after a branch of a positive assertion failed or accepted.
@@ -62,7 +81,14 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// `OP_ASSERT_NOT` and `OP_ASSERTBACK_NOT`.
     pub(super) fn assert_not(&mut self, st: &mut Stack<'_>) -> Flow {
-        self.assertion_branch(st, st.fr().ecode(), RM4, GF_NOCAPTURE)
+        let ecode = st.fr().ecode();
+        if self.lookahead(ecode) {
+            if let Some(matched) = self.lookahead_branch(st, ecode)? {
+                let rrc = if matched { MATCH_MATCH } else { MATCH_NOMATCH };
+                return self.assert_not_resume(st, rrc);
+            }
+        }
+        self.assertion_branch(st, ecode, RM4, GF_NOCAPTURE)
     }
 
     /// `RM4`, after a branch of a negative assertion. A branch that matches
