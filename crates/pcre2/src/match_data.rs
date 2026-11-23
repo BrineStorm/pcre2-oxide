@@ -44,6 +44,7 @@ pub struct Outcome<'a, U: CodeUnit = u8> {
     /// The subject, which a block notes for a match, a partial match and a
     /// failure to match.
     pub subject: &'a [U],
+    /// The offset at which the search started.
     pub start_offset: usize,
     /// The offset at which the match started, or of a bad UTF character.
     pub startchar: usize,

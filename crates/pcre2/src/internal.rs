@@ -23,10 +23,14 @@ pub const MAGIC_NUMBER: u32 = 0x5043_5245;
 
 // The optimization flags of a compile context.
 
+/// Repeats that cannot backtrack into what follows become possessive.
 pub const PCRE2_OPTIM_AUTO_POSSESS: u32 = 0x0000_0001;
+/// A pattern that starts with `.*` is anchored.
 pub const PCRE2_OPTIM_DOTSTAR_ANCHOR: u32 = 0x0000_0002;
+/// A match looks ahead for the first characters of the pattern.
 pub const PCRE2_OPTIM_START_OPTIMIZE: u32 = 0x0000_0004;
 
+/// All the optimizations, which are on by default.
 pub const PCRE2_OPTIMIZATION_ALL: u32 =
     PCRE2_OPTIM_AUTO_POSSESS | PCRE2_OPTIM_DOTSTAR_ANCHOR | PCRE2_OPTIM_START_OPTIMIZE;
 
@@ -79,10 +83,12 @@ pub const PCRE2_DUPCAPUSED: u32 = 0x0020_0000;
 /// The pattern contains \C.
 pub const PCRE2_HASBKC: u32 = 0x0040_0000;
 /// The pattern contains (*ACCEPT).
+/// The pattern contains `(*ACCEPT)`.
 pub const PCRE2_HASACCEPT: u32 = 0x0080_0000;
 /// The pattern contains \K.
 pub const PCRE2_HASBSK: u32 = 0x0100_0000;
 
+/// The bits of the code unit width of a pattern.
 pub const PCRE2_MODE_MASK: u32 = PCRE2_MODE8 | PCRE2_MODE16 | PCRE2_MODE32;
 
 // The offsets of the bitmaps for the character classes in the class part of
@@ -113,9 +119,13 @@ pub const CBIT_LENGTH: usize = 320;
 
 // The bits of the character types.
 
+/// White space.
 pub const CTYPE_SPACE: u8 = 0x01;
+/// A letter.
 pub const CTYPE_LETTER: u8 = 0x02;
+/// A lowercase letter.
 pub const CTYPE_LCLETTER: u8 = 0x04;
+/// A decimal digit.
 pub const CTYPE_DIGIT: u8 = 0x08;
 /// Alphanumeric or `_`.
 pub const CTYPE_WORD: u8 = 0x10;
@@ -224,17 +234,29 @@ pub const XCL_LIST: u8 = 0x10;
 // value of the characters. The lists of the two lower ranges have items of
 // 16 bits and the other two have items of 32 bits.
 
+/// The first character of the list of 16-bit items for low values.
 pub const XCL_CHAR_LIST_LOW_16_START: u32 = 0x100;
+/// The last character of the list of 16-bit items for low values.
 pub const XCL_CHAR_LIST_LOW_16_END: u32 = 0x7fff;
+/// Added to an item of the list of 16-bit items for low values.
 pub const XCL_CHAR_LIST_LOW_16_ADD: u32 = 0x0;
+/// The first character of the list of 16-bit items for high values.
 pub const XCL_CHAR_LIST_HIGH_16_START: u32 = 0x8000;
+/// The last character of the list of 16-bit items for high values.
 pub const XCL_CHAR_LIST_HIGH_16_END: u32 = 0xffff;
+/// Added to an item of the list of 16-bit items for high values.
 pub const XCL_CHAR_LIST_HIGH_16_ADD: u32 = 0x8000;
+/// The first character of the list of 32-bit items for low values.
 pub const XCL_CHAR_LIST_LOW_32_START: u32 = 0x10000;
+/// The last character of the list of 32-bit items for low values.
 pub const XCL_CHAR_LIST_LOW_32_END: u32 = 0x7fff_ffff;
+/// Added to an item of the list of 32-bit items for low values.
 pub const XCL_CHAR_LIST_LOW_32_ADD: u32 = 0x0;
+/// The first character of the list of 32-bit items for high values.
 pub const XCL_CHAR_LIST_HIGH_32_START: u32 = 0x8000_0000;
+/// The last character of the list of 32-bit items for high values.
 pub const XCL_CHAR_LIST_HIGH_32_END: u32 = 0xffff_ffff;
+/// Added to an item of the list of 32-bit items for high values.
 pub const XCL_CHAR_LIST_HIGH_32_ADD: u32 = 0x8000_0000;
 
 /// The bits of the descriptors of the four lists.

@@ -31,6 +31,7 @@ impl Word {
         u64::from_ne_bytes(self.0) as usize
     }
 
+    /// Sets the word to a position or a size.
     #[inline(always)]
     pub fn set_whole(&mut self, value: usize) {
         self.0 = (value as u64).to_ne_bytes();
@@ -43,6 +44,7 @@ impl Word {
         u32::from_ne_bytes(*low)
     }
 
+    /// Sets the low half of the word.
     #[inline(always)]
     pub fn set_low(&mut self, value: u32) {
         self.0[..HALF_BYTES].copy_from_slice(&value.to_ne_bytes());
@@ -55,6 +57,7 @@ impl Word {
         u32::from_ne_bytes(*high)
     }
 
+    /// Sets the high half of the word.
     #[inline(always)]
     pub fn set_high(&mut self, value: u32) {
         self.0[HALF_BYTES..].copy_from_slice(&value.to_ne_bytes());
@@ -77,6 +80,7 @@ impl Word {
         self.0[N]
     }
 
+    /// Sets byte `N` of the word.
     #[inline(always)]
     pub fn set_byte<const N: usize>(&mut self, value: u8) {
         self.0[N] = value;

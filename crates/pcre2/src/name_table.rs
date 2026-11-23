@@ -46,6 +46,7 @@ impl<'a, U: CodeUnit> NameTable<'a, U> {
         }
     }
 
+    /// Whether the table has no names.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }

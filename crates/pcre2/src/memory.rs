@@ -49,6 +49,7 @@ pub trait Block<T> {
     fn capacity(&self) -> usize;
     /// The values at the start of the block that are ready.
     fn ready(&self) -> &[T];
+    /// The values that are ready, to change.
     fn ready_mut(&mut self) -> &mut [T];
     /// Makes the first `count` values ready, as far as the block goes, with
     /// default values for new ones, and gives the ready values.
@@ -67,6 +68,7 @@ pub trait Chain<T> {
     fn push(&mut self, bytes: usize) -> bool;
     /// The count of blocks.
     fn len(&self) -> usize;
+    /// Whether there are no blocks.
     fn is_empty(&self) -> bool {
         self.len() == 0
     }

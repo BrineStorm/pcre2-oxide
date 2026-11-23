@@ -21,7 +21,9 @@ use crate::internal::{
 /// patterns that use them.
 #[derive(Debug, Clone)]
 pub enum Tables {
+    /// The default tables built into the library.
     Static(&'static [u8; TABLES_LENGTH]),
+    /// Tables made at run time and shared by the patterns that use them.
     Shared(Arc<[u8; TABLES_LENGTH]>),
 }
 

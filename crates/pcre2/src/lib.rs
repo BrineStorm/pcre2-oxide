@@ -5,12 +5,16 @@
 //! easy to transfer. The interface of the C library is in [`raw`].
 
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 mod auto_possess;
 mod code_check;
 mod code_unit;
 mod compile;
 mod config;
+// The constants of `pcre2.h`, whose meaning the documentation of PCRE2
+// gives.
+#[allow(missing_docs)]
 mod consts;
 mod context;
 mod convert;
@@ -29,6 +33,8 @@ mod match_next;
 mod memory;
 mod name_table;
 mod newline;
+// The opcodes, described in the HACKING file of the original.
+#[allow(missing_docs)]
 mod opcodes;
 mod pattern_info;
 mod posix;

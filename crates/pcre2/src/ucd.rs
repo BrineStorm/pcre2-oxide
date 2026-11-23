@@ -3,6 +3,8 @@
 //! themselves are generated from the Unicode data files.
 
 mod data;
+// The values of the Unicode properties, which the names explain.
+#[allow(missing_docs)]
 mod ucp;
 mod ucptables;
 

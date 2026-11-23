@@ -41,6 +41,7 @@ impl<'a> OffsetVector<'a> {
         }
     }
 
+    /// Whether there are none.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }

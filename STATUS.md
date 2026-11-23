@@ -86,15 +86,15 @@ to 15 wait for decisions of the author and stay at the end.
    - Check: `bytes/tests.rs`, `bytes/upstream_tests.rs` and `crates/pcre2-patch/src/tests.rs`
      pass unchanged. `maint/compat_check.sh` passes the tests of ripgrep.
 7. **Documentation and doctests.**
-   - Files: `crates/pcre2/src/lib.rs`, `raw.rs`, `regex.rs` and its modules, the public
-     items without documentation, `crates/pcre2/Cargo.toml`,
+   - Files: `crates/pcre2/src/lib.rs`, `raw.rs`, `regex.rs` and its modules,
+     `crates/pcre2/Cargo.toml`,
      `crates/pcre2-compat/Cargo.toml`, new `crates/pcre2/examples/basic.rs`.
    - Do: The front page of the crate with an example, the differences from the `regex`
      crate, the `raw` interface, the three widths, the limits for patterns from outside and
      the note on link-time optimization. Examples on the methods of `Regex` and on
      `raw::compile`, `raw::match_pattern`, `raw::substitute` and `raw::dfa_match`. Doctests
-     are on in the core and in the compat crate. `#![warn(missing_docs)]` in the core, with
-     an exception for the modules of constants.
+     are on in the core and in the compat crate. Every public item of the core already has
+     documentation.
    - Check: `cargo test --doc -p pcre2-oxide -p pcre2-oxide-compat` and
      `cargo doc --no-deps --workspace` without warnings. Doctest executables start from the
      temporary folder of the system, so set `TMP` and `TEMP` to a folder inside `target/`

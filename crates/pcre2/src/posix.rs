@@ -14,40 +14,70 @@ use crate::match_data::MatchData;
 use crate::r#match::match_pattern;
 
 // The flags of regcomp() and regexec().
+/// Letters match without regard to case, `PCRE2_CASELESS`.
 pub const REG_ICASE: i32 = 0x0001;
+/// `^` and `$` match at newlines, `PCRE2_MULTILINE`.
 pub const REG_NEWLINE: i32 = 0x0002;
+/// The start of the subject is not the start of a line, `PCRE2_NOTBOL`.
 pub const REG_NOTBOL: i32 = 0x0004;
+/// The end of the subject is not the end of a line, `PCRE2_NOTEOL`.
 pub const REG_NOTEOL: i32 = 0x0008;
+/// `.` matches a newline too, `PCRE2_DOTALL`.
 pub const REG_DOTALL: i32 = 0x0010;
+/// `regexec()` reports no captured strings.
 pub const REG_NOSUB: i32 = 0x0020;
+/// The pattern and the subject are UTF-8, `PCRE2_UTF`.
 pub const REG_UTF: i32 = 0x0040;
+/// `regexec()` takes the start and end of the subject from the first
+/// entry of its offsets.
 pub const REG_STARTEND: i32 = 0x0080;
+/// An empty string is no match, `PCRE2_NOTEMPTY`.
 pub const REG_NOTEMPTY: i32 = 0x0100;
+/// Quantifiers are lazy unless followed by `?`, `PCRE2_UNGREEDY`.
 pub const REG_UNGREEDY: i32 = 0x0200;
+/// Classes such as `\w` follow the Unicode properties, `PCRE2_UCP`.
 pub const REG_UCP: i32 = 0x0400;
 /// The end of the pattern is the end of its slice anyway.
 pub const REG_PEND: i32 = 0x0800;
+/// The pattern is a literal string, `PCRE2_LITERAL`.
 pub const REG_NOSPEC: i32 = 0x1000;
 /// Defined for programs written for POSIX. It changes nothing.
 pub const REG_EXTENDED: i32 = 0;
 
 // The error codes.
+/// An internal error.
 pub const REG_ASSERT: i32 = 1;
+/// Bad contents of `{}`.
 pub const REG_BADBR: i32 = 2;
+/// A bad pattern.
 pub const REG_BADPAT: i32 = 3;
+/// A quantifier with nothing to repeat.
 pub const REG_BADRPT: i32 = 4;
+/// A `{` without its `}`.
 pub const REG_EBRACE: i32 = 5;
+/// A `[` without its `]`.
 pub const REG_EBRACK: i32 = 6;
+/// A collating element that is not supported.
 pub const REG_ECOLLATE: i32 = 7;
+/// An unknown class name.
 pub const REG_ECTYPE: i32 = 8;
+/// A bad escape.
 pub const REG_EESCAPE: i32 = 9;
+/// An empty expression.
 pub const REG_EMPTY: i32 = 10;
+/// A `(` without its `)`.
 pub const REG_EPAREN: i32 = 11;
+/// A bad range in a class.
 pub const REG_ERANGE: i32 = 12;
+/// The pattern is too large.
 pub const REG_ESIZE: i32 = 13;
+/// Out of memory.
 pub const REG_ESPACE: i32 = 14;
+/// A back reference to a group that does not exist.
 pub const REG_ESUBREG: i32 = 15;
+/// A bad argument.
 pub const REG_INVARG: i32 = 16;
+/// No match.
 pub const REG_NOMATCH: i32 = 17;
 
 /// The POSIX codes of the compile errors from 100 to 123, `eint1`.
@@ -134,7 +164,9 @@ impl RegexT {
 /// library, which `regerror()` shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RegcompError {
+    /// The POSIX error code, one of the `REG_` errors.
     pub code: i32,
+    /// The offset in the pattern where the error was found.
     pub erroffset: usize,
 }
 
@@ -143,7 +175,9 @@ pub struct RegcompError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(C)]
 pub struct RegMatch {
+    /// The offset of the start.
     pub rm_so: i32,
+    /// The offset of the end.
     pub rm_eo: i32,
 }
 

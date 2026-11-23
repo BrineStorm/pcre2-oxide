@@ -41,7 +41,9 @@ pub type GuardFn = dyn Fn(u32) -> bool + Send + Sync;
 /// call, as the original takes no memory for them.
 #[derive(Clone, Copy)]
 pub struct CompileParts<'a> {
+    /// The character tables.
     pub tables: &'a [u8; TABLES_LENGTH],
+    /// The function that `pcre2_set_compile_recursion_guard()` set.
     pub stack_guard: Option<&'a GuardFn>,
 }
 
@@ -408,12 +410,19 @@ impl<U: CodeUnit> MatchContext<U> {
 /// takes no memory for them.
 #[derive(Clone, Copy)]
 pub struct MatchSettings<'a, U: CodeUnit = u8> {
+    /// `pcre2_set_offset_limit()`.
     pub offset_limit: usize,
+    /// `pcre2_set_heap_limit()`, in kibibytes.
     pub heap_limit: u32,
+    /// `pcre2_set_match_limit()`.
     pub match_limit: u32,
+    /// `pcre2_set_depth_limit()`.
     pub depth_limit: u32,
+    /// The function of `pcre2_set_callout()`.
     pub callout: Option<&'a CalloutFn<U>>,
+    /// The function of `pcre2_set_substitute_callout()`.
     pub substitute_callout: Option<&'a SubstituteCalloutFn<U>>,
+    /// The function of `pcre2_set_substitute_case_callout()`.
     pub substitute_case_callout: Option<&'a CaseCalloutFn<U>>,
 }
 
@@ -463,6 +472,7 @@ impl ConvertContext {
         Self::default()
     }
 
+    /// The separator of path parts in a glob.
     pub fn glob_separator(&self) -> u32 {
         self.glob_separator
     }
