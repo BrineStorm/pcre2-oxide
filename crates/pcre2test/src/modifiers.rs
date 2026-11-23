@@ -579,6 +579,9 @@ pub(crate) fn s32_overflow(value: i64) -> bool {
 /// the value and the number of bytes used, which is 0 when there is no
 /// number. A value that does not fit is `ULONG_MAX`, and a negative one is
 /// negated in the width of the type.
+// Where `unsigned long` has 64 bits, the check against `ULONG_MAX` is always
+// true. It matters on Windows, where the type has 32.
+#[allow(clippy::absurd_extreme_comparisons)]
 pub(crate) fn strtoul(text: &[u8]) -> (u64, usize) {
     let (negative, digits_start) = sign_and_start(text);
     let mut value: u64 = 0;

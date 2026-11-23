@@ -60,6 +60,7 @@ impl Streams for Recorded {
     }
 }
 
+#[cfg(windows)]
 /// The output with each measured time before " microseconds" replaced by
 /// '#', as the times differ from run to run.
 fn mask_times(output: &[u8]) -> Vec<u8> {
@@ -81,6 +82,7 @@ fn mask_times(output: &[u8]) -> Vec<u8> {
     masked
 }
 
+#[cfg(windows)]
 fn unhex(field: &str) -> Vec<u8> {
     if field == "-" {
         return Vec::new();

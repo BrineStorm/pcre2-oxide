@@ -32,6 +32,8 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   its decoders.
 - `pcre2-oxide` and `pcre2-oxide-compat` 0.1.0 are ready to package. The tests of the core
   that read the original and its corpora do nothing in an unpacked package.
+- CI runs fmt, clippy, the tests on Linux and Windows, a build with Rust 1.97, Miri for the C
+  interface and `cargo package`. On Linux with the French locale `testinput3` passes in full.
 
 ## Checks
 
@@ -107,14 +109,6 @@ to 15 wait for decisions of the author and stay at the end.
       the clone of the original and the libraries of the original that `maint/` needs.
     - Check: a test compares the example of the README with `examples/basic.rs`. The files
       have no dates.
-11. **CI.**
-    - Files: new `.github/workflows/ci.yml`, `crates/pcre2test/tests/cli.rs:65,84`.
-    - Do: Jobs for `fmt`, `clippy`, the tests on Windows with the GNU toolchain and on Linux
-      with the original cloned by its tag, a build with Rust 1.97, Miri for the crates of
-      the C interface and `cargo package`. The two dead-code warnings of the Linux build
-      go away.
-    - Check: `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings`
-      passes. `cargo test` passes on Linux. Every job is green after the push.
 12. **Packages of the C interface and of `pcre2grep`.** Waits for the name of the C
     interface crate on crates.io and for the decision whether `pcre2grep` is in the first
     release.
