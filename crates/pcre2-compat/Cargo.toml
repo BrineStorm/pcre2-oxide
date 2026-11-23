@@ -10,8 +10,5 @@ readme = "README.md"
 keywords = ["regex", "pcre", "pcre2"]
 categories = ["text-processing"]
 
-[lib]
-doctest = false
-
 [dependencies]
 pcre2-oxide = { path = "../pcre2", version = "0.1.0" }

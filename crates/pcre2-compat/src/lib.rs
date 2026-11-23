@@ -2,6 +2,18 @@
 //! PCRE2. Code written for that crate builds with this one unchanged when
 //! the dependency takes the old name.
 //!
+//! ```
+//! use pcre2_oxide_compat::bytes::RegexBuilder;
+//!
+//! let word = RegexBuilder::new().caseless(true).build(r"\bfoo\b").unwrap();
+//! assert!(word.is_match(b"say FOO now").unwrap());
+//! let spans: Vec<(usize, usize)> = word
+//!     .find_iter(b"foo food Foo")
+//!     .map(|m| m.map(|m| (m.start(), m.end())).unwrap())
+//!     .collect();
+//! assert_eq!(spans, [(0, 3), (9, 12)]);
+//! ```
+//!
 //! ```toml
 //! [dependencies]
 //! pcre2 = { package = "pcre2-oxide-compat", version = "..." }

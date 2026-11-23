@@ -94,6 +94,15 @@ pub struct Regex {
 
 impl Regex {
     /// Compiles `pattern` with no options.
+    ///
+    /// ```
+    /// use pcre2_oxide::{ErrorKind, Regex};
+    ///
+    /// assert!(Regex::new(r"\w+").is_ok());
+    /// let error = Regex::new("a(b").unwrap_err();
+    /// assert_eq!(error.kind(), ErrorKind::Compile);
+    /// assert_eq!(error.offset(), Some(3));
+    /// ```
     pub fn new(pattern: &str) -> Result<Regex, Error> {
         RegexBuilder::new().build(pattern)
     }
@@ -132,6 +141,15 @@ impl Regex {
     }
 
     /// The first match in `subject`.
+    ///
+    /// ```
+    /// use pcre2_oxide::Regex;
+    ///
+    /// let number = Regex::new(r"\d+").unwrap();
+    /// let found = number.find(b"room 101").unwrap().unwrap();
+    /// assert_eq!(found.range(), 5..8);
+    /// assert_eq!(number.find(b"none").unwrap(), None);
+    /// ```
     pub fn find<'s>(&self, subject: &'s [u8]) -> Result<Option<Match<'s>>, Error> {
         self.find_at(subject, 0)
     }
@@ -148,6 +166,15 @@ impl Regex {
     }
 
     /// The first match in `subject` with its groups.
+    ///
+    /// ```
+    /// use pcre2_oxide::Regex;
+    ///
+    /// let pair = Regex::new(r"(\w+)=(?<value>\w*)").unwrap();
+    /// let found = pair.captures(b"key=on").unwrap().unwrap();
+    /// assert_eq!(found.get(1).unwrap().as_bytes(), b"key");
+    /// assert_eq!(found.name("value").unwrap().as_bytes(), b"on");
+    /// ```
     pub fn captures<'s>(&self, subject: &'s [u8]) -> Result<Option<Captures<'s>>, Error> {
         let mut locs = self.capture_locations();
         if self.captures_read(&mut locs, subject)?.is_none() {
@@ -213,12 +240,31 @@ impl Regex {
     /// it.
     ///
     /// An error is given once, and the iterator ends after it.
+    ///
+    /// ```
+    /// use pcre2_oxide::Regex;
+    ///
+    /// let a = Regex::new("a*").unwrap();
+    /// let found: Vec<_> = a.find_iter(b"baaab").map(|m| m.unwrap().range()).collect();
+    /// assert_eq!(found, [0..0, 1..4, 4..4, 5..5]);
+    /// ```
     pub fn find_iter<'r, 's>(&'r self, subject: &'s [u8]) -> Matches<'r, 's> {
         Matches::new(self, subject)
     }
 
     /// All matches in `subject` with their groups, in the order of
     /// [`find_iter`](Regex::find_iter).
+    ///
+    /// ```
+    /// use pcre2_oxide::Regex;
+    ///
+    /// let pair = Regex::new(r"(\w+)=(\w+)").unwrap();
+    /// let keys: Vec<Vec<u8>> = pair
+    ///     .captures_iter(b"a=1 b=2")
+    ///     .map(|found| found.unwrap().get(1).unwrap().as_bytes().to_vec())
+    ///     .collect();
+    /// assert_eq!(keys, [b"a", b"b"]);
+    /// ```
     pub fn captures_iter<'r, 's>(&'r self, subject: &'s [u8]) -> CaptureMatches<'r, 's> {
         CaptureMatches::new(self, subject)
     }
@@ -230,6 +276,14 @@ impl Regex {
     /// `${1}` is a group by number, `${name}` a group by name and `$$` a
     /// dollar. `$1a` is group 1 with an `a` after it, where the `regex`
     /// crate reads a group with the name `1a`.
+    ///
+    /// ```
+    /// use pcre2_oxide::Regex;
+    ///
+    /// let word = Regex::new(r"(\w+)").unwrap();
+    /// assert_eq!(word.replace(b"hi there", b"[$1]").unwrap(), b"[hi] there");
+    /// assert_eq!(word.replace_all(b"hi there", b"<$1>").unwrap(), b"<hi> <there>");
+    /// ```
     pub fn replace(&self, subject: &[u8], replacement: &[u8]) -> Result<Vec<u8>, Error> {
         self.substitute(subject, replacement, 0)
     }
@@ -249,6 +303,16 @@ impl Regex {
     /// [`ErrorKind::Match`]. The number of substitutions and a match of the
     /// caller with `PCRE2_SUBSTITUTE_MATCHED` need
     /// [`raw::substitute`](crate::raw::substitute).
+    ///
+    /// ```
+    /// use pcre2_oxide::raw::{PCRE2_SUBSTITUTE_EXTENDED, PCRE2_SUBSTITUTE_GLOBAL};
+    /// use pcre2_oxide::Regex;
+    ///
+    /// let word = Regex::new(r"\w+").unwrap();
+    /// let options = PCRE2_SUBSTITUTE_GLOBAL | PCRE2_SUBSTITUTE_EXTENDED;
+    /// let upper = word.substitute(b"one two", br"\u$0", options).unwrap();
+    /// assert_eq!(upper, b"One Two");
+    /// ```
     pub fn substitute(
         &self,
         subject: &[u8],
@@ -330,6 +394,14 @@ const _: () = {
 /// Puts a backslash before every character of `pattern` that has a meaning
 /// in a regular expression, so that the result matches `pattern` literally.
 /// `#` is among them because it starts a comment in extended mode.
+///
+/// ```
+/// use pcre2_oxide::{escape, Regex};
+///
+/// let price = Regex::new(&escape("$1.50")).unwrap();
+/// assert!(price.is_match(b"costs $1.50").unwrap());
+/// assert!(!price.is_match(b"costs $1x50").unwrap());
+/// ```
 pub fn escape(pattern: &str) -> String {
     let mut quoted = String::with_capacity(pattern.len());
     for c in pattern.chars() {

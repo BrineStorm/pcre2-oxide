@@ -1,8 +1,74 @@
 //! A port of the PCRE2 regular expression library to pure Rust.
 //!
-//! The port follows the 8-bit, 16-bit and 32-bit libraries of PCRE2 and keeps
-//! their module layout, so that fixes from new releases of the original are
-//! easy to transfer. The interface of the C library is in [`raw`].
+//! The port follows PCRE2 10.49. It compiles a pattern into the same code as
+//! the original, gives the same matches and reports the same error numbers
+//! and offsets. The test files of the original pass in full.
+//!
+//! # Example
+//!
+//! ```
+//! use pcre2_oxide::Regex;
+//!
+//! let date = Regex::new(r"(?<year>\d{4})-(?<month>\d\d)").unwrap();
+//!
+//! let found = date.captures(b"Released on 2026-11.").unwrap().unwrap();
+//! assert_eq!(found.name("year").unwrap().as_bytes(), b"2026");
+//!
+//! let all: Vec<&[u8]> = date
+//!     .find_iter(b"2025-01, 2026-11")
+//!     .map(|m| m.unwrap().as_bytes())
+//!     .collect();
+//! assert_eq!(all, [b"2025-01", b"2026-11"]);
+//!
+//! let swapped = date.replace_all(b"2026-11", b"${month}/${year}").unwrap();
+//! assert_eq!(swapped, b"11/2026");
+//! ```
+//!
+//! # Two interfaces
+//!
+//! [`Regex`] searches subjects of bytes. [`RegexBuilder`] sets the options
+//! and the limits of a pattern, and [`Error`] gives the number, the offset
+//! and the message of the original.
+//!
+//! [`raw`] has the functions of `pcre2.h` in safe Rust, for code units of 8,
+//! 16 and 32 bits. Callouts, the DFA matcher, serialization, pattern
+//! conversion and the contexts of the original are there.
+//!
+//! # Differences from the `regex` crate
+//!
+//! - The engine backtracks, as Perl does. Patterns may have back references,
+//!   lookarounds, recursion and atomic groups. The time of a search
+//!   may grow exponentially with the subject.
+//! - A search returns a `Result`, as it can fail on a limit or on a subject
+//!   that is no valid UTF-8 in UTF mode.
+//! - Without UTF mode a character is one byte. [`RegexBuilder::utf`] or
+//!   `(*UTF)` at the start of the pattern makes it read UTF-8.
+//! - After an empty match the next search starts at the same place and must
+//!   find some bytes there, as Perl does. So `a*` on `baaab` finds four
+//!   matches, one of them the empty match at 4 after `aaa`.
+//! - A replacement has the syntax of `pcre2_substitute()`. `$1a` is group 1
+//!   followed by `a`, and `${name}` is a group by name.
+//!
+//! # Patterns from outside
+//!
+//! A pattern that a user types can make a search run for a very long time.
+//! [`RegexBuilder::match_limit`], [`RegexBuilder::depth_limit`] and
+//! [`RegexBuilder::heap_limit`] bound the work of one search, which then
+//! fails with an error. The defaults of the original are high, with a match
+//! limit of ten million and a heap limit of 20 GB. A pattern may also lower
+//! them with `(*LIMIT_MATCH=n)` and the like, and never raise them.
+//!
+//! # Speed
+//!
+//! The engine is spread over many functions, and the compiler inlines them
+//! across the crates with link-time optimization. A program that needs the
+//! speed of the matcher can set this in its `Cargo.toml`.
+//!
+//! ```toml
+//! [profile.release]
+//! codegen-units = 1
+//! lto = true
+//! ```
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

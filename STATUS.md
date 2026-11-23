@@ -28,6 +28,9 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   compile with options and limits, find the first match from any offset and give its groups
   by number and by name. `find_iter` and `captures_iter` give the matches of a global search
   of the original, and `replace`, `replace_all` and `substitute` return a new vector.
+- The documentation of the core has examples on its front page, on `raw` and on the methods
+  of `Regex`, and the doctests of both crates run. `examples/basic.rs` shows a search with
+  named groups and a replacement.
 - The core and the compat crate contain copies of `LICENCE.md` and `AUTHORS.md`. The core names
   the licence of Unicode for its tables, and `pcre2grep` the licences of zlib and bzip2 for
   its decoders.
@@ -72,16 +75,6 @@ to 15 wait for decisions of the author and stay at the end.
      of names and the search code leave the crate.
    - Check: `bytes/tests.rs`, `bytes/upstream_tests.rs` and `crates/pcre2-patch/src/tests.rs`
      pass unchanged. `maint/compat_check.sh` passes the tests of ripgrep.
-7. **Documentation and doctests.**
-   - Files: `crates/pcre2/src/lib.rs`, `regex.rs` and its modules,
-     `crates/pcre2-compat/Cargo.toml`, new `crates/pcre2/examples/basic.rs`.
-   - Do: The front page of the crate with an example, the differences from the `regex`
-     crate, the `raw` interface, the three widths, the limits for patterns from outside and
-     the note on link-time optimization. Examples on the methods of `Regex`. Doctests
-     are on in the compat crate. Every public item of the core already has documentation,
-     the `raw` module has examples, and the doctests of the core run.
-   - Check: `cargo test --doc -p pcre2-oxide -p pcre2-oxide-compat` and
-     `cargo doc --no-deps --workspace` without warnings.
 10. **README and project files.**
     - Files: `README.md`, new `CHANGELOG.md`, `SECURITY.md` and `CONTRIBUTING.md`,
       `crates/pcre2test/tests/packaging.rs`.
