@@ -1,10 +1,10 @@
 # Performance
 
-Through the C interface the port takes the time of the original on a performance core, as
-the geometric mean of the cases below. On an efficiency core it takes 1.03 times. It is
-faster on literals, caseless searches, alternations, greedy repeats and substitution of a
-literal. It is slower on patterns with many groups and captures, on compiling and on
-substitution with captures.
+Through the C interface the port takes 0.90 of the time of the original on a performance
+core, as the geometric mean of the cases below. On an efficiency core it takes 0.97. It is
+faster on literals, caseless searches, alternations, greedy repeats, word scans and
+substitution of a literal. It is slower on compiling and on caseless UTF matching, and on an
+efficiency core also on Unicode properties and nested groups.
 
 The original is PCRE2 10.49 as Git for Windows ships it, `libpcre2-8-0.dll`, built without
 JIT. With JIT the original matches much faster. The port has no JIT.
@@ -14,7 +14,8 @@ JIT. With JIT the original matches much faster. The port has no JIT.
 `maint/perf_bench.py` calls `pcre2.dll` of the port and `libpcre2-8-0.dll` of the original
 the same way through `ctypes`, with [pyperf](https://pypi.org/project/pyperf/). pyperf runs
 each case in 20 processes, calibrates the loops and reports the mean. Both runs were pinned
-to the same core. On the test machine logical core 0 is a
+to the same core, on mains power. On battery the clock drifts between the
+runs and the ratios move by up to a third. On the test machine logical core 0 is a
 performance core and logical core 4 an efficiency core.
 
 A call from Python costs about 0.6 µs, which the case `call` measures with a match without
@@ -40,36 +41,41 @@ prose, and the UTF text is 3 KB of Russian, German and Greek.
 
 | Case | Pattern | Original | Port | Port / original | Without the call | Efficiency core |
 |---|---|---|---|---|---|---|
-| literal | `zebra`, absent | 2.02 | 1.55 | 0.77 | 0.64 | 0.71 |
-| literal-found | `labore\. The` | 0.88 | 0.87 | 0.98 | | 0.68 |
-| caseless | `ZEBRA` caseless, absent | 5.29 | 1.77 | 0.34 | 0.24 | 0.31 |
-| alternation | `zebra\|giraffe\|elephant` | 23.9 | 19.3 | 0.81 | 0.80 | 0.68 |
-| class-scan | `[0-9]{4}-[0-9]{2}` | 3.09 | 3.10 | 1.00 | 0.99 | 0.97 |
-| words | `\b\w+ing\b` | 2.81 | 3.08 | 1.09 | 1.11 | 1.14 |
-| date-or-mail | named groups or a mail address | 21.7 | 22.7 | 1.05 | 1.05 | 1.06 |
-| backtrack | `(a\|b\|ab)*c` on 24 bytes | 0.69 | 0.73 | 1.05 | | 1.10 |
-| nested-groups | `((a+)(b+))+c` | 2.29 | 3.14 | 1.37 | 1.50 | 1.72 |
-| lazy-dot | `<.*?>` after 300 bytes | 0.78 | 0.84 | 1.07 | | 1.09 |
-| greedy-dot | `^.*dog` on 600 bytes | 2.37 | 1.53 | 0.65 | 0.50 | 0.65 |
-| utf-letters | `\p{L}+ые` | 96.0 | 101.8 | 1.06 | 1.06 | 1.20 |
-| utf-caseless | `КАЛИМЕРА\|köln` caseless | 3.91 | 4.64 | 1.19 | 1.22 | 1.37 |
-| dfa-alternation | `fox\|dog\|cat` with `pcre2_dfa_match()` | 1.22 | 1.13 | 0.92 | 0.80 | 1.09 |
-| compile-literal | `zebra` | 1.58 | 1.64 | 1.04 | 1.04 | 1.31 |
-| compile-alternation | five literals | 2.23 | 2.64 | 1.19 | 1.25 | 1.32 |
-| compile-date-or-mail | as date-or-mail | 2.57 | 3.69 | 1.44 | 1.57 | 1.46 |
-| compile-classes | a mail address with classes | 2.20 | 3.42 | 1.55 | 1.77 | 1.58 |
-| substitute-words | `\b(\w)(\w*)\b` to `$2$1`, global | 113.2 | 179.4 | 1.59 | 1.59 | 1.62 |
-| substitute-literal | `dog` to `cat`, global | 11.2 | 9.15 | 0.81 | 0.80 | 1.02 |
+| literal | `zebra`, absent | 1.86 | 1.32 | 0.71 | 0.60 | 0.79 |
+| literal-found | `labore\. The` | 0.80 | 0.73 | 0.92 | | 0.94 |
+| caseless | `ZEBRA` caseless, absent | 4.92 | 1.43 | 0.29 | 0.20 | 0.32 |
+| alternation | `zebra\|giraffe\|elephant` | 22.0 | 14.8 | 0.67 | 0.66 | 0.68 |
+| class-scan | `[0-9]{4}-[0-9]{2}` | 2.87 | 2.61 | 0.91 | 0.90 | 0.97 |
+| words | `\b\w+ing\b` | 2.67 | 2.40 | 0.90 | 0.88 | 0.96 |
+| date-or-mail | named groups or a mail address | 20.5 | 19.6 | 0.96 | 0.96 | 0.99 |
+| backtrack | `(a\|b\|ab)*c` on 24 bytes | 0.65 | 0.65 | 1.00 | | 1.01 |
+| nested-groups | `((a+)(b+))+c` | 2.16 | 2.23 | 1.03 | 1.05 | 1.10 |
+| lazy-dot | `<.*?>` after 300 bytes | 0.73 | 0.74 | 1.02 | | 1.01 |
+| greedy-dot | `^.*dog` on 600 bytes | 2.27 | 1.33 | 0.59 | 0.46 | 0.64 |
+| utf-letters | `\p{L}+ые` | 90.9 | 85.3 | 0.94 | 0.94 | 1.18 |
+| utf-caseless | `КАЛИМЕРА\|köln` caseless | 3.58 | 4.38 | 1.23 | 1.28 | 1.53 |
+| dfa-alternation | `fox\|dog\|cat` with `pcre2_dfa_match()` | 0.97 | 1.03 | 1.06 | | 1.09 |
+| compile-literal | `zebra` | 1.25 | 1.46 | 1.17 | 1.34 | 1.32 |
+| compile-alternation | five literals | 1.94 | 2.35 | 1.21 | 1.32 | 1.33 |
+| compile-date-or-mail | as date-or-mail | 2.38 | 3.12 | 1.31 | 1.42 | 1.41 |
+| compile-classes | a mail address with classes | 1.95 | 2.54 | 1.30 | 1.44 | 1.39 |
+| substitute-words | `\b(\w)(\w*)\b` to `$2$1`, global | 102.3 | 99.6 | 0.97 | 0.97 | 1.07 |
+| substitute-literal | `dog` to `cat`, global | 10.5 | 7.43 | 0.71 | 0.69 | 0.79 |
 
 Each compile case includes `pcre2_code_free()`.
 
 ## Where the difference comes from
 
-- **Groups and captures.** Each pass through a group makes a backtracking frame, as in the
-  original, and a frame costs the port more. `substitute-words` runs 960 matches with two
-  captures each, so it shows the same difference as `nested-groups`.
+- **Groups and captures.** A group with one branch runs in the place of the backtracking
+  frame that the original makes for it, with the same limits and the same use of the heap.
+  A group with several branches makes a frame as in the original, and a frame costs the port
+  more. `nested-groups` and `substitute-words` show what is left of the difference on an
+  efficiency core.
 - **Compiling.** The port runs the passes of the original and produces the same byte code,
-  in up to 1.6 times its time.
+  in up to 1.4 times its time.
+- **UTF.** Caseless UTF matching takes 1.2 times the time of the original on a performance
+  core and 1.5 times on an efficiency core. Unicode properties cost the port more on an
+  efficiency core only.
 - **Faster cases.** The port looks for the first code unit of a match, in one case or in
   both, in blocks of 32 bytes. A start position that fails in the simple items at the start
   of the pattern makes no frame, and neither does a branch or a repeat that fails on its
