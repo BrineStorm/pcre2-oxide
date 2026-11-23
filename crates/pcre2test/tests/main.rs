@@ -14,6 +14,7 @@ mod lengths;
 mod matching;
 mod memory;
 mod oracle;
+mod packaging;
 mod printint;
 mod regressions;
 mod study;

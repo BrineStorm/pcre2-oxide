@@ -27,6 +27,9 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   message of the original, with `Display` and `std::error::Error`. `Regex` and `RegexBuilder`
   compile with options and limits, find the first match from any offset and give its groups
   by number and by name.
+- The core and the compat crate contain copies of `LICENCE.md` and `AUTHORS.md`. The core names
+  the licence of Unicode for its tables, and `pcre2grep` the licences of zlib and bzip2 for
+  its decoders.
 
 ## Checks
 
@@ -92,18 +95,6 @@ to 15 wait for decisions of the author and stay at the end.
      `cargo doc --no-deps --workspace` without warnings. Doctest executables start from the
      temporary folder of the system, so set `TMP` and `TEMP` to a folder inside `target/`
      for the test run.
-8. **Licences and notices.**
-   - Files: `crates/pcre2grep/src/gzip.rs:1-20`, `crates/pcre2grep/src/bzip2.rs:1-20`, new
-     licence files of zlib and bzip2 in `crates/pcre2grep/`, a licence file of Unicode in
-     `crates/pcre2/`, copies of `LICENCE.md` and `AUTHORS.md` in `crates/pcre2/` and
-     `crates/pcre2-compat/`, the `license` fields of the core and of `pcre2grep`, new
-     `crates/pcre2test/tests/packaging.rs`.
-   - Do: The decoders name zlib and libbz2 as their sources, say that they are altered
-     versions and point to the licence texts beside them. `pcre2grep` gets
-     `BSD-3-Clause WITH PCRE2-exception AND Zlib AND bzip2-1.0.6` and the core
-     `BSD-3-Clause WITH PCRE2-exception AND Unicode-3.0`.
-   - Check: a test compares the copies with the files of the root byte by byte.
-     `cargo package --list -p pcre2-oxide` shows the licence files.
 9. **Package metadata and contents.**
    - Files: every `Cargo.toml`, `crates/pcre2/src/compile/escape.rs:1469-1505`,
      `crates/pcre2/src/compile/meta.rs:351-417`,

@@ -18,6 +18,10 @@
 //! - A file that ends too early fails with `UNEXPECTED_EOF`, an empty file
 //!   too.
 
+// This file is an altered version of bzlib.c and decompress.c of libbz2
+// 1.0.8 by Julian Seward, ported to Rust. The licence of bzip2 is in
+// LICENCE-bzip2.md beside Cargo.toml.
+
 use std::io::Read;
 
 /// `BZ_MAX_UNUSED` of bzlib.h, the size of the input buffer.

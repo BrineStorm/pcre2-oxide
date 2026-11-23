@@ -19,6 +19,10 @@
 //!
 //! The format is RFC 1951 (deflate) and RFC 1952 (gzip).
 
+// This file is an altered version of inflate.c and gzread.c of zlib by
+// Jean-loup Gailly and Mark Adler, ported to Rust. The licence of zlib is
+// in LICENCE-zlib.md beside Cargo.toml.
+
 use std::io::Read;
 
 /// `GZBUFSIZE` of gzguts.h, the size of the input buffer. The output buffer

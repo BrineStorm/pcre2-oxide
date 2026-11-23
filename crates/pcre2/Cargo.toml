@@ -4,7 +4,7 @@ version = "0.0.0"
 description = "A port of the PCRE2 regular expression library to pure Rust"
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license = "BSD-3-Clause WITH PCRE2-exception AND Unicode-3.0"
 publish.workspace = true
 
 [lib]
