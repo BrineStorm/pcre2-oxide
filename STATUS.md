@@ -31,6 +31,8 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
 - The documentation of the core has examples on its front page, on `raw` and on the methods
   of `Regex`, and the doctests of both crates run. `examples/basic.rs` shows a search with
   named groups and a replacement.
+- The README of the release shows the example of `examples/basic.rs`, which a test checks, and
+  `CHANGELOG.md`, `SECURITY.md` and `CONTRIBUTING.md` are in the root.
 - The core and the compat crate contain copies of `LICENCE.md` and `AUTHORS.md`. The core names
   the licence of Unicode for its tables, and `pcre2grep` the licences of zlib and bzip2 for
   its decoders.
@@ -75,16 +77,6 @@ to 15 wait for decisions of the author and stay at the end.
      of names and the search code leave the crate.
    - Check: `bytes/tests.rs`, `bytes/upstream_tests.rs` and `crates/pcre2-patch/src/tests.rs`
      pass unchanged. `maint/compat_check.sh` passes the tests of ripgrep.
-10. **README and project files.**
-    - Files: `README.md`, new `CHANGELOG.md`, `SECURITY.md` and `CONTRIBUTING.md`,
-      `crates/pcre2test/tests/packaging.rs`.
-    - Do: The README of the release with the install line, the example of
-      `examples/basic.rs`, the scope with the three widths, the C interface, `pcre2grep` and
-      the compat crate, a section on how the port is checked, one line on speed with the
-      note on link-time optimization, and the licence note for binaries. CONTRIBUTING has
-      the clone of the original and the libraries of the original that `maint/` needs.
-    - Check: a test compares the example of the README with `examples/basic.rs`. The files
-      have no dates.
 12. **Packages of the C interface and of `pcre2grep`.** Waits for the name of the C
     interface crate on crates.io and for the decision whether `pcre2grep` is in the first
     release.

@@ -1,0 +1,10 @@
+# Changelog
+
+## 0.1.0
+
+- A port of PCRE2 10.49 to pure Rust that passes the test files of the original in the 8-,
+  16- and 32-bit libraries
+- `Regex` and `RegexBuilder` search subjects of bytes, with iterators over matches and
+  captures and replacement in the syntax of PCRE2
+- The module `raw` has the functions of `pcre2.h` in safe Rust
+- `pcre2-oxide-compat` has the interface of the `pcre2` crate 0.2.11

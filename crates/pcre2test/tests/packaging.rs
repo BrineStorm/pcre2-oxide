@@ -18,3 +18,19 @@ fn licence_copies_match_the_root() {
         }
     }
 }
+
+/// The example of the README is `examples/basic.rs` of the core, which CI
+/// builds, so the README shows code that compiles.
+#[test]
+fn readme_example_is_the_basic_example() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
+    let example = std::fs::read_to_string(root.join("crates/pcre2/examples/basic.rs")).unwrap();
+    let fence = "```rust\n";
+    let start = readme.find(fence).expect("README has a Rust example") + fence.len();
+    let end = start + readme[start..].find("```").unwrap();
+    assert_eq!(
+        readme[start..end].replace("\r\n", "\n"),
+        example.replace("\r\n", "\n")
+    );
+}
