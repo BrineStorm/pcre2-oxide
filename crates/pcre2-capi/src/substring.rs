@@ -3,7 +3,7 @@
 use std::ffi::c_int;
 use std::ptr;
 
-use pcre2_rs::*;
+use pcre2_oxide::raw::*;
 
 use crate::compile::{code_ref, CodeBlock, Pattern};
 use crate::match_data::{MatchDataBlock, View};

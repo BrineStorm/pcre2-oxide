@@ -2,7 +2,7 @@
 //! `write_final_newline()` of pcre2grep.c. Positions are offsets in a
 //! buffer.
 
-use pcre2_rs::{
+use pcre2_oxide::raw::{
     PCRE2_NEWLINE_ANY, PCRE2_NEWLINE_ANYCRLF, PCRE2_NEWLINE_CR, PCRE2_NEWLINE_CRLF,
     PCRE2_NEWLINE_NUL,
 };
@@ -202,7 +202,7 @@ pub fn final_newline(endlinetype: u32) -> &'static [u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pcre2_rs::PCRE2_NEWLINE_LF;
+    use pcre2_oxide::raw::PCRE2_NEWLINE_LF;
 
     #[test]
     fn lines_end_at_their_newlines() {

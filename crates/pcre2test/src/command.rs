@@ -3,15 +3,15 @@
 
 use crate::colour::Clr;
 use crate::TestCode;
-use pcre2_rs::config::NEWLINE_DEFAULT;
+use pcre2_oxide::raw::config::NEWLINE_DEFAULT;
 
 use crate::errors::print_error_message;
 use crate::input::{is_space, skip_space};
 use crate::modifiers::PatCtl;
 use crate::modifiers::{Ctx, CTL_JITVERIFY, JIT_DEFAULT};
 use crate::{Outcome, Session, PATSTACKSIZE};
-use pcre2_rs::internal::TABLES_LENGTH;
-use pcre2_rs::{
+use pcre2_oxide::raw::internal::TABLES_LENGTH;
+use pcre2_oxide::raw::{
     serialize_decode_in, serialize_encode, serialize_get_number_of_codes, CodeUnit, PCRE2_UTF,
 };
 use std::path::PathBuf;

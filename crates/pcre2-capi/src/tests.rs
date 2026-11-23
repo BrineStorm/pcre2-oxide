@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::ffi::c_int;
 use std::ptr;
 
-use pcre2_rs::*;
+use pcre2_oxide::raw::*;
 
 use crate::exports::{bits16, bits32, bits8};
 
@@ -765,13 +765,13 @@ fn every_function_works_with_memory_of_the_caller() {
 fn posix_functions_match_and_report() {
     use crate::exports::posix;
     use crate::posix::RegexT;
-    use pcre2_rs::posix::REG_NOMATCH;
+    use pcre2_oxide::raw::posix::REG_NOMATCH;
     // SAFETY: the block lives through the test and is freed once.
     unsafe {
         let mut regex: RegexT = std::mem::zeroed();
         assert_eq!(posix::regcomp(&mut regex, c"a(b)c".as_ptr(), 0), 0);
         assert_eq!(regex.re_nsub, 1);
-        let mut matches = [pcre2_rs::posix::RegMatch { rm_so: 0, rm_eo: 0 }; 2];
+        let mut matches = [pcre2_oxide::raw::posix::RegMatch { rm_so: 0, rm_eo: 0 }; 2];
         assert_eq!(
             posix::regexec(&regex, c"xabc".as_ptr(), 2, matches.as_mut_ptr(), 0),
             0
@@ -1092,7 +1092,7 @@ fn patterns_copies_and_serialized_data_take_the_requests_of_the_original() {
 /// of its patterns.
 #[test]
 fn pattern_is_a_block_in_the_layout_of_the_original() {
-    use pcre2_rs::internal::{MAGIC_NUMBER, PCRE2_DEREF_TABLES, TABLES_LENGTH};
+    use pcre2_oxide::raw::internal::{MAGIC_NUMBER, PCRE2_DEREF_TABLES, TABLES_LENGTH};
     let trace = traced::Trace::new();
     // SAFETY: every pointer is live where it is used, each block is freed
     // once, and the offsets lie inside the blocks.
@@ -1368,7 +1368,7 @@ fn pattern_blocks_that_are_not_aligned_go_back_at_once() {
 fn posix_functions_use_the_blocks_of_the_library() {
     use crate::exports::posix;
     use crate::posix::RegexT;
-    use pcre2_rs::posix::{RegMatch, REG_INVARG, REG_NOSUB, REG_STARTEND};
+    use pcre2_oxide::raw::posix::{RegMatch, REG_INVARG, REG_NOSUB, REG_STARTEND};
     // SAFETY: the blocks live through the test, and each is freed once.
     unsafe {
         let mut regex: RegexT = std::mem::zeroed();
@@ -1661,7 +1661,10 @@ fn caller_contexts() -> (
             Some(guard_calls::stack_guard),
             ptr::null_mut(),
         );
-        bits8::set_character_tables(ccontext, pcre2_rs::internal::DEFAULT_TABLES.as_ptr());
+        bits8::set_character_tables(
+            ccontext,
+            pcre2_oxide::raw::internal::DEFAULT_TABLES.as_ptr(),
+        );
         let mcontext = bits8::match_context_create(ptr::null());
         bits8::set_callout(mcontext, Some(guard_calls::callout), ptr::null_mut());
         bits8::set_substitute_callout(

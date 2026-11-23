@@ -22,6 +22,8 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
 - The passes of the compiler run in loops with lists of their own, so a deep pattern
   compiles on a small stack.
 - The speed against the original is in `PERFORMANCE.md`.
+- The core crate is `pcre2-oxide`. The interface of the C library is in its module `raw`,
+  and the workspace needs Rust 1.97 or newer.
 
 ## Checks
 
@@ -50,19 +52,6 @@ Every step ends with `cargo fmt --check`, `cargo clippy --all-targets -- -D warn
 `tests/PASSING.txt` loses no test. A step marked `hard` goes to a separate agent. Steps 12
 to 15 wait for decisions of the author and stay at the end.
 
-1. **The final name and the `raw` module.**
-   - Files: every `Cargo.toml`, `crates/pcre2/src/lib.rs`, new `crates/pcre2/src/raw.rs`,
-     the 58 source files that name `pcre2_rs`, `crates/pcre2/src/posix.rs`, `README.md`.
-   - Do: The package becomes `pcre2-oxide` and its library `pcre2_oxide`.
-     `rust-version = "1.97"` goes into `[workspace.package]` and every crate inherits it.
-     Everything the root of the crate exports today moves to `pcre2_oxide::raw`, with the
-     modules `posix`, `config`, `memory`, `match_data` and `reader`. The modules of the root
-     become private. The items that only the C interface and the driver need are hidden
-     from the documentation, such as `compile_parts`, `match_in`, `dfa_match_in`,
-     `substitute_live`, `serialize_decode_in`, `pattern_convert_into`, `reader` and the
-     parts of `Code`. `posix::Regex` becomes `posix::RegexT`.
-   - Check: `git grep -E "pcre2[-_]rs"` finds nothing. `cargo doc --no-deps -p pcre2-oxide`
-     has no warnings and shows `raw` alone at the root.
 2. **Error types.**
    - Files: new `crates/pcre2/src/regex.rs` and `crates/pcre2/src/regex/error.rs`,
      `crates/pcre2/src/compile.rs:170-184`, `crates/pcre2/src/convert.rs:45-50`.

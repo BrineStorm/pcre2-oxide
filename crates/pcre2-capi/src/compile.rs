@@ -7,11 +7,11 @@ use std::marker::PhantomData;
 use std::mem::{offset_of, size_of};
 use std::ptr;
 
-use pcre2_rs::internal::{
+use pcre2_oxide::raw::internal::{
     Header, RealCode, COMPILE_ERROR_BASE, DEFAULT_TABLES, MAGIC_NUMBER, PCRE2_DEREF_TABLES,
     TABLES_LENGTH,
 };
-use pcre2_rs::{
+use pcre2_oxide::raw::{
     callout_enumerate, compile_parts, pattern_info, CodeUnit, CompileParts, Compiled, GuardFn,
     PatternInfo, PCRE2_ERROR_BADMAGIC, PCRE2_ERROR_BADMODE, PCRE2_ERROR_BADOPTION,
     PCRE2_ERROR_NULL, PCRE2_ERROR_UNSET, PCRE2_INFO_ALLOPTIONS, PCRE2_INFO_EXTRAOPTIONS,
@@ -228,7 +228,10 @@ pub unsafe fn compile_pattern<U: CodeUnit>(
         .unwrap_or(DEFAULT_TABLES.as_ptr());
     // The compiler works with a copy of the context on the stack, so that
     // its guard may change the context, and with a copy of the tables.
-    let numbers = context.map_or_else(pcre2_rs::CompileContext::new, CompileContext::numbers);
+    let numbers = context.map_or_else(
+        pcre2_oxide::raw::CompileContext::new,
+        CompileContext::numbers,
+    );
     let guard = context.and_then(CompileContext::guard);
     // SAFETY: the caller promises the tables of the context.
     let copy = unsafe { tables.cast::<[u8; TABLES_LENGTH]>().read_unaligned() };
@@ -469,7 +472,7 @@ fn field_size<U: CodeUnit>(info: &PatternInfo<'_, U>) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pcre2_rs::compile;
+    use pcre2_oxide::raw::compile;
 
     /// The sizes that `info()` gives without a field are those of the
     /// fields that it writes, for every piece of information.

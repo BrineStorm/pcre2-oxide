@@ -1,6 +1,6 @@
 //! The strings of the caller and pointers into the code of a pattern.
 
-use pcre2_rs::{CodeUnit, PCRE2_ZERO_TERMINATED};
+use pcre2_oxide::raw::{CodeUnit, PCRE2_ZERO_TERMINATED};
 
 /// A pointer to a part of the code of a pattern, such as the name of a mark
 /// or the string of a callout, that may reach the whole code. C reads the

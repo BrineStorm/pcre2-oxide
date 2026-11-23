@@ -1,7 +1,7 @@
 //! The lists of `-LM`, `-LP` and `-LS`: `display_modifiers()` and
 //! `display_properties()` of pcre2test.c.
 
-use pcre2_rs::internal::{
+use pcre2_oxide::raw::internal::{
     UcpTypeTable, PT_BOOL, PT_SC, PT_SCX, UCP_BPROP_COUNT, UCP_SCRIPT_COUNT, UTT,
 };
 

@@ -8,7 +8,7 @@
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 
-use pcre2_rs::{match_pattern, MatchData};
+use pcre2_oxide::raw::{match_pattern, MatchData};
 
 use crate::bzip2::{BzError, BzReader};
 use crate::grep::{Input, Source};

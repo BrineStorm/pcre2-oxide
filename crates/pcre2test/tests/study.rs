@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use pcre2_rs::compile;
+use pcre2_oxide::raw::compile;
 
 /// The flags of the start of a match: FIRSTSET, FIRSTCASELESS, FIRSTMAPSET,
 /// LASTSET, LASTCASELESS and STARTLINE.
@@ -32,7 +32,7 @@ fn result_of(options: u32, pattern: &[u8]) -> String {
     } else {
         "-".to_string()
     };
-    let anchored = if re.overall_options & pcre2_rs::PCRE2_ANCHORED != 0 {
+    let anchored = if re.overall_options & pcre2_oxide::raw::PCRE2_ANCHORED != 0 {
         "A"
     } else {
         "-"

@@ -29,7 +29,7 @@ use std::io::{BufWriter, Stdout, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
-use pcre2_rs::{
+use pcre2_oxide::raw::{
     compile, get_error_message, Code, CompileContext, MatchContext, MatchData, Tables,
     PCRE2_CASELESS, PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK, PCRE2_EXTRA_ASCII_BSD,
     PCRE2_EXTRA_ASCII_DIGIT, PCRE2_EXTRA_CASELESS_RESTRICT, PCRE2_EXTRA_MATCH_LINE,
@@ -79,10 +79,10 @@ pub fn exit(rc: i32) -> ! {
     if RESOURCE_ERROR.load(Ordering::Relaxed) {
         errorln!(
             "pcre2grep: Error {}, {}, {} or {} means that a resource limit was exceeded.",
-            pcre2_rs::PCRE2_ERROR_JIT_STACKLIMIT,
-            pcre2_rs::PCRE2_ERROR_MATCHLIMIT,
-            pcre2_rs::PCRE2_ERROR_DEPTHLIMIT,
-            pcre2_rs::PCRE2_ERROR_HEAPLIMIT
+            pcre2_oxide::raw::PCRE2_ERROR_JIT_STACKLIMIT,
+            pcre2_oxide::raw::PCRE2_ERROR_MATCHLIMIT,
+            pcre2_oxide::raw::PCRE2_ERROR_DEPTHLIMIT,
+            pcre2_oxide::raw::PCRE2_ERROR_HEAPLIMIT
         );
         errorln!("pcre2grep: Check your regex for nested unlimited loops.");
     }
@@ -390,9 +390,9 @@ impl Grep {
                     let _ = write!(
                         out(),
                         "pcre2grep version {}.{} {}",
-                        pcre2_rs::PCRE2_MAJOR,
-                        pcre2_rs::PCRE2_MINOR,
-                        pcre2_rs::PCRE2_DATE
+                        pcre2_oxide::raw::PCRE2_MAJOR,
+                        pcre2_oxide::raw::PCRE2_MINOR,
+                        pcre2_oxide::raw::PCRE2_DATE
                     );
                     let _ = out().write_all(grep::STDOUT_NL);
                     exit(0);
@@ -912,7 +912,7 @@ impl Grep {
                 }
             }
         } else {
-            self.endlinetype = pcre2_rs::config::NEWLINE_DEFAULT;
+            self.endlinetype = pcre2_oxide::raw::config::NEWLINE_DEFAULT;
         }
 
         if let Some(option) = &self.dee_option {

@@ -3,6 +3,7 @@ name = "pcre2-dll"
 version = "0.0.0"
 description = "The PCRE2 port as a library for C programs"
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 

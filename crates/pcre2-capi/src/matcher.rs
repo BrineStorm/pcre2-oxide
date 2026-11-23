@@ -5,8 +5,8 @@
 use std::ffi::{c_int, c_void};
 use std::ptr;
 
-use pcre2_rs::internal::{PUBLIC_DFA_MATCH_OPTIONS, PUBLIC_MATCH_OPTIONS};
-use pcre2_rs::{
+use pcre2_oxide::raw::internal::{PUBLIC_DFA_MATCH_OPTIONS, PUBLIC_MATCH_OPTIONS};
+use pcre2_oxide::raw::{
     dfa_match_in, match_in, CalloutBlock, CodeUnit, LiveContext, MatchSettings,
     PCRE2_ERROR_BADOFFSET, PCRE2_ERROR_BADOPTION, PCRE2_ERROR_DFA_WSSIZE,
     PCRE2_ERROR_JIT_BADOPTION, PCRE2_ERROR_NULL,

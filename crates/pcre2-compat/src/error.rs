@@ -86,7 +86,7 @@ impl Error {
     fn message(&self) -> &'static str {
         // Every error comes from a number that the library returned, which
         // has a message.
-        pcre2_rs::error_message(self.code).unwrap_or("unknown error number")
+        pcre2_oxide::raw::error_message(self.code).unwrap_or("unknown error number")
     }
 }
 

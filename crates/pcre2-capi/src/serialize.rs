@@ -9,12 +9,12 @@ use std::ffi::c_int;
 use std::mem::{offset_of, size_of};
 use std::ptr;
 
-use pcre2_rs::code_check::{self, CodeError};
-use pcre2_rs::internal::{
+use pcre2_oxide::raw::code_check::{self, CodeError};
+use pcre2_oxide::raw::internal::{
     decoded_header_fits, serialized_data_count, serialized_data_header, Header, MAGIC_NUMBER,
     PCRE2_DEREF_TABLES, TABLES_LENGTH,
 };
-use pcre2_rs::{
+use pcre2_oxide::raw::{
     serialize_get_number_of_codes, CodeUnit, Compiled, PCRE2_ERROR_BADDATA, PCRE2_ERROR_BADMAGIC,
     PCRE2_ERROR_BADMODE, PCRE2_ERROR_BADSERIALIZEDDATA, PCRE2_ERROR_MIXEDTABLES,
     PCRE2_ERROR_NOMEMORY, PCRE2_ERROR_NULL,

@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use pcre2_rs::{compile, CodeUnit, PCRE2_UTF};
+use pcre2_oxide::raw::{compile, CodeUnit, PCRE2_UTF};
 
 /// The flag of a pattern with a map of the code units that can start a
 /// match.

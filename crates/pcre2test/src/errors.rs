@@ -1,7 +1,7 @@
 //! Printing of library error messages. After `print_error_message_file()`
 //! in pcre2test_inc.h and the `-error` option in pcre2test.c.
 
-use pcre2_rs::{get_error_message, CodeUnit, PCRE2_ERROR_BADDATA};
+use pcre2_oxide::raw::{get_error_message, CodeUnit, PCRE2_ERROR_BADDATA};
 
 use crate::colour::{cout, Clr};
 use crate::info::pchars_in;

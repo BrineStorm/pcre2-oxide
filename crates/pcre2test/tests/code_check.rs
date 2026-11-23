@@ -10,9 +10,9 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use pcre2_rs::code_check::check;
-use pcre2_rs::internal::{Header, DEFAULT_TABLES};
-use pcre2_rs::*;
+use pcre2_oxide::raw::code_check::check;
+use pcre2_oxide::raw::internal::{Header, DEFAULT_TABLES};
+use pcre2_oxide::raw::*;
 use pcre2test::damage::{run, Settings};
 
 use crate::matching::{bytes, code_of};

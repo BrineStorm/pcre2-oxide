@@ -5,7 +5,7 @@
 use std::io::Write;
 use std::sync::Arc;
 
-use pcre2_rs::{Callout, CalloutBlock};
+use pcre2_oxide::raw::{Callout, CalloutBlock};
 
 use crate::grep::put;
 use crate::out;

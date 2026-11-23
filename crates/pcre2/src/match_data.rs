@@ -22,6 +22,7 @@ use crate::compile::Compiled;
 use crate::consts::{PCRE2_ERROR_NOMATCH, PCRE2_ERROR_PARTIAL};
 use crate::memory::{Block, Heap, Memory};
 
+#[doc(hidden)]
 pub use frames::{Frames, Word, WORD_BYTES};
 
 /// The size of `pcre2_match_data` before its vector of offsets in the
@@ -86,6 +87,7 @@ pub fn mark_name<U: CodeUnit, P: Compiled<U> + ?Sized>(
 /// The results of a match in a block, as `pcre2_match()` and
 /// `pcre2_dfa_match()` write them and the functions that use a match
 /// read them.
+#[doc(hidden)]
 pub trait Results<U: CodeUnit> {
     /// The return code of the last match.
     fn rc(&self) -> i32;
@@ -195,6 +197,7 @@ pub trait Results<U: CodeUnit> {
 /// the match data of its caller, so that one engine serves both. They come
 /// from the memory functions of the match context, or of the pattern
 /// without one, pcre2_substitute.c 887-915.
+#[doc(hidden)]
 pub trait InternalBlocks<U: CodeUnit, D> {
     /// A block that goes back to its memory functions when it is dropped,
     /// `pcre2_match_data_free()`.

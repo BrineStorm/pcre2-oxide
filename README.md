@@ -1,4 +1,4 @@
-# pcre2-rs
+# pcre2-oxide
 
 A port of the PCRE2 regular expression library to pure Rust. Work in progress.
 

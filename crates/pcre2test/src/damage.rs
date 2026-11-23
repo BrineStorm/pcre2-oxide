@@ -16,8 +16,8 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use pcre2_rs::internal::*;
-use pcre2_rs::*;
+use pcre2_oxide::raw::internal::*;
+use pcre2_oxide::raw::*;
 
 use crate::info::{show_info, PatternModifiers};
 use crate::printint::{print_code, Listing};

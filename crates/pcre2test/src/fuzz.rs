@@ -28,8 +28,8 @@
 //! `X C <error> <offset>` for a failed `regcomp()`, otherwise `X <rc>`
 //! followed by the ten pairs of offsets after a match.
 
-use pcre2_rs::posix::{regcomp, regexec, RegMatch, REG_STARTEND};
-use pcre2_rs::{
+use pcre2_oxide::raw::posix::{regcomp, regexec, RegMatch, REG_STARTEND};
+use pcre2_oxide::raw::{
     compile, dfa_match, match_pattern, pattern_convert, Code, CodeUnit, ConvertContext,
     MatchContext, MatchData, PCRE2_ERROR_PARTIAL, PCRE2_UNSET,
 };

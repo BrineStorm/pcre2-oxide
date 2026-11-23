@@ -10,7 +10,7 @@ use std::marker::PhantomData;
 use std::mem::{align_of, size_of};
 use std::ptr;
 
-use pcre2_rs::memory::{Block, Chain, Memory, LINK_BYTES};
+use pcre2_oxide::raw::memory::{Block, Chain, Memory, LINK_BYTES};
 
 use crate::libc;
 use crate::memctl::Memctl;

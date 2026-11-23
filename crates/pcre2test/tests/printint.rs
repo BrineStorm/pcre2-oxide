@@ -100,7 +100,7 @@ const END: &str =
 
 #[test]
 fn items_that_the_recorded_listings_lack() {
-    use pcre2_rs::internal::{OP_CHAR, OP_END, OP_REFI};
+    use pcre2_oxide::raw::internal::{OP_CHAR, OP_END, OP_REFI};
 
     // A byte that starts no character in UTF mode is shown with a capital
     // letter, and so is a character whose second byte is wrong.

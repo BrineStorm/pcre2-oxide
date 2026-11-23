@@ -4,12 +4,12 @@
 //! `regexec()`.
 
 use crate::colour::Clr;
-use pcre2_rs::posix::{
+use pcre2_oxide::raw::posix::{
     regcomp, regerror, regexec, RegMatch, REG_DOTALL, REG_ICASE, REG_INVARG, REG_NEWLINE,
     REG_NOSPEC, REG_NOSUB, REG_NOTBOL, REG_NOTEMPTY, REG_NOTEOL, REG_STARTEND, REG_UCP,
     REG_UNGREEDY, REG_UTF,
 };
-use pcre2_rs::{
+use pcre2_oxide::raw::{
     CodeUnit, PCRE2_CASELESS, PCRE2_DOTALL, PCRE2_LITERAL, PCRE2_MATCH_INVALID_UTF,
     PCRE2_MULTILINE, PCRE2_NOTBOL, PCRE2_NOTEMPTY, PCRE2_NOTEOL, PCRE2_UCP, PCRE2_UNGREEDY,
     PCRE2_UNSET, PCRE2_UTF,

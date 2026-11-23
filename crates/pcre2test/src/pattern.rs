@@ -1,7 +1,7 @@
 //! Pattern lines. After `process_pattern()` in pcre2test_inc.h.
 
-use pcre2_rs::internal::{PCRE2_HASBKPORX, PCRE2_NL_SET};
-use pcre2_rs::{
+use pcre2_oxide::raw::internal::{PCRE2_HASBKPORX, PCRE2_NL_SET};
+use pcre2_oxide::raw::{
     callout_enumerate, compile_in, pattern_convert, pattern_convert_into, serialize_encode,
     CodeUnit, CompileError, ConvertContext, ConvertError, StackGuard, Tables,
     PCRE2_CONVERT_NO_UTF_CHECK, PCRE2_CONVERT_UTF, PCRE2_ERROR_HEAP_FAILED,
@@ -727,8 +727,8 @@ impl<U: CodeUnit> Session<'_, U> {
         }
         // `show_framesize()`.
         if control2 & CTL2_FRAMESIZE != 0 {
-            if let Ok(pcre2_rs::PatternInfo::Size(size)) =
-                pcre2_rs::pattern_info(code, pcre2_rs::PCRE2_INFO_FRAMESIZE)
+            if let Ok(pcre2_oxide::raw::PatternInfo::Size(size)) =
+                pcre2_oxide::raw::pattern_info(code, pcre2_oxide::raw::PCRE2_INFO_FRAMESIZE)
             {
                 self.cprint(
                     Clr::Profiling,
@@ -1049,7 +1049,7 @@ fn expand_pattern(
 
 #[cfg(test)]
 mod tests {
-    use pcre2_rs::{CompileError, PCRE2_NEWLINE_CR, PCRE2_NEWLINE_CRLF, PCRE2_NEWLINE_LF};
+    use pcre2_oxide::raw::{CompileError, PCRE2_NEWLINE_CR, PCRE2_NEWLINE_CRLF, PCRE2_NEWLINE_LF};
 
     use super::{decoded_modifiers, expand_pattern, hex_pattern, ExpandError};
 

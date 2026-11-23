@@ -4,8 +4,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use pcre2_rs::internal::valid_utf;
-use pcre2_rs::{
+use pcre2_oxide::raw::internal::valid_utf;
+use pcre2_oxide::raw::{
     substitute_live, CaseText, CodeUnit, SubstituteCallout, SubstituteCalloutBlock,
     SubstituteCaseCallout, PCRE2_ERROR_NOMEMORY, PCRE2_ERROR_NULL, PCRE2_PARTIAL_HARD,
     PCRE2_PARTIAL_SOFT, PCRE2_SUBSTITUTE_CASE_LOWER, PCRE2_SUBSTITUTE_CASE_TITLE_FIRST,

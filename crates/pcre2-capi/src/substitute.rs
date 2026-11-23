@@ -4,7 +4,7 @@
 
 use std::ffi::{c_int, c_void};
 
-use pcre2_rs::{
+use pcre2_oxide::raw::{
     substitute_live, CaseText, CodeUnit, SubstituteCalloutBlock, PCRE2_ERROR_BADOFFSET,
     PCRE2_ERROR_BADOPTION, PCRE2_ERROR_NULL, PCRE2_PARTIAL_HARD, PCRE2_PARTIAL_SOFT,
     PCRE2_SUBSTITUTE_REPLACEMENT_ONLY, PCRE2_UNSET,

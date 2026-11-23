@@ -3,8 +3,8 @@
 //! and options that it uses, after pcre2test.c.
 
 use crate::colour::{self, Clr};
-use pcre2_rs::internal::*;
-use pcre2_rs::*;
+use pcre2_oxide::raw::internal::*;
+use pcre2_oxide::raw::*;
 
 use crate::display::{put_utf8, utf_to_ord};
 
@@ -274,7 +274,7 @@ pub fn show_info<U: CodeUnit>(out: &mut Vec<u8>, re: RealCode<'_, U>, modifiers:
             }
             let padding = entry_size.saturating_sub(U::IMM2_SIZE + length);
             out.extend(std::iter::repeat_n(b' ', padding));
-            let number = pcre2_rs::reader::imm2(entry, 0);
+            let number = pcre2_oxide::raw::reader::imm2(entry, 0);
             out.extend_from_slice(format!("{number:3}\n").as_bytes());
         }
     }

@@ -8,7 +8,9 @@
 
 use std::path::Path;
 
-use pcre2_rs::{compile, PCRE2_NO_AUTO_POSSESS, PCRE2_NO_DOTSTAR_ANCHOR, PCRE2_NO_START_OPTIMIZE};
+use pcre2_oxide::raw::{
+    compile, PCRE2_NO_AUTO_POSSESS, PCRE2_NO_DOTSTAR_ANCHOR, PCRE2_NO_START_OPTIMIZE,
+};
 
 /// The optimizations that run after the code generator. The first file was
 /// made without them.

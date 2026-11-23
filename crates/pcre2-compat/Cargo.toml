@@ -3,6 +3,7 @@ name = "pcre2-oxide-compat"
 version = "0.0.0"
 description = "The interface of the pcre2 crate 0.2.11 over the pure Rust port of PCRE2"
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
@@ -10,4 +11,4 @@ publish.workspace = true
 doctest = false
 
 [dependencies]
-pcre2-rs = { path = "../pcre2" }
+pcre2-oxide = { path = "../pcre2" }

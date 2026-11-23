@@ -44,8 +44,8 @@ pub use input::LineSource;
 use input::{is_space, skip_space, BinaryZero, LineReader};
 use memory::TestMemory;
 use modifiers::{DatCtl, PatCtl, DEFAULT_OVECCOUNT};
-use pcre2_rs::internal::TABLES_LENGTH;
-use pcre2_rs::{Code, CodeUnit, CompileContext, MatchContext, MatchData};
+use pcre2_oxide::raw::internal::TABLES_LENGTH;
+use pcre2_oxide::raw::{Code, CodeUnit, CompileContext, MatchContext, MatchData};
 pub use printint::{print_code, Listing};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -205,9 +205,9 @@ fn streamed_session<'a, U: CodeUnit>(
     if !settings.quiet {
         session.print(&format!(
             "PCRE2 version {}.{} {} ({}-bit)\n",
-            pcre2_rs::PCRE2_MAJOR,
-            pcre2_rs::PCRE2_MINOR,
-            pcre2_rs::PCRE2_DATE,
+            pcre2_oxide::raw::PCRE2_MAJOR,
+            pcre2_oxide::raw::PCRE2_MINOR,
+            pcre2_oxide::raw::PCRE2_DATE,
             U::WIDTH
         ));
     }
@@ -253,9 +253,9 @@ fn run_session_with<U: CodeUnit>(input: &[u8], files: &Path, settings: &Settings
         // `print_version()` with the mode.
         session.print(&format!(
             "PCRE2 version {}.{} {} ({}-bit)\n",
-            pcre2_rs::PCRE2_MAJOR,
-            pcre2_rs::PCRE2_MINOR,
-            pcre2_rs::PCRE2_DATE,
+            pcre2_oxide::raw::PCRE2_MAJOR,
+            pcre2_oxide::raw::PCRE2_MINOR,
+            pcre2_oxide::raw::PCRE2_DATE,
             U::WIDTH
         ));
     }
@@ -373,7 +373,7 @@ struct Session<'a, U: CodeUnit = u8> {
     wide_buffer_size: usize,
     /// The pattern that the POSIX interface compiled, `preg` of the
     /// original.
-    posix: Option<pcre2_rs::posix::Regex>,
+    posix: Option<pcre2_oxide::raw::posix::RegexT>,
 }
 
 #[cfg(test)]

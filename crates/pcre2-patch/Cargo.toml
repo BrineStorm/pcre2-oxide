@@ -7,6 +7,7 @@ name = "pcre2"
 version = "0.2.11"
 description = "The pcre2 crate for a [patch.crates-io] entry, over the pure Rust port of PCRE2"
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 

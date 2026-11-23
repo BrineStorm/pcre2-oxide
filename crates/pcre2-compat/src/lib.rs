@@ -40,7 +40,7 @@ pub fn is_jit_available() -> bool {
 /// Returns the major and minor version of PCRE2 that the port follows, such
 /// as `(10, 49)`.
 pub fn version() -> (u32, u32) {
-    (pcre2_rs::PCRE2_MAJOR, pcre2_rs::PCRE2_MINOR)
+    (pcre2_oxide::raw::PCRE2_MAJOR, pcre2_oxide::raw::PCRE2_MINOR)
 }
 
 /// Puts a backslash before every character of `pattern` that has a meaning

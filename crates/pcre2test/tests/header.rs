@@ -111,11 +111,11 @@ fn inserts() -> [(&'static str, String); 3] {
         ("XSTRING(PCRE2_CODE_UNIT_WIDTH)", "8".to_string()),
         (
             "XSTRING(MAX_NAME_SIZE)",
-            pcre2_rs::config::MAX_NAME_SIZE.to_string(),
+            pcre2_oxide::raw::config::MAX_NAME_SIZE.to_string(),
         ),
         (
             "XSTRING(MAX_NAME_COUNT)",
-            pcre2_rs::config::MAX_NAME_COUNT.to_string(),
+            pcre2_oxide::raw::config::MAX_NAME_COUNT.to_string(),
         ),
     ]
 }
@@ -189,19 +189,28 @@ fn error_messages_match_the_original() {
     let compile = original_messages(&source, "compile_error_texts[]");
     assert!(compile.len() > 100, "the compile messages were not parsed");
     for (number, message) in (100..).zip(&compile) {
-        assert_eq!(pcre2_rs::error_message(number), Some(message.as_str()));
+        assert_eq!(
+            pcre2_oxide::raw::error_message(number),
+            Some(message.as_str())
+        );
     }
-    assert_eq!(pcre2_rs::error_message(100 + compile.len() as i32), None);
+    assert_eq!(
+        pcre2_oxide::raw::error_message(100 + compile.len() as i32),
+        None
+    );
 
     let matching = original_messages(&source, "match_error_texts[]");
     assert!(matching.len() > 70, "the match messages were not parsed");
     for (index, message) in matching.iter().enumerate().skip(1) {
         assert_eq!(
-            pcre2_rs::error_message(-(index as i32)),
+            pcre2_oxide::raw::error_message(-(index as i32)),
             Some(message.as_str())
         );
     }
-    assert_eq!(pcre2_rs::error_message(-(matching.len() as i32)), None);
+    assert_eq!(
+        pcre2_oxide::raw::error_message(-(matching.len() as i32)),
+        None
+    );
 }
 
 #[test]

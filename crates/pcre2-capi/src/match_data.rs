@@ -14,9 +14,9 @@ use std::cell::Cell;
 use std::ffi::c_int;
 use std::ptr;
 
-use pcre2_rs::match_data::{Frames, InternalBlocks, Results, Word, WORD_BYTES};
-use pcre2_rs::memory::{Block, Memory};
-use pcre2_rs::{next_match, CodeUnit, Compiled};
+use pcre2_oxide::raw::match_data::{Frames, InternalBlocks, Results, Word, WORD_BYTES};
+use pcre2_oxide::raw::memory::{Block, Memory};
+use pcre2_oxide::raw::{next_match, CodeUnit, Compiled};
 
 use crate::caller::CallerBlock;
 use crate::compile::{code_ref, CodeBlock, Pattern};

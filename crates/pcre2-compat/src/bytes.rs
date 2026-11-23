@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use pcre2_rs::{
+use pcre2_oxide::raw::{
     compile, match_pattern, pattern_info, Code, CompileContext, MatchData, PatternInfo,
     PCRE2_CASELESS, PCRE2_DOTALL, PCRE2_ERROR_BADOPTION, PCRE2_ERROR_JIT_BADOPTION,
     PCRE2_ERROR_NOMATCH, PCRE2_EXTENDED, PCRE2_INFO_CAPTURECOUNT, PCRE2_INFO_NAMECOUNT,

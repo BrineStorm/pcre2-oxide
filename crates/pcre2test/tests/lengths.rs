@@ -10,7 +10,7 @@
 
 use std::path::Path;
 
-use pcre2_rs::{
+use pcre2_oxide::raw::{
     compile, CodeUnit, CompileContext, PCRE2_ERROR_PATTERN_COMPILED_SIZE_TOO_BIG, PCRE2_UTF,
 };
 

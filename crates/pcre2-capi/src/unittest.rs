@@ -9,8 +9,8 @@ use std::ffi::{c_int, c_void};
 use std::ptr;
 use std::sync::atomic::{AtomicI32, Ordering};
 
-use pcre2_rs::posix::{REG_ASSERT, REG_INVARG, REG_NOMATCH, REG_STARTEND};
-use pcre2_rs::*;
+use pcre2_oxide::raw::posix::{REG_ASSERT, REG_INVARG, REG_NOMATCH, REG_STARTEND};
+use pcre2_oxide::raw::*;
 
 use crate::compile::CalloutEnumerateBlock;
 use crate::posix::RegexT;

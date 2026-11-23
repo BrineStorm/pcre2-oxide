@@ -3,7 +3,7 @@
 
 use std::ffi::c_int;
 
-use pcre2_rs::{
+use pcre2_oxide::raw::{
     pattern_convert, pattern_convert_into, CodeUnit, PCRE2_ERROR_NOMEMORY, PCRE2_ERROR_NULL,
 };
 

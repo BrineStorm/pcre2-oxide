@@ -8,9 +8,9 @@
 
 use std::path::Path;
 
-use pcre2_rs::internal::{Header, DEFAULT_TABLES};
-use pcre2_rs::Tables;
-use pcre2_rs::{
+use pcre2_oxide::raw::internal::{Header, DEFAULT_TABLES};
+use pcre2_oxide::raw::Tables;
+use pcre2_oxide::raw::{
     match_pattern, Code, MatchContext, MatchData, PCRE2_ERROR_DEPTHLIMIT, PCRE2_ERROR_MATCHLIMIT,
     PCRE2_ERROR_PARTIAL, PCRE2_UNSET,
 };

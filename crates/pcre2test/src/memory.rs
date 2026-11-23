@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use pcre2_rs::memory::{Block, Chain, Heap, HeapBlock, HeapChain, Memory};
+use pcre2_oxide::raw::memory::{Block, Chain, Heap, HeapBlock, HeapChain, Memory};
 
 use crate::callout::CalloutState;
 use crate::colour::{self, Clr};

@@ -8,7 +8,7 @@
 use std::ffi::{c_int, c_void};
 use std::marker::PhantomData;
 
-use pcre2_rs::{
+use pcre2_oxide::raw::{
     CalloutBlock, CalloutFn, CaseCalloutFn, CaseText, CodeUnit, LiveContext, MatchSettings,
     SubstituteCalloutBlock, SubstituteCalloutFn, PCRE2_ERROR_NULL,
 };
@@ -57,7 +57,7 @@ unsafe impl CallerObject for CompileContext {}
 
 impl CompileContext {
     /// A context with the settings of a context of the library.
-    fn from_core(memctl: Memctl, core: &pcre2_rs::CompileContext) -> Self {
+    fn from_core(memctl: Memctl, core: &pcre2_oxide::raw::CompileContext) -> Self {
         CompileContext {
             memctl,
             stack_guard: None,
@@ -76,8 +76,8 @@ impl CompileContext {
 
     /// The context of the library with the numbers of this one. The
     /// compiler gets the tables and the guard of the caller apart from it.
-    pub fn numbers(&self) -> pcre2_rs::CompileContext {
-        let mut core = pcre2_rs::CompileContext::new();
+    pub fn numbers(&self) -> pcre2_oxide::raw::CompileContext {
+        let mut core = pcre2_oxide::raw::CompileContext::new();
         core.set_max_pattern_length(self.max_pattern_length);
         core.set_max_pattern_compiled_length(self.max_pattern_compiled_length);
         core.set_bsr(u32::from(self.bsr_convention));
@@ -91,7 +91,10 @@ impl CompileContext {
 
     /// Runs a setter of the context of the library and keeps the numbers
     /// that it set.
-    pub fn set(&mut self, setter: impl FnOnce(&mut pcre2_rs::CompileContext) -> i32) -> i32 {
+    pub fn set(
+        &mut self,
+        setter: impl FnOnce(&mut pcre2_oxide::raw::CompileContext) -> i32,
+    ) -> i32 {
         let mut core = self.numbers();
         let rc = setter(&mut core);
         *self = CompileContext {
@@ -147,8 +150,8 @@ unsafe impl<U: CodeUnit> CallerObject for MatchContext<U> {}
 
 impl<U: CodeUnit> MatchContext<U> {
     /// The context of the library with the limits of this one.
-    fn numbers(&self) -> pcre2_rs::MatchContext<U> {
-        let mut core = pcre2_rs::MatchContext::default();
+    fn numbers(&self) -> pcre2_oxide::raw::MatchContext<U> {
+        let mut core = pcre2_oxide::raw::MatchContext::default();
         core.set_offset_limit(self.offset_limit);
         core.set_heap_limit(self.heap_limit);
         core.set_match_limit(self.match_limit);
@@ -158,7 +161,10 @@ impl<U: CodeUnit> MatchContext<U> {
 
     /// Runs a setter of the context of the library and keeps the limits
     /// that it set.
-    pub fn set(&mut self, setter: impl FnOnce(&mut pcre2_rs::MatchContext<U>) -> i32) -> i32 {
+    pub fn set(
+        &mut self,
+        setter: impl FnOnce(&mut pcre2_oxide::raw::MatchContext<U>) -> i32,
+    ) -> i32 {
         let mut core = self.numbers();
         let rc = setter(&mut core);
         self.offset_limit = core.offset_limit();
@@ -247,15 +253,18 @@ unsafe impl CallerObject for ConvertContext {}
 
 impl ConvertContext {
     /// The context of the library with the same settings.
-    pub fn core(&self) -> pcre2_rs::ConvertContext {
-        let mut context = pcre2_rs::ConvertContext::new();
+    pub fn core(&self) -> pcre2_oxide::raw::ConvertContext {
+        let mut context = pcre2_oxide::raw::ConvertContext::new();
         context.set_glob_separator(self.glob_separator);
         context.set_glob_escape(self.glob_escape);
         context
     }
 
     /// Runs a setter of the context of the library and keeps what it set.
-    pub fn set(&mut self, setter: impl FnOnce(&mut pcre2_rs::ConvertContext) -> i32) -> i32 {
+    pub fn set(
+        &mut self,
+        setter: impl FnOnce(&mut pcre2_oxide::raw::ConvertContext) -> i32,
+    ) -> i32 {
         let mut context = self.core();
         let rc = setter(&mut context);
         self.glob_separator = context.glob_separator();
@@ -326,7 +335,7 @@ pub fn general_context_create(
 pub unsafe fn compile_context_create(gcontext: *const GeneralContext) -> *mut CompileContext {
     // SAFETY: the caller promises a live context.
     let memctl = unsafe { memctl_from(gcontext) };
-    let context = CompileContext::from_core(memctl, &pcre2_rs::CompileContext::new());
+    let context = CompileContext::from_core(memctl, &pcre2_oxide::raw::CompileContext::new());
     new_caller_object(&memctl, context)
 }
 
@@ -340,7 +349,7 @@ pub unsafe fn match_context_create<U: CodeUnit>(
 ) -> *mut MatchContext<U> {
     // SAFETY: the caller promises a live context.
     let memctl = unsafe { memctl_from(gcontext) };
-    let defaults = pcre2_rs::MatchContext::<U>::default();
+    let defaults = pcre2_oxide::raw::MatchContext::<U>::default();
     let context = MatchContext {
         memctl,
         jit_callback: std::ptr::null_mut(),
@@ -367,7 +376,7 @@ pub unsafe fn match_context_create<U: CodeUnit>(
 pub unsafe fn convert_context_create(gcontext: *const GeneralContext) -> *mut ConvertContext {
     // SAFETY: the caller promises a live context.
     let memctl = unsafe { memctl_from(gcontext) };
-    let defaults = pcre2_rs::ConvertContext::new();
+    let defaults = pcre2_oxide::raw::ConvertContext::new();
     let context = ConvertContext {
         memctl,
         glob_separator: defaults.glob_separator(),

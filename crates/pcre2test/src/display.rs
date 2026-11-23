@@ -2,8 +2,8 @@
 //! `utf16_to_ord()` and `error_direction()` in pcre2test.c and the `ptrunc`
 //! functions of the three widths in pcre2test_inc.h.
 
-use pcre2_rs::internal::ord2utf;
-use pcre2_rs::CodeUnit;
+use pcre2_oxide::raw::internal::ord2utf;
+use pcre2_oxide::raw::CodeUnit;
 
 /// The first byte of a UTF-8 character with `n` more bytes keeps the bits
 /// of this mask as data.

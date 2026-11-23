@@ -3,8 +3,8 @@
 //! pcre2test_inc.h.
 
 use crate::colour::Clr;
-use pcre2_rs::config::{BSR_DEFAULT, MAX_NAME_SIZE, NEWLINE_DEFAULT};
-use pcre2_rs::*;
+use pcre2_oxide::raw::config::{BSR_DEFAULT, MAX_NAME_SIZE, NEWLINE_DEFAULT};
+use pcre2_oxide::raw::*;
 
 use crate::command::NEWLINES;
 use crate::input::is_space;

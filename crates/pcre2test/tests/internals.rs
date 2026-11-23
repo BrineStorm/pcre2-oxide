@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use pcre2_rs::config::LINK_SIZE;
-use pcre2_rs::internal::{IMM2_SIZE, OP_LENGTHS, OP_NAMES, OP_TABLE_LENGTH};
+use pcre2_oxide::raw::config::LINK_SIZE;
+use pcre2_oxide::raw::internal::{IMM2_SIZE, OP_LENGTHS, OP_NAMES, OP_TABLE_LENGTH};
 
 fn read(path: &str) -> String {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -150,7 +150,7 @@ fn default_tables_match_the_distributed_ones() {
             None => number.parse().expect("a decimal byte"),
         })
         .collect();
-    assert_eq!(theirs, pcre2_rs::internal::DEFAULT_TABLES);
+    assert_eq!(theirs, pcre2_oxide::raw::internal::DEFAULT_TABLES);
 }
 
 /// Parses a number of a C definition or of a Rust constant.
@@ -279,7 +279,7 @@ fn internal_constants_match_the_original() {
         assert_eq!(values, &[ours], "{name}");
     }
 
-    use pcre2_rs::internal as port;
+    use pcre2_oxide::raw::internal as port;
     assert_eq!(u64::from(port::PCRE2_OPTIMIZATION_ALL), 7);
     assert_eq!(u64::from(port::PCRE2_MODE_MASK), 7);
     assert_eq!(port::CTYPES_OFFSET, 832);

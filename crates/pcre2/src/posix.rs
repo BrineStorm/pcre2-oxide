@@ -2,7 +2,7 @@
 //! library. After pcre2posix.c and pcre2posix.h.
 //!
 //! The original is a C wrapper with a structure that the caller owns. Here
-//! `regcomp()` gives a [`Regex`], or a [`RegcompError`] with the offset that
+//! `regcomp()` gives a [`RegexT`], or a [`RegcompError`] with the offset that
 //! `regerror()` shows. Strings are slices, so the end of a pattern or a
 //! subject is the end of its slice, where the original looks for a zero
 //! unless `REG_PEND` or `REG_STARTEND` gives the end.
@@ -115,7 +115,7 @@ const MESSAGES: [&str; 18] = [
 
 /// A compiled pattern, `regex_t` of the original.
 #[derive(Debug)]
-pub struct Regex {
+pub struct RegexT {
     code: Code,
     /// The number of capture groups.
     pub re_nsub: usize,
@@ -123,7 +123,7 @@ pub struct Regex {
     pub re_cflags: i32,
 }
 
-impl Regex {
+impl RegexT {
     /// The compiled pattern of the library.
     pub fn code(&self) -> &Code {
         &self.code
@@ -148,7 +148,7 @@ pub struct RegMatch {
 }
 
 /// Compiles a pattern with POSIX flags, `pcre2_regcomp()`.
-pub fn regcomp(pattern: &[u8], cflags: i32) -> Result<Regex, RegcompError> {
+pub fn regcomp(pattern: &[u8], cflags: i32) -> Result<RegexT, RegcompError> {
     let mut options = 0;
     for (flag, option) in [
         (REG_ICASE, PCRE2_CASELESS),
@@ -164,7 +164,7 @@ pub fn regcomp(pattern: &[u8], cflags: i32) -> Result<Regex, RegcompError> {
         }
     }
     match compile(pattern, options, None) {
-        Ok(code) => Ok(Regex {
+        Ok(code) => Ok(RegexT {
             re_nsub: usize::from(code.real_code().top_bracket),
             code,
             re_cflags: cflags,
@@ -198,7 +198,7 @@ pub fn regcomp_error(errorcode: i32) -> i32 {
 /// `pmatch` gives the part of the string to match, and the offsets stay
 /// relative to the whole string. Returns 0 or a POSIX error code.
 pub fn regexec(
-    preg: &Regex,
+    preg: &RegexT,
     string: &[u8],
     nmatch: usize,
     pmatch: Option<&mut [RegMatch]>,

@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use pcre2_rs::{
+use pcre2_oxide::raw::{
     dfa_match, Code, MatchContext, MatchData, PCRE2_ERROR_DEPTHLIMIT, PCRE2_ERROR_HEAPLIMIT,
     PCRE2_ERROR_MATCHLIMIT, PCRE2_ERROR_PARTIAL,
 };

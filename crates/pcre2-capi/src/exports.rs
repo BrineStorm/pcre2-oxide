@@ -18,7 +18,7 @@ macro_rules! exports {
         use crate::memctl::{self, FreeFn, MallocFn};
         use crate::substitute::{self, CaseCalloutFnC, SubstituteCalloutFnC};
         use crate::{compile, convert, misc, serialize, substring};
-        use pcre2_rs::PCRE2_ERROR_NULL;
+        use pcre2_oxide::raw::PCRE2_ERROR_NULL;
 
         type U = $U;
 
@@ -757,7 +757,7 @@ pub mod bits32 {
 pub mod posix {
     use std::ffi::{c_char, c_int};
 
-    use pcre2_rs::posix::RegMatch;
+    use pcre2_oxide::raw::posix::RegMatch;
 
     use crate::posix::{self, RegexT};
 

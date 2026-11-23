@@ -7,7 +7,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use pcre2_rs::{
+use pcre2_oxide::raw::{
     compile, dfa_match, match_pattern, substitute, MatchData, PCRE2_CASELESS,
     PCRE2_SUBSTITUTE_GLOBAL, PCRE2_UTF,
 };

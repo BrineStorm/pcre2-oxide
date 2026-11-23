@@ -13,7 +13,7 @@ dependencies = [
 name = "pcre2-capi"
 version = "0.0.0"
 dependencies = [
- "pcre2-rs",
+ "pcre2-oxide",
 ]
 
 [[package]]
@@ -24,22 +24,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "pcre2-oxide"
+version = "0.0.0"
+
+[[package]]
 name = "pcre2-oxide-compat"
 version = "0.0.0"
 dependencies = [
- "pcre2-rs",
+ "pcre2-oxide",
 ]
-
-[[package]]
-name = "pcre2-rs"
-version = "0.0.0"
 
 [[package]]
 name = "pcre2grep"
 version = "0.0.0"
 dependencies = [
  "pcre2-capi",
- "pcre2-rs",
+ "pcre2-oxide",
 ]
 
 [[package]]
@@ -47,5 +47,5 @@ name = "pcre2test"
 version = "0.0.0"
 dependencies = [
  "pcre2-capi",
- "pcre2-rs",
+ "pcre2-oxide",
 ]

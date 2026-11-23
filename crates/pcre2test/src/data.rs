@@ -4,8 +4,8 @@
 //! repeated parts resolved, and the modifiers after `\=` are decoded.
 
 use crate::colour::Clr;
-use pcre2_rs::internal::MAX_UTF_CODE_POINT;
-use pcre2_rs::CodeUnit;
+use pcre2_oxide::raw::internal::MAX_UTF_CODE_POINT;
+use pcre2_oxide::raw::CodeUnit;
 
 use crate::display::utf8_to_ord;
 use crate::input::is_space;

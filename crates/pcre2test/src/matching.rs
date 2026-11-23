@@ -4,7 +4,7 @@
 
 use crate::colour::Clr;
 use crate::TestCode;
-use pcre2_rs::{
+use pcre2_oxide::raw::{
     dfa_match_in, match_pattern, next_match, substring_copy_byname, substring_copy_bynumber,
     substring_get_byname, substring_get_bynumber, substring_length_byname,
     substring_length_bynumber, substring_list_bytes, substring_list_get,
@@ -20,7 +20,7 @@ use crate::info::{pchars, pchars_in};
 use crate::memory::{TestBlock, TestMemory};
 use crate::modifiers::*;
 use crate::{Outcome, Session};
-use pcre2_rs::memory::Memory;
+use pcre2_oxide::raw::memory::Memory;
 use std::sync::Arc;
 
 /// The value that an offset keeps when a match does not set it,
@@ -169,7 +169,7 @@ impl<U: CodeUnit> Session<'_, U> {
             // With timing the subject is matched many times first, with
             // the output of callouts suppressed.
             if self.timing.timeitm > 0 {
-                if control & CTL_DFA != 0 && options & pcre2_rs::PCRE2_DFA_RESTART != 0 {
+                if control & CTL_DFA != 0 && options & pcre2_oxide::raw::PCRE2_DFA_RESTART != 0 {
                     self.cprint(Clr::TestError, "** Timing DFA restarts is not supported\n");
                     return Outcome::Abend;
                 }

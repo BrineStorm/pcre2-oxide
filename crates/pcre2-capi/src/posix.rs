@@ -5,12 +5,12 @@
 use std::ffi::{c_char, c_int, c_void};
 use std::ptr;
 
-use pcre2_rs::posix::{
+use pcre2_oxide::raw::posix::{
     regcomp_error, regerror, regexec_error, RegMatch, REG_DOTALL, REG_ESPACE, REG_ICASE,
     REG_INVARG, REG_NEWLINE, REG_NOSPEC, REG_NOSUB, REG_NOTBOL, REG_NOTEMPTY, REG_NOTEOL, REG_PEND,
     REG_STARTEND, REG_UCP, REG_UNGREEDY, REG_UTF,
 };
-use pcre2_rs::{
+use pcre2_oxide::raw::{
     PCRE2_CASELESS, PCRE2_DOTALL, PCRE2_INFO_CAPTURECOUNT, PCRE2_LITERAL, PCRE2_MULTILINE,
     PCRE2_NOTBOL, PCRE2_NOTEMPTY, PCRE2_NOTEOL, PCRE2_UCP, PCRE2_UNGREEDY, PCRE2_UNSET, PCRE2_UTF,
     PCRE2_ZERO_TERMINATED,

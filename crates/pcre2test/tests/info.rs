@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use pcre2_rs::internal::RealCode;
+use pcre2_oxide::raw::internal::RealCode;
 use pcre2test::{show_info, PatternModifiers};
 
 fn bytes(hex: &str) -> Vec<u8> {
@@ -35,7 +35,7 @@ fn information_matches_the_original() {
     let vectors = std::fs::read_to_string(root.join("tests/original_info.txt"))
         .expect("tests/original_info.txt");
     // A compiled pattern to put the headers of the original into.
-    let base = pcre2_rs::compile(b"a", 0, None).expect("a pattern that compiles");
+    let base = pcre2_oxide::raw::compile(b"a", 0, None).expect("a pattern that compiles");
     let base = base.real_code();
 
     let mut outputs: Vec<(String, Vec<Vec<u8>>)> = Vec::new();

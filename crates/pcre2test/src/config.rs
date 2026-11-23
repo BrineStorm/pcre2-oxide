@@ -1,11 +1,11 @@
 //! The `-C` option, which shows how the library is built. After
 //! `c_option()` of pcre2test.c.
 
-use pcre2_rs::config::{
+use pcre2_oxide::raw::config::{
     BSR_DEFAULT, HEAP_LIMIT, LINK_SIZE, MATCH_LIMIT, MATCH_LIMIT_DEPTH, NEWLINE_DEFAULT,
     PARENS_NEST_LIMIT, UNICODE_VERSION,
 };
-use pcre2_rs::{PCRE2_BSR_ANYCRLF, PCRE2_DATE, PCRE2_MAJOR, PCRE2_MINOR};
+use pcre2_oxide::raw::{PCRE2_BSR_ANYCRLF, PCRE2_DATE, PCRE2_MAJOR, PCRE2_MINOR};
 
 use crate::Mode;
 

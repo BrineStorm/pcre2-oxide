@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use pcre2_rs::{compile, substitute, Code, PCRE2_UNSET};
+use pcre2_oxide::raw::{compile, substitute, Code, PCRE2_UNSET};
 
 fn bytes(hex: &str) -> Vec<u8> {
     if hex == "-" {

@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use pcre2_rs::{
+use pcre2_oxide::raw::{
     Callout, CalloutBlock, CodeUnit, PCRE2_CALLOUT_BACKTRACK, PCRE2_CALLOUT_STARTMATCH,
     PCRE2_ERROR_CALLOUT, PCRE2_UNSET,
 };

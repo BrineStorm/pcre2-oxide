@@ -6,12 +6,12 @@ use std::ffi::{c_int, c_void};
 use std::io::Write;
 use std::ptr;
 
-use pcre2_rs::config::{
+use pcre2_oxide::raw::config::{
     BSR_DEFAULT, HEAP_LIMIT, LINK_SIZE, MATCH_LIMIT, MATCH_LIMIT_DEPTH, NEWLINE_DEFAULT,
     PARENS_NEST_LIMIT, UNICODE_VERSION,
 };
-use pcre2_rs::internal::TABLES_LENGTH;
-use pcre2_rs::*;
+use pcre2_oxide::raw::internal::TABLES_LENGTH;
+use pcre2_oxide::raw::*;
 
 use crate::compile::CodeBlock;
 use crate::context::{memctl_from, GeneralContext};

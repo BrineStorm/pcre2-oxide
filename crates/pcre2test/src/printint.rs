@@ -7,8 +7,8 @@
 
 use std::fmt::Write;
 
-use pcre2_rs::internal::*;
-use pcre2_rs::{reader, CodeUnit};
+use pcre2_oxide::raw::internal::*;
+use pcre2_oxide::raw::{reader, CodeUnit};
 
 /// The line that frames a listing.
 pub(crate) const FRAME: &str =

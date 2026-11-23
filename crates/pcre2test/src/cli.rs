@@ -223,10 +223,10 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
                 return 1;
             }
             b"-AC" => {
-                settings.pattern_options |= pcre2_rs::PCRE2_AUTO_CALLOUT;
+                settings.pattern_options |= pcre2_oxide::raw::PCRE2_AUTO_CALLOUT;
                 settings.subject_control2 |= CTL2_CALLOUT_EXTRA;
             }
-            b"-ac" => settings.pattern_options |= pcre2_rs::PCRE2_AUTO_CALLOUT,
+            b"-ac" => settings.pattern_options |= pcre2_oxide::raw::PCRE2_AUTO_CALLOUT,
             b"-b" => settings.pattern_control |= CTL_FULLBINCODE,
             b"-d" => settings.pattern_control |= CTL_DEBUG,
             b"-dfa" => settings.subject_control |= CTL_DFA,
@@ -487,9 +487,9 @@ pub fn lines_of(mut input: impl std::io::BufRead + 'static) -> LineSource<'stati
 fn version() -> String {
     format!(
         "PCRE2 version {}.{} {}\n",
-        pcre2_rs::PCRE2_MAJOR,
-        pcre2_rs::PCRE2_MINOR,
-        pcre2_rs::PCRE2_DATE
+        pcre2_oxide::raw::PCRE2_MAJOR,
+        pcre2_oxide::raw::PCRE2_MINOR,
+        pcre2_oxide::raw::PCRE2_DATE
     )
 }
 

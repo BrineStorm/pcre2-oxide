@@ -3,6 +3,7 @@ name = "pcre2test"
 version = "0.0.0"
 description = "A test driver compatible with pcre2test from PCRE2"
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
@@ -28,7 +29,7 @@ name = "main"
 path = "tests/main.rs"
 
 [dependencies]
-pcre2-rs = { path = "../pcre2" }
+pcre2-oxide = { path = "../pcre2" }
 # The character tables of a locale come from the C library through the C
 # interface, which has the unsafe code of the port.
 pcre2-capi = { path = "../pcre2-capi", features = ["unittest"] }

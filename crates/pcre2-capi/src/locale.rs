@@ -6,7 +6,7 @@
 
 use std::ffi::c_int;
 
-use pcre2_rs::internal::{
+use pcre2_oxide::raw::internal::{
     CBITS_OFFSET, CBIT_CNTRL, CBIT_DIGIT, CBIT_GRAPH, CBIT_LOWER, CBIT_PRINT, CBIT_PUNCT,
     CBIT_SPACE, CBIT_UPPER, CBIT_WORD, CBIT_XDIGIT, CTYPES_OFFSET, CTYPE_DIGIT, CTYPE_LCLETTER,
     CTYPE_LETTER, CTYPE_SPACE, CTYPE_WORD, FCC_OFFSET, LCC_OFFSET, TABLES_LENGTH,
@@ -161,7 +161,7 @@ pub fn tables_for_locale(name: &[u8]) -> Option<[u8; TABLES_LENGTH]> {
 /// `pcre2_maketables()` for the current locale of the C library.
 pub fn locale_tables() -> [u8; TABLES_LENGTH] {
     let Some(ctype) = crt::ctype() else {
-        return pcre2_rs::maketables();
+        return pcre2_oxide::raw::maketables();
     };
     // SAFETY: the functions accept the values of unsigned char.
     let is = |test: CtypeFn, c: usize| unsafe { test(c as c_int) } != 0;
@@ -230,7 +230,7 @@ pub fn locale_tables() -> [u8; TABLES_LENGTH] {
 #[cfg(all(test, windows, not(miri)))]
 mod tests {
     use super::*;
-    use pcre2_rs::internal::DEFAULT_TABLES;
+    use pcre2_oxide::raw::internal::DEFAULT_TABLES;
 
     #[test]
     fn tables_follow_the_locale_of_the_c_runtime() {
