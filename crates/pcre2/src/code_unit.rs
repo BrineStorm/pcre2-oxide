@@ -87,6 +87,11 @@ pub trait CodeUnit:
     /// The code unit with an index in bytes that lie in the order of
     /// memory, as the original writes the bitmap of a class.
     fn unit_of(bytes: &[u8], index: usize) -> Self;
+    /// Writes the bitmap of a class at an index of the code, its bytes in
+    /// the order of memory, as the original copies the map with
+    /// `memcpy()`. Tells whether the map had room there. A map without
+    /// room is left out whole.
+    fn put_class_map(code: &mut [Self], index: usize, bits: &[u8; 32]) -> bool;
     /// A value of two or of four bytes in the order of memory at an offset
     /// in bytes, as the original reads an item of a list of characters
     /// through a pointer to values of 16 or of 32 bits. Nothing for a
@@ -199,6 +204,16 @@ impl CodeUnit for u8 {
 
     fn unit_of(bytes: &[u8], index: usize) -> Self {
         bytes[index]
+    }
+
+    fn put_class_map(code: &mut [Self], index: usize, bits: &[u8; 32]) -> bool {
+        match code.get_mut(index..).and_then(<[u8]>::first_chunk_mut) {
+            Some(map) => {
+                *map = *bits;
+                true
+            }
+            None => false,
+        }
     }
 
     fn list_item(units: &[Self], pos: usize, width: usize) -> Option<u32> {
@@ -329,6 +344,19 @@ impl CodeUnit for u16 {
         u16::from_ne_bytes([bytes[2 * index], bytes[2 * index + 1]])
     }
 
+    fn put_class_map(code: &mut [Self], index: usize, bits: &[u8; 32]) -> bool {
+        let Some(map) = code
+            .get_mut(index..)
+            .and_then(<[u16]>::first_chunk_mut::<16>)
+        else {
+            return false;
+        };
+        for (unit, pair) in map.iter_mut().zip(bits.as_chunks().0) {
+            *unit = u16::from_ne_bytes(*pair);
+        }
+        true
+    }
+
     fn list_item(units: &[Self], pos: usize, width: usize) -> Option<u32> {
         match (width, pos % 2) {
             (2, 0) => units.get(pos / 2).map(|&unit| u32::from(unit)),
@@ -409,6 +437,19 @@ impl CodeUnit for u32 {
         u32::from_ne_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
     }
 
+    fn put_class_map(code: &mut [Self], index: usize, bits: &[u8; 32]) -> bool {
+        let Some(map) = code
+            .get_mut(index..)
+            .and_then(<[u32]>::first_chunk_mut::<8>)
+        else {
+            return false;
+        };
+        for (unit, four) in map.iter_mut().zip(bits.as_chunks().0) {
+            *unit = u32::from_ne_bytes(*four);
+        }
+        true
+    }
+
     fn list_item(units: &[Self], pos: usize, width: usize) -> Option<u32> {
         match (width, pos % 4) {
             (4, 0) => units.get(pos / 4).copied(),
@@ -469,6 +510,36 @@ mod tests {
         assert_eq!(u8::list_item(&bytes, 0, 3), None);
         assert_eq!(u16::list_item(&wide, 0, 3), None);
         assert_eq!(u32::list_item(&wider, usize::MAX, 4), None);
+    }
+
+    /// The bitmap of a class goes into the code whole, with the units
+    /// that `unit_of` gives, or not at all when it has no room.
+    #[test]
+    fn class_map_is_written_whole_or_not_at_all() {
+        fn check<U: CodeUnit>() {
+            let bits: [u8; 32] = std::array::from_fn(|i| 7 * i as u8 + 1);
+            let size = U::CLASS_MAP_SIZE;
+            let expected: Vec<U> = (0..size).map(|i| U::unit_of(&bits, i)).collect();
+            let filler = U::from_u32(0xa5);
+            for room in 0..size + 3 {
+                for index in 0..room + 2 {
+                    let mut code = vec![filler; room];
+                    let fits = index + size <= room;
+                    assert_eq!(U::put_class_map(&mut code, index, &bits), fits);
+                    let mut after = vec![filler; room];
+                    if fits {
+                        after[index..index + size].copy_from_slice(&expected);
+                    }
+                    assert_eq!(code, after, "{} {room} {index}", U::WIDTH);
+                }
+            }
+            let mut code = vec![filler; 2 * size];
+            assert!(!U::put_class_map(&mut code, usize::MAX, &bits));
+            assert_eq!(code, vec![filler; 2 * size]);
+        }
+        check::<u8>();
+        check::<u16>();
+        check::<u32>();
     }
 
     #[test]

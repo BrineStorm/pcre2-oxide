@@ -76,6 +76,42 @@ fn setbit(classbits: &mut [u8; 32], c: u32) {
     classbits[(c as usize / 8) & 31] |= 1 << (c & 7);
 }
 
+/// Sets the bits of a range of characters in a map. `end` is below 256.
+///
+/// The end of `add_to_class_internal()` in pcre2_compile_class.c sets the
+/// bytes that the range covers whole at once and the characters before and
+/// after them one by one. Here the map is four words of 64 bits. A mask
+/// sets the part of the range in its first and in its last word in one
+/// step, and the words between them are set whole. Those are tested one
+/// by one, because the compiler turns a loop over them into a call that
+/// fills memory, which costs more than the few words do.
+fn set_range(classbits: &mut [u8; 32], start: u32, end: u32) {
+    if start > end {
+        return;
+    }
+    let words = classbits.as_chunks_mut::<8>().0;
+    let mut add = |at: usize, mask: u64| {
+        if let Some(word) = words.get_mut(at) {
+            *word = (u64::from_le_bytes(*word) | mask).to_le_bytes();
+        }
+    };
+    let first = (start >> 6) as usize;
+    let last = (end >> 6) as usize;
+    let head = u64::MAX << (start & 63);
+    let tail = u64::MAX >> (63 - (end & 63));
+    if first == last {
+        add(first, head & tail);
+        return;
+    }
+    add(first, head);
+    for between in 1..3 {
+        if first < between && between < last {
+            add(between, u64::MAX);
+        }
+    }
+    add(last, tail);
+}
+
 /// Sets the bits of the characters below 256 that have a property, or
 /// that lack it when `negated` is set. `_pcre2_update_classbits()` of the
 /// original. The function that matches an extended class tests the
@@ -185,9 +221,7 @@ impl<U: CodeUnit, M: Memory> Generator<'_, '_, U, M> {
             }
         }
 
-        for c in start..=classbits_end {
-            setbit(&mut self.classbits, c);
-        }
+        set_range(&mut self.classbits, start, classbits_end);
     }
 
     /// Adds the characters below 256 of a list in order to the map, range
@@ -791,8 +825,70 @@ impl<U: CodeUnit, M: Memory> Generator<'_, '_, U, M> {
 #[cfg(test)]
 mod tests {
     use crate::config::LINK_SIZE;
-    use crate::consts::PCRE2_UTF;
+    use crate::consts::{PCRE2_CASELESS, PCRE2_UTF};
     use crate::internal::*;
+
+    /// A map with the bits of the characters of a range set one by one.
+    fn bit_by_bit(mut map: [u8; 32], start: u32, end: u32) -> [u8; 32] {
+        for c in start..=end {
+            super::setbit(&mut map, c);
+        }
+        map
+    }
+
+    #[test]
+    fn range_sets_the_bits_of_its_characters() {
+        // An empty map, and a map with bits that a range keeps.
+        let mixed: [u8; 32] = std::array::from_fn(|i| 0x35_u8.rotate_left(i as u32));
+        for before in [[0; 32], mixed] {
+            for end in 0..256 {
+                for start in 0..=end {
+                    let mut map = before;
+                    super::set_range(&mut map, start, end);
+                    assert_eq!(map, bit_by_bit(before, start, end), "{start} {end}");
+                }
+            }
+        }
+        // A range with its start after its end has no characters.
+        let mut map = mixed;
+        for (start, end) in [(9, 8), (200, 0), (256, 255), (u32::MAX, 255)] {
+            super::set_range(&mut map, start, end);
+        }
+        assert_eq!(map, mixed);
+    }
+
+    #[test]
+    fn class_of_a_range_has_the_map_of_its_characters() {
+        let mut classes = 0;
+        for options in [0, PCRE2_CASELESS] {
+            for end in 0..256 {
+                for start in 0..=end {
+                    let pattern = format!("[\\x{start:02x}-\\x{end:02x}]");
+                    let code = crate::compile(pattern.as_bytes(), options, None).expect("a class");
+                    let code = code.real_code().code;
+                    // A class of one character or of every character is
+                    // another opcode.
+                    if code[1 + LINK_SIZE] != OP_CLASS {
+                        continue;
+                    }
+                    classes += 1;
+                    let mut expected = bit_by_bit([0; 32], start, end);
+                    if options != 0 {
+                        // The tables that are built in have the two cases
+                        // of the ASCII letters.
+                        for c in (start..=end).filter(|c| (*c as u8).is_ascii_alphabetic()) {
+                            super::setbit(&mut expected, c ^ 0x20);
+                        }
+                    }
+                    let map = &code[2 + LINK_SIZE..2 + LINK_SIZE + 32];
+                    assert_eq!(map, expected, "{pattern} {options}");
+                }
+            }
+        }
+        // All 32896 pairs but the 256 of one character and the one of
+        // every character, with and without caseless matching.
+        assert_eq!(classes, 2 * (32896 - 256 - 1));
+    }
 
     #[test]
     fn lists_of_characters_stand_between_the_names_and_the_code() {

@@ -1756,11 +1756,12 @@ impl<'a, 'b, U: CodeUnit, M: Memory> Generator<'a, 'b, U, M> {
         b.code += U::LINK_SIZE;
     }
 
-    /// Writes the bitmap of a class, 32 bytes in the code units of the width.
+    /// Writes the bitmap of a class, 32 bytes in the code units of the
+    /// width. The room is tested once for the whole map, which the
+    /// original copies with `memcpy()`.
     pub(super) fn put_map(&mut self, index: usize, bits: &[u8; 32]) {
-        for i in 0..U::CLASS_MAP_SIZE {
-            let unit = U::unit_of(bits, i);
-            self.put(index + i, unit.to_u32());
+        if !U::put_class_map(self.code, index, bits) {
+            self.overflow = true;
         }
     }
 
