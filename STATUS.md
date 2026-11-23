@@ -25,7 +25,8 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
 - The core crate is `pcre2-oxide`. The interface of the C library is in its module `raw`,
   and the workspace needs Rust 1.97 or newer. `Error` gives the number, the offset and the
   message of the original, with `Display` and `std::error::Error`. `Regex` and `RegexBuilder`
-  compile with options and limits and find the first match from any offset.
+  compile with options and limits, find the first match from any offset and give its groups
+  by number and by name.
 
 ## Checks
 
@@ -54,17 +55,6 @@ Every step ends with `cargo fmt --check`, `cargo clippy --all-targets -- -D warn
 `tests/PASSING.txt` loses no test. A step marked `hard` goes to a separate agent. Steps 12
 to 15 wait for decisions of the author and stay at the end.
 
-4. **`Regex`, captured groups.**
-   - Files: new `crates/pcre2/src/regex/captures.rs`, `regex.rs`, `regex/tests.rs`,
-     `crates/pcre2/src/substring.rs`. The source is
-     `crates/pcre2-compat/src/bytes.rs:237-267,410-644`.
-   - Do: `CaptureLocations` and `Captures` with `get`, `name` and `len`, and in `Regex`
-     `captures`, `captures_read`, `captures_read_at`, `capture_names`, `captures_len` and
-     `capture_locations`. A name that several groups share gives the first group that is
-     set, as `pcre2_substring_get_byname()` does. Locations of another pattern are replaced
-     with ones that fit.
-   - Check: unit tests for groups by number and by name, unset groups, duplicate names,
-     the branch reset group and reused locations, with the values of the original.
 5. **`Regex`, iterators and substitution.** `hard`
    - Files: new `crates/pcre2/src/regex/iter.rs` and `regex/replace.rs`, `regex/tests.rs`,
      `crates/pcre2test/tests/substitute.rs`, `crates/pcre2test/tests/matching.rs`. The

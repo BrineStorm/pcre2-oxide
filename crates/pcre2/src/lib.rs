@@ -45,7 +45,9 @@ mod ucd;
 mod utf;
 mod xclass;
 
-pub use regex::{escape, version, Error, ErrorKind, Match, Regex, RegexBuilder};
+pub use regex::{
+    escape, version, CaptureLocations, Captures, Error, ErrorKind, Match, Regex, RegexBuilder,
+};
 
 // The modules of the crate name the items of `raw` from the root, as they did
 // before the C interface moved there.

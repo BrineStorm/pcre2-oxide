@@ -147,3 +147,109 @@ fn pattern_and_helpers() {
     assert_eq!(find(&literal, b"x1+1=(2)"), Some((1, 8)));
     assert_eq!(version(), (10, 49));
 }
+
+fn groups(caps: &Captures<'_>) -> Vec<Option<(usize, usize)>> {
+    (0..caps.len())
+        .map(|i| caps.get(i).map(|m| (m.start(), m.end())))
+        .collect()
+}
+
+#[test]
+fn groups_by_number() {
+    let regex = Regex::new("(a)(b)?(c)").unwrap();
+    assert_eq!(regex.captures_len(), 4);
+    let caps = regex.captures(b"ac").unwrap().unwrap();
+    assert_eq!(
+        groups(&caps),
+        [Some((0, 2)), Some((0, 1)), None, Some((1, 2))]
+    );
+    assert_eq!(
+        (&caps[0], &caps[3], caps.is_empty()),
+        (&b"ac"[..], &b"c"[..], false)
+    );
+    assert!(caps.get(4).is_none() && caps.get(usize::MAX).is_none());
+    assert!(regex.captures(b"ab").unwrap().is_none());
+    // An unset group at the end still has its slot.
+    let caps = Regex::new("(a)|(b)")
+        .unwrap()
+        .captures(b"a")
+        .unwrap()
+        .unwrap();
+    assert_eq!(groups(&caps), [Some((0, 1)), Some((0, 1)), None]);
+}
+
+#[test]
+fn groups_by_name() {
+    let regex = Regex::new(r"(?<y>\d{4})-(?<m>\d\d)").unwrap();
+    assert_eq!(
+        regex.capture_names(),
+        [None, Some("y".into()), Some("m".into())]
+    );
+    let caps = regex.captures(b"x2024-05").unwrap().unwrap();
+    assert_eq!(groups(&caps), [Some((1, 8)), Some((1, 5)), Some((6, 8))]);
+    assert_eq!((&caps["y"], &caps["m"]), (&b"2024"[..], &b"05"[..]));
+    assert!(caps.name("d").is_none());
+    assert_eq!(
+        format!("{caps:?}"),
+        "Captures({0: Some(\"2024-05\"), \"y\": Some(\"2024\"), \"m\": Some(\"05\")})"
+    );
+    let caps = Regex::new("(?<n>a)|b")
+        .unwrap()
+        .captures(b"b")
+        .unwrap()
+        .unwrap();
+    assert!(caps.name("n").is_none());
+    let names = Regex::new("(?<a>x)(y)(?<b>z)").unwrap();
+    assert_eq!(
+        names.capture_names(),
+        [None, Some("a".into()), None, Some("b".into())]
+    );
+}
+
+#[test]
+fn duplicate_names_and_branch_reset() {
+    // The first group with the name that is set, as pcre2_substring_get_byname().
+    let either = Regex::new("(?J)(?<n>a)|(?<n>b)").unwrap();
+    let caps = either.captures(b"b").unwrap().unwrap();
+    assert_eq!(groups(&caps), [Some((0, 1)), None, Some((0, 1))]);
+    assert_eq!(caps.name("n").map(|m| m.range()), Some(0..1));
+    let both = Regex::new("(?J)(?<n>a)?(?<n>b)").unwrap();
+    assert_eq!(&both.captures(b"ab").unwrap().unwrap()["n"], b"a");
+    assert_eq!(
+        both.capture_names(),
+        [None, Some("n".into()), Some("n".into())]
+    );
+    let reset = Regex::new("(?|(?<x>a)|(?<x>b))").unwrap();
+    assert_eq!(reset.captures_len(), 2);
+    let caps = reset.captures(b"b").unwrap().unwrap();
+    assert_eq!(groups(&caps), [Some((0, 1)), Some((0, 1))]);
+    assert_eq!(&caps["x"], b"b");
+}
+
+#[test]
+fn reused_locations() {
+    let three = Regex::new("(a)(b)(c)").unwrap();
+    let one = Regex::new("(b)").unwrap();
+    let mut locs = three.capture_locations();
+    assert_eq!((locs.len(), locs.get(0)), (4, None));
+    let m = three.captures_read(&mut locs, b"abc").unwrap().unwrap();
+    assert_eq!((m.range(), locs.get(3)), (0..3, Some((2, 3))));
+    assert_eq!(
+        format!("{locs:?}"),
+        "CaptureLocations([Some((0, 3)), Some((0, 1)), Some((1, 2)), Some((2, 3))])"
+    );
+    // Locations of another pattern are replaced with ones that fit.
+    let m = one
+        .captures_read_at(&mut locs, b"abcb", 2)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (m.range(), locs.len(), locs.get(1)),
+        (3..4, 2, Some((3, 4)))
+    );
+    assert!(one.captures_read(&mut locs, b"xyz").unwrap().is_none());
+    assert_eq!(locs.get(0), None);
+    assert_eq!(locs.clone().get(0), None);
+    let error = one.captures_read_at(&mut locs, b"b", 2).unwrap_err();
+    assert_eq!(error.code(), PCRE2_ERROR_BADOFFSET);
+}

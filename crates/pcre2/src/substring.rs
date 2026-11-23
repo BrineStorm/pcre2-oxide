@@ -139,7 +139,7 @@ pub fn substring_get_bynumber<U: CodeUnit, P: Compiled<U> + ?Sized, D: Results<U
 /// The number of the first group with a name that is set. Gives
 /// `PCRE2_ERROR_UNSET` when the ones in the vector of offsets are unset.
 /// A DFA match has no groups to find by name.
-fn first_set_number<U: CodeUnit, P: Compiled<U> + ?Sized, D: Results<U> + ?Sized>(
+pub(crate) fn first_set_number<U: CodeUnit, P: Compiled<U> + ?Sized, D: Results<U> + ?Sized>(
     match_data: &D,
     code: &P,
     name: &[U],

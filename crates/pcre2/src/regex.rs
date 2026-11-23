@@ -2,6 +2,7 @@
 //! searches. The original has no such module, it is the face of the port.
 
 mod builder;
+mod captures;
 mod error;
 mod pool;
 #[cfg(test)]
@@ -12,6 +13,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 pub use builder::RegexBuilder;
+pub use captures::{CaptureLocations, Captures};
 pub use error::{Error, ErrorKind};
 
 use crate::compile::Code;
@@ -82,6 +84,7 @@ impl<'s> Match<'s> {
 pub struct Regex {
     pattern: Box<str>,
     code: Arc<Code>,
+    names: Arc<[Option<String>]>,
     context: Option<Arc<MatchContext>>,
     pool: Pool,
 }
@@ -97,6 +100,7 @@ impl Regex {
         Regex {
             pattern: pattern.into(),
             pool: Pool::new(Arc::clone(&code)),
+            names: captures::capture_names(&code),
             code,
             context,
         }
@@ -140,6 +144,61 @@ impl Regex {
         Ok(Some(whole(data, subject)))
     }
 
+    /// The first match in `subject` with its groups.
+    pub fn captures<'s>(&self, subject: &'s [u8]) -> Result<Option<Captures<'s>>, Error> {
+        let mut locs = self.capture_locations();
+        if self.captures_read(&mut locs, subject)?.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(Captures {
+            subject,
+            locs,
+            names: Arc::clone(&self.names),
+        }))
+    }
+
+    /// Searches `subject` and puts the offsets of the groups in `locs`.
+    /// Gives the whole match.
+    pub fn captures_read<'s>(
+        &self,
+        locs: &mut CaptureLocations,
+        subject: &'s [u8],
+    ) -> Result<Option<Match<'s>>, Error> {
+        self.captures_read_at(locs, subject, 0)
+    }
+
+    /// `captures_read` from the offset `start`. Locations made by another
+    /// pattern are replaced with ones of this pattern first.
+    pub fn captures_read_at<'s>(
+        &self,
+        locs: &mut CaptureLocations,
+        subject: &'s [u8],
+        start: usize,
+    ) -> Result<Option<Match<'s>>, Error> {
+        if !Arc::ptr_eq(&locs.code, &self.code) {
+            *locs = self.capture_locations();
+        }
+        locs.matched = false;
+        locs.matched = self.search(&mut locs.data, subject, start)?;
+        Ok(locs.matched.then(|| whole(&locs.data, subject)))
+    }
+
+    /// The name of each group, with `None` for a group without one. Slot 0
+    /// is the whole match, which has no name.
+    pub fn capture_names(&self) -> &[Option<String>] {
+        &self.names
+    }
+
+    /// The number of groups with the whole match, so at least 1.
+    pub fn captures_len(&self) -> usize {
+        self.names.len()
+    }
+
+    /// An empty set of group offsets for `captures_read`.
+    pub fn capture_locations(&self) -> CaptureLocations {
+        CaptureLocations::new(&self.code)
+    }
+
     /// One search with `pcre2_match()` and no options. True for a match,
     /// false for none.
     fn search(&self, data: &mut MatchData, subject: &[u8], start: usize) -> Result<bool, Error> {
@@ -181,6 +240,7 @@ impl Clone for Regex {
         Regex {
             pattern: self.pattern.clone(),
             code: Arc::clone(&self.code),
+            names: Arc::clone(&self.names),
             context: self.context.clone(),
             pool: Pool::new(Arc::clone(&self.code)),
         }
