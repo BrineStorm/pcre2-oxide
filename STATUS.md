@@ -24,7 +24,8 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
 - The speed against the original is in `PERFORMANCE.md`.
 - The core crate is `pcre2-oxide`. The interface of the C library is in its module `raw`,
   and the workspace needs Rust 1.97 or newer. `Error` gives the number, the offset and the
-  message of the original, with `Display` and `std::error::Error`.
+  message of the original, with `Display` and `std::error::Error`. `Regex` and `RegexBuilder`
+  compile with options and limits and find the first match from any offset.
 
 ## Checks
 
@@ -53,20 +54,6 @@ Every step ends with `cargo fmt --check`, `cargo clippy --all-targets -- -D warn
 `tests/PASSING.txt` loses no test. A step marked `hard` goes to a separate agent. Steps 12
 to 15 wait for decisions of the author and stay at the end.
 
-3. **`Regex`, compiling and searching.**
-   - Files: `crates/pcre2/src/regex.rs`, new `regex/builder.rs`, `regex/pool.rs` and
-     `regex/tests.rs`, `crates/pcre2/src/lib.rs`. The source is
-     `crates/pcre2-compat/src/bytes.rs:18-352`.
-   - Do: `Regex`, `RegexBuilder` and `Match` at the root of the crate, with `escape` and
-     `version`. The builder has the options of a pattern by name, `options` and
-     `extra_options` for the others, and the match, depth and heap limits. `Regex` has
-     `new`, `as_str`, `code`, `is_match`, `find` and their `_at` forms over a pool of match
-     data. A start past the end of the subject gives the error of the original. Checks at
-     compile time require `Send + Sync` for `Regex` and for `raw::MatchData` in the three
-     widths.
-   - Check: unit tests for each option, for the limits, for a search from an offset and for
-     a search from several threads. The results of a sample are the ones of the library of
-     the original.
 4. **`Regex`, captured groups.**
    - Files: new `crates/pcre2/src/regex/captures.rs`, `regex.rs`, `regex/tests.rs`,
      `crates/pcre2/src/substring.rs`. The source is

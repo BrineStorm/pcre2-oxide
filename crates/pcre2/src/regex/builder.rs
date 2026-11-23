@@ -1,0 +1,144 @@
+//! Compiling a pattern with options.
+
+use std::sync::Arc;
+
+use super::{Error, Regex};
+use crate::compile::compile;
+use crate::consts::*;
+use crate::context::{CompileContext, MatchContext};
+
+/// Compiles a pattern with options. All of them are off at first, as in
+/// `pcre2_compile()` with no options.
+#[derive(Clone, Debug, Default)]
+pub struct RegexBuilder {
+    options: u32,
+    extra_options: u32,
+    crlf: bool,
+    match_limit: Option<u32>,
+    depth_limit: Option<u32>,
+    heap_limit: Option<u32>,
+}
+
+impl RegexBuilder {
+    /// A builder with all options off.
+    pub fn new() -> RegexBuilder {
+        RegexBuilder::default()
+    }
+
+    /// Compiles `pattern` with the options of the builder. A pattern that
+    /// PCRE2 rejects, or an option it does not know, gives an error of kind
+    /// `Compile` with the number and offset of the original.
+    pub fn build(&self, pattern: &str) -> Result<Regex, Error> {
+        let mut context = CompileContext::new();
+        if self.crlf {
+            context.set_newline(PCRE2_NEWLINE_ANYCRLF);
+        }
+        context.set_compile_extra_options(self.extra_options);
+        let code = compile(pattern.as_bytes(), self.options, Some(&context))?;
+        let limits = [self.match_limit, self.depth_limit, self.heap_limit];
+        let context = limits.iter().any(Option::is_some).then(|| {
+            let mut context = MatchContext::new();
+            if let Some(limit) = self.match_limit {
+                context.set_match_limit(limit);
+            }
+            if let Some(limit) = self.depth_limit {
+                context.set_depth_limit(limit);
+            }
+            if let Some(limit) = self.heap_limit {
+                context.set_heap_limit(limit);
+            }
+            Arc::new(context)
+        });
+        Ok(Regex::from_parts(pattern, code, context))
+    }
+
+    fn flag(&mut self, option: u32, yes: bool) -> &mut RegexBuilder {
+        if yes {
+            self.options |= option;
+        } else {
+            self.options &= !option;
+        }
+        self
+    }
+
+    /// Letters match without regard to case, `PCRE2_CASELESS`. With `ucp`
+    /// this applies to all of Unicode.
+    pub fn caseless(&mut self, yes: bool) -> &mut RegexBuilder {
+        self.flag(PCRE2_CASELESS, yes)
+    }
+
+    /// `.` matches a newline too, `PCRE2_DOTALL`.
+    pub fn dotall(&mut self, yes: bool) -> &mut RegexBuilder {
+        self.flag(PCRE2_DOTALL, yes)
+    }
+
+    /// White space and `#` comments in the pattern are ignored,
+    /// `PCRE2_EXTENDED`.
+    pub fn extended(&mut self, yes: bool) -> &mut RegexBuilder {
+        self.flag(PCRE2_EXTENDED, yes)
+    }
+
+    /// `^` and `$` match at the start and end of each line,
+    /// `PCRE2_MULTILINE`.
+    pub fn multi_line(&mut self, yes: bool) -> &mut RegexBuilder {
+        self.flag(PCRE2_MULTILINE, yes)
+    }
+
+    /// The pattern and the subject are UTF-8, `PCRE2_UTF`. A subject with
+    /// invalid UTF-8 gives an error of kind `Match` with the offset of the
+    /// bad character.
+    pub fn utf(&mut self, yes: bool) -> &mut RegexBuilder {
+        self.flag(PCRE2_UTF, yes)
+    }
+
+    /// Classes such as `\w` and `\d` follow the Unicode properties,
+    /// `PCRE2_UCP`. Without `utf` they apply to the 256 values of a byte.
+    pub fn ucp(&mut self, yes: bool) -> &mut RegexBuilder {
+        self.flag(PCRE2_UCP, yes)
+    }
+
+    /// A line ends at `\r`, `\n` or `\r\n`, `PCRE2_NEWLINE_ANYCRLF`.
+    /// Otherwise it ends at `\n`.
+    pub fn crlf(&mut self, yes: bool) -> &mut RegexBuilder {
+        self.crlf = yes;
+        self
+    }
+
+    /// Turns on the compile options in `bits`, any of the `PCRE2_` options
+    /// of `pcre2_compile()` in `raw`.
+    pub fn options(&mut self, bits: u32) -> &mut RegexBuilder {
+        self.options |= bits;
+        self
+    }
+
+    /// Turns on the extra options in `bits`, the `PCRE2_EXTRA_` options of
+    /// `raw`.
+    pub fn extra_options(&mut self, bits: u32) -> &mut RegexBuilder {
+        self.extra_options |= bits;
+        self
+    }
+
+    /// The largest number of calls of the internal match function in one
+    /// search, `pcre2_set_match_limit()`. A search that needs more fails
+    /// with `PCRE2_ERROR_MATCHLIMIT`.
+    pub fn match_limit(&mut self, limit: u32) -> &mut RegexBuilder {
+        self.match_limit = Some(limit);
+        self
+    }
+
+    /// The deepest nesting of backtracking in one search,
+    /// `pcre2_set_depth_limit()`. A search that goes deeper fails with
+    /// `PCRE2_ERROR_DEPTHLIMIT`.
+    pub fn depth_limit(&mut self, limit: u32) -> &mut RegexBuilder {
+        self.depth_limit = Some(limit);
+        self
+    }
+
+    /// The most memory for backtracking in one search, in kibibytes,
+    /// `pcre2_set_heap_limit()`. A search that needs more fails with
+    /// `PCRE2_ERROR_HEAPLIMIT`.
+    pub fn heap_limit(&mut self, limit: u32) -> &mut RegexBuilder {
+        self.heap_limit = Some(limit);
+        self
+    }
+}

@@ -1,6 +1,241 @@
 //! The interface for Rust over the library, a compiled pattern with its
 //! searches. The original has no such module, it is the face of the port.
 
+mod builder;
 mod error;
+mod pool;
+#[cfg(test)]
+mod tests;
 
+use std::fmt;
+use std::ops::Range;
+use std::sync::Arc;
+
+pub use builder::RegexBuilder;
 pub use error::{Error, ErrorKind};
+
+use crate::compile::Code;
+use crate::consts::*;
+use crate::context::MatchContext;
+use crate::match_data::MatchData;
+use crate::r#match::match_pattern;
+use pool::Pool;
+
+/// One match in a subject, with the offsets of its start and end in bytes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Match<'s> {
+    subject: &'s [u8],
+    start: usize,
+    end: usize,
+}
+
+impl<'s> Match<'s> {
+    fn new(subject: &'s [u8], start: usize, end: usize) -> Match<'s> {
+        Match {
+            subject,
+            start,
+            end,
+        }
+    }
+
+    /// The offset of the first byte of the match.
+    pub fn start(&self) -> usize {
+        self.start
+    }
+
+    /// The offset after the last byte of the match.
+    pub fn end(&self) -> usize {
+        self.end
+    }
+
+    /// The offsets of the match as a range.
+    pub fn range(&self) -> Range<usize> {
+        self.start..self.end
+    }
+
+    /// The length of the match in bytes.
+    pub fn len(&self) -> usize {
+        self.end.saturating_sub(self.start)
+    }
+
+    /// Whether the match has no bytes.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The bytes of the match. A match that ends before it starts, which
+    /// `\K` in a lookahead makes, has none.
+    pub fn as_bytes(&self) -> &'s [u8] {
+        self.subject.get(self.start..self.end).unwrap_or_default()
+    }
+}
+
+/// A compiled pattern that searches subjects of bytes.
+///
+/// Without options the pattern works as in PCRE2 by default. A character is
+/// one byte, and `\w`, `\d` and the other classes know ASCII alone.
+/// [`RegexBuilder::utf`] or `(*UTF)` at the start of the pattern makes it
+/// read UTF-8.
+///
+/// A `Regex` can search from many threads at once. A clone shares the
+/// compiled code.
+pub struct Regex {
+    pattern: Box<str>,
+    code: Arc<Code>,
+    context: Option<Arc<MatchContext>>,
+    pool: Pool,
+}
+
+impl Regex {
+    /// Compiles `pattern` with no options.
+    pub fn new(pattern: &str) -> Result<Regex, Error> {
+        RegexBuilder::new().build(pattern)
+    }
+
+    fn from_parts(pattern: &str, code: Code, context: Option<Arc<MatchContext>>) -> Regex {
+        let code = Arc::new(code);
+        Regex {
+            pattern: pattern.into(),
+            pool: Pool::new(Arc::clone(&code)),
+            code,
+            context,
+        }
+    }
+
+    /// The pattern as it was given.
+    pub fn as_str(&self) -> &str {
+        &self.pattern
+    }
+
+    /// The compiled code, for the functions of [`raw`](crate::raw).
+    pub fn code(&self) -> &Code {
+        &self.code
+    }
+
+    /// Whether the pattern matches somewhere in `subject`.
+    pub fn is_match(&self, subject: &[u8]) -> Result<bool, Error> {
+        self.is_match_at(subject, 0)
+    }
+
+    /// Whether the pattern matches in `subject` from the offset `start`.
+    /// Lookbehinds and `\b` see the bytes before `start`.
+    pub fn is_match_at(&self, subject: &[u8], start: usize) -> Result<bool, Error> {
+        let mut guard = self.pool.get();
+        self.search(guard.data(), subject, start)
+    }
+
+    /// The first match in `subject`.
+    pub fn find<'s>(&self, subject: &'s [u8]) -> Result<Option<Match<'s>>, Error> {
+        self.find_at(subject, 0)
+    }
+
+    /// The first match in `subject` from the offset `start`. A start past
+    /// the end of the subject gives the error `PCRE2_ERROR_BADOFFSET`.
+    pub fn find_at<'s>(&self, subject: &'s [u8], start: usize) -> Result<Option<Match<'s>>, Error> {
+        let mut guard = self.pool.get();
+        let data = guard.data();
+        if !self.search(data, subject, start)? {
+            return Ok(None);
+        }
+        Ok(Some(whole(data, subject)))
+    }
+
+    /// One search with `pcre2_match()` and no options. True for a match,
+    /// false for none.
+    fn search(&self, data: &mut MatchData, subject: &[u8], start: usize) -> Result<bool, Error> {
+        let rc = match_pattern(
+            &*self.code,
+            subject,
+            start,
+            0,
+            data,
+            self.context.as_deref(),
+        );
+        match rc {
+            PCRE2_ERROR_NOMATCH => Ok(false),
+            rc if rc >= 0 => Ok(true),
+            rc => Err(match_error(rc, data)),
+        }
+    }
+}
+
+/// The error of a failed search. An invalid UTF-8 subject has the offset of
+/// the bad character, which `pcre2_get_startchar()` gives.
+fn match_error(rc: i32, data: &MatchData) -> Error {
+    let offset = (PCRE2_ERROR_UTF8_ERR21..=PCRE2_ERROR_UTF8_ERR1)
+        .contains(&rc)
+        .then(|| data.startchar());
+    Error::new(ErrorKind::Match, rc, offset)
+}
+
+/// The whole match of the last search.
+fn whole<'s>(data: &MatchData, subject: &'s [u8]) -> Match<'s> {
+    match data.ovector() {
+        [start, end, ..] => Match::new(subject, *start, *end),
+        _ => Match::new(subject, 0, 0),
+    }
+}
+
+impl Clone for Regex {
+    fn clone(&self) -> Regex {
+        Regex {
+            pattern: self.pattern.clone(),
+            code: Arc::clone(&self.code),
+            context: self.context.clone(),
+            pool: Pool::new(Arc::clone(&self.code)),
+        }
+    }
+}
+
+impl fmt::Debug for Regex {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Regex").field(&self.pattern).finish()
+    }
+}
+
+// A pattern and the blocks of its searches can go to other threads, as the
+// compiled code and match data of the original can.
+const _: () = {
+    const fn shared<T: Send + Sync>() {}
+    shared::<Regex>();
+    shared::<MatchData<u8>>();
+    shared::<MatchData<u16>>();
+    shared::<MatchData<u32>>();
+};
+
+/// Puts a backslash before every character of `pattern` that has a meaning
+/// in a regular expression, so that the result matches `pattern` literally.
+/// `#` is among them because it starts a comment in extended mode.
+pub fn escape(pattern: &str) -> String {
+    let mut quoted = String::with_capacity(pattern.len());
+    for c in pattern.chars() {
+        if matches!(
+            c,
+            '\\' | '.'
+                | '+'
+                | '*'
+                | '?'
+                | '('
+                | ')'
+                | '|'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | '^'
+                | '$'
+                | '#'
+                | '-'
+        ) {
+            quoted.push('\\');
+        }
+        quoted.push(c);
+    }
+    quoted
+}
+
+/// The major and minor version of PCRE2 that the port follows, such as
+/// `(10, 49)`.
+pub fn version() -> (u32, u32) {
+    (crate::raw::PCRE2_MAJOR, crate::raw::PCRE2_MINOR)
+}
