@@ -70,6 +70,11 @@ as a geometric mean over the cases of [PERFORMANCE.md](PERFORMANCE.md). The engi
 inlining across crates, so a program that needs the speed sets `lto = true` and
 `codegen-units = 1` in its release profile.
 
+## Authors
+
+The port is written by [BrineStorm](https://github.com/BrineStorm). PCRE2 itself is the work
+of Philip Hazel, its maintainers and its contributors, whom [AUTHORS.md](AUTHORS.md) lists.
+
 ## Licence
 
 BSD-3-Clause WITH PCRE2-exception, the same as the original. See [LICENCE.md](LICENCE.md)

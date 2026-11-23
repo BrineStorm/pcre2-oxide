@@ -219,3 +219,13 @@ These people contributed either by sending patches or reporting serious issues.
     Chris Wilson
 
 Thanks go to Jeffrey Friedl for testing and debugging assistance.
+
+
+The Rust port
+-------------
+
+pcre2-oxide, the port of PCRE2 10.49 to Rust, was written in 2026 by BrineStorm
+(https://github.com/BrineStorm). It is distributed under the same licence as
+PCRE2. Problems with the port go to its own issue tracker at
+https://github.com/BrineStorm/pcre2-oxide/issues, since the maintainers of PCRE2
+listed above have no part in it.

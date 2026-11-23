@@ -35,6 +35,7 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   named groups and a replacement.
 - The README of the release shows the example of `examples/basic.rs`, which a test checks, and
   `CHANGELOG.md`, `SECURITY.md` and `CONTRIBUTING.md` are in the root.
+- The README names the author of the port, and `AUTHORS.md` ends with a section on the port.
 - The core and the compat crate contain copies of `LICENCE.md` and `AUTHORS.md`. The core names
   the licence of Unicode for its tables, and `pcre2grep` the licences of zlib and bzip2 for
   its decoders.
@@ -68,13 +69,9 @@ The port is complete. The queue prepares the first release as `pcre2-oxide` 0.1.
 
 Every step ends with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
 `cargo test` and `maint/original_memory.py --check` on the release build of `pcre2.dll`, and
-`tests/PASSING.txt` loses no test. A step marked `hard` goes to a separate agent. Steps 14
-and 15 wait for decisions of the author.
+`tests/PASSING.txt` loses no test. A step marked `hard` goes to a separate agent. Step 15
+waits for the word of the author.
 
-14. **Credits in the README.** Waits for the wording of the author.
-    - Files: `README.md`.
-    - Do: The lines about the author of the port and about how the port was made.
-    - Check: the author reads the text.
 15. **Release.** Waits for the word of the author.
     - Do: The repository gets the name `pcre2-oxide`. The tag `v0.1.0`, then
       `cargo publish` for the core, then the compat crate, `pcre2-oxide-sys` and
