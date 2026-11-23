@@ -1200,6 +1200,7 @@ mod tests {
             (b"(?>(a)bc(d))(*scs:(1)(*FAIL))|a", b"abcd", 1, &[0, 1], (0, 1)),
             (b"(?>(a)bc)(d)(*scs:(1)(*FAIL))|a", b"abcd", 1, &[0, 1], (0, 3)),
             (b"(?=(a)bc(d))(*scs:(1)(*FAIL))|a", b"abcd", 1, &[0, 1], (0, 4)),
+            (b"(a)b(?:cd(*scs:(1)(*FAIL)))(*THEN)|a", b"abcd", 1, &[0, 1], (0, 2)),
         ];
         for &(pattern, subject, rc, offsets, used) in cases {
             assert_eq!(
@@ -1241,6 +1242,52 @@ mod tests {
                 [(20, -47), (14, -53), (3, -63)],
             ),
         ]);
+    }
+
+    #[test]
+    fn frames_at_the_end_of_the_buffer_count_like_the_original() {
+        // A heap limit of one frame size in KiB makes a buffer of exactly
+        // 128 frames, so a frame that the original makes or counts lands
+        // on its last word. At that limit the match runs out of heap like
+        // the original, and one KiB more lets it finish.
+        let b = |n: usize, tail: &[u8]| [vec![b'b'; n], tail.to_vec()].concat();
+        let qs = [b"ab|cd".as_slice(), "(q)".repeat(25).as_bytes()].concat();
+        // A pattern, its options, a subject, the heap limit that runs out
+        // and the result one KiB above it.
+        type Edge<'a> = (&'a [u8], u32, Vec<u8>, u32, i32);
+        let cases: [Edge; 5] = [
+            // A group that runs in place.
+            (b"^(?:b|c){125}(a)", 0, b(125, b"a"), 17, 2),
+            // A branch that fails at once.
+            (&qs, 0, b"acxc".to_vec(), 1, -1),
+            // A lookahead, a repeat and a frame that is counted only.
+            (
+                br"^(?:b|c){124}a+(?=\d)(z)?",
+                PCRE2_NO_AUTO_POSSESS,
+                b(124, b"aac"),
+                17,
+                -1,
+            ),
+            (
+                br"^(?:b|c){125}a+b(z)?",
+                PCRE2_NO_AUTO_POSSESS,
+                b(125, b"aa1"),
+                17,
+                -1,
+            ),
+            (br"^(?:b|c){125}(?=d)a(z)?", 0, b(125, b"a"), 17, -1),
+        ];
+        for (pattern, options, subject, edge, rc) in cases {
+            let code = compile(pattern, options, None).unwrap();
+            let name = format!("{} on {}", pattern.escape_ascii(), subject.escape_ascii());
+            for (limit, want) in [(edge, PCRE2_ERROR_HEAPLIMIT), (edge + 1, rc)] {
+                let mut context = MatchContext::new();
+                context.set_heap_limit(limit);
+                let mut data = MatchData::from_pattern(&code);
+                let got = match_pattern(&code, &subject, 0, 0, &mut data, Some(&context));
+                assert_eq!(got, want, "{name} with {limit}");
+            }
+        }
     }
 
     /// Checks that each limit of a case gives its result and that one
@@ -1476,6 +1523,7 @@ mod tests {
         assert_least_limits(&[
             (br"\w+(?=\d)", b"ab1", 1, [(6, -47), (4, -53), (1, -63)]),
             (br"\w+(?=\d)", b"abc", -1, [(7, -47), (4, -53), (1, -63)]),
+            (br"\w+(?=\d)", b"ab c", -1, [(5, -47), (4, -53), (1, -63)]),
             (br"\w+?(?!\d)", b"a12", 1, [(8, -47), (4, -53), (1, -63)]),
             (b"a(?!b)", b"ac", 1, [(3, -47), (3, -53), (1, -63)]),
             (b"a(?!b)", b"ab", -1, [(3, -47), (3, -53), (1, -63)]),
