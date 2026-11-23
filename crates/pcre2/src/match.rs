@@ -2039,6 +2039,28 @@ mod tests {
     }
 
     #[test]
+    fn class_repeats_backed_off_to_the_start_look_at_what_the_original_does() {
+        // The original steps back past the start of a maximizing class
+        // repeat, so its last character is not counted as looked at.
+        let pattern = |class: &str| format!("(b)(?=(aa{class}+(*scs:(1)(*FAIL))|\\w))a");
+        for (class, options) in [
+            ("[ab]", 0),
+            ("[ab]", PCRE2_NO_AUTO_POSSESS),
+            ("[ab]", PCRE2_UTF),
+            ("[ab\\x{100}]", PCRE2_UTF),
+            ("[ab[:digit:]--[3]]", PCRE2_ALT_EXTENDED_CLASS),
+            ("[ab[:digit:]--[3]]", PCRE2_ALT_EXTENDED_CLASS | PCRE2_UTF),
+        ] {
+            let found = found_as(pattern(class).as_bytes(), options, b"bbcbaaacbba", 0);
+            assert_eq!(
+                found,
+                (3, vec![3, 5, 3, 4, 4, 5], (3, 6)),
+                "{class} {options:#x}"
+            );
+        }
+    }
+
+    #[test]
     fn groups_that_end_before_they_start_do_not_break_the_match() {
         // \C in UTF mode lets [^a]+ back off into the middle of U+2028, so
         // group 1 ends before it starts, as in the original.

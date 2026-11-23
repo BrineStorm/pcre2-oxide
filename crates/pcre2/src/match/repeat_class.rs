@@ -238,17 +238,33 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 return self.rmatch_at(st, start, rm, 0);
             }
             // A try that fails at once backs off as its resume does.
-            let eptr = st.fr().eptr();
-            if eptr <= st.fr().class_repeat().start_eptr() {
+            if !self.class_back_step(st) {
                 return FAIL;
             }
-            let back = if self.utf {
-                back_char(self.subject, eptr - 1)
-            } else {
-                eptr - 1
-            };
-            st.fm().set_eptr(back);
         }
+    }
+
+    /// Moves a maximizing class repeat back by one character after a try
+    /// that failed. False after the try at the start position, which was
+    /// the last one. The original steps back once more then, with
+    /// `Feptr-- <= Lstart_eptr` and `while (Feptr >= Lstart_eptr)` in
+    /// pcre2_match.c `OP_CLASS`, `OP_XCLASS` and `OP_ECLASS`. Its frame
+    /// returns from one unit before the start, so the start does not
+    /// count as the last character looked at.
+    #[inline(always)]
+    fn class_back_step(&self, st: &mut Stack<'_>) -> bool {
+        let eptr = st.fr().eptr();
+        if eptr <= st.fr().class_repeat().start_eptr() {
+            st.fm().set_eptr(eptr.saturating_sub(1));
+            return false;
+        }
+        let back = if self.utf {
+            back_char(self.subject, eptr - 1)
+        } else {
+            eptr - 1
+        };
+        st.fm().set_eptr(back);
+        true
     }
 
     /// `RM23`, `RM100`, `RM102` and `RM200`, after a try of a minimizing
@@ -286,16 +302,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         if rrc != MATCH_NOMATCH {
             return Err(Stop::Return(rrc));
         }
-        let eptr = st.fr().eptr();
-        if eptr <= st.fr().class_repeat().start_eptr() {
+        if !self.class_back_step(st) {
             return FAIL;
         }
-        let back = if self.utf {
-            back_char(self.subject, eptr - 1)
-        } else {
-            eptr - 1
-        };
-        st.fm().set_eptr(back);
         self.class_back(st, rm)
     }
 }
