@@ -242,8 +242,8 @@ impl<U: CodeUnit> StartBits<'_, U> {
         let units = self.code.get(classmap..).unwrap_or_default();
         let byte = |k: usize| U::byte_of(units, k).unwrap_or(0);
         if U::WIDTH == 8 && self.utf {
-            for c in 0..16 {
-                self.map[c] |= byte(c);
+            for (c, bits) in self.map.iter_mut().enumerate().take(16) {
+                *bits |= byte(c);
             }
             let mut c = 128;
             while c < 256 {
@@ -255,8 +255,8 @@ impl<U: CodeUnit> StartBits<'_, U> {
                 }
             }
         } else {
-            for c in 0..32 {
-                self.map[c] |= byte(c);
+            for (c, bits) in self.map.iter_mut().enumerate().take(32) {
+                *bits |= byte(c);
             }
         }
     }
