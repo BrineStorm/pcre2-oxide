@@ -9,6 +9,58 @@
 //!
 //! The items hidden from this documentation serve the C interface and the test
 //! driver of the port and are outside semantic versioning.
+//!
+//! # Examples
+//!
+//! A match and its groups, as in a program that uses `pcre2.h`.
+//!
+//! ```
+//! use pcre2_oxide::raw::{compile, match_pattern, MatchData, PCRE2_CASELESS};
+//!
+//! let code = compile(br"(\w+)@(\w+)\.com".as_slice(), PCRE2_CASELESS, None).unwrap();
+//! let mut match_data = MatchData::from_pattern(&code);
+//! let subject = b"Mail ANNA@example.com today";
+//! let rc = match_pattern(&code, subject, 0, 0, &mut match_data, None);
+//! assert_eq!(rc, 3);
+//! let ovector = match_data.ovector();
+//! assert_eq!(&subject[ovector[0]..ovector[1]], b"ANNA@example.com");
+//! assert_eq!(&subject[ovector[2]..ovector[3]], b"ANNA");
+//! ```
+//!
+//! A compilation error has the code and the offset of the original.
+//!
+//! ```
+//! use pcre2_oxide::raw::{compile, get_error_message};
+//!
+//! let error = compile(b"a(b".as_slice(), 0, None).unwrap_err();
+//! assert_eq!(error.offset, 3);
+//! let mut buffer = [0u8; 120];
+//! let length = get_error_message(error.code, &mut buffer);
+//! assert_eq!(&buffer[..length as usize], b"missing closing parenthesis");
+//! ```
+//!
+//! Every match replaced, with a reference to a group.
+//!
+//! ```
+//! use pcre2_oxide::raw::{compile, substitute, PCRE2_SUBSTITUTE_GLOBAL};
+//!
+//! let code = compile(br"(\d+)".as_slice(), 0, None).unwrap();
+//! let mut buffer = [0u8; 64];
+//! let mut length = 0;
+//! let rc = substitute(
+//!     &code,
+//!     b"1 and 22",
+//!     0,
+//!     PCRE2_SUBSTITUTE_GLOBAL,
+//!     None,
+//!     None,
+//!     b"<$1>",
+//!     &mut buffer,
+//!     &mut length,
+//! );
+//! assert_eq!(rc, 2);
+//! assert_eq!(&buffer[..length], b"<1> and <22>");
+//! ```
 
 pub use crate::code_unit::CodeUnit;
 pub use crate::compile::{compile, compile_in, Code, CompileError, Compiled};

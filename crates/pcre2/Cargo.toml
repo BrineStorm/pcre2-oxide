@@ -11,5 +11,3 @@ keywords = ["regex", "pcre", "pcre2", "perl", "regexp"]
 categories = ["text-processing"]
 exclude = ["examples/bench.rs"]
 
-[lib]
-doctest = false
