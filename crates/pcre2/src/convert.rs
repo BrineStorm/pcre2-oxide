@@ -44,7 +44,9 @@ const POSIX_CLASSES: [&[u8]; 14] = [
 /// A failed conversion. The offset is in the input pattern.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConvertError {
+    /// The error number, one of the `PCRE2_ERROR_` values.
     pub code: i32,
+    /// The offset in the input pattern at which the error was found.
     pub offset: usize,
 }
 

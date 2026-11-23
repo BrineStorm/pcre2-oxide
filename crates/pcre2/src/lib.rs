@@ -34,6 +34,7 @@ mod pattern_info;
 mod posix;
 pub mod raw;
 mod reader;
+mod regex;
 mod script_run;
 mod serialize;
 mod study;
@@ -43,6 +44,8 @@ mod tables;
 mod ucd;
 mod utf;
 mod xclass;
+
+pub use regex::{Error, ErrorKind};
 
 // The modules of the crate name the items of `raw` from the root, as they did
 // before the C interface moved there.

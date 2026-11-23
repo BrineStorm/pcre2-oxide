@@ -23,7 +23,8 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   compiles on a small stack.
 - The speed against the original is in `PERFORMANCE.md`.
 - The core crate is `pcre2-oxide`. The interface of the C library is in its module `raw`,
-  and the workspace needs Rust 1.97 or newer.
+  and the workspace needs Rust 1.97 or newer. `Error` gives the number, the offset and the
+  message of the original, with `Display` and `std::error::Error`.
 
 ## Checks
 
@@ -52,14 +53,6 @@ Every step ends with `cargo fmt --check`, `cargo clippy --all-targets -- -D warn
 `tests/PASSING.txt` loses no test. A step marked `hard` goes to a separate agent. Steps 12
 to 15 wait for decisions of the author and stay at the end.
 
-2. **Error types.**
-   - Files: new `crates/pcre2/src/regex.rs` and `crates/pcre2/src/regex/error.rs`,
-     `crates/pcre2/src/compile.rs:170-184`, `crates/pcre2/src/convert.rs:45-50`.
-   - Do: `Error` with `ErrorKind`, the error number, an offset and the message of the
-     original, with `Display` and `std::error::Error`. `raw::CompileError` and
-     `raw::ConvertError` get both traits too and convert into `Error`.
-   - Check: unit tests pass a failed compile through `?` into `Box<dyn Error>`, compare the
-     texts with `error_message` and check `Send + Sync + 'static`.
 3. **`Regex`, compiling and searching.**
    - Files: `crates/pcre2/src/regex.rs`, new `regex/builder.rs`, `regex/pool.rs` and
      `regex/tests.rs`, `crates/pcre2/src/lib.rs`. The source is
