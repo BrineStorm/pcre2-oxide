@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
 """Compares the port with the original on random patterns and subjects.
 
-Usage: fuzz.py <libpcre2-8 shared library> [--batches N] [--seed S] [--now] [--always]
+Usage: fuzz.py <libpcre2-8 shared library> [--batches N] [--minutes M] [--seed S]
+               [--now] [--always] [--busy]
 
 --now starts at once in quiet hours and keeps on until they end. Later quiet
-hours are kept. --always works through all quiet hours.
+hours are kept. --always works through all quiet hours. --minutes stops
+after the first batch that ends past M minutes. --busy runs the batches one
+after another at normal priority, as on a machine of CI.
+
+The library is a DLL of Windows or a shared object of Linux, and the other
+libraries of the original lie next to it with the names of their system.
 
 Each batch has random cases. A case is a pattern with compile options and a
 subject with match options. The original compiles and matches it through
@@ -40,14 +46,18 @@ sys.dont_write_bytecode = True
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = ROOT / "target" / "fuzz"
-BUILT = ROOT / "target" / "debug" / "pcre2fuzz.exe"
-PROGRAM = OUT / "pcre2fuzz.exe"
+WINDOWS = os.name == "nt"
+EXE = ".exe" if WINDOWS else ""
+BUILT = ROOT / "target" / "debug" / f"pcre2fuzz{EXE}"
+PROGRAM = OUT / f"pcre2fuzz{EXE}"
 BATCH = 2000
 # The pause after a batch, in seconds. A batch takes a fraction of a second,
 # so the script uses a small share of one core and leaves the machine quiet.
 PAUSE = 3
 # The priority class of the script and of pcre2fuzz on Windows, idle.
 IDLE_PRIORITY = 0x00000040
+# Arguments of subprocess.run() for pcre2fuzz, the idle priority on Windows.
+PRIORITY = {}
 TIMEOUT = 120
 LIMIT = 100_000
 DFA_WORKSPACE = 1000
@@ -370,6 +380,16 @@ class Wide:
         return f"M {matched} ; D {dfa}"
 
 
+def sibling(path, name, version):
+    """Another library of the original next to libpcre2-8, named as MinGW
+    and as CMake on Linux name them."""
+    if path.lower().endswith(".dll"):
+        file = f"libpcre2-{name}-{version}.dll"
+    else:
+        file = f"libpcre2-{name}.so.{version}"
+    return pathlib.Path(path).with_name(file)
+
+
 class Library:
     def __init__(self, path):
         lib = ctypes.CDLL(path)
@@ -404,7 +424,7 @@ class Library:
         ]
         lib.pcre2_converted_pattern_free_8.argtypes = [vp]
         self.lib = lib
-        posix = ctypes.CDLL(str(pathlib.Path(path).with_name("libpcre2-posix-3.dll")))
+        posix = ctypes.CDLL(str(sibling(path, "posix", 3)))
         posix.pcre2_regcomp.argtypes = [ctypes.POINTER(RegexT), ctypes.c_char_p, ctypes.c_int]
         posix.pcre2_regexec.argtypes = [
             ctypes.POINTER(RegexT), ctypes.c_char_p, sz, ctypes.POINTER(RegMatch), ctypes.c_int,
@@ -413,7 +433,7 @@ class Library:
         self.posix = posix
         self.wide = {}
         for width in [16, 32]:
-            wide = pathlib.Path(path).with_name(f"libpcre2-{width}-0.dll")
+            wide = sibling(path, width, 0)
             if wide.exists():
                 self.wide[width] = Wide(str(wide), width)
         self.context = lib.pcre2_match_context_create_8(None)
@@ -535,7 +555,7 @@ def run_port(cases):
     text = "".join(line_of(case) + "\n" for case in cases)
     try:
         done = subprocess.run([str(PROGRAM)], input=text.encode(), capture_output=True,
-                              timeout=TIMEOUT, creationflags=IDLE_PRIORITY)
+                              timeout=TIMEOUT, **PRIORITY)
     except subprocess.TimeoutExpired:
         return None
     answers = done.stdout.decode(errors="replace").splitlines()
@@ -576,8 +596,13 @@ def main():
     args = sys.argv[1:]
     if not args:
         sys.exit(__doc__)
-    kernel = ctypes.windll.kernel32
-    kernel.SetPriorityClass(kernel.GetCurrentProcess(), IDLE_PRIORITY)
+    busy = "--busy" in args
+    if WINDOWS and not busy:
+        kernel = ctypes.windll.kernel32
+        kernel.SetPriorityClass(kernel.GetCurrentProcess(), IDLE_PRIORITY)
+        PRIORITY["creationflags"] = IDLE_PRIORITY
+    minutes = float(args[args.index("--minutes") + 1]) if "--minutes" in args else None
+    deadline = time.monotonic() + minutes * 60 if minutes is not None else None
     library = Library(args[0])
     batches = int(args[args.index("--batches") + 1]) if "--batches" in args else None
     seed = int(args[args.index("--seed") + 1]) if "--seed" in args else int(time.time())
@@ -599,7 +624,7 @@ def main():
     log(f"start, seed {seed}" + (", no quiet hours" if always else
                                  f", quiet hours waived until {allowed_until:%H:%M}" if allowed_until else ""))
     number = 0
-    while batches is None or number < batches:
+    while (batches is None or number < batches) and (deadline is None or time.monotonic() < deadline):
         wait_for_working_hours(log, allowed_until, always)
         refresh_program()
         number += 1
@@ -623,7 +648,8 @@ def main():
                 found += 1
         findings.flush()
         log(f"batch {number}: {len(cases)} cases, {found} findings")
-        time.sleep(PAUSE)
+        if not busy:
+            time.sleep(PAUSE)
 
 
 if __name__ == "__main__":

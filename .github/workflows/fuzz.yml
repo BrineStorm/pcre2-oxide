@@ -1,0 +1,65 @@
+name: Fuzz
+
+# Compares the port with the original on random cases once a night. The run
+# is short and on Linux alone, so it stays well inside the free minutes of a
+# private repository.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: Minutes of fuzzing
+        default: "25"
+
+concurrency:
+  group: fuzz
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  PCRE2_TAG: pcre2-10.49
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Cache of the original
+        id: original
+        uses: actions/cache@v4
+        with:
+          path: original
+          key: original-${{ env.PCRE2_TAG }}-shared-8-16-32
+      # The libraries of the three widths and the POSIX interface, as the
+      # package of the original that the fuzzer uses on Windows has them.
+      - name: Build the original
+        if: steps.original.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch "$PCRE2_TAG" -c core.autocrlf=false https://github.com/PCRE2Project/pcre2 source
+          cmake -S source -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+            -DPCRE2_BUILD_PCRE2_16=ON -DPCRE2_BUILD_PCRE2_32=ON \
+            -DPCRE2_BUILD_PCRE2GREP=OFF -DPCRE2_BUILD_TESTS=OFF
+          cmake --build build -j "$(nproc)"
+          mkdir original
+          cp -a build/libpcre2-*.so* original/
+      - run: cargo build --bin pcre2fuzz
+      - name: Fuzz
+        run: python3 maint/fuzz.py original/libpcre2-8.so.0 --minutes "${{ inputs.minutes || '25' }}" --busy --always
+      - name: Summary
+        if: always()
+        run: tail -n 3 target/fuzz/log.txt || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fuzz-${{ github.run_id }}
+          path: |
+            target/fuzz/findings.txt
+            target/fuzz/log.txt
+          if-no-files-found: ignore
+      # A finding fails the run, so that GitHub sends a mail about it.
+      - name: No findings
+        run: test ! -s target/fuzz/findings.txt

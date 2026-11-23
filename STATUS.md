@@ -51,7 +51,7 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   and subjects of its test files. The scripts `maint/original_*.py` write them, and tests
   compare the code, the study, both matchers, substitution and the memory requests.
 - `maint/fuzz.py` compares random cases with the libraries of the original in the three
-  widths. `tests/regressions.txt`, written by `maint/regressions.py`, collects the cases of
+  widths, and the workflow `fuzz.yml` does it each night on Linux. `tests/regressions.txt`, written by `maint/regressions.py`, collects the cases of
   reviews and fuzzing.
 - `maint/abi_check.py` compares the C interface through ctypes with the libraries of the
   original.
