@@ -28,7 +28,8 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   message of the original, with `Display` and `std::error::Error`. `Regex` and `RegexBuilder`
   compile with options and limits, find the first match from any offset and give its groups
   by number and by name. `find_iter` and `captures_iter` give the matches of a global search
-  of the original, and `replace`, `replace_all` and `substitute` return a new vector.
+  of the original. `replace` and `replace_all` give the subject itself when nothing matches,
+  and `substitute` takes the raw options.
 - The documentation of the core has examples on its front page, on `raw` and on the methods
   of `Regex`, and the doctests of both crates run. `examples/basic.rs` shows a search with
   named groups and a replacement.

@@ -56,6 +56,29 @@ fn options_by_bits() {
     let error = RegexBuilder::new().options(1 << 28).build("a").unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Compile);
     assert_eq!(error.code(), PCRE2_ERROR_BAD_OPTIONS);
+    // Bits replace the options set before, and the methods by name change
+    // single options after them.
+    let replaced = build("A", |b| b.caseless(true).options(PCRE2_DOTALL));
+    assert_eq!(find(&replaced, b"a"), None);
+    let after = build("A.", |b| b.options(PCRE2_DOTALL).caseless(true));
+    assert_eq!(find(&after, b"a\n"), Some((0, 2)));
+    let word = build("cat", |b| {
+        b.extra_options(PCRE2_EXTRA_MATCH_WORD).extra_options(0)
+    });
+    assert_eq!(find(&word, b"concat"), Some((3, 6)));
+}
+
+#[test]
+fn newline_conventions() {
+    let cr = build("a$", |b| b.newline(PCRE2_NEWLINE_CR));
+    assert_eq!(find(&cr, b"a\rb"), None);
+    assert_eq!(find(&cr, b"a\r"), Some((0, 1)));
+    assert_eq!(find(&cr, b"a\n"), None);
+    let back = build("a$", |b| b.newline(PCRE2_NEWLINE_CR).crlf(false));
+    assert_eq!(find(&back, b"a\n"), Some((0, 1)));
+    let error = RegexBuilder::new().newline(99).build("a").unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Compile);
+    assert_eq!((error.code(), error.offset()), (PCRE2_ERROR_BADDATA, None));
 }
 
 #[test]
@@ -142,7 +165,7 @@ fn pattern_and_helpers() {
     assert_eq!(MatchData::from_pattern(regex.code()).ovector_count(), 2);
     let error = Regex::new("(abc").unwrap_err();
     assert_eq!((error.code(), error.offset()), (114, Some(4)));
-    assert_eq!(escape("a.b*c#d-e"), "a\\.b\\*c\\#d\\-e");
+    assert_eq!(escape("a.b*c#d-e"), r"\Qa.b*c#d-e\E");
     let literal = Regex::new(&escape("1+1=(2)")).unwrap();
     assert_eq!(find(&literal, b"x1+1=(2)"), Some((1, 8)));
     assert_eq!(version(), (10, 49));
@@ -181,10 +204,10 @@ fn groups_by_number() {
 #[test]
 fn groups_by_name() {
     let regex = Regex::new(r"(?<y>\d{4})-(?<m>\d\d)").unwrap();
-    assert_eq!(
-        regex.capture_names(),
-        [None, Some("y".into()), Some("m".into())]
-    );
+    let names: Vec<_> = regex.capture_names().collect();
+    assert_eq!(names, [None, Some("y"), Some("m")]);
+    assert_eq!(regex.capture_names().len(), 3);
+    assert_eq!(regex.capture_names().next_back(), Some(Some("m")));
     let caps = regex.captures(b"x2024-05").unwrap().unwrap();
     assert_eq!(groups(&caps), [Some((1, 8)), Some((1, 5)), Some((6, 8))]);
     assert_eq!((&caps["y"], &caps["m"]), (&b"2024"[..], &b"05"[..]));
@@ -200,10 +223,8 @@ fn groups_by_name() {
         .unwrap();
     assert!(caps.name("n").is_none());
     let names = Regex::new("(?<a>x)(y)(?<b>z)").unwrap();
-    assert_eq!(
-        names.capture_names(),
-        [None, Some("a".into()), None, Some("b".into())]
-    );
+    let list: Vec<_> = names.capture_names().collect();
+    assert_eq!(list, [None, Some("a"), None, Some("b")]);
 }
 
 #[test]
@@ -215,10 +236,8 @@ fn duplicate_names_and_branch_reset() {
     assert_eq!(caps.name("n").map(|m| m.range()), Some(0..1));
     let both = Regex::new("(?J)(?<n>a)?(?<n>b)").unwrap();
     assert_eq!(&both.captures(b"ab").unwrap().unwrap()["n"], b"a");
-    assert_eq!(
-        both.capture_names(),
-        [None, Some("n".into()), Some("n".into())]
-    );
+    let names: Vec<_> = both.capture_names().collect();
+    assert_eq!(names, [None, Some("n"), Some("n")]);
     let reset = Regex::new("(?|(?<x>a)|(?<x>b))").unwrap();
     assert_eq!(reset.captures_len(), 2);
     let caps = reset.captures(b"b").unwrap().unwrap();
@@ -250,6 +269,9 @@ fn reused_locations() {
     assert!(one.captures_read(&mut locs, b"xyz").unwrap().is_none());
     assert_eq!(locs.get(0), None);
     assert_eq!(locs.clone().get(0), None);
+    // A clone has the offsets of the last match.
+    one.captures_read(&mut locs, b"ab").unwrap();
+    assert_eq!(locs.clone().get(1), Some((1, 2)));
     let error = one.captures_read_at(&mut locs, b"b", 2).unwrap_err();
     assert_eq!(error.code(), PCRE2_ERROR_BADOFFSET);
 }
@@ -328,32 +350,26 @@ fn captures_iter_keeps_the_groups_of_each_match() {
 #[test]
 fn replacements() {
     let group = Regex::new("(b)").unwrap();
-    assert_eq!(group.replace(b"abc", b"[$1a]").unwrap(), b"a[ba]c");
+    assert_eq!(&*group.replace(b"abc", b"[$1a]").unwrap(), b"a[ba]c");
     // A result longer than the first buffer takes a second call.
     let a = Regex::new("a").unwrap();
-    assert_eq!(a.replace_all(b"aaaa", b"xyz").unwrap(), b"xyzxyzxyzxyz");
-    assert_eq!(a.replace(b"aaaa", b"xyz").unwrap(), b"xyzaaa");
+    assert_eq!(&*a.replace_all(b"aaaa", b"xyz").unwrap(), b"xyzxyzxyzxyz");
+    assert_eq!(&*a.replace(b"aaaa", b"xyz").unwrap(), b"xyzaaa");
+    let many = a.replace_all(&[b'a'; 1000], b"xyz").unwrap();
+    assert_eq!(&*many, &b"xyz".repeat(1000)[..]);
     let long = vec![b'y'; 5000];
     let result = a.replace_all(b"aa", &long).unwrap();
     assert_eq!(result.len(), 10_000);
-    assert_eq!(
-        Regex::new("a+")
-            .unwrap()
-            .replace_all(b"baaab", b"")
-            .unwrap(),
-        b"bb"
-    );
-    assert_eq!(
-        Regex::new("a*")
-            .unwrap()
-            .replace_all(b"baaab", b"-")
-            .unwrap(),
-        b"-b--b-"
-    );
-    assert_eq!(
-        Regex::new("z").unwrap().replace_all(b"abc", b"x").unwrap(),
-        b"abc"
-    );
+    let plus = Regex::new("a+").unwrap();
+    assert_eq!(&*plus.replace_all(b"baaab", b"").unwrap(), b"bb");
+    let star = Regex::new("a*").unwrap();
+    assert_eq!(&*star.replace_all(b"baaab", b"-").unwrap(), b"-b--b-");
+    assert_eq!(&*star.replace_all(b"", b"-").unwrap(), b"-");
+    // Without a match the result is the subject itself.
+    let none = Regex::new("z").unwrap();
+    for result in [none.replace(b"abc", b"x"), none.replace_all(b"abc", b"x")] {
+        assert!(matches!(result, Ok(Cow::Borrowed(b"abc"))));
+    }
     let extended = Regex::new("(a)|b").unwrap();
     let options = PCRE2_SUBSTITUTE_GLOBAL | PCRE2_SUBSTITUTE_EXTENDED;
     assert_eq!(
@@ -385,10 +401,153 @@ fn replacement_errors() {
     assert_eq!(error.kind(), ErrorKind::Match);
     assert_eq!(error.code(), PCRE2_ERROR_UTF8_ERR21);
     assert_eq!(error.offset(), Some(1));
+    // As in the original, a bad replacement is an error without a match
+    // and before a bad subject.
+    for subject in [&b"xyz"[..], b"x\xffa"] {
+        let error = utf.replace_all(subject, b"ok\xff").unwrap_err();
+        assert_eq!(
+            (error.kind(), error.offset()),
+            (ErrorKind::Substitute, Some(2))
+        );
+    }
+    let raw = utf.substitute(b"xyz", b"ok\xff", 0).unwrap_err();
+    assert_eq!((raw.kind(), raw.offset()), (ErrorKind::Substitute, Some(2)));
 
     let error = Regex::new("a")
         .unwrap()
         .substitute(b"a", b"b", PCRE2_SUBSTITUTE_MATCHED)
         .unwrap_err();
     assert_eq!(error.code(), PCRE2_ERROR_NULL);
+}
+
+#[test]
+fn escaped_text_matches_itself_with_any_options() {
+    let texts = [
+        "",
+        "a.b",
+        "$1.50",
+        "a b\t#c\n",
+        "x\u{85}y\u{2028}z",
+        r"\E",
+        r"a\Eb\E",
+        r"\\E",
+        "end\\",
+        r"\Q",
+        "[-]{}^|()?*+",
+    ];
+    let options: [fn(&mut RegexBuilder) -> &mut RegexBuilder; 4] = [
+        |b| b,
+        |b| b.extended(true),
+        |b| b.extended(true).utf(true),
+        |b| b.options(PCRE2_EXTENDED_MORE).caseless(true),
+    ];
+    for text in texts {
+        for set in options {
+            let regex = build(&escape(text), set);
+            let found = find(&regex, text.as_bytes());
+            assert_eq!(found, Some((0, text.len())), "{text:?}");
+            assert_eq!(find(&regex, b"<>"), text.is_empty().then_some((0, 0)));
+        }
+    }
+    assert_eq!(escape("a b"), r"\Qa b\E");
+}
+
+#[test]
+fn debug_leaves_out_the_subject() {
+    let regex = Regex::new("b+").unwrap();
+    let found = regex.find(b"abbc\xff").unwrap().unwrap();
+    assert_eq!(
+        format!("{found:?}"),
+        r#"Match { start: 1, end: 3, bytes: "bb" }"#
+    );
+    let mut matches = regex.find_iter(b"abc");
+    assert_eq!(
+        format!("{matches:?}"),
+        r#"Matches(Walk { regex: Regex("b+"), subject_len: 3, next: Some(0) })"#
+    );
+    matches.next();
+    matches.next();
+    assert!(format!("{matches:?}").ends_with("next: None })"));
+    let captures = regex.captures_iter(b"");
+    assert!(format!("{captures:?}").starts_with("CaptureMatches(Walk {"));
+}
+
+#[test]
+fn a_panic_leaves_the_pattern_usable() {
+    let regex = Regex::new("a").unwrap();
+    let result = std::panic::catch_unwind(|| {
+        let _found = regex.find(b"a");
+        panic!("in the caller");
+    });
+    assert!(result.is_err());
+    assert_eq!(find(&regex, b"ba"), Some((1, 2)));
+}
+
+#[test]
+fn iterators_at_the_edges() {
+    // `\C` splits a character, and the search after it goes on inside the
+    // character, as in a global substitution of the original.
+    let byte = build(r"\C", |b| b.utf(true));
+    assert_eq!(
+        all(&byte, "aéb".as_bytes()),
+        [(0, 1), (1, 2), (2, 3), (3, 4)]
+    );
+    // With PCRE2_MATCH_INVALID_UTF a bad byte is skipped.
+    let invalid = build("a|", |b| b.options(PCRE2_MATCH_INVALID_UTF));
+    let subject = b"a\xffa";
+    assert_eq!(all(&invalid, subject), [(0, 1), (1, 1), (2, 3), (3, 3)]);
+    assert_eq!(
+        &*invalid.replace_all(subject, b"<>").unwrap(),
+        b"<><>\xff<><>"
+    );
+    let groups = invalid.captures_iter(subject).count();
+    assert_eq!(groups, 4);
+    // An empty subject has the one empty match.
+    let star = Regex::new("x*").unwrap();
+    assert_eq!(all(&star, b""), [(0, 0)]);
+    assert_eq!(star.captures_iter(b"").count(), 1);
+    assert_eq!(all(&Regex::new("x").unwrap(), b""), []);
+    // `\G` and PCRE2_ANCHORED stop at the first gap.
+    assert_eq!(all(&Regex::new(r"\Ga").unwrap(), b"aaba"), [(0, 1), (1, 2)]);
+    let anchored = build("a", |b| b.options(PCRE2_ANCHORED));
+    assert_eq!(all(&anchored, b"aaba"), [(0, 1), (1, 2)]);
+}
+
+#[test]
+fn offsets_out_of_place() {
+    let utf = build("a", |b| b.utf(true));
+    let error = utf.find_at("éa".as_bytes(), 1).unwrap_err();
+    assert_eq!(error.code(), PCRE2_ERROR_BADUTFOFFSET);
+    let error = utf.find_at(b"a", usize::MAX).unwrap_err();
+    assert_eq!(error.code(), PCRE2_ERROR_BADOFFSET);
+}
+
+#[test]
+fn a_match_that_ends_before_it_starts() {
+    let ahead = build(r"(?=ab\K)", |b| {
+        b.extra_options(PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK)
+    });
+    let subject = b"ab";
+    let found = ahead.find(subject).unwrap().unwrap();
+    assert_eq!((found.start(), found.end()), (2, 0));
+    assert_eq!(found.range(), 2..2);
+    assert_eq!(&subject[found.range()], b"");
+    assert!(found.is_empty());
+    let caps = ahead.captures(subject).unwrap().unwrap();
+    assert_eq!(&caps[0], b"");
+    let error = ahead.replace_all(subject, b"<>").unwrap_err();
+    assert_eq!(error.code(), PCRE2_ERROR_BADSUBSPATTERN);
+}
+
+#[test]
+fn groups_of_many_matches_share_one_block() {
+    // Each item has its offsets alone, so the items of a long subject take
+    // little memory together.
+    let pair = Regex::new(r"(\w)(\d)").unwrap();
+    let subject = b"a1 ".repeat(10_000);
+    let all: Vec<_> = pair.captures_iter(&subject).map(Result::unwrap).collect();
+    assert_eq!(all.len(), 10_000);
+    assert_eq!(all[9_999].get(2).unwrap().range(), 29_998..29_999);
+    let copy = all[5].clone();
+    assert_eq!(&copy[1], b"a");
 }

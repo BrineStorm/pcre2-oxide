@@ -5,7 +5,6 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use pcre2_oxide::raw::{PCRE2_ERROR_JIT_BADOPTION, PCRE2_MATCH_INVALID_UTF, PCRE2_UCP, PCRE2_UTF};
@@ -112,15 +111,18 @@ impl RegexBuilder {
     pub fn build(&self, pattern: &str) -> Result<Regex, Error> {
         let c = &self.config;
         let mut builder = pcre2_oxide::RegexBuilder::new();
+        // The options by bits come first, since they replace the others.
+        if c.ucp {
+            builder.options(PCRE2_UCP | PCRE2_UTF | PCRE2_MATCH_INVALID_UTF);
+        }
         builder
             .caseless(c.caseless)
             .dotall(c.dotall)
             .extended(c.extended)
             .multi_line(c.multi_line)
-            .crlf(c.crlf)
-            .utf(c.utf);
-        if c.ucp {
-            builder.options(PCRE2_UCP | PCRE2_UTF | PCRE2_MATCH_INVALID_UTF);
+            .crlf(c.crlf);
+        if c.utf {
+            builder.utf(true);
         }
         let inner = builder.build(pattern)?;
         // pcre2_jit_compile.c, pcre2_jit_compile(), the answer of a build
@@ -130,11 +132,16 @@ impl RegexBuilder {
         }
         // A later group with the same name replaces an earlier one, as in
         // the `pcre2` crate.
-        let capture_names_idx = (inner.capture_names().iter().enumerate())
+        let capture_names: Vec<Option<String>> = inner
+            .capture_names()
+            .map(|name| name.map(String::from))
+            .collect();
+        let capture_names_idx = (capture_names.iter().enumerate())
             .filter_map(|(i, name)| Some((name.clone()?, i)))
             .collect();
         Ok(Regex {
-            inner: AssertUnwindSafe(inner),
+            inner,
+            capture_names: capture_names.into(),
             capture_names_idx: Arc::new(capture_names_idx),
         })
     }
@@ -236,10 +243,8 @@ fn check_start(subject: &[u8], start: usize) {
 
 /// A compiled pattern. A `Regex` can search from many threads at once.
 pub struct Regex {
-    // The `pcre2` crate gives a `Regex` that is unwind safe. The core one is
-    // not, as its match context may have callbacks of the caller, and a
-    // pattern of this crate never has any.
-    inner: AssertUnwindSafe<pcre2_oxide::Regex>,
+    inner: pcre2_oxide::Regex,
+    capture_names: Arc<[Option<String>]>,
     // The tests of the `pcre2` crate read this map by its name.
     capture_names_idx: Arc<HashMap<String, usize>>,
 }
@@ -247,7 +252,8 @@ pub struct Regex {
 impl Clone for Regex {
     fn clone(&self) -> Regex {
         Regex {
-            inner: AssertUnwindSafe(self.inner.0.clone()),
+            inner: self.inner.clone(),
+            capture_names: Arc::clone(&self.capture_names),
             capture_names_idx: Arc::clone(&self.capture_names_idx),
         }
     }
@@ -380,7 +386,7 @@ impl Regex {
     /// The name of each capture group, with `None` for a group without one.
     /// Slot 0 is the whole match, which has no name.
     pub fn capture_names(&self) -> &[Option<String>] {
-        self.inner.capture_names()
+        &self.capture_names
     }
 
     /// The number of capture groups with the whole match, so at least 1.

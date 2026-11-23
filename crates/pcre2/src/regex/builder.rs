@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::{Error, Regex};
+use super::{Error, ErrorKind, Regex};
 use crate::compile::compile;
 use crate::consts::*;
 use crate::context::{CompileContext, MatchContext};
@@ -13,7 +13,7 @@ use crate::context::{CompileContext, MatchContext};
 pub struct RegexBuilder {
     options: u32,
     extra_options: u32,
-    crlf: bool,
+    newline: Option<u32>,
     match_limit: Option<u32>,
     depth_limit: Option<u32>,
     heap_limit: Option<u32>,
@@ -30,8 +30,11 @@ impl RegexBuilder {
     /// `Compile` with the number and offset of the original.
     pub fn build(&self, pattern: &str) -> Result<Regex, Error> {
         let mut context = CompileContext::new();
-        if self.crlf {
-            context.set_newline(PCRE2_NEWLINE_ANYCRLF);
+        if let Some(newline) = self.newline {
+            let rc = context.set_newline(newline);
+            if rc < 0 {
+                return Err(Error::new(ErrorKind::Compile, rc, None));
+            }
         }
         context.set_compile_extra_options(self.extra_options);
         let code = compile(pattern.as_bytes(), self.options, Some(&context))?;
@@ -98,23 +101,34 @@ impl RegexBuilder {
     }
 
     /// A line ends at `\r`, `\n` or `\r\n`, `PCRE2_NEWLINE_ANYCRLF`.
-    /// Otherwise it ends at `\n`.
+    /// Otherwise it ends at `\n`, the default of PCRE2. It replaces the
+    /// choice of [`newline`](RegexBuilder::newline).
     pub fn crlf(&mut self, yes: bool) -> &mut RegexBuilder {
-        self.crlf = yes;
+        self.newline = yes.then_some(PCRE2_NEWLINE_ANYCRLF);
         self
     }
 
-    /// Turns on the compile options in `bits`, any of the `PCRE2_` options
-    /// of `pcre2_compile()` in `raw`.
+    /// The characters that end a line, one of the `PCRE2_NEWLINE_` values of
+    /// [`raw`](crate::raw), as in `pcre2_set_newline()`. Any other value
+    /// makes `build` fail with `PCRE2_ERROR_BADDATA`.
+    pub fn newline(&mut self, newline: u32) -> &mut RegexBuilder {
+        self.newline = Some(newline);
+        self
+    }
+
+    /// Sets the compile options to `bits`, any of the `PCRE2_` options of
+    /// `pcre2_compile()` in [`raw`](crate::raw). It replaces the options set
+    /// before, those of the methods by name too.
     pub fn options(&mut self, bits: u32) -> &mut RegexBuilder {
-        self.options |= bits;
+        self.options = bits;
         self
     }
 
-    /// Turns on the extra options in `bits`, the `PCRE2_EXTRA_` options of
-    /// `raw`.
+    /// Sets the extra options to `bits`, the `PCRE2_EXTRA_` options of
+    /// [`raw`](crate::raw), as `pcre2_set_compile_extra_options()` does. It
+    /// replaces the extra options set before.
     pub fn extra_options(&mut self, bits: u32) -> &mut RegexBuilder {
-        self.extra_options |= bits;
+        self.extra_options = bits;
         self
     }
 

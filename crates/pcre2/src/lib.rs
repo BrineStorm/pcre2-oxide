@@ -21,7 +21,7 @@
 //! assert_eq!(all, [b"2025-01", b"2026-11"]);
 //!
 //! let swapped = date.replace_all(b"2026-11", b"${month}/${year}").unwrap();
-//! assert_eq!(swapped, b"11/2026");
+//! assert_eq!(&*swapped, b"11/2026");
 //! ```
 //!
 //! # Two interfaces
@@ -120,8 +120,8 @@ mod utf;
 mod xclass;
 
 pub use regex::{
-    escape, version, CaptureLocations, CaptureMatches, Captures, Error, ErrorKind, Match, Matches,
-    Regex, RegexBuilder,
+    escape, version, CaptureLocations, CaptureMatches, CaptureNames, Captures, Error, ErrorKind,
+    Match, Matches, Regex, RegexBuilder,
 };
 
 // The modules of the crate name the items of `raw` from the root, as they did

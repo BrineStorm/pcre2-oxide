@@ -17,6 +17,9 @@ pub enum ErrorKind {
     Match,
     /// Substituting a replacement.
     Substitute,
+    /// Converting a glob or POSIX pattern with
+    /// [`raw::pattern_convert`](crate::raw::pattern_convert).
+    Convert,
 }
 
 /// An error of PCRE2.
@@ -66,6 +69,7 @@ impl fmt::Display for Error {
             ErrorKind::Compile => "pattern error",
             ErrorKind::Match => "match error",
             ErrorKind::Substitute => "replacement error",
+            ErrorKind::Convert => "conversion error",
         };
         match self.offset {
             Some(offset) => write!(f, "{what} at offset {offset}: {}", self.message()),
@@ -84,7 +88,7 @@ impl From<CompileError> for Error {
 
 impl From<ConvertError> for Error {
     fn from(error: ConvertError) -> Error {
-        Error::new(ErrorKind::Compile, error.code, Some(error.offset))
+        Error::new(ErrorKind::Convert, error.code, Some(error.offset))
     }
 }
 
@@ -98,8 +102,7 @@ impl std::error::Error for CompileError {}
 
 impl fmt::Display for ConvertError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let message = error_message(self.code).unwrap_or("unknown error");
-        write!(f, "conversion error at offset {}: {message}", self.offset)
+        Error::from(*self).fmt(f)
     }
 }
 
@@ -178,5 +181,6 @@ mod tests {
             )
         );
         assert_eq!(Error::from(error).offset(), Some(2));
+        assert_eq!(Error::from(error).kind(), ErrorKind::Convert);
     }
 }

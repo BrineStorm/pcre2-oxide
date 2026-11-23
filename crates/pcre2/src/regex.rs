@@ -10,12 +10,14 @@ mod replace;
 #[cfg(test)]
 mod tests;
 
+use std::borrow::Cow;
 use std::fmt;
 use std::ops::Range;
+use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::sync::Arc;
 
 pub use builder::RegexBuilder;
-pub use captures::{CaptureLocations, Captures};
+pub use captures::{CaptureLocations, CaptureNames, Captures};
 pub use error::{Error, ErrorKind};
 pub use iter::{CaptureMatches, Matches};
 
@@ -27,7 +29,12 @@ use crate::r#match::match_pattern;
 use pool::Pool;
 
 /// One match in a subject, with the offsets of its start and end in bytes.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+///
+/// `\K` in a lookahead can make a match end before it starts, as in
+/// `(?=ab\K)` with `PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK`. Then
+/// [`start`](Match::start) is greater than [`end`](Match::end), and the
+/// match has no bytes.
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub struct Match<'s> {
     subject: &'s [u8],
     start: usize,
@@ -53,9 +60,11 @@ impl<'s> Match<'s> {
         self.end
     }
 
-    /// The offsets of the match as a range.
+    /// The offsets of the match as a range, which is empty at the start of a
+    /// match that ends before it starts. A slice of the subject by the range
+    /// never panics.
     pub fn range(&self) -> Range<usize> {
-        self.start..self.end
+        self.start..self.end.max(self.start)
     }
 
     /// The length of the match in bytes.
@@ -72,6 +81,18 @@ impl<'s> Match<'s> {
     /// `\K` in a lookahead makes, has none.
     pub fn as_bytes(&self) -> &'s [u8] {
         self.subject.get(self.start..self.end).unwrap_or_default()
+    }
+}
+
+impl fmt::Debug for Match<'_> {
+    /// The offsets and the bytes of the match, with the bytes outside
+    /// printable ASCII escaped. The rest of the subject is left out.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Match")
+            .field("start", &self.start)
+            .field("end", &self.end)
+            .field("bytes", &self.as_bytes().escape_ascii().to_string())
+            .finish()
     }
 }
 
@@ -180,11 +201,7 @@ impl Regex {
         if self.captures_read(&mut locs, subject)?.is_none() {
             return Ok(None);
         }
-        Ok(Some(Captures {
-            subject,
-            locs,
-            names: Arc::clone(&self.names),
-        }))
+        Ok(Some(Captures::new(subject, locs, &self.names)))
     }
 
     /// Searches `subject` and puts the offsets of the groups in `locs`.
@@ -208,15 +225,25 @@ impl Regex {
         if !Arc::ptr_eq(&locs.code, &self.code) {
             *locs = self.capture_locations();
         }
-        locs.matched = false;
-        locs.matched = self.search(&mut locs.data, subject, start, 0)?;
-        Ok(locs.matched.then(|| whole(&locs.data, subject)))
+        let mut guard = self.pool.get();
+        let data = guard.data();
+        let matched = self.search(data, subject, start, 0);
+        locs.set(data, matched == Ok(true));
+        Ok(matched?.then(|| whole(data, subject)))
     }
 
-    /// The name of each group, with `None` for a group without one. Slot 0
-    /// is the whole match, which has no name.
-    pub fn capture_names(&self) -> &[Option<String>] {
-        &self.names
+    /// The name of each group, with `None` for a group without one. The
+    /// first is the whole match, which has no name.
+    ///
+    /// ```
+    /// use pcre2_oxide::Regex;
+    ///
+    /// let date = Regex::new(r"(?<year>\d{4})-(\d\d)").unwrap();
+    /// let names: Vec<_> = date.capture_names().collect();
+    /// assert_eq!(names, [None, Some("year"), None]);
+    /// ```
+    pub fn capture_names(&self) -> CaptureNames<'_> {
+        CaptureNames::new(&self.names)
     }
 
     /// The number of groups with the whole match, so at least 1.
@@ -269,8 +296,8 @@ impl Regex {
         CaptureMatches::new(self, subject)
     }
 
-    /// A copy of `subject` with the first match replaced. Without a match
-    /// the copy is the subject.
+    /// The subject with the first match replaced. Without a match it is the
+    /// subject itself.
     ///
     /// The replacement has the syntax of `pcre2_substitute()`. `$1` or
     /// `${1}` is a group by number, `${name}` a group by name and `$$` a
@@ -281,17 +308,29 @@ impl Regex {
     /// use pcre2_oxide::Regex;
     ///
     /// let word = Regex::new(r"(\w+)").unwrap();
-    /// assert_eq!(word.replace(b"hi there", b"[$1]").unwrap(), b"[hi] there");
-    /// assert_eq!(word.replace_all(b"hi there", b"<$1>").unwrap(), b"<hi> <there>");
+    /// assert_eq!(&*word.replace(b"hi there", b"[$1]").unwrap(), b"[hi] there");
+    /// assert_eq!(&*word.replace_all(b"hi there", b"<$1>").unwrap(), b"<hi> <there>");
     /// ```
-    pub fn replace(&self, subject: &[u8], replacement: &[u8]) -> Result<Vec<u8>, Error> {
-        self.substitute(subject, replacement, 0)
+    pub fn replace<'s>(
+        &self,
+        subject: &'s [u8],
+        replacement: &[u8],
+    ) -> Result<Cow<'s, [u8]>, Error> {
+        replace::replace(self, subject, replacement, 0)
     }
 
-    /// A copy of `subject` with every match replaced. The matches are the
-    /// ones of [`find_iter`](Regex::find_iter).
-    pub fn replace_all(&self, subject: &[u8], replacement: &[u8]) -> Result<Vec<u8>, Error> {
-        self.substitute(subject, replacement, PCRE2_SUBSTITUTE_GLOBAL)
+    /// The subject with every match replaced. Without a match it is the
+    /// subject itself.
+    ///
+    /// The matches are the ones of [`find_iter`](Regex::find_iter). A match
+    /// that `\K` makes end before it starts gives the error
+    /// `PCRE2_ERROR_BADSUBSPATTERN`, as in `pcre2_substitute()`.
+    pub fn replace_all<'s>(
+        &self,
+        subject: &'s [u8],
+        replacement: &[u8],
+    ) -> Result<Cow<'s, [u8]>, Error> {
+        replace::replace(self, subject, replacement, PCRE2_SUBSTITUTE_GLOBAL)
     }
 
     /// A substitution with any `PCRE2_SUBSTITUTE_` and match options of
@@ -301,8 +340,9 @@ impl Regex {
     /// An error in the replacement has the kind [`ErrorKind::Substitute`]
     /// and its offset in the replacement. Any other error has the kind
     /// [`ErrorKind::Match`]. The number of substitutions and a match of the
-    /// caller with `PCRE2_SUBSTITUTE_MATCHED` need
-    /// [`raw::substitute`](crate::raw::substitute).
+    /// caller need [`raw::substitute`](crate::raw::substitute), and
+    /// `PCRE2_SUBSTITUTE_MATCHED` here gives the error `PCRE2_ERROR_NULL` of
+    /// a missing match.
     ///
     /// ```
     /// use pcre2_oxide::raw::{PCRE2_SUBSTITUTE_EXTENDED, PCRE2_SUBSTITUTE_GLOBAL};
@@ -381,53 +421,39 @@ impl fmt::Debug for Regex {
     }
 }
 
+// A panic in a search leaves the pattern as it was. The match context can
+// have callouts of the caller, but `Regex` makes none and calls none after
+// a panic in one.
+impl UnwindSafe for Regex {}
+impl RefUnwindSafe for Regex {}
+
 // A pattern and the blocks of its searches can go to other threads, as the
 // compiled code and match data of the original can.
 const _: () = {
-    const fn shared<T: Send + Sync>() {}
+    const fn shared<T: Send + Sync + UnwindSafe + RefUnwindSafe>() {}
     shared::<Regex>();
     shared::<MatchData<u8>>();
     shared::<MatchData<u16>>();
     shared::<MatchData<u32>>();
 };
 
-/// Puts a backslash before every character of `pattern` that has a meaning
-/// in a regular expression, so that the result matches `pattern` literally.
-/// `#` is among them because it starts a comment in extended mode.
+/// A pattern that matches `text` literally, with any options.
+///
+/// The text goes between `\Q` and `\E`, which PCRE2 reads as plain
+/// characters, white space of extended mode included. A `\E` in the text
+/// ends the quote, gets a backslash of its own and starts a new quote.
 ///
 /// ```
-/// use pcre2_oxide::{escape, Regex};
+/// use pcre2_oxide::{escape, Regex, RegexBuilder};
 ///
 /// let price = Regex::new(&escape("$1.50")).unwrap();
 /// assert!(price.is_match(b"costs $1.50").unwrap());
 /// assert!(!price.is_match(b"costs $1x50").unwrap());
+/// let spaced = RegexBuilder::new().extended(true).build(&escape("a b#")).unwrap();
+/// assert!(spaced.is_match(b"a b#").unwrap());
 /// ```
-pub fn escape(pattern: &str) -> String {
-    let mut quoted = String::with_capacity(pattern.len());
-    for c in pattern.chars() {
-        if matches!(
-            c,
-            '\\' | '.'
-                | '+'
-                | '*'
-                | '?'
-                | '('
-                | ')'
-                | '|'
-                | '['
-                | ']'
-                | '{'
-                | '}'
-                | '^'
-                | '$'
-                | '#'
-                | '-'
-        ) {
-            quoted.push('\\');
-        }
-        quoted.push(c);
-    }
-    quoted
+pub fn escape(text: &str) -> String {
+    format!(r"\Q{}\E", text.replace(r"\E", r"\E\\E\Q"))
 }
 
 /// The major and minor version of PCRE2 that the port follows, such as
