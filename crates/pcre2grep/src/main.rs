@@ -823,7 +823,7 @@ impl Grep {
             },
         };
         if let Some(locale) = locale {
-            let Some(tables) = pcre2_capi::tables_for_locale(&locale) else {
+            let Some(tables) = pcre2_oxide_sys::tables_for_locale(&locale) else {
                 errorln!(
                     "pcre2grep: Failed to set locale {} (obtained from {from})",
                     String::from_utf8_lossy(&locale)
@@ -841,7 +841,7 @@ impl Grep {
         {
             match &option[..] {
                 b"always" => self.do_colour = true,
-                b"auto" => self.do_colour = pcre2_capi::c_isatty(1),
+                b"auto" => self.do_colour = pcre2_oxide_sys::c_isatty(1),
                 _ => {
                     errorln!(
                         "pcre2grep: Unknown colour setting \"{}\"",
@@ -877,9 +877,9 @@ impl Grep {
                 if cfg!(windows) {
                     // Output that is no console gets escapes, and the
                     // attributes start from none.
-                    let to_console = pcre2_capi::c_isatty(1);
+                    let to_console = pcre2_oxide_sys::c_isatty(1);
                     let base = if to_console {
-                        pcre2_capi::console_attributes().unwrap_or(0)
+                        pcre2_oxide_sys::console_attributes().unwrap_or(0)
                     } else {
                         0
                     };

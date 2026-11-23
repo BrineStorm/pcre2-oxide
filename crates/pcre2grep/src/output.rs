@@ -78,10 +78,10 @@ pub fn print_match(text: &[u8], do_colour: bool, colour_string: &str, console: O
         }
         (true, Some((matched, normal))) => {
             let _ = out.flush();
-            pcre2_capi::set_console_attribute(matched);
+            pcre2_oxide_sys::set_console_attribute(matched);
             let _ = out.write_all(text);
             let _ = out.flush();
-            pcre2_capi::set_console_attribute(normal);
+            pcre2_oxide_sys::set_console_attribute(normal);
         }
         (true, None) => {
             let _ = write!(out, "\x1b[{colour_string}m");
@@ -426,9 +426,9 @@ fn program_arguments(
 /// failed, which fails the match at this point.
 fn run_program(arguments: &[Vec<u8>]) -> bool {
     let _ = out().flush();
-    let mut command = std::process::Command::new(pcre2_capi::ansi_to_os(&arguments[0]));
+    let mut command = std::process::Command::new(pcre2_oxide_sys::ansi_to_os(&arguments[0]));
     for argument in &arguments[1..] {
-        add_argument(&mut command, &pcre2_capi::ansi_to_os(argument));
+        add_argument(&mut command, &pcre2_oxide_sys::ansi_to_os(argument));
     }
     !matches!(command.status(), Ok(status) if status.success())
 }

@@ -1,18 +1,24 @@
 [package]
-name = "pcre2-capi"
-version = "0.0.0"
-description = "The C interface of PCRE2 for the pure Rust port"
+name = "pcre2-oxide-sys"
+version = "0.1.0"
+description = "The C interface of PCRE2 over the pure Rust port, a drop-in replacement for libpcre2"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-publish = false
+repository.workspace = true
+readme = "README.md"
+keywords = ["regex", "pcre", "pcre2", "ffi"]
+categories = ["text-processing", "external-ffi-bindings"]
+exclude = ["examples/race.rs"]
 
-# The crate pcre2-dll builds it as pcre2.dll or libpcre2.so.
+# The crate pcre2-oxide-sys-cdylib builds it as pcre2.dll or libpcre2.so.
 [lib]
 doctest = false
 
 [dependencies]
-pcre2-oxide = { path = "../pcre2" }
+# The interface uses items of the core that are hidden from its
+# documentation, so it takes one exact version.
+pcre2-oxide = { path = "../pcre2", version = "=0.1.0" }
 
 [features]
 # The unit tests of `pcre2test -unittest`, which only the test program

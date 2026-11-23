@@ -7,6 +7,7 @@
 //! describes them, and that is the safety contract of every function here.
 
 #![deny(unsafe_op_in_unsafe_fn)]
+#![deny(missing_docs)]
 #![allow(clippy::missing_safety_doc)]
 
 // The sizes of the structures of the original that the interface reports,

@@ -10,8 +10,9 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
 - The test driver `pcre2test`. Every test file that the RunTest script runs without JIT
   passes in full in the three widths, with the POSIX interface of `testinput18` and
   `testinput19`. `tests/PASSING.txt` records the passing tests.
-- The C interface. `pcre2-capi` has the functions of `pcre2.h` for the three widths and of
-  `pcre2posix.h`, and `pcre2-dll` builds them as `pcre2.dll`. The library asks the memory
+- The C interface. `pcre2-oxide-sys` in `crates/pcre2-capi` has the functions of `pcre2.h`
+  for the three widths and of `pcre2posix.h`, and `pcre2-oxide-sys-cdylib` in
+  `crates/pcre2-dll` builds them as `pcre2.dll`. The library asks the memory
   functions of the caller for the same blocks as the original, which
   `tests/original_memory.txt` records.
 - `pcre2grep`, with its own decoders for `.gz` and `.bz2` files. Every part of
@@ -36,8 +37,9 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
 - The core and the compat crate contain copies of `LICENCE.md` and `AUTHORS.md`. The core names
   the licence of Unicode for its tables, and `pcre2grep` the licences of zlib and bzip2 for
   its decoders.
-- `pcre2-oxide` and `pcre2-oxide-compat` 0.1.0 are ready to package. The tests of the core
-  that read the original and its corpora do nothing in an unpacked package.
+- `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and `pcre2-oxide-sys-cdylib` 0.1.0
+  are ready to package. The tests that read the original and its corpora do nothing in an
+  unpacked package. `pcre2grep` and `pcre2test` stay out of crates.io.
 - CI runs fmt, clippy, the tests on Linux and Windows, a build with Rust 1.97, Miri for the C
   interface and `cargo package`. On Linux with the French locale `testinput3` passes in full.
 
@@ -52,7 +54,7 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
 - `maint/abi_check.py` compares the C interface through ctypes with the libraries of the
   original.
 - The tests of the C interface pass under Miri with both borrow models, with
-  `cargo +nightly miri test -p pcre2-capi -p pcre2-dll` and `MIRIFLAGS=-Zmiri-tree-borrows`.
+  `cargo +nightly miri test -p pcre2-oxide-sys -p pcre2-oxide-sys-cdylib` and `MIRIFLAGS=-Zmiri-tree-borrows`.
 - `maint/driver_check.sh` runs every test file through the test program of the original and
   through the driver in the three widths and compares the outputs. `maint/run_test_bat.sh`
   runs RunTest.bat with the driver. Every test passes but test 3, which fails for the test
@@ -65,37 +67,18 @@ The port is complete. The queue prepares the first release as `pcre2-oxide` 0.1.
 
 Every step ends with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
 `cargo test` and `maint/original_memory.py --check` on the release build of `pcre2.dll`, and
-`tests/PASSING.txt` loses no test. A step marked `hard` goes to a separate agent. Steps 12
-to 15 wait for decisions of the author and stay at the end.
+`tests/PASSING.txt` loses no test. A step marked `hard` goes to a separate agent. Steps 14
+and 15 wait for decisions of the author.
 
-12. **Packages of the C interface and of `pcre2grep`.** Waits for the name of the C
-    interface crate on crates.io and for the decision whether `pcre2grep` is in the first
-    release.
-    - Files: `crates/pcre2-capi/Cargo.toml`, `crates/pcre2grep/Cargo.toml`,
-      `crates/pcre2-dll/Cargo.toml`, `crates/pcre2test/Cargo.toml`,
-      `crates/pcre2-capi/src/tests.rs:1497,1765,1772,1781`,
-      `crates/pcre2-capi/src/exports.rs`, `maint/perf_guard.py:124`.
-    - Do: The name, the metadata and the licence files as in steps 8 and 9. The C interface
-      names one exact version of the core, as it uses the hidden items. Its tests find the
-      corpora at run time, and its 82 exported functions get documentation.
-    - Check: `cargo package` for each crate, `maint/abi_check.py` and `maint/perf_guard.py`.
-13. **32-bit targets and wasm.** Waits for the decision whether the first release names
-    them.
-    - Files: `crates/pcre2/src/compile/parse_memory.rs:26`,
-      `crates/pcre2/src/match_data.rs:640-802`, `crates/pcre2/src/match_data/frames.rs:155`,
-      `crates/pcre2/src/match/callout.rs:76-78`, `.github/workflows/ci.yml`, `README.md`.
-    - Do: The core builds for 32-bit targets. The tests that compare the sizes of memory
-      requests with the 64-bit original run on 64-bit targets alone.
-    - Check: CI runs the tests of the core for `i686-unknown-linux-gnu` and builds it for
-      `wasm32-unknown-unknown`.
 14. **Credits in the README.** Waits for the wording of the author.
     - Files: `README.md`.
     - Do: The lines about the author of the port and about how the port was made.
     - Check: the author reads the text.
 15. **Release.** Waits for the word of the author.
     - Do: The repository gets the name `pcre2-oxide`. The tag `v0.1.0`, then
-      `cargo publish` for the core and after it for the compat crate. A release archive
-      with `pcre2.dll` and every licence file.
+      `cargo publish` for the core, then the compat crate, `pcre2-oxide-sys` and
+      `pcre2-oxide-sys-cdylib`. A release archive with `pcre2.dll`, `pcre2grep.exe` and every
+      licence file.
     - Check: `cargo publish --dry-run -p pcre2-oxide` passes before the upload. The page on
       docs.rs builds. A new project under `target/` builds with the crate from crates.io.
 

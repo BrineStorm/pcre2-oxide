@@ -9,7 +9,7 @@ fn licence_copies_match_the_root() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for name in ["LICENCE.md", "AUTHORS.md"] {
         let original = std::fs::read(root.join(name)).unwrap();
-        for krate in ["pcre2", "pcre2-compat"] {
+        for krate in ["pcre2", "pcre2-compat", "pcre2-capi", "pcre2-dll"] {
             let copy = std::fs::read(root.join("crates").join(krate).join(name)).unwrap();
             assert!(
                 copy == original,

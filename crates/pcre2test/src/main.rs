@@ -26,7 +26,7 @@ impl Streams for System {
         // Each piece goes out at once, as the original flushes its output
         // after each line and writes its prompts to a terminal. A failed
         // write to a closed pipe is no reason to complain.
-        if pcre2_capi::c_isatty(1) && pcre2_capi::c_write_stdout(bytes) {
+        if pcre2_oxide_sys::c_isatty(1) && pcre2_oxide_sys::c_write_stdout(bytes) {
             return;
         }
         let mut stdout = std::io::stdout().lock();
@@ -38,7 +38,7 @@ impl Streams for System {
     }
 
     fn open_error(&mut self, path: &Path, write: bool) -> Option<String> {
-        pcre2_capi::fopen_error(path, write)
+        pcre2_oxide_sys::fopen_error(path, write)
     }
 
     fn read_file(&mut self, path: &Path) -> std::io::Result<Vec<u8>> {
@@ -50,15 +50,15 @@ impl Streams for System {
     }
 
     fn stdout_is_terminal(&mut self) -> bool {
-        pcre2_capi::c_isatty(1)
+        pcre2_oxide_sys::c_isatty(1)
     }
 
     fn stderr_is_terminal(&mut self) -> bool {
-        pcre2_capi::c_isatty(2)
+        pcre2_oxide_sys::c_isatty(2)
     }
 
     fn arg_text(&mut self, arg: &std::ffi::OsString) -> Vec<u8> {
-        pcre2_capi::ansi_argument(arg)
+        pcre2_oxide_sys::ansi_argument(arg)
     }
 
     fn no_color(&mut self) -> bool {
@@ -66,8 +66,8 @@ impl Streams for System {
     }
 
     fn stdin_lines(&mut self) -> (pcre2test::LineSource<'static>, bool) {
-        if pcre2_capi::c_isatty(0) {
-            return (Box::new(pcre2_capi::c_stdin_line), true);
+        if pcre2_oxide_sys::c_isatty(0) {
+            return (Box::new(pcre2_oxide_sys::c_stdin_line), true);
         }
         (cli::lines_of(std::io::stdin().lock()), false)
     }

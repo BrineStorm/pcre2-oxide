@@ -1,13 +1,13 @@
 //! The PCRE2 port as a library for C programs, pcre2.dll or libpcre2.so,
 //! with the functions of pcre2.h for code units of 8, 16 and 32 bits and
-//! the POSIX functions. The functions come from the crate pcre2-capi.
+//! the POSIX functions. The functions come from the crate pcre2-oxide-sys.
 //!
 //! The memory that the library takes for its work comes from the memory
 //! functions of the context or the block of each call, as in the original.
 
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
-pub use pcre2_capi::exports;
+pub use pcre2_oxide_sys::exports;
 
 #[cfg(test)]
 mod tests {
@@ -16,7 +16,7 @@ mod tests {
     use std::ptr;
     use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 
-    use pcre2_capi::exports::bits8;
+    use pcre2_oxide_sys::exports::bits8;
 
     static LIVE: AtomicIsize = AtomicIsize::new(0);
     static CALLS: AtomicUsize = AtomicUsize::new(0);

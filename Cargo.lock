@@ -10,20 +10,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pcre2-capi"
-version = "0.0.0"
-dependencies = [
- "pcre2-oxide",
-]
-
-[[package]]
-name = "pcre2-dll"
-version = "0.0.0"
-dependencies = [
- "pcre2-capi",
-]
-
-[[package]]
 name = "pcre2-oxide"
 version = "0.1.0"
 
@@ -35,17 +21,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "pcre2-oxide-sys"
+version = "0.1.0"
+dependencies = [
+ "pcre2-oxide",
+]
+
+[[package]]
+name = "pcre2-oxide-sys-cdylib"
+version = "0.1.0"
+dependencies = [
+ "pcre2-oxide-sys",
+]
+
+[[package]]
 name = "pcre2grep"
 version = "0.0.0"
 dependencies = [
- "pcre2-capi",
  "pcre2-oxide",
+ "pcre2-oxide-sys",
 ]
 
 [[package]]
 name = "pcre2test"
 version = "0.0.0"
 dependencies = [
- "pcre2-capi",
  "pcre2-oxide",
+ "pcre2-oxide-sys",
 ]

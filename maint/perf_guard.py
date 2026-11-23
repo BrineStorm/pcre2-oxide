@@ -7,7 +7,7 @@ Usage:
 
 The script builds pcre2.dll from the working tree and from the base
 revision, HEAD by default, and times the same cases through both in one
-process with the example `race` of pcre2-capi. Each build is made in
+process with the example `race` of pcre2-oxide-sys. Each build is made in
 several code layouts, because the alignment of functions and loops alone
 moves the time of a short case by several percent. A case counts as slower
 when the median of its ratios over the layouts is above 1 + T, 0.05 by
@@ -76,7 +76,7 @@ def build(tree, label, layout):
     its own, as two libraries with one name load as one."""
     target = PERF / "build" / f"{layout}-{label}"
     cargo(
-        ["build", "--release", "-p", "pcre2-dll", "--target-dir", str(target)],
+        ["build", "--release", "-p", "pcre2-oxide-sys-cdylib", "--target-dir", str(target)],
         tree,
         LAYOUTS[layout],
     )
@@ -121,7 +121,7 @@ def main():
 
     tree, short = base_tree(options.base)
     print(f"base {options.base} ({short}) against the working tree, core {options.core}")
-    cargo(["build", "--release", "--example", "race", "-p", "pcre2-capi"], ROOT)
+    cargo(["build", "--release", "--example", "race", "-p", "pcre2-oxide-sys"], ROOT)
     tool = ROOT / "target" / "release" / "examples" / "race.exe"
 
     table = {}

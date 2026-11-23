@@ -42,8 +42,8 @@ fn main() -> Result<(), pcre2_oxide::Error> {
 - `pcre2-oxide-compat` with the interface of the `pcre2` crate 0.2.11, so that code written
   for it builds unchanged. A `[patch.crates-io]` entry with `crates/pcre2-patch` builds
   ripgrep with PCRE2 and without C.
-- A C interface in `crates/pcre2-capi`, which `crates/pcre2-dll` builds as a library that
-  replaces `libpcre2-8`, `libpcre2-16`, `libpcre2-32` and `libpcre2-posix`.
+- The C interface in `pcre2-oxide-sys`, which `pcre2-oxide-sys-cdylib` builds as a library
+  that replaces `libpcre2-8`, `libpcre2-16`, `libpcre2-32` and `libpcre2-posix`.
 - `pcre2grep` and the test program `pcre2test`.
 
 The port has no JIT. Every crate but the C interface forbids `unsafe` code, and no crate has

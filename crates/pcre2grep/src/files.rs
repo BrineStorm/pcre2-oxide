@@ -262,7 +262,7 @@ impl Grep {
     /// for the reason where it is at hand.
     fn open_failed(&self, pathname: &[u8], path: &Path, error: Option<&std::io::Error>) -> i32 {
         if !self.silent {
-            let reason = pcre2_capi::fopen_error(path, false)
+            let reason = pcre2_oxide_sys::fopen_error(path, false)
                 .or_else(|| error.map(strerror))
                 .unwrap_or_default();
             errorln!(
@@ -341,7 +341,7 @@ impl Grep {
         // FindFirstFile() finds for it, in the directory of the name. A
         // search that finds nothing gives a success without output.
         if cfg!(windows) && pathname.iter().any(|&c| c == b'*' || c == b'?') {
-            let Some(names) = pcre2_capi::find_files(&path) else {
+            let Some(names) = pcre2_oxide_sys::find_files(&path) else {
                 return 0;
             };
             let directory = pathname

@@ -1491,11 +1491,23 @@ fn hex(text: &str) -> Vec<u8> {
         .collect()
 }
 
+/// A corpus of the results of the original in `tests` of the workspace, or
+/// `None` in an unpacked package, which has no corpora. Inside the
+/// workspace a missing corpus is an error of the test.
+fn corpus(name: &str) -> Option<String> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    if !root.join("tests/PASSING.txt").is_file() {
+        return None;
+    }
+    let path = root.join("tests").join(name);
+    Some(std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())))
+}
+
 /// The patterns of the test files with the options they compile with,
 /// from the corpus that `maint/original_code.py` writes.
-fn corpus_patterns() -> Vec<(u32, Vec<u8>)> {
-    let corpus = include_str!("../../../tests/original_code.txt");
-    corpus
+fn corpus_patterns() -> Option<Vec<(u32, Vec<u8>)>> {
+    let corpus = corpus("original_code.txt")?;
+    let patterns = corpus
         .lines()
         .map(|line| {
             let mut fields = line.split(' ');
@@ -1504,7 +1516,8 @@ fn corpus_patterns() -> Vec<(u32, Vec<u8>)> {
             let pattern = fields.next().expect("a pattern");
             (options, hex(pattern))
         })
-        .collect()
+        .collect();
+    Some(patterns)
 }
 
 // The original takes all memory of a compilation from the memory functions
@@ -1513,7 +1526,9 @@ fn corpus_patterns() -> Vec<(u32, Vec<u8>)> {
 #[test]
 #[cfg_attr(miri, ignore = "the corpus is too long for Miri")]
 fn compiling_and_freeing_take_no_memory_of_rust() {
-    let patterns = corpus_patterns();
+    let Some(patterns) = corpus_patterns() else {
+        return;
+    };
     assert_eq!(patterns.len(), 4249);
     let (mut error, mut offset) = (0, 0);
     for (options, pattern) in &patterns {
@@ -1564,7 +1579,10 @@ fn compiling_and_freeing_take_no_memory_of_rust() {
 fn serializing_takes_no_memory_of_rust() {
     let (mut error, mut offset) = (0, 0);
     let (mut compiled, mut decoded) = (0, 0);
-    for (options, pattern) in corpus_patterns() {
+    let Some(patterns) = corpus_patterns() else {
+        return;
+    };
+    for (options, pattern) in patterns {
         // SAFETY: the pattern has its length and the pointers are valid.
         let code = unsafe {
             bits8::compile(
@@ -1765,15 +1783,19 @@ fn corpus_requests(corpus: &str, dfa: bool) -> usize {
 #[test]
 #[cfg_attr(miri, ignore = "the corpus is too long for Miri")]
 fn matching_takes_no_memory_of_rust() {
-    let corpus = include_str!("../../../tests/original_match.txt");
-    assert_eq!(corpus_requests(corpus, false), 0);
+    let Some(corpus) = corpus("original_match.txt") else {
+        return;
+    };
+    assert_eq!(corpus_requests(&corpus, false), 0);
 }
 
 #[test]
 #[cfg_attr(miri, ignore = "the corpus is too long for Miri")]
 fn dfa_matching_takes_no_memory_of_rust() {
-    let corpus = include_str!("../../../tests/original_dfa.txt");
-    assert_eq!(corpus_requests(corpus, true), 0);
+    let Some(corpus) = corpus("original_dfa.txt") else {
+        return;
+    };
+    assert_eq!(corpus_requests(&corpus, true), 0);
 }
 
 // A substitution takes its memory from the memory functions too, with its
@@ -1781,7 +1803,9 @@ fn dfa_matching_takes_no_memory_of_rust() {
 #[test]
 #[cfg_attr(miri, ignore = "the corpus is too long for Miri")]
 fn substituting_takes_no_memory_of_rust() {
-    let corpus = include_str!("../../../tests/original_substitute.txt");
+    let Some(corpus) = corpus("original_substitute.txt") else {
+        return;
+    };
     let (ccontext, mcontext) = caller_contexts();
     let (mut error, mut offset) = (0, 0);
     let mut replacements = Vec::new();

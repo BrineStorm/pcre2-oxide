@@ -32,4 +32,4 @@ path = "tests/main.rs"
 pcre2-oxide = { path = "../pcre2" }
 # The character tables of a locale come from the C library through the C
 # interface, which has the unsafe code of the port.
-pcre2-capi = { path = "../pcre2-capi", features = ["unittest"] }
+pcre2-oxide-sys = { path = "../pcre2-capi", features = ["unittest"] }

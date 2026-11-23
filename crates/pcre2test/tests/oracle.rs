@@ -94,7 +94,7 @@ fn french_locale() -> Option<&'static str> {
         FRENCH_LOCALES
             .iter()
             .copied()
-            .find(|name| pcre2_capi::tables_for_locale(name.as_bytes()).is_some())
+            .find(|name| pcre2_oxide_sys::tables_for_locale(name.as_bytes()).is_some())
     })
 }
 

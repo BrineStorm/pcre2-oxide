@@ -11,7 +11,7 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
-# Its library has the name of the one of pcre2-dll, so cargo doc of the
+# Its library has the name of the one of pcre2-oxide-sys-cdylib, so cargo doc of the
 # workspace documents only that one.
 [lib]
 doctest = false
