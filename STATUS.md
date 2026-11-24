@@ -129,6 +129,9 @@ check the fixes.
 
 ## Known gaps
 
+- A global search with `PCRE2_MATCH_INVALID_UTF` checks the subject to its end at each
+  match, as the original does without JIT. The time grows with the square of the subject
+  for `ucp` in the compat crate and for `replace_all` in that mode.
 - The frames of a match keep the layout of the 64-bit original on every target. On a
   32-bit target a frame and the counts of the heap limit are larger than in the 32-bit
   original, and the tests of memory sizes run on 64-bit targets alone. The C interface and
