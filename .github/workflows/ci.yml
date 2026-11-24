@@ -26,6 +26,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo doc --no-deps -p pcre2-oxide -p pcre2-oxide-compat -p pcre2-oxide-sys
+        env:
+          RUSTDOCFLAGS: -D warnings
 
   test-linux:
     runs-on: ubuntu-latest
