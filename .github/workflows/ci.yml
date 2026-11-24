@@ -107,7 +107,7 @@ jobs:
           node-version: 22
       - run: cargo build --release --target wasm32-unknown-unknown -p pcre2-oxide -p pcre2-oxide-compat
       - run: cargo test --release --target wasm32-wasip1 -p pcre2-oxide -p pcre2-oxide-compat --lib --tests
-      - run: cargo test --release --target wasm32-wasip1 -p pcre2test --test main -- oracle::
+      - run: "cargo test --release --target wasm32-wasip1 -p pcre2test --test main -- oracle::"
 
   msrv:
     runs-on: ubuntu-latest
