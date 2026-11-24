@@ -64,7 +64,7 @@ impl RegexBuilder {
         self
     }
 
-    /// Letters match without regard to case, `PCRE2_CASELESS`. With `ucp`
+    /// Letters match without regard to case, `PCRE2_CASELESS`. With `utf`
     /// this applies to all of Unicode.
     pub fn caseless(&mut self, yes: bool) -> &mut RegexBuilder {
         self.flag(PCRE2_CASELESS, yes)
@@ -132,15 +132,17 @@ impl RegexBuilder {
         self
     }
 
-    /// The largest number of calls of the internal match function in one
-    /// search, `pcre2_set_match_limit()`. A search that needs more fails
-    /// with `PCRE2_ERROR_MATCHLIMIT`.
+    /// The largest number of calls of the internal match function at one
+    /// start position, `pcre2_set_match_limit()`. A search that needs more
+    /// fails with `PCRE2_ERROR_MATCHLIMIT`. The count starts again at each
+    /// position, so a search of a long subject can make many times as many
+    /// calls.
     pub fn match_limit(&mut self, limit: u32) -> &mut RegexBuilder {
         self.match_limit = Some(limit);
         self
     }
 
-    /// The deepest nesting of backtracking in one search,
+    /// The deepest nesting of backtracking at one start position,
     /// `pcre2_set_depth_limit()`. A search that goes deeper fails with
     /// `PCRE2_ERROR_DEPTHLIMIT`.
     pub fn depth_limit(&mut self, limit: u32) -> &mut RegexBuilder {

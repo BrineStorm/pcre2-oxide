@@ -209,6 +209,7 @@ impl CompileContext {
     }
 
     /// The character tables and the stack guard of the context.
+    #[doc(hidden)]
     pub fn parts(&self) -> CompileParts<'_> {
         CompileParts {
             tables: self.tables.as_deref().unwrap_or(&DEFAULT_TABLES),
@@ -341,6 +342,7 @@ impl<U: CodeUnit> MatchContext<U> {
     }
 
     /// The settings of the context with its functions, for a match.
+    #[doc(hidden)]
     pub fn settings(&self) -> MatchSettings<'_, U> {
         MatchSettings {
             offset_limit: self.offset_limit,

@@ -9,6 +9,7 @@ limit counts as a vulnerability.
 
 A search can take time that grows exponentially with the subject, as in every backtracking
 engine. That is expected behaviour, and a program that searches with patterns from outside
-sets the limits of `RegexBuilder`.
+sets the limits of `RegexBuilder`. The match and depth limits count at each start position of a
+search, so its work also grows with the length of the subject.
 
 Fixes go to the latest release.

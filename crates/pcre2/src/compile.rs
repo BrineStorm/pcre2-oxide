@@ -599,6 +599,7 @@ impl<U: CodeUnit> RealCode<'_, U> {
 /// in a block of the C interface.
 pub trait Compiled<U: CodeUnit> {
     /// The contents of the compiled pattern.
+    #[doc(hidden)]
     fn real_code(&self) -> RealCode<'_, U>;
 }
 

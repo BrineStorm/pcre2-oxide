@@ -120,12 +120,22 @@ pub mod config {
 
 /// The memory functions of a caller, `pcre2_memctl` of the original.
 pub mod memory {
-    pub use crate::memory::*;
+    pub use crate::memory::Heap;
+    // The memory of a caller, which the C interface implements. Not part of
+    // the API and outside semver.
+    #[doc(hidden)]
+    pub use crate::memory::{Block, Chain, HeapBlock, HeapChain, Memory, LINK_BYTES};
 }
 
 /// The block that a match fills in.
 pub mod match_data {
-    pub use crate::match_data::*;
+    pub use crate::match_data::MatchData;
+    // The parts of a match that the C interface and pcre2test read. Not
+    // part of the API and outside semver.
+    #[doc(hidden)]
+    pub use crate::match_data::{
+        mark_name, Frames, InternalBlocks, Outcome, Results, Word, WORD_BYTES,
+    };
 }
 
 /// The POSIX interface, `pcre2posix.h` of the original.

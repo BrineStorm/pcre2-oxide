@@ -34,12 +34,18 @@ mod substring;
 #[cfg(any(test, feature = "unittest"))]
 mod unittest;
 
+// Helpers of pcre2test and pcre2grep, which share the C runtime and the
+// locales of the interface. They are not part of the API and are outside
+// semver.
+#[doc(hidden)]
 pub use libc::{
     ansi_argument, ansi_to_os, c_isatty, c_stdin_line, c_write_stdout, console_attributes,
     find_files, fopen_error, set_console_attribute,
 };
+#[doc(hidden)]
 pub use locale::tables_for_locale;
 #[cfg(feature = "unittest")]
+#[doc(hidden)]
 pub use unittest::unittest;
 
 #[cfg(test)]

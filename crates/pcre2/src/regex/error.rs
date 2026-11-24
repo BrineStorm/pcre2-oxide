@@ -25,8 +25,10 @@ pub enum ErrorKind {
 /// An error of PCRE2.
 ///
 /// The number is the one of the original. A compile error has a positive
-/// number below 200 and the offset in the pattern at which it was found.
-/// The other errors have the negative `PCRE2_ERROR_` numbers of `raw`.
+/// number from 101 and the offset in the pattern at which it was found. A
+/// pattern that is no valid UTF has a negative `PCRE2_ERROR_UTF` number
+/// instead. The other errors have the negative `PCRE2_ERROR_` numbers of
+/// `raw`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error {
     kind: ErrorKind,

@@ -53,6 +53,7 @@ const SUBSTITUTE_OPTIONS: u32 = PCRE2_SUBSTITUTE_EXTENDED
 /// What a substitute callout function gets,
 /// `pcre2_substitute_callout_block` of the original.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct SubstituteCalloutBlock<'a, U: CodeUnit = u8> {
     /// The version of the block, which is 0.
     pub version: u32,

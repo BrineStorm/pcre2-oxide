@@ -43,6 +43,8 @@
 //!   that is no valid UTF-8 in UTF mode.
 //! - Without UTF mode a character is one byte. [`RegexBuilder::utf`] or
 //!   `(*UTF)` at the start of the pattern makes it read UTF-8.
+//! - A compiled pattern has at most 65535 bytes of code, as in the default
+//!   build of the original. A larger one fails to compile with error 120.
 //! - After an empty match the next search starts at the same place and must
 //!   find some bytes there, as Perl does. So `a*` on `baaab` finds four
 //!   matches, one of them the empty match at 4 after `aaa`.
@@ -54,7 +56,9 @@
 //! A pattern that a user types can make a search run for a very long time.
 //! [`RegexBuilder::match_limit`], [`RegexBuilder::depth_limit`] and
 //! [`RegexBuilder::heap_limit`] bound the work of one search, which then
-//! fails with an error. The defaults of the original are high, with a match
+//! fails with an error. The match and depth limits count at each start
+//! position, so the work of a search also grows with the length of the
+//! subject. The defaults of the original are high, with a match
 //! limit of ten million and a heap limit of 20 GB. A pattern may also lower
 //! them with `(*LIMIT_MATCH=n)` and the like, and never raise them.
 //!
