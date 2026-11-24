@@ -109,6 +109,12 @@ check the fixes.
 - In an expanded pattern on the last line of a file without a newline, which ends with `]{`
   or a repeat count, the original scans on into what a longer line before left in its
   buffer. The driver stops at the end of the line.
+- A change of case in a replacement reads the code units of its group alone. After `\C`
+  in UTF a group can end inside a character, and the original reads the rest of the
+  character past the group, past the subject too when the group ends there.
+- A match after `\C` in UTF can end before the offset where its search started. The
+  original asserts that this never happens. The global search of the port ends there,
+  where it would go back.
 - The bytes of padding between the names and the lists of characters are zero. The
   original leaves them as the memory had them.
 

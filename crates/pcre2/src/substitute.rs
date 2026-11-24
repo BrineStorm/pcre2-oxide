@@ -1997,6 +1997,17 @@ mod tests {
     }
 
     #[test]
+    fn a_case_change_reads_the_units_of_the_group_alone() {
+        // `\C` takes half of "é". The original reads the rest of the
+        // character past the group, here 0xa9 of the subject, and gives "É"
+        // and "©". The port reads the group alone.
+        let half =
+            |replacement: &[u8]| sub(br"(*UTF)\C", "é".as_bytes(), GLOBAL | EXTENDED, replacement);
+        assert_eq!(half(br"\U$0"), done(2, b"\xc3\x80\xc2\xa9"));
+        assert_eq!(half(br"\l$0"), done(2, b"\xc3\xa0\xc2\xa9"));
+    }
+
+    #[test]
     fn a_replacement_in_utf_mode_must_be_valid() {
         let code = compile(b"a", PCRE2_UTF, None).unwrap();
         let mut data = MatchData::from_pattern(&code);

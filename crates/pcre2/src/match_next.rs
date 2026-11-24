@@ -47,6 +47,14 @@ pub fn next_match<U: CodeUnit, P: Compiled<U> + ?Sized, D: Results<U> + ?Sized>(
     let (start, end) = (match_data.ovector()[0], match_data.ovector()[1]);
     let length = match_data.subject_length().min(subject.len());
 
+    // The original asserts that a match never ends before its start offset.
+    // `\C` in UTF can start a search inside a character, and a step back
+    // then ends the match before it. The next search would go back, so the
+    // global search ends.
+    if end < start_offset {
+        return None;
+    }
+
     // `\K` in a lookaround can give a match that ends at the start offset
     // and is not empty. It makes no progress, so the search moves on.
     if start != start_offset && end == start_offset {
@@ -119,5 +127,26 @@ mod tests {
             PCRE2_ERROR_NOMATCH
         );
         assert_eq!(next_match(&data, &code, b"ab"), None);
+    }
+
+    #[test]
+    fn a_match_that_ends_before_its_start_has_no_next_one() {
+        // After `\C` the second search starts inside "é", and the lookahead
+        // steps back to the start of the character.
+        let code = compile(
+            br"\C?(?!x)",
+            PCRE2_UTF,
+            Some(&{
+                let mut context = crate::context::CompileContext::new();
+                context.set_compile_extra_options(PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK);
+                context
+            }),
+        )
+        .unwrap();
+        let subject = "éx".as_bytes();
+        let mut data = MatchData::from_pattern(&code);
+        assert!(match_pattern(&code, subject, 1, PCRE2_NO_UTF_CHECK, &mut data, None) > 0);
+        assert!(data.ovector()[1] < 1);
+        assert_eq!(next_match(&data, &code, subject), None);
     }
 }

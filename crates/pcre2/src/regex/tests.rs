@@ -313,6 +313,15 @@ fn iterators_give_the_matches_of_a_global_search() {
     assert_eq!(all(&behind, b"aaa"), [(0, 1), (0, 1), (1, 2), (2, 3)]);
     let first = ahead.find_iter(b"abab").next().unwrap().unwrap();
     assert_eq!(first.as_bytes(), b"");
+    // After `\C` a search can start inside a character and end before its
+    // start. The iterators end there.
+    let half = build(r"\C?(?!x)", |b| {
+        b.utf(true).extra_options(PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK)
+    });
+    assert_eq!(all(&half, "éx".as_bytes()).len(), 2);
+    assert_eq!(half.captures_iter("éx".as_bytes()).count(), 2);
+    let bytes = build(r"\C+\C\C*?", |b| b.utf(true));
+    assert!(bytes.find_iter("😀".as_bytes()).count() < 5);
 }
 
 #[test]
