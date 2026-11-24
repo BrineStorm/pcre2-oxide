@@ -7,7 +7,9 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use pcre2_oxide::raw::{PCRE2_ERROR_JIT_BADOPTION, PCRE2_MATCH_INVALID_UTF, PCRE2_UCP, PCRE2_UTF};
+use pcre2_oxide::raw::{
+    PCRE2_ERROR_JIT_BADOPTION, PCRE2_MATCH_INVALID_UTF, PCRE2_NO_UTF_CHECK, PCRE2_UCP, PCRE2_UTF,
+};
 
 use crate::error::Error;
 
@@ -553,6 +555,8 @@ impl<'i> std::ops::Index<&'i str> for Captures<'_> {
 struct Progress {
     last_end: usize,
     last_match: Option<usize>,
+    /// A search found a match, so a UTF subject is valid.
+    checked: bool,
 }
 
 impl Progress {
@@ -560,6 +564,7 @@ impl Progress {
         Progress {
             last_end: 0,
             last_match: None,
+            checked: false,
         }
     }
 
@@ -583,20 +588,33 @@ impl Progress {
     }
 
     /// The next item of an iterator over `subject`. `search` finds the
-    /// first match from an offset, and `item` makes the item of a match.
+    /// first match from an offset with options of `pcre2_match()`, and
+    /// gives the match with its item.
     fn next<'s, T>(
         &mut self,
         subject: &'s [u8],
-        mut search: impl FnMut(usize) -> Result<Option<(Match<'s>, T)>, Error>,
+        mut search: impl FnMut(usize, u32) -> Result<Option<(Match<'s>, T)>, Error>,
     ) -> Option<Result<T, Error>> {
         while self.last_end <= subject.len() {
-            match search(self.last_end) {
+            // The first search checks a UTF subject to its end, so the later
+            // ones skip the check, as pcre2_substitute() does. An offset in
+            // the middle of a character still gets the check and its error.
+            let inside = subject
+                .get(self.last_end)
+                .is_some_and(|&byte| byte & 0xc0 == 0x80);
+            let options = if self.checked && !inside {
+                PCRE2_NO_UTF_CHECK
+            } else {
+                0
+            };
+            match search(self.last_end, options) {
                 Err(err) => {
                     self.stop(subject);
                     return Some(Err(err));
                 }
                 Ok(None) => return None,
                 Ok(Some((m, item))) => {
+                    self.checked = true;
                     if self.advance(&m) {
                         return Some(Ok(item));
                     }
@@ -619,8 +637,12 @@ impl<'s> Iterator for Matches<'_, 's> {
 
     fn next(&mut self) -> Option<Result<Match<'s>, Error>> {
         let (re, subject) = (self.re, self.subject);
-        self.progress.next(subject, |start| {
-            Ok(re.find_at(subject, start)?.map(|m| (m, m)))
+        self.progress.next(subject, |start, options| {
+            let found = re.inner.find_at_options(subject, start, options)?;
+            Ok(found.map(|m| {
+                let m = Match::of(subject, m);
+                (m, m)
+            }))
         })
     }
 }
@@ -637,10 +659,12 @@ impl<'s> Iterator for CaptureMatches<'_, 's> {
 
     fn next(&mut self) -> Option<Result<Captures<'s>, Error>> {
         let (re, subject) = (self.re, self.subject);
-        self.progress.next(subject, |start| {
+        self.progress.next(subject, |start, options| {
             let mut locs = re.capture_locations();
-            let found = re.captures_read_at(&mut locs, subject, start)?;
-            Ok(found.map(|m| (m, re.captures_of(subject, locs))))
+            let found =
+                re.inner
+                    .captures_read_at_options(&mut locs.inner, subject, start, options)?;
+            Ok(found.map(|m| (Match::of(subject, m), re.captures_of(subject, locs))))
         })
     }
 }

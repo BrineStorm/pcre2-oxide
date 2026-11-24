@@ -178,9 +178,22 @@ impl Regex {
     /// The first match in `subject` from the offset `start`. A start past
     /// the end of the subject gives the error `PCRE2_ERROR_BADOFFSET`.
     pub fn find_at<'s>(&self, subject: &'s [u8], start: usize) -> Result<Option<Match<'s>>, Error> {
+        self.find_at_options(subject, start, 0)
+    }
+
+    /// `find_at` with options of `pcre2_match()`. The iterators of
+    /// `pcre2-oxide-compat` pass `PCRE2_NO_UTF_CHECK` after the first
+    /// search. Not part of the API and outside semver.
+    #[doc(hidden)]
+    pub fn find_at_options<'s>(
+        &self,
+        subject: &'s [u8],
+        start: usize,
+        options: u32,
+    ) -> Result<Option<Match<'s>>, Error> {
         let mut guard = self.pool.get();
         let data = guard.data();
-        if !self.search(data, subject, start, 0)? {
+        if !self.search(data, subject, start, options)? {
             return Ok(None);
         }
         Ok(Some(whole(data, subject)))
@@ -222,12 +235,25 @@ impl Regex {
         subject: &'s [u8],
         start: usize,
     ) -> Result<Option<Match<'s>>, Error> {
+        self.captures_read_at_options(locs, subject, start, 0)
+    }
+
+    /// `captures_read_at` with options of `pcre2_match()`, as
+    /// `find_at_options`. Not part of the API and outside semver.
+    #[doc(hidden)]
+    pub fn captures_read_at_options<'s>(
+        &self,
+        locs: &mut CaptureLocations,
+        subject: &'s [u8],
+        start: usize,
+        options: u32,
+    ) -> Result<Option<Match<'s>>, Error> {
         if !Arc::ptr_eq(&locs.code, &self.code) {
             *locs = self.capture_locations();
         }
         let mut guard = self.pool.get();
         let data = guard.data();
-        let matched = self.search(data, subject, start, 0);
+        let matched = self.search(data, subject, start, options);
         locs.set(data, matched == Ok(true));
         Ok(matched?.then(|| whole(data, subject)))
     }
