@@ -986,7 +986,7 @@ mod tests {
         let words = |frame: &Frame| -> Vec<u64> {
             frame[FIELDS..TAIL]
                 .iter()
-                .map(|word| word.whole() as u64)
+                .map(|word| pair(word.low(), word.high()))
                 .collect()
         };
         assert_eq!(words(&frame), [7, 8, pair(1, u32::MAX), pair(0x10ffff, 3)]);
@@ -1033,7 +1033,10 @@ mod tests {
         // The count of words of the places is in the half of word 3 that
         // is padding in the original.
         view.set_extra(17);
-        let words: Vec<u64> = frame.iter().map(|word| word.whole() as u64).collect();
+        let words: Vec<u64> = frame
+            .iter()
+            .map(|word| pair(word.low(), word.high()))
+            .collect();
         let bytes = u64::from(u32::from_ne_bytes([5, 6, 7, 8]));
         assert_eq!(words[..FIELDS], [1, 2, pair(3, 4), pair(bytes as u32, 17)]);
         assert_eq!(words[FIELDS..TAIL], [0; 4]);

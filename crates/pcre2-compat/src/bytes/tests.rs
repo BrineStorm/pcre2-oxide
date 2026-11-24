@@ -311,6 +311,7 @@ fn errors_of_the_match_limit() {
 }
 
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "no threads in wasm")]
 fn a_regex_is_shared_by_threads_and_clones() {
     fn shareable<T: Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSafe>() {}
     shareable::<Regex>();

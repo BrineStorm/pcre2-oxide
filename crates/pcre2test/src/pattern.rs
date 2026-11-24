@@ -298,7 +298,7 @@ impl<U: CodeUnit> Session<'_, U> {
             }
             let tables = match &self.locale_tables {
                 Some((name, tables)) if *name == locale => Some(tables.clone()),
-                _ => pcre2_oxide_sys::tables_for_locale(&locale).map(Arc::new),
+                _ => crate::sys::tables_for_locale(&locale).map(Arc::new),
             };
             let Some(tables) = tables else {
                 let mut message = b"** Failed to set locale \"".to_vec();

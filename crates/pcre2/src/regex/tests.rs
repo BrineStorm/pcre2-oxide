@@ -138,6 +138,7 @@ fn search_from_offset() {
 }
 
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "no threads in wasm")]
 fn search_from_threads() {
     let regex = Regex::new("(\\d+)-(\\d+)").unwrap();
     let copy = regex.clone();
@@ -473,6 +474,7 @@ fn debug_leaves_out_the_subject() {
 }
 
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "a panic aborts in wasm")]
 fn a_panic_leaves_the_pattern_usable() {
     let regex = Regex::new("a").unwrap();
     let result = std::panic::catch_unwind(|| {

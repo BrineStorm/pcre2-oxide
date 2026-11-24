@@ -2623,6 +2623,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(target_pointer_width = "64"),
+        ignore = "sizes of the 64-bit original"
+    )]
     fn a_match_takes_the_memory_of_the_original() {
         use crate::memory::tests::Recorder;
         // The traces are those of the original in tests/original_memory.txt,

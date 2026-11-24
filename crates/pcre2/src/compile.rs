@@ -2010,6 +2010,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "no threads in wasm")]
     fn deep_nesting_fits_a_stack_of_one_megabyte() {
         let run = |open: &'static [u8], depth: usize, limit: u32| {
             std::thread::Builder::new()

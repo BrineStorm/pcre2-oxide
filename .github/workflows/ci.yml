@@ -70,6 +70,45 @@ jobs:
           cargo build --release -p pcre2-oxide-sys-cdylib
           python -I maint/original_memory.py --check target/release/pcre2.dll --failures --kinds compile,context,convert,copy,dfa,match,matchdata,pattern,serialize,substitute,substring,tables
 
+  # The library, the compat crate and the driver on a 32-bit target. The C
+  # interface follows the 64-bit build of the original and stays out.
+  test-i686:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_I686_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+      CARGO_TARGET_I686_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C linker-flavor=ld.lld
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone the original
+        run: git clone --depth 1 --branch "$PCRE2_TAG" -c core.autocrlf=false https://github.com/PCRE2Project/pcre2 upstream
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i686-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release --target i686-unknown-linux-musl -p pcre2-oxide -p pcre2-oxide-compat -p pcre2test
+
+  # Wasm has no threads and no processes, so the driver runs the test files
+  # of the original alone.
+  test-wasm:
+    runs-on: ubuntu-latest
+    env:
+      # Cargo runs a test in the folder of its package.
+      CARGO_TARGET_WASM32_WASIP1_RUNNER: node --no-warnings ${{ github.workspace }}/maint/wasi_run.mjs
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone the original
+        run: git clone --depth 1 --branch "$PCRE2_TAG" -c core.autocrlf=false https://github.com/PCRE2Project/pcre2 upstream
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1, wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: cargo build --release --target wasm32-unknown-unknown -p pcre2-oxide -p pcre2-oxide-compat
+      - run: cargo test --release --target wasm32-wasip1 -p pcre2-oxide -p pcre2-oxide-compat --lib --tests
+      - run: cargo test --release --target wasm32-wasip1 -p pcre2test --test main -- oracle::
+
   msrv:
     runs-on: ubuntu-latest
     steps:

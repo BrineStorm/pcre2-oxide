@@ -156,12 +156,12 @@ mod tests {
     #[test]
     fn a_word_has_its_parts_at_the_addresses_of_the_original() {
         let mut word = Word::default();
-        word.set_whole(0x1122_3344_5566_7788);
-        assert_eq!(word.whole(), 0x1122_3344_5566_7788);
+        let value = 0x1122_3344_5566_7788_u64 as usize;
+        word.set_whole(value);
+        assert_eq!(word.whole(), value);
         // A pair of `uint32_t` lies in the order of the addresses.
         let halves = |word: &Word| {
-            let bytes = (word.whole() as u64).to_ne_bytes();
-            let (low, high) = bytes.split_at(4);
+            let (low, high) = word.0.split_at(4);
             (
                 u32::from_ne_bytes(low.try_into().unwrap()),
                 u32::from_ne_bytes(high.try_into().unwrap()),

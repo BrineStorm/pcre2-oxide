@@ -34,6 +34,7 @@ mod pattern;
 mod posix;
 mod printint;
 mod substitute;
+pub mod sys;
 mod tables;
 mod timing;
 

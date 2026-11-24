@@ -141,8 +141,12 @@ pub(super) fn esc(escape: i32) -> u32 {
 /// arrays of the original on its stack, and the lists of its passes for the
 /// first levels of a pattern. The stack is too small for a part of the
 /// compiler that calls itself for each nested group, so the tests of deep
-/// patterns show that no part does.
+/// patterns show that no part does. Wasm has no threads, and the test runs
+/// on its stack of 1 MiB.
 pub(crate) fn with_small_stack<R: Send>(run: impl FnOnce() -> R + Send) -> R {
+    if cfg!(target_family = "wasm") {
+        return run();
+    }
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(512 << 10)

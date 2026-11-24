@@ -44,6 +44,10 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
   unpacked package. `pcre2grep` and `pcre2test` stay out of crates.io.
 - CI runs fmt, clippy, the tests on Linux and Windows, a build with Rust 1.97, Miri for the C
   interface and `cargo package`. On Linux with the French locale `testinput3` passes in full.
+- The core, the compat crate and `pcre2test` run on 32-bit targets and on wasm. On
+  `i686-unknown-linux-musl` and `wasm32-wasip1` every test file passes in full in the three
+  widths, and CI runs both. Wasm has no threads, so the tests of threads and of small stacks
+  are skipped there. The core and the compat crate build for `wasm32-unknown-unknown`.
 
 ## Checks
 
@@ -119,6 +123,11 @@ check the fixes.
 
 ## Known gaps
 
+- The frames of a match keep the layout of the 64-bit original on every target. On a
+  32-bit target a frame and the counts of the heap limit are larger than in the 32-bit
+  original, and the tests of memory sizes run on 64-bit targets alone. The C interface and
+  `pcre2grep` follow the 64-bit little-endian build of the original. On other targets
+  `pcre2test` knows only the C locale and has no `-unittest`.
 - With `\=memory` the driver models the addresses that the heap of C gives, so that a
   request after a return that was not shown finds the stale entry of `my_malloc()` as the
   original does. The heap reuses an address depending on its history, so a long file may

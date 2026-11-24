@@ -144,6 +144,10 @@ fn corpus_cases<U: CodeUnit>(corpus: &str) -> usize {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_pointer_width = "64"),
+    ignore = "sizes of the 64-bit original"
+)]
 fn first_pass_asks_for_the_memory_of_the_original() {
     let Some(root) = crate::tests_workspace::root() else {
         return;
@@ -228,6 +232,10 @@ fn corpus_patterns<U: CodeUnit>(corpus: &str, patterns: &[(u32, Vec<u8>)]) -> us
 }
 
 #[test]
+#[cfg_attr(
+    not(target_pointer_width = "64"),
+    ignore = "sizes of the 64-bit original"
+)]
 fn patterns_of_the_corpus_of_code_ask_for_the_memory_of_the_original() {
     let Some(root) = crate::tests_workspace::root() else {
         return;
@@ -759,6 +767,10 @@ fn room_of_the_parsed_pattern_counts_large_characters_twice_in_32_bits() {
 // pcre2_compile.c, EXIT and HAD_ERROR. The requests are the ones of the
 // original, read from its library.
 #[test]
+#[cfg_attr(
+    not(target_pointer_width = "64"),
+    ignore = "sizes of the 64-bit original"
+)]
 fn blocks_of_the_first_pass_go_back_in_the_order_of_the_original() {
     // A parsed pattern, a list of names and the lengths of the groups
     // that all need a block.
@@ -790,6 +802,10 @@ fn blocks_of_the_first_pass_go_back_in_the_order_of_the_original() {
 // pcre2_compile.c, "top_nest". The requests are the ones of the original,
 // read from its libraries.
 #[test]
+#[cfg_attr(
+    not(target_pointer_width = "64"),
+    ignore = "sizes of the 64-bit original"
+)]
 fn nest_stack_of_the_first_pass_takes_no_memory_of_the_caller() {
     fn check<U: CodeUnit>(most: usize, events: &str) {
         let mut context = CompileContext::new();

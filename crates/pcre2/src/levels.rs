@@ -518,6 +518,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "no threads in wasm")]
     fn a_deep_pass_runs_on_a_small_stack() {
         let run = || round_trip::<_, 64>(2048, 5000, &Heap).len();
         let thread = std::thread::Builder::new()

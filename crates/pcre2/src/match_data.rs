@@ -635,6 +635,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(target_pointer_width = "64"),
+        ignore = "sizes of the 64-bit original"
+    )]
     fn a_block_makes_the_requests_of_the_original() {
         // `pcre2_match_data_create()` asks for 120 bytes and 16 for each
         // pair, and `pcre2_match_data_free()` gives the frames, the copy
@@ -664,6 +668,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(target_pointer_width = "64"),
+        ignore = "sizes of the 64-bit original"
+    )]
     fn the_buffer_of_frames_is_renewed_and_grows_like_the_original() {
         let memory = Recorder::default();
         let mut data = MatchData::<u8, _>::new_in(1, memory.clone()).unwrap();
@@ -718,6 +726,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(target_pointer_width = "64"),
+        ignore = "sizes of the 64-bit original"
+    )]
     fn the_copy_of_a_subject_goes_back_before_the_next_match() {
         let memory = Recorder::default();
         let mut data = MatchData::<u8, _>::new_in(1, memory.clone()).unwrap();
@@ -789,6 +801,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(target_pointer_width = "64"),
+        ignore = "sizes of the 64-bit original"
+    )]
     fn a_copy_of_a_block_has_its_results_and_no_frames() {
         let memory = Recorder::default();
         let mut data = MatchData::<u8, _>::new_in(2, memory.clone()).unwrap();

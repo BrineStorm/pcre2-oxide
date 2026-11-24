@@ -32,10 +32,10 @@ static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
 static TRACE: AtomicU64 = AtomicU64::new(0);
 static SIZES: [AtomicU64; 32] = [const { AtomicU64::new(0) }; 32];
 
-fn note(size: usize) {
+fn note(size: u64) {
     let at = TRACE.load(Ordering::Relaxed);
     if at > 0 && (at as usize) <= SIZES.len() {
-        SIZES[at as usize - 1].store(size as u64, Ordering::Relaxed);
+        SIZES[at as usize - 1].store(size, Ordering::Relaxed);
         TRACE.store(at + 1, Ordering::Relaxed);
     }
 }
@@ -44,7 +44,7 @@ fn note(size: usize) {
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-        note(layout.size());
+        note(layout.size() as u64);
         unsafe { System.alloc(layout) }
     }
 
@@ -54,7 +54,7 @@ unsafe impl GlobalAlloc for Counting {
 
     unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-        note(size + (1 << 40));
+        note(size as u64 + (1 << 40));
         unsafe { System.realloc(block, layout, size) }
     }
 }

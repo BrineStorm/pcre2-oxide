@@ -33,7 +33,7 @@ impl Streams for Recorded {
 
     fn open_error(&mut self, path: &Path, write: bool) -> Option<String> {
         // The cases open no output file that exists.
-        pcre2_oxide_sys::fopen_error(&self.testdata.join(path), write)
+        pcre2test::sys::fopen_error(&self.testdata.join(path), write)
     }
 
     fn read_file(&mut self, path: &Path) -> std::io::Result<Vec<u8>> {

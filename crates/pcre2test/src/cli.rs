@@ -185,7 +185,7 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
                     Mode::Bits16 => 16,
                     Mode::Bits32 => 32,
                 };
-                if let Err(failure) = pcre2_oxide_sys::unittest(width) {
+                if let Err(failure) = crate::sys::unittest(width) {
                     let text = format!(
                         "pcre2test: Unit test error in {failure}
 "

@@ -22,8 +22,9 @@ pub(crate) const NAMED_GROUP_LIST_SIZE: usize = 20;
 /// each group, `GROUPINFO_DEFAULT_SIZE`.
 pub(crate) const GROUPINFO_DEFAULT_SIZE: usize = 256;
 
-// The requests for the list of names have the sizes of the original.
-const _: () = assert!(size_of::<NamedGroup>() == 16);
+// The requests for the list of names have the sizes of the original, where
+// `named_group` is a pointer and eight bytes.
+const _: () = assert!(size_of::<NamedGroup>() == size_of::<usize>() + 8);
 
 /// The count of elements that the parsed pattern gets room for,
 /// `parsed_size_needed` of `pcre2_compile()` with `max_parsed_pattern()`.
@@ -354,6 +355,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(target_pointer_width = "64"),
+        ignore = "sizes of the 64-bit original"
+    )]
     fn a_list_of_names_moves_to_blocks_that_double() {
         let memory = Recorder::default();
         let mut first = [NamedGroup::default(); NAMED_GROUP_LIST_SIZE];
@@ -378,6 +383,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(target_pointer_width = "64"),
+        ignore = "sizes of the 64-bit original"
+    )]
     fn a_list_of_names_without_memory_keeps_what_it_has() {
         let memory = Recorder {
             budget: Some(1),

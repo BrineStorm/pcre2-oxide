@@ -94,7 +94,7 @@ fn french_locale() -> Option<&'static str> {
         FRENCH_LOCALES
             .iter()
             .copied()
-            .find(|name| pcre2_oxide_sys::tables_for_locale(name.as_bytes()).is_some())
+            .find(|name| pcre2test::sys::tables_for_locale(name.as_bytes()).is_some())
     })
 }
 
@@ -167,7 +167,7 @@ struct FileResult {
 }
 
 /// The recorded passes of one test file.
-#[derive(Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 struct Record {
     full: bool,
     /// Inclusive ranges of input lines. Both ends start a test, and every
@@ -451,6 +451,10 @@ fn original_test_suite() {
         if suite.input == "testinput3" {
             let Some(locale) = french_locale() else {
                 println!("{name}: no French locale, skipped as by RunTest");
+                // The record of a system with the locale stays.
+                if let Some(record) = recorded.get(name) {
+                    current.insert(name.clone(), record.clone());
+                }
                 continue;
             };
             input = with_locale(&input, locale);
