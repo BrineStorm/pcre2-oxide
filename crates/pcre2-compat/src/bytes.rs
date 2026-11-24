@@ -126,7 +126,7 @@ impl RegexBuilder {
         if c.utf {
             builder.utf(true);
         }
-        let inner = builder.build(pattern)?;
+        let inner = builder.build(pattern).map_err(Error::core)?;
         // pcre2_jit_compile.c, pcre2_jit_compile(), the answer of a build
         // without JIT.
         if let JitChoice::Always = c.jit {
@@ -319,7 +319,7 @@ impl Regex {
     /// When `start` is past the end of `subject`.
     pub fn is_match_at(&self, subject: &[u8], start: usize) -> Result<bool, Error> {
         check_start(subject, start);
-        Ok(self.inner.is_match_at(subject, start)?)
+        self.inner.is_match_at(subject, start).map_err(Error::core)
     }
 
     /// The first match in `subject` from offset `start`. The bytes before
@@ -330,7 +330,7 @@ impl Regex {
     /// When `start` is past the end of `subject`.
     pub fn find_at<'s>(&self, subject: &'s [u8], start: usize) -> Result<Option<Match<'s>>, Error> {
         check_start(subject, start);
-        let found = self.inner.find_at(subject, start)?;
+        let found = self.inner.find_at(subject, start).map_err(Error::core)?;
         Ok(found.map(|m| Match::of(subject, m)))
     }
 
@@ -360,7 +360,8 @@ impl Regex {
         if locs.len() == self.captures_len() {
             let found = self
                 .inner
-                .captures_read_at(&mut locs.inner, subject, start)?;
+                .captures_read_at(&mut locs.inner, subject, start)
+                .map_err(Error::core)?;
             return Ok(found.map(|m| Match::of(subject, m)));
         }
         // The `pcre2` crate searches with the locations of another pattern
@@ -368,7 +369,10 @@ impl Regex {
         // group past their end makes pcre2_match() return 0, which that
         // crate refuses with this panic.
         let mut fresh = self.inner.capture_locations();
-        let found = self.inner.captures_read_at(&mut fresh, subject, start)?;
+        let found = self
+            .inner
+            .captures_read_at(&mut fresh, subject, start)
+            .map_err(Error::core)?;
         if found.is_some() {
             let top = (0..fresh.len()).rev().find(|&i| fresh.get(i).is_some());
             assert!(
@@ -638,7 +642,10 @@ impl<'s> Iterator for Matches<'_, 's> {
     fn next(&mut self) -> Option<Result<Match<'s>, Error>> {
         let (re, subject) = (self.re, self.subject);
         self.progress.next(subject, |start, options| {
-            let found = re.inner.find_at_options(subject, start, options)?;
+            let found = re
+                .inner
+                .find_at_options(subject, start, options)
+                .map_err(Error::core)?;
             Ok(found.map(|m| {
                 let m = Match::of(subject, m);
                 (m, m)
@@ -661,9 +668,10 @@ impl<'s> Iterator for CaptureMatches<'_, 's> {
         let (re, subject) = (self.re, self.subject);
         self.progress.next(subject, |start, options| {
             let mut locs = re.capture_locations();
-            let found =
-                re.inner
-                    .captures_read_at_options(&mut locs.inner, subject, start, options)?;
+            let found = re
+                .inner
+                .captures_read_at_options(&mut locs.inner, subject, start, options)
+                .map_err(Error::core)?;
             Ok(found.map(|m| (Match::of(subject, m), re.captures_of(subject, locs))))
         })
     }

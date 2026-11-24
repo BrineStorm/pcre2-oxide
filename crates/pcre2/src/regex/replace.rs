@@ -114,6 +114,11 @@ fn run(
     }
     if rc >= 0 {
         buffer.truncate(length);
+        // A result much shorter than the room it got gives the rest back,
+        // so that a kept result does not hold twice the subject.
+        if buffer.capacity() / 2 > length {
+            buffer.shrink_to_fit();
+        }
         return Ok(buffer);
     }
     let in_replacement = |offset| Error::new(ErrorKind::Substitute, rc, offset);

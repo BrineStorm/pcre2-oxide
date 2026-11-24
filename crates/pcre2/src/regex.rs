@@ -110,7 +110,9 @@ pub struct Regex {
     code: Arc<Code>,
     names: Arc<[Option<String>]>,
     context: Option<Arc<MatchContext>>,
-    pool: Pool,
+    // The shards of the pool take more than a kibibyte, and a regex stays
+    // small to move with it on the heap.
+    pool: Box<Pool>,
 }
 
 impl Regex {
@@ -132,7 +134,7 @@ impl Regex {
         let code = Arc::new(code);
         Regex {
             pattern: pattern.into(),
-            pool: Pool::new(Arc::clone(&code)),
+            pool: Box::new(Pool::new(Arc::clone(&code))),
             names: captures::capture_names(&code),
             code,
             context,
@@ -436,7 +438,7 @@ impl Clone for Regex {
             code: Arc::clone(&self.code),
             names: Arc::clone(&self.names),
             context: self.context.clone(),
-            pool: Pool::new(Arc::clone(&self.code)),
+            pool: Box::new(Pool::new(Arc::clone(&self.code))),
         }
     }
 }
@@ -463,7 +465,8 @@ const _: () = {
     shared::<MatchData<u32>>();
 };
 
-/// A pattern that matches `text` literally, with any options.
+/// A pattern that matches `text` literally, with any options except
+/// `PCRE2_LITERAL`, which reads the quote itself as text.
 ///
 /// The text goes between `\Q` and `\E`, which PCRE2 reads as plain
 /// characters, white space of extended mode included. A `\E` in the text

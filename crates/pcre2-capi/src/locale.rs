@@ -131,7 +131,18 @@ mod crt {
 
     /// Sets the locale for the types of characters, `LC_CTYPE`.
     pub fn set_ctype_locale(name: &CStr) -> bool {
-        const LC_CTYPE: c_int = if cfg!(target_os = "linux") { 0 } else { 2 };
+        // glibc, musl, bionic and the C library of Solaris number it 0, the
+        // BSDs, macOS and the C runtime of Windows 2.
+        const LC_CTYPE: c_int = if cfg!(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "solaris",
+            target_os = "illumos"
+        )) {
+            0
+        } else {
+            2
+        };
         // SAFETY: the name ends with a zero.
         unsafe { !setlocale(LC_CTYPE, name.as_ptr()).is_null() }
     }

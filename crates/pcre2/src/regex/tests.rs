@@ -562,3 +562,8 @@ fn groups_of_many_matches_share_one_block() {
     let copy = all[5].clone();
     assert_eq!(&copy[1], b"a");
 }
+
+#[test]
+fn a_regex_is_small_to_move() {
+    assert!(std::mem::size_of::<Regex>() <= 8 * std::mem::size_of::<usize>());
+}

@@ -93,8 +93,8 @@ mod error;
 mod extuni;
 mod find;
 mod find_bracket;
-// The passes of the compiler and the matchers move to these lists step by
-// step, until then the lists serve their tests alone.
+// The internals that pcre2test and the C interface read, as pcre2test of
+// the original reads pcre2_internal.h.
 mod internal;
 mod levels;
 mod r#match;
