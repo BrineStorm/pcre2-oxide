@@ -63,6 +63,19 @@ dependencies outside the standard library.
 
 [STATUS.md](STATUS.md) lists the deliberate differences from the original.
 
+## Platforms
+
+CI tests the library on 64-bit Linux and Windows, on 32-bit x86 Linux
+(`i686-unknown-linux-musl`) and on WebAssembly (`wasm32-wasip1` under Node). The test files of
+PCRE2 10.49 pass on each of them for code units of 8, 16 and 32 bits. The test of a French
+locale runs on 64-bit targets alone. The crate also builds for `wasm32-unknown-unknown`, which
+shares that code and has no test run of its own.
+
+Limits and memory sizes follow the 64-bit build of PCRE2 on every target, so a heap limit
+stops a search at the same point everywhere. Serialized patterns use the 64-bit little-endian
+format. The C interface and `pcre2grep` build for 64-bit little-endian targets alone.
+Big-endian targets are untested.
+
 ## Speed
 
 Through the C interface the port takes 0.90 of the time of the original built without JIT,
