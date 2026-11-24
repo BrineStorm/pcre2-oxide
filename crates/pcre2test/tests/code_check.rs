@@ -318,6 +318,10 @@ fn code_of_the_port_passes_in_every_width() {
 }
 
 #[test]
+#[cfg_attr(
+    target_family = "wasm",
+    ignore = "runs each case in a thread of its own"
+)]
 fn damaged_patterns_that_pass_the_check_run_without_a_panic() {
     let corpus = corpus("tests/original_match.txt");
     let mut failures = Vec::new();
