@@ -28,6 +28,7 @@ use crate::internal::*;
 use crate::match_data::{MatchData, Outcome, WORD_BYTES};
 use crate::memory::{Block, Memory};
 use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF};
+use crate::utf::UtfError;
 use engine::*;
 use frame::unset_captures;
 use hot::{first_look, FirstLook};
@@ -73,11 +74,44 @@ pub fn match_in<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     settings: &MatchSettings<'_, U>,
     data: &mut D,
 ) -> i32 {
-    match_with(code, None, subject, start_offset, options, settings, data)
+    let scan = &mut UtfScan::default();
+    match_with(
+        code,
+        None,
+        subject,
+        start_offset,
+        options,
+        settings,
+        data,
+        scan,
+    )
 }
 
-/// `match_in()` for the pattern of prepared parts. A substitution matches
-/// again and again with them.
+/// `match_in()` with what a check of the subject found before, for the
+/// matches of a global search. Each one updates `scan`.
+pub(crate) fn match_scan<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
+    code: &P,
+    subject: &[U],
+    start_offset: usize,
+    options: u32,
+    settings: &MatchSettings<'_, U>,
+    data: &mut D,
+    scan: &mut UtfScan,
+) -> i32 {
+    match_with(
+        code,
+        None,
+        subject,
+        start_offset,
+        options,
+        settings,
+        data,
+        scan,
+    )
+}
+
+/// `match_scan()` for the pattern of prepared parts. A substitution
+/// matches again and again with them.
 #[inline(always)]
 pub(crate) fn match_prepared<U: CodeUnit, D: Frames + Results<U>>(
     prepared: &Prepared<'_, U>,
@@ -86,6 +120,7 @@ pub(crate) fn match_prepared<U: CodeUnit, D: Frames + Results<U>>(
     options: u32,
     settings: &MatchSettings<'_, U>,
     data: &mut D,
+    scan: &mut UtfScan,
 ) -> i32 {
     match_with(
         prepared.re,
@@ -95,12 +130,14 @@ pub(crate) fn match_prepared<U: CodeUnit, D: Frames + Results<U>>(
         options,
         settings,
         data,
+        scan,
     )
 }
 
 /// A match with or without prepared parts, which leaves the code of an
 /// error in the block of results.
 #[inline(always)]
+#[allow(clippy::too_many_arguments)]
 fn match_with<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     code: &'a P,
     prepared: Option<&Prepared<'a, U>>,
@@ -109,6 +146,7 @@ fn match_with<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     options: u32,
     settings: &MatchSettings<'_, U>,
     data: &mut D,
+    scan: &mut UtfScan,
 ) -> i32 {
     match run_match(
         code,
@@ -118,12 +156,54 @@ fn match_with<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         options,
         settings,
         data,
+        scan,
     ) {
         Ok(rc) => rc,
         Err(rc) => {
             data.set_rc(rc);
             rc
         }
+    }
+}
+
+/// What a check of a UTF subject found from an offset to its end. A global
+/// search keeps it over the subject that it borrows, so that a match with
+/// `PCRE2_MATCH_INVALID_UTF`, which is always checked, does not check the
+/// rest of the subject again. The original does at each call of
+/// `pcre2_match()`, and the time of a global search grows with the square
+/// of the subject. Not part of the API and outside semver.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UtfScan {
+    /// The address and the length of the subject of the last check, and
+    /// the offset where it started.
+    from: Option<(usize, usize, usize)>,
+    /// The first bad character from that offset, by its offset in the
+    /// subject.
+    error: Option<UtfError>,
+}
+
+impl UtfScan {
+    /// `valid_utf()` of the subject from `at`, with the offset of a bad
+    /// character in the whole subject. A check from a character between
+    /// the start of the last one and its first bad character finds that
+    /// character again, so its answer serves.
+    fn check<U: CodeUnit>(&mut self, subject: &[U], at: usize) -> Result<(), UtfError> {
+        let key = (subject.as_ptr().addr(), subject.len());
+        if let Some((addr, length, from)) = self.from {
+            let starts = at == from || subject.get(at).is_none_or(|&cu| !U::not_first_cu(cu));
+            let before = self.error.is_none_or(|error| at < error.offset);
+            if (addr, length) == key && from <= at && starts && before {
+                return self.error.map_or(Ok(()), Err);
+            }
+        }
+        let result = U::valid_utf(&subject[at..]).map_err(|error| UtfError {
+            offset: at + error.offset,
+            ..error
+        });
+        self.from = Some((key.0, key.1, at));
+        self.error = result.err();
+        result
     }
 }
 
@@ -180,6 +260,7 @@ impl<'a, U: CodeUnit> Prepared<'a, U> {
 /// of cargo keeps the `None` at run time and a short match pays about 20
 /// instructions more.
 #[inline(always)]
+#[allow(clippy::too_many_arguments)]
 fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     code: &'a P,
     prepared: Option<&Prepared<'a, U>>,
@@ -188,6 +269,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     options: u32,
     settings: &MatchSettings<'_, U>,
     data: &mut D,
+    scan: &mut UtfScan,
 ) -> Result<i32, i32> {
     let re = code.real_code();
     let original_options = options;
@@ -268,8 +350,8 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
                 check_subject = back_char(subject, check_subject - 1);
             }
         }
-        while let Err(error) = U::valid_utf(&subject[check_subject..]) {
-            startchar = check_subject + error.offset;
+        while let Err(error) = scan.check(subject, check_subject) {
+            startchar = error.offset;
             data.set_startchar(startchar);
             if !allow_invalid {
                 return Err(error.code);
@@ -2820,7 +2902,13 @@ mod tests {
                         let expected =
                             match_in(&code, subject, offset, options, &settings, &mut single);
                         let rc = match_prepared(
-                            &prepared, subject, offset, options, &settings, &mut ready,
+                            &prepared,
+                            subject,
+                            offset,
+                            options,
+                            &settings,
+                            &mut ready,
+                            &mut UtfScan::default(),
                         );
                         let at = (pattern, options, offset);
                         assert_eq!(rc, expected, "{at:?}");
@@ -2853,7 +2941,10 @@ mod tests {
         let free = MatchContext::new();
         let mut run = |subject: &[u8], offset, options, context: &MatchContext| {
             let settings = context.settings();
-            match_prepared(&prepared, subject, offset, options, &settings, &mut data)
+            let scan = &mut UtfScan::default();
+            match_prepared(
+                &prepared, subject, offset, options, &settings, &mut data, scan,
+            )
         };
         assert_eq!(run(b"a", 0, 0, &free), PCRE2_ERROR_INTERNAL);
         assert_eq!(run(b"a", 0, 0, &tight), PCRE2_ERROR_INTERNAL);
@@ -2868,7 +2959,86 @@ mod tests {
         // With the newline in place the heap limit is the error.
         let prepared = Prepared::new(&re);
         let settings = tight.settings();
-        let rc = match_prepared(&prepared, b"a", 0, 0, &settings, &mut data);
+        let scan = &mut UtfScan::default();
+        let rc = match_prepared(&prepared, b"a", 0, 0, &settings, &mut data, scan);
         assert_eq!(rc, PCRE2_ERROR_HEAPLIMIT);
+    }
+
+    /// The answers of a search that keeps the check of its subject from the
+    /// searches before equal those of searches that check it each time.
+    fn kept_check_answers<U: CodeUnit>(subjects: &[Vec<U>]) {
+        let patterns = [
+            r"\w+",
+            r"\b",
+            r".",
+            r"(?<=\w)\b",
+            r"(?<=ab|\x{100})c?",
+            r"(?<=.{3})x|$",
+        ];
+        let options = PCRE2_UTF | PCRE2_MATCH_INVALID_UTF;
+        let settings = MatchSettings::default();
+        for pattern in patterns {
+            let units: Vec<U> = pattern.chars().map(|c| U::from_u32(c.into())).collect();
+            let code = compile(&units, options, None).unwrap();
+            for subject in subjects {
+                let mut fresh = MatchData::from_pattern(&code);
+                let mut kept = MatchData::from_pattern(&code);
+                let mut scan = UtfScan::default();
+                // The offsets go forward as in a global search, then back,
+                // where the check is made again.
+                let length = subject.len();
+                for offset in (0..=length).chain((0..=length).rev()) {
+                    let expected = match_in(&code, subject, offset, 0, &settings, &mut fresh);
+                    let rc = match_scan(&code, subject, offset, 0, &settings, &mut kept, &mut scan);
+                    let at = (pattern, U::WIDTH, offset);
+                    assert_eq!(rc, expected, "{at:?}");
+                    assert_eq!(kept.ovector(), fresh.ovector(), "{at:?}");
+                    assert_eq!(kept.startchar(), fresh.startchar(), "{at:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_kept_check_of_bad_utf_gives_the_answers_of_the_original() {
+        let narrow: [&[u8]; 4] = [
+            b"ab\xffcd\x80\xc4\x80c ab\xe0\x80x",
+            b"\x80\x80abc\xc4\x80c",
+            b"abc\xc4",
+            b"ab\xc4\x80cab\xff\xffabc",
+        ];
+        kept_check_answers::<u8>(&narrow.map(<[u8]>::to_vec));
+        let wide = |units: &[u32]| units.iter().map(|&unit| unit as u16).collect::<Vec<_>>();
+        kept_check_answers::<u16>(&[
+            wide(&[0x61, 0x62, 0xd800, 0x63, 0xdc00, 0x100, 0x63, 0x20, 0x78]),
+            wide(&[0xdc00, 0x61, 0x62, 0x63, 0xd83d, 0xde00, 0x61, 0xd800]),
+        ]);
+        kept_check_answers::<u32>(&[
+            vec![0x61, 0x62, 0x110000, 0x63, 0xd800, 0x100, 0x63, 0x78],
+            vec![0xdfff, 0x61, 0x62, 0x63, 0x78, 0x61, 0x62, 0xffff_ffff],
+        ]);
+    }
+
+    #[test]
+    fn a_check_of_the_same_subject_serves_later_offsets() {
+        let subject = b"ab\xffcd\xc4\x80e".to_vec();
+        let mut scan = UtfScan::default();
+        let first_bad = |result: Result<(), UtfError>| result.unwrap_err().offset;
+        assert_eq!(first_bad(scan.check(&subject, 0)), 2);
+        assert_eq!(first_bad(scan.check(&subject, 1)), 2);
+        assert_eq!(scan.from.map(|(_, _, from)| from), Some(0));
+        // At the bad character and past it the check is made again.
+        assert_eq!(first_bad(scan.check(&subject, 2)), 2);
+        assert_eq!(scan.from.map(|(_, _, from)| from), Some(2));
+        assert_eq!(scan.check(&subject, 3), Ok(()));
+        assert_eq!(scan.check(&subject, 8), Ok(()));
+        assert_eq!(scan.from.map(|(_, _, from)| from), Some(3));
+        // An offset inside a character and another subject start a new
+        // check.
+        assert_eq!(first_bad(scan.check(&subject, 6)), 6);
+        assert_eq!(scan.from.map(|(_, _, from)| from), Some(6));
+        let other = subject.clone();
+        assert_eq!(first_bad(scan.check(&other, 0)), 2);
+        assert_eq!(scan.from.map(|(_, _, from)| from), Some(0));
     }
 }

@@ -128,6 +128,10 @@ pub use regex::{
     Match, Matches, Regex, RegexBuilder,
 };
 
+// For the iterators of `pcre2-oxide-compat`. Not part of the API.
+#[doc(hidden)]
+pub use r#match::UtfScan;
+
 // The modules of the crate name the items of `raw` from the root, as they did
 // before the C interface moved there.
 #[allow(unused_imports)]

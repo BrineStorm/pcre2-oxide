@@ -23,9 +23,9 @@ pub use iter::{CaptureMatches, Matches};
 
 use crate::compile::Code;
 use crate::consts::*;
-use crate::context::MatchContext;
+use crate::context::{MatchContext, MatchSettings};
 use crate::match_data::MatchData;
-use crate::r#match::match_pattern;
+use crate::r#match::{match_scan, UtfScan};
 use pool::Pool;
 
 /// One match in a subject, with the offsets of its start and end in bytes.
@@ -160,7 +160,7 @@ impl Regex {
     /// Lookbehinds and `\b` see the bytes before `start`.
     pub fn is_match_at(&self, subject: &[u8], start: usize) -> Result<bool, Error> {
         let mut guard = self.pool.get();
-        self.search(guard.data(), subject, start, 0)
+        self.search(guard.data(), subject, start, 0, &mut UtfScan::default())
     }
 
     /// The first match in `subject`.
@@ -180,10 +180,11 @@ impl Regex {
     /// The first match in `subject` from the offset `start`. A start past
     /// the end of the subject gives the error `PCRE2_ERROR_BADOFFSET`.
     pub fn find_at<'s>(&self, subject: &'s [u8], start: usize) -> Result<Option<Match<'s>>, Error> {
-        self.find_at_options(subject, start, 0)
+        self.find_at_options(subject, start, 0, &mut UtfScan::default())
     }
 
-    /// `find_at` with options of `pcre2_match()`. The iterators of
+    /// `find_at` with options of `pcre2_match()` and the check of the
+    /// subject that the search before made. The iterators of
     /// `pcre2-oxide-compat` pass `PCRE2_NO_UTF_CHECK` after the first
     /// search. Not part of the API and outside semver.
     #[doc(hidden)]
@@ -192,10 +193,11 @@ impl Regex {
         subject: &'s [u8],
         start: usize,
         options: u32,
+        scan: &mut UtfScan,
     ) -> Result<Option<Match<'s>>, Error> {
         let mut guard = self.pool.get();
         let data = guard.data();
-        if !self.search(data, subject, start, options)? {
+        if !self.search(data, subject, start, options, scan)? {
             return Ok(None);
         }
         Ok(Some(whole(data, subject)))
@@ -237,7 +239,7 @@ impl Regex {
         subject: &'s [u8],
         start: usize,
     ) -> Result<Option<Match<'s>>, Error> {
-        self.captures_read_at_options(locs, subject, start, 0)
+        self.captures_read_at_options(locs, subject, start, 0, &mut UtfScan::default())
     }
 
     /// `captures_read_at` with options of `pcre2_match()`, as
@@ -249,13 +251,14 @@ impl Regex {
         subject: &'s [u8],
         start: usize,
         options: u32,
+        scan: &mut UtfScan,
     ) -> Result<Option<Match<'s>>, Error> {
         if !Arc::ptr_eq(&locs.code, &self.code) {
             *locs = self.capture_locations();
         }
         let mut guard = self.pool.get();
         let data = guard.data();
-        let matched = self.search(data, subject, start, options);
+        let matched = self.search(data, subject, start, options, scan);
         locs.set(data, matched == Ok(true));
         Ok(matched?.then(|| whole(data, subject)))
     }
@@ -397,15 +400,13 @@ impl Regex {
         subject: &[u8],
         start: usize,
         options: u32,
+        scan: &mut UtfScan,
     ) -> Result<bool, Error> {
-        let rc = match_pattern(
-            &*self.code,
-            subject,
-            start,
-            options,
-            data,
-            self.context.as_deref(),
-        );
+        let settings = self
+            .context
+            .as_deref()
+            .map_or_else(MatchSettings::default, MatchContext::settings);
+        let rc = match_scan(&*self.code, subject, start, options, &settings, data, scan);
         match rc {
             PCRE2_ERROR_NOMATCH => Ok(false),
             rc if rc >= 0 => Ok(true),

@@ -8,6 +8,7 @@ use super::{whole, Captures, Error, Match, Regex};
 use crate::consts::PCRE2_NO_UTF_CHECK;
 use crate::match_data::MatchData;
 use crate::match_next::next_match;
+use crate::r#match::UtfScan;
 
 /// The place of a global search in its subject.
 struct Walk<'r, 's> {
@@ -16,6 +17,8 @@ struct Walk<'r, 's> {
     /// The start offset and the options of the next search. There is none
     /// after the last match and after an error.
     next: Option<(usize, u32)>,
+    /// The check of the subject that the last search made.
+    scan: UtfScan,
 }
 
 impl fmt::Debug for Walk<'_, '_> {
@@ -36,6 +39,7 @@ impl<'r, 's> Walk<'r, 's> {
             regex,
             subject,
             next: Some((0, 0)),
+            scan: UtfScan::default(),
         }
     }
 
@@ -44,7 +48,10 @@ impl<'r, 's> Walk<'r, 's> {
     /// pcre2_substitute.c, pcre2_substitute() with `PCRE2_SUBSTITUTE_GLOBAL`.
     fn step(&mut self, data: &mut MatchData) -> Option<Result<Match<'s>, Error>> {
         let (start, options) = self.next.take()?;
-        match self.regex.search(data, self.subject, start, options) {
+        match self
+            .regex
+            .search(data, self.subject, start, options, &mut self.scan)
+        {
             Ok(true) => {
                 // The first search starts at offset 0 and checks a UTF
                 // subject to its end. The later ones skip the check, as in

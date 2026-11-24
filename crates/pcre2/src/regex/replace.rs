@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use super::{match_error, Error, ErrorKind, Regex};
 use crate::consts::*;
 use crate::match_data::MatchData;
+use crate::r#match::UtfScan;
 use crate::substitute::substitute as raw_substitute;
 use crate::utf::valid_utf;
 
@@ -40,7 +41,7 @@ pub(super) fn replace<'s>(
     }
     let mut guard = regex.pool.get();
     let data = guard.data();
-    if !regex.search(data, subject, 0, 0)? {
+    if !regex.search(data, subject, 0, 0, &mut UtfScan::default())? {
         return Ok(Cow::Borrowed(subject));
     }
     let options = options | PCRE2_SUBSTITUTE_MATCHED;

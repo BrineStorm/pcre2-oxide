@@ -25,7 +25,7 @@ use crate::match_data::{mark_name, Frames, InternalBlocks, MatchData, Results};
 use crate::match_next::next_match;
 use crate::memory::Heap;
 use crate::name_table::NameTable;
-use crate::r#match::{match_prepared, Prepared};
+use crate::r#match::{match_prepared, Prepared, UtfScan};
 use crate::substring::{substring_length_bynumber, substring_nametable_scan};
 use crate::ucd::{ucd_chartype, ucd_othercase, UCP_GENTYPE, UCP_L, UCP_LL, UCP_LU, UCP_ND};
 use std::borrow::BorrowMut;
@@ -1197,6 +1197,9 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
         // match and serves the ones after it. The match context is read
         // for each match, as in the original.
         let mut prepared = None;
+        // The subject stays the same, so a check of it that a match with
+        // PCRE2_MATCH_INVALID_UTF makes serves the matches after it.
+        let mut scan = UtfScan::default();
         loop {
             let rc = if use_existing_match {
                 use_existing_match = false;
@@ -1211,6 +1214,7 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
                     options | goptions,
                     mcontext,
                     match_data,
+                    &mut scan,
                 )
             };
             // The subject needs one check only.

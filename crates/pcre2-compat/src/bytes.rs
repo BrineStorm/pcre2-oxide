@@ -10,6 +10,7 @@ use std::sync::Arc;
 use pcre2_oxide::raw::{
     PCRE2_ERROR_JIT_BADOPTION, PCRE2_MATCH_INVALID_UTF, PCRE2_NO_UTF_CHECK, PCRE2_UCP, PCRE2_UTF,
 };
+use pcre2_oxide::UtfScan;
 
 use crate::error::Error;
 
@@ -561,6 +562,8 @@ struct Progress {
     last_match: Option<usize>,
     /// A search found a match, so a UTF subject is valid.
     checked: bool,
+    /// The check of the subject that the last search made.
+    scan: UtfScan,
 }
 
 impl Progress {
@@ -569,6 +572,7 @@ impl Progress {
             last_end: 0,
             last_match: None,
             checked: false,
+            scan: UtfScan::default(),
         }
     }
 
@@ -597,7 +601,7 @@ impl Progress {
     fn next<'s, T>(
         &mut self,
         subject: &'s [u8],
-        mut search: impl FnMut(usize, u32) -> Result<Option<(Match<'s>, T)>, Error>,
+        mut search: impl FnMut(usize, u32, &mut UtfScan) -> Result<Option<(Match<'s>, T)>, Error>,
     ) -> Option<Result<T, Error>> {
         while self.last_end <= subject.len() {
             // The first search checks a UTF subject to its end, so the later
@@ -611,7 +615,7 @@ impl Progress {
             } else {
                 0
             };
-            match search(self.last_end, options) {
+            match search(self.last_end, options, &mut self.scan) {
                 Err(err) => {
                     self.stop(subject);
                     return Some(Err(err));
@@ -641,10 +645,10 @@ impl<'s> Iterator for Matches<'_, 's> {
 
     fn next(&mut self) -> Option<Result<Match<'s>, Error>> {
         let (re, subject) = (self.re, self.subject);
-        self.progress.next(subject, |start, options| {
+        self.progress.next(subject, |start, options, scan| {
             let found = re
                 .inner
-                .find_at_options(subject, start, options)
+                .find_at_options(subject, start, options, scan)
                 .map_err(Error::core)?;
             Ok(found.map(|m| {
                 let m = Match::of(subject, m);
@@ -666,11 +670,11 @@ impl<'s> Iterator for CaptureMatches<'_, 's> {
 
     fn next(&mut self) -> Option<Result<Captures<'s>, Error>> {
         let (re, subject) = (self.re, self.subject);
-        self.progress.next(subject, |start, options| {
+        self.progress.next(subject, |start, options, scan| {
             let mut locs = re.capture_locations();
             let found = re
                 .inner
-                .captures_read_at_options(&mut locs.inner, subject, start, options)
+                .captures_read_at_options(&mut locs.inner, subject, start, options, scan)
                 .map_err(Error::core)?;
             Ok(found.map(|m| (Match::of(subject, m), re.captures_of(subject, locs))))
         })
