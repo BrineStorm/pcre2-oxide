@@ -75,6 +75,20 @@ enum Stop {
     NoMemory,
 }
 
+impl<U: CodeUnit> Session<'_, U> {
+    /// Doubles `dbuffer_size` until `needlen` bytes fit, as pcre2test.c
+    /// does before each realloc() of `dbuffer`.
+    fn grow_dbuffer(&mut self, needlen: usize) {
+        while needlen >= self.dbuffer_size {
+            self.dbuffer_size = if self.dbuffer_size < usize::MAX / 2 {
+                self.dbuffer_size * 2
+            } else {
+                needlen + 1
+            };
+        }
+    }
+}
+
 fn hex_value(c: u8) -> u32 {
     u32::from(c.to_ascii_lowercase()) - if c.is_ascii_digit() { 0x30 } else { 0x61 - 10 }
 }
@@ -190,6 +204,7 @@ impl<U: CodeUnit> Session<'_, U> {
 
         // The size in bytes that the subject can need. A repeat adds to it.
         let mut needlen = ((end - start) + 1) * unit_bytes;
+        self.grow_dbuffer(needlen);
         let mut start_rep: Option<usize> = None;
         let mut p = start;
 
@@ -234,6 +249,23 @@ impl<U: CodeUnit> Session<'_, U> {
                     return Stop::Dropped;
                 }
                 needlen += replen * copies;
+                if needlen >= self.dbuffer_size {
+                    self.grow_dbuffer(needlen);
+                    // The subject takes the memory that the original asks
+                    // for with realloc().
+                    let room = self.dbuffer_size / unit_bytes;
+                    if q.try_reserve_exact(room.saturating_sub(q.len())).is_err() {
+                        let message = format!("pcre2test: realloc({}) failed\n", self.dbuffer_size);
+                        let on = self.colour_errors;
+                        crate::colour::coloured(
+                            &mut self.err,
+                            on,
+                            Clr::TestError,
+                            message.as_bytes(),
+                        );
+                        return Stop::NoMemory;
+                    }
+                }
                 if q.try_reserve(units * copies).is_err() {
                     return Stop::NoMemory;
                 }

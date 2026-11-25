@@ -368,6 +368,10 @@ struct Session<'a, U: CodeUnit = u8> {
     /// The size of the input buffers of the original, `pbuffer8_size`. It
     /// limits a converted pattern.
     pbuffer_size: usize,
+    /// The size of the buffer for a subject, `dbuffer_size` of the
+    /// original. It grows with the subjects and goes into the message when
+    /// a repeat in a subject does not fit into memory.
+    dbuffer_size: usize,
     /// The size in bytes of the buffer for a pattern in wide code units,
     /// `pbuffer16_size` or `pbuffer32_size`. It grows with the patterns
     /// and limits a converted pattern in the wide modes.
@@ -440,6 +444,7 @@ impl<'a, U: CodeUnit> Session<'a, U> {
             locale_tables: None,
             patstack: Vec::new(),
             pbuffer_size: PBUFFER_START_SIZE,
+            dbuffer_size: 1 << 14,
             wide_buffer_size: 0,
             posix: None,
         }

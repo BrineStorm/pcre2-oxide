@@ -140,13 +140,13 @@ check the fixes.
   `pcre2test` knows only the C locale and has no `-unittest`.
 - With `\=memory` the driver models the addresses that the heap of C gives, so that a
   request after a return that was not shown finds the stale entry of `my_malloc()` as the
-  original does. The heap reuses an address depending on its history, so a long file may
-  show the size of another block at such a return. The test files give the output of the
-  original.
-- A repeat in an expanded pattern that does not fit into memory gives the message of the
-  original with the size that the driver could not get, which depends on the memory of
-  the system.
-- At a terminal the driver reads lines like the original built without readline.
+  original does. The heap reuses an address depending on its history, so even a short file
+  may show the size of another block at such a return. The original itself gives such
+  lines differently from run to run and from one C runtime to another. The test files give
+  the output of the original.
+- At a terminal the driver reads lines like the original built with its default configure
+  options, which leave out readline and libedit. A build with one of them edits the line
+  and keeps a history.
   `-unittest` runs the unit tests of the original through the C interface and passes in
   every width. `tests/original_driver.txt`, written by
   `maint/original_driver.py`, checks the other options against the test program of the

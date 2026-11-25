@@ -253,20 +253,26 @@ impl<U: CodeUnit> Session<'_, U> {
             }
         } else if control & CTL_EXPAND != 0 {
             let tail = decoded_modifiers(&modifiers);
-            let pattern = match expand_pattern(&text, tail, &mut self.pbuffer_size) {
-                Ok(pattern) => pattern,
-                Err(ExpandError::Message(message)) => {
-                    self.cprint(Clr::TestError, message);
-                    return Ok(Outcome::Skip);
-                }
-                // The original stops when it cannot get the memory.
-                Err(ExpandError::Memory(size)) => {
-                    let message = format!("pcre2test: malloc({size}) failed\n");
-                    let on = self.colour_errors;
-                    crate::colour::coloured(&mut self.err, on, Clr::TestError, message.as_bytes());
-                    return Err(1);
-                }
-            };
+            let pattern =
+                match expand_pattern(&text, tail, &mut self.pbuffer_size, &mut system_block) {
+                    Ok(pattern) => pattern,
+                    Err(ExpandError::Message(message)) => {
+                        self.cprint(Clr::TestError, message);
+                        return Ok(Outcome::Skip);
+                    }
+                    // The original stops when it cannot get the memory.
+                    Err(ExpandError::Memory(size)) => {
+                        let message = format!("pcre2test: malloc({size}) failed\n");
+                        let on = self.colour_errors;
+                        crate::colour::coloured(
+                            &mut self.err,
+                            on,
+                            Clr::TestError,
+                            message.as_bytes(),
+                        );
+                        return Err(1);
+                    }
+                };
             // The original prints the pattern as a string, up to a zero.
             if control & CTL_INFO != 0 {
                 let end = pattern
@@ -967,6 +973,14 @@ fn decoded_modifiers(modifiers: &[u8]) -> &[u8] {
     }
 }
 
+/// A block of memory for `expand_pattern()`, or none when the system has
+/// no such memory, as `malloc()` returns NULL.
+fn system_block(size: usize) -> Option<Vec<u8>> {
+    let mut block = Vec::new();
+    block.try_reserve_exact(size).ok()?;
+    Some(block)
+}
+
 /// Expands the repeated parts of a pattern. `\[abc]{3}` stands for
 /// `abcabcabc`. A sequence that is no such repeat is copied as it is.
 ///
@@ -974,15 +988,19 @@ fn decoded_modifiers(modifiers: &[u8]) -> &[u8] {
 /// place of the closing delimiter and followed by the modifiers. A count
 /// that ends at the end of the pattern lets its scan step over that zero
 /// and go on in the modifiers, so the expansion takes `tail` into account
-/// in the same way. Its buffer doubles from `buffer_size` as it fills.
+/// in the same way. Its buffer doubles from `buffer_size` as it fills, and
+/// `block` gives the memory of each doubled size.
 fn expand_pattern(
     text: &[u8],
     tail: &[u8],
     buffer_size: &mut usize,
+    block: &mut dyn FnMut(usize) -> Option<Vec<u8>>,
 ) -> Result<Vec<u8>, ExpandError> {
     let line = [text, &[0], tail, &[0]].concat();
     let at = |index: usize| line.get(index).copied().unwrap_or(0);
     let mut pattern = Vec::new();
+    // The line buffer of the original, which grows with the pattern.
+    let mut _line_block = Vec::new();
     let mut pp = 0;
     while at(pp) != 0 {
         // Without a repeat one character is copied.
@@ -1017,22 +1035,22 @@ fn expand_pattern(
             }
         }
 
-        // The buffer doubles until the copies fit. The original asks for
-        // each doubled size and stops at the first that it cannot get,
-        // which depends on the memory of the system. The port asks for the
-        // last one alone, so that no test takes the memory of the system.
+        // The buffer doubles until the copies fit. As
+        // expand_input_buffers() in pcre2test.c, each step asks for two
+        // blocks of the doubled size, for the line and for the pattern,
+        // while the two old ones are still there. So the size that fails
+        // depends on the memory of the system as in the original.
         let total = count
             .checked_mul(length)
             .and_then(|total| total.checked_add(pattern.len()))
             .ok_or(ExpandError::Memory(buffer_size.saturating_mul(2)))?;
-        if total > *buffer_size {
-            let mut size = *buffer_size;
-            while total > size {
-                size = size.saturating_mul(2);
-            }
-            if pattern.try_reserve_exact(size - pattern.len()).is_err() {
+        while total > *buffer_size {
+            let size = buffer_size.saturating_mul(2);
+            let (Some(new_line), Some(mut new_pattern)) = (block(size), block(size)) else {
                 return Err(ExpandError::Memory(size));
-            }
+            };
+            new_pattern.extend_from_slice(&pattern);
+            (_line_block, pattern) = (new_line, new_pattern);
             *buffer_size = size;
         }
         // A repeat of nothing adds nothing, however large its count.
@@ -1055,7 +1073,7 @@ mod tests {
 
     /// Expands a pattern without modifiers after it.
     fn expand(text: &[u8]) -> Result<Vec<u8>, ExpandError> {
-        expand_pattern(text, b"", &mut 50_000)
+        expand_pattern(text, b"", &mut 50_000, &mut super::system_block)
     }
     use crate::modifiers::{CTL_MARK, JIT_DEFAULT};
     use crate::{Outcome, Session};
@@ -1351,7 +1369,13 @@ mod tests {
         // ends right after "]{" lets the scan go on in the modifiers, past
         // the zero that ends the pattern.
         let expand_with = |text: &[u8], modifiers: &[u8]| {
-            expand_pattern(text, decoded_modifiers(modifiers), &mut 50_000).unwrap()
+            expand_pattern(
+                text,
+                decoded_modifiers(modifiers),
+                &mut 50_000,
+                &mut super::system_block,
+            )
+            .unwrap()
         };
         assert_eq!(
             expand_with(b"a\\[b]{", b"expand,info,replace=]{2}x\n"),
@@ -1371,13 +1395,26 @@ mod tests {
         assert_eq!(decoded_modifiers(b""), b"");
     }
 
-    // Other systems may grant the reservation and fail while it is filled.
-    #[cfg(windows)]
     #[test]
-    fn expansion_that_does_not_fit_is_refused() {
-        let mut text = b"\\[".to_vec();
-        text.extend([b'a'; 4096]);
-        text.extend_from_slice(b"]{4294967294}");
-        assert!(matches!(expand(&text), Err(ExpandError::Memory(_))));
+    fn expansion_stops_at_the_first_doubled_size_that_does_not_fit() {
+        // A system that gives blocks up to 1 MB. The buffer doubles from
+        // 50000 to 1600000, and both blocks of each size are asked for.
+        let mut asked = Vec::new();
+        let mut block = |size: usize| {
+            asked.push(size);
+            (size <= 1 << 20).then(Vec::new)
+        };
+        let mut size = 50_000;
+        let result = expand_pattern(b"\\[ab]{500000}", b"", &mut size, &mut block);
+        assert!(matches!(result, Err(ExpandError::Memory(1_600_000))));
+        let doubled = [100_000, 200_000, 400_000, 800_000, 1_600_000];
+        let pairs: Vec<usize> = doubled.iter().flat_map(|&size| [size, size]).collect();
+        assert_eq!(asked, pairs);
+        assert_eq!(size, 800_000);
+        // With the memory the pattern is complete.
+        let mut size = 50_000;
+        let pattern = expand_pattern(b"\\[ab]{500000}", b"", &mut size, &mut super::system_block);
+        assert_eq!(pattern.map(|p| p.len()).ok(), Some(1_000_000));
+        assert_eq!(size, 1_600_000);
     }
 }
