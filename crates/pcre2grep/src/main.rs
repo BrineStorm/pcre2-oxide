@@ -721,7 +721,7 @@ impl Grep {
             files::pattern_lines(&content, MAXPATLEN + 20, self.posix_pattern_file)
         {
             if !self.posix_pattern_file {
-                while line.last().is_some_and(u8::is_ascii_whitespace) {
+                while line.last().is_some_and(options::is_space) {
                     line = &line[..line.len() - 1];
                 }
             }
@@ -1050,7 +1050,7 @@ impl Grep {
             };
             for line in content.split_inclusive(|&c| c == b'\n') {
                 let mut name = line;
-                while name.last().is_some_and(u8::is_ascii_whitespace) {
+                while name.last().is_some_and(options::is_space) {
                     name = &name[..name.len() - 1];
                 }
                 if !name.is_empty() {

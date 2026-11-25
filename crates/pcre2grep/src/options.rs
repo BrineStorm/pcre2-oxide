@@ -524,10 +524,12 @@ pub fn help() -> String {
 /// `decode_number()`. A number may have spaces before it and K or M after
 /// it. A malformed number ends the program.
 pub fn decode_number(data: &[u8], op: &Item, longop: bool) -> u64 {
-    let mut i = data.iter().take_while(|c| c.is_ascii_whitespace()).count();
-    let mut n: u64 = 0;
+    let mut i = data.iter().take_while(|c| is_space(c)).count();
+    // The original counts in an `unsigned long`, which has 32 bits on
+    // Windows and wraps there.
+    let mut n: std::ffi::c_ulong = 0;
     while let Some(&c) = data.get(i).filter(|c| c.is_ascii_digit()) {
-        n = n.wrapping_mul(10).wrapping_add(u64::from(c - b'0'));
+        n = n.wrapping_mul(10).wrapping_add((c - b'0').into());
         i += 1;
     }
     match data.get(i).map(u8::to_ascii_uppercase) {
@@ -557,7 +559,12 @@ pub fn decode_number(data: &[u8], op: &Item, longop: bool) -> u64 {
         }
         exit(usage(2));
     }
-    n
+    n.into()
+}
+
+/// `isspace()` of the C locale, which counts the vertical tab too.
+pub fn is_space(c: &u8) -> bool {
+    matches!(c, b' ' | b'\t'..=b'\r')
 }
 
 /// Finds a long option by its name, the part of an argument after `--`.

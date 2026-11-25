@@ -126,6 +126,30 @@ fn the_standard_input_after_patterns_from_it_is_at_its_end() {
     assert_eq!((stdout.as_str(), code), ("(standard input):1\n", Some(0)));
 }
 
+/// Numbers of options and lines of a file of patterns skip and trim the
+/// spaces of `isspace()`, the vertical tab too.
+#[test]
+fn a_vertical_tab_is_a_space() {
+    let (_, stdout, code) = run(&["-A", "\x0b1", "a"], b"a\nb\nc\n");
+    assert_eq!((stdout.as_str(), code), ("a\nb\n", Some(0)));
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let file = dir.join("vt_pattern.txt");
+    std::fs::write(&file, "a\x0b\n").unwrap();
+    let (_, stdout, code) = run(&["-f", file.to_str().unwrap()], b"a\nb\n");
+    assert_eq!((stdout.as_str(), code), ("a\n", Some(0)));
+}
+
+/// A count of lines is an `unsigned long` of C, which has 32 bits on
+/// Windows, so a larger number wraps there.
+#[cfg(windows)]
+#[test]
+fn counts_of_lines_wrap_at_32_bits_on_windows() {
+    for (count, lines) in [("4294967297", "a\nb\n"), ("4096M", "a\n")] {
+        let (_, stdout, code) = run(&["-A", count, "a"], b"a\nb\nc\n");
+        assert_eq!((stdout.as_str(), code), (lines, Some(0)));
+    }
+}
+
 /// On Windows the last part of a path for --include and --exclude follows
 /// the last `/` alone, and a directory read as a file is first tested as a
 /// file that is not regular.

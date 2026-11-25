@@ -167,4 +167,7 @@ check the fixes.
   feature `msvcrt` reads that of `msvcrt.dll` for the programs of MinGW that use it. A
   program with a static C runtime, the debug runtime or its own copy of the runtime has a
   locale of its own, which the port does not see.
+- On Windows `pcre2grep` takes its arguments and the names of files in Unicode and shows
+  them in UTF-8. The original takes them in the ANSI code page of the system, which
+  cannot name every file.
 - `pcre2grep` reads `.gz` and `.bz2` files with its own decoders, which give the data and the errors of zlib 1.4 and libbz2 1.0.8.
