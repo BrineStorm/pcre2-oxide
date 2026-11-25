@@ -11,4 +11,5 @@ keywords = ["regex", "pcre", "pcre2"]
 categories = ["text-processing"]
 
 [dependencies]
-pcre2-oxide = { path = "../pcre2", version = "0.1.0" }
+# The crate calls hidden parts of the core, which are outside semver.
+pcre2-oxide = { path = "../pcre2", version = "=0.1.0" }

@@ -46,6 +46,8 @@ NULL_LIMITS = (
     b"    abc\\=find_limits_noheap,null_subject\n\n"
     b"/a+b/\n    aab\\=find_limits,null_subject,dfa\n"
 )
+# A repeat that needs more memory than there is.
+BIG_REPEAT = b"/a/\n    \\[" + b"a" * 4096 + b"]{2147483646}\n"
 
 CASES = [
     ([], SIMPLE),
@@ -86,6 +88,7 @@ CASES = [
     (["-E", "-q"], LOAD),
     (["-q"], LOAD),
     (["-q"], NULL_LIMITS),
+    (["-q"], BIG_REPEAT),
     (["-q", "-"], SIMPLE),
     (["-q", "reallydoesnotexist"], b""),
     (["-q", "-", "reallydoesnotexist/outfile"], SIMPLE),
