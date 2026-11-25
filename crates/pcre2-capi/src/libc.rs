@@ -201,6 +201,121 @@ mod crt_files {
     }
 }
 
+/// `-S` of pcre2test, a limit of `mib` MiB for the stack of the process, as
+/// the original sets it with `setrlimit()`. Gives the text of an error,
+/// after "pcre2test: ". The original builds it on Windows and on systems
+/// without `setrlimit()` with no support for it, as the port does on the
+/// systems whose `struct rlimit` it does not know.
+pub fn set_stack_size(mib: u64) -> Result<(), String> {
+    stack::set_size(mib)
+}
+
+#[cfg(all(
+    any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    ),
+    target_pointer_width = "64",
+    not(target_arch = "mips64"),
+    not(miri)
+))]
+mod stack {
+    use std::ffi::{c_char, c_int, CStr};
+
+    /// `struct rlimit` of these systems, whose `rlim_t` has 64 bits.
+    #[repr(C)]
+    struct Rlimit {
+        current: u64,
+        maximum: u64,
+    }
+
+    unsafe extern "C" {
+        fn getrlimit(resource: c_int, limit: *mut Rlimit) -> c_int;
+        fn setrlimit(resource: c_int, limit: *const Rlimit) -> c_int;
+        fn strerror(errno: c_int) -> *const c_char;
+    }
+
+    const RLIMIT_STACK: c_int = 3;
+    const RLIM_INFINITY: u64 = if cfg!(any(target_os = "linux", target_os = "android")) {
+        u64::MAX
+    } else {
+        i64::MAX as u64
+    };
+
+    /// pcre2test.c, main(), the option -S.
+    pub fn set_size(mib: u64) -> Result<(), String> {
+        if mib > i32::MAX as u64 / (1024 * 1024) {
+            return Err("Argument for -S is too big".into());
+        }
+        let mut old = Rlimit {
+            current: 0,
+            maximum: 0,
+        };
+        // SAFETY: the structure has the layout of `struct rlimit`. The
+        // original ignores a failure, which leaves the zeros.
+        unsafe { getrlimit(RLIMIT_STACK, &mut old) };
+        let new = Rlimit {
+            current: mib * 1024 * 1024,
+            maximum: old.maximum,
+        };
+        if new.maximum != RLIM_INFINITY && new.current > new.maximum {
+            let hard = match new.maximum {
+                max if max % (1024 * 1024) == 0 => format!("{}MiB", max / (1024 * 1024)),
+                max if max % 1024 == 0 => format!("{}KiB", max / 1024),
+                max => format!("{max} bytes"),
+            };
+            return Err(format!(
+                "requested stack size {mib}MiB is greater than hard limit {hard}"
+            ));
+        }
+        if old.current != RLIM_INFINITY
+            && old.current <= i32::MAX as u64
+            && new.current > old.current
+        {
+            // SAFETY: as above.
+            if unsafe { setrlimit(RLIMIT_STACK, &new) } != 0 {
+                let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+                // SAFETY: strerror() gives a string that ends with a zero.
+                let text = unsafe {
+                    let text = strerror(errno);
+                    if text.is_null() {
+                        String::new()
+                    } else {
+                        CStr::from_ptr(text).to_string_lossy().into_owned()
+                    }
+                };
+                return Err(format!("setting stack size {mib}MiB failed: {text}"));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(all(
+    any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    ),
+    target_pointer_width = "64",
+    not(target_arch = "mips64"),
+    not(miri)
+)))]
+mod stack {
+    pub fn set_size(_mib: u64) -> Result<(), String> {
+        Err("-S is not supported on this OS".into())
+    }
+}
+
 /// An argument of a program as the C library gives it to `main()`: in the
 /// code page of the system on Windows, as it is elsewhere.
 pub fn ansi_argument(arg: &std::ffi::OsStr) -> Vec<u8> {

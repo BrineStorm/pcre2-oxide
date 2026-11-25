@@ -211,16 +211,14 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
             b"-E" => settings.preprocess_only = true,
             b"-q" => settings.quiet = true,
             b"-S" if more && next.and_then(|value| whole_number(value)).is_some() => {
-                if cfg!(windows) {
-                    test_error(
-                        streams,
-                        colour,
-                        b"pcre2test: -S is not supported on this OS\n",
-                    );
-                } else {
-                    test_error(streams, colour, not_implemented(bytes).as_bytes());
+                let mib = next
+                    .and_then(|value| whole_number(value))
+                    .unwrap_or_default();
+                if let Err(error) = crate::sys::set_stack_size(mib) {
+                    test_error(streams, colour, format!("pcre2test: {error}\n").as_bytes());
+                    return 1;
                 }
-                return 1;
+                op += 1;
             }
             b"-AC" => {
                 settings.pattern_options |= pcre2_oxide::raw::PCRE2_AUTO_CALLOUT;
@@ -331,7 +329,6 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
                 return 1;
             }
         }
-        // `-S` with a number takes the number with it.
         op += 1;
     }
 
@@ -498,14 +495,6 @@ fn failed_to_open(name: &[u8], error: &str) -> Vec<u8> {
     message.extend_from_slice(name);
     message.extend_from_slice(format!("\": {error}\n").as_bytes());
     message
-}
-
-/// The port lacks an option of the original as yet.
-fn not_implemented(option: &[u8]) -> String {
-    format!(
-        "** Not implemented: option {}\n",
-        String::from_utf8_lossy(option)
-    )
 }
 
 /// The input as the C library reads a file for the original. On Windows it

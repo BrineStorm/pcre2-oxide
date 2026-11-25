@@ -41,7 +41,7 @@ mod unittest;
 pub use libc::{
     ansi_argument, ansi_to_os, c_isatty, c_stdin_byte, c_stdin_eof, c_stdin_line, c_stdin_read,
     c_stdin_seek, c_stdin_tell, c_stdin_unbuffer, c_write_stdout, console_attributes, find_files,
-    fopen_error, set_console_attribute,
+    fopen_error, set_console_attribute, set_stack_size,
 };
 #[doc(hidden)]
 pub use locale::tables_for_locale;

@@ -168,3 +168,31 @@ fn terminal_gets_prompts_and_no_echo() {
         )
     );
 }
+
+/// `-S` sets the limit of the stack where the system has `setrlimit()`, and
+/// the program goes on with the arguments after the number.
+#[cfg(target_os = "linux")]
+#[test]
+fn stack_size_is_set_or_too_big() {
+    let run = |args: &[&str]| {
+        let mut streams = Recorded {
+            stdin: b"/a/\n    a\n".to_vec(),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            testdata: PathBuf::new(),
+            terminal: None,
+        };
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let exit_code = cli::main_with(&args, &mut streams);
+        let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+        (exit_code, text(streams.stdout), text(streams.stderr))
+    };
+    let (exit_code, stdout, stderr) = run(&["-S", "1", "-q"]);
+    assert_eq!((exit_code, stderr.as_str()), (0, ""));
+    assert_eq!(stdout, "/a/\n    a\n 0: a\n");
+    let (exit_code, _, stderr) = run(&["-S", "2048", "-q"]);
+    assert_eq!(
+        (exit_code, stderr.as_str()),
+        (1, "pcre2test: Argument for -S is too big\n")
+    );
+}

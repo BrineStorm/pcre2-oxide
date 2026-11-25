@@ -88,6 +88,12 @@ impl<U: CodeUnit> Session<'_, U> {
         };
         let argument = line.get(name.len() + 1..).unwrap_or_default();
 
+        // With -E only the commands for conditions are obeyed,
+        // pcre2test_inc.h, process_command().
+        if self.preprocess_only && !matches!(command, Some(Command::If | Command::Endif)) {
+            return Outcome::Ok;
+        }
+
         if self.restrict_for_perl_test
             && !matches!(
                 command,

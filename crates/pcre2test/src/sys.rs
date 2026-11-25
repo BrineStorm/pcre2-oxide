@@ -7,7 +7,8 @@
 
 #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
 pub use pcre2_oxide_sys::{
-    ansi_argument, c_isatty, c_stdin_line, c_write_stdout, fopen_error, tables_for_locale, unittest,
+    ansi_argument, c_isatty, c_stdin_line, c_write_stdout, fopen_error, set_stack_size,
+    tables_for_locale, unittest,
 };
 
 #[cfg(not(all(target_pointer_width = "64", target_endian = "little")))]
@@ -69,6 +70,11 @@ mod stand_in {
     /// original builds there. No other locale is known.
     pub fn tables_for_locale(name: &[u8]) -> Option<[u8; TABLES_LENGTH]> {
         matches!(name, b"C" | b"POSIX").then(pcre2_oxide::raw::maketables)
+    }
+
+    /// `-S`, which needs `setrlimit()` through the C interface.
+    pub fn set_stack_size(_mib: u64) -> Result<(), String> {
+        Err("-S is not supported on this OS".into())
     }
 
     /// The unit tests of the original run through the C interface.

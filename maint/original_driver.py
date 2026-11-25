@@ -40,6 +40,12 @@ MEMORY = (
     b"    a\\=dfa,memory,null_context\n    a\\=dfa,null_context,callout_none\n"
 )
 COMMANDS = b"#pattern info\n#if !ebcdic\n/a/\n    a\n#endif\n#subject dfa\n/b|bb/\n    bb\n"
+LOAD = b"#load nosuchfile\n/a/\n    a\n"
+NULL_LIMITS = (
+    b"/abc/\n    abc\\=find_limits,null_subject\n    \\=find_limits,null_subject\n"
+    b"    abc\\=find_limits_noheap,null_subject\n\n"
+    b"/a+b/\n    aab\\=find_limits,null_subject,dfa\n"
+)
 
 CASES = [
     ([], SIMPLE),
@@ -77,6 +83,9 @@ CASES = [
     (["-AC", "-q"], SIMPLE),
     (["-E", "-q"], COMMANDS),
     (["-q"], COMMANDS),
+    (["-E", "-q"], LOAD),
+    (["-q"], LOAD),
+    (["-q"], NULL_LIMITS),
     (["-q", "-"], SIMPLE),
     (["-q", "reallydoesnotexist"], b""),
     (["-q", "-", "reallydoesnotexist/outfile"], SIMPLE),
