@@ -78,7 +78,7 @@ Big-endian targets are untested.
 
 ## Speed
 
-Through the C interface the port takes 0.90 of the time of the original built without JIT,
+Through the C interface the port takes 0.91 of the time of the original built without JIT,
 as a geometric mean over the cases of [PERFORMANCE.md](PERFORMANCE.md). The engine relies on
 inlining across crates, so a program that needs the speed sets `lto = true` and
 `codegen-units = 1` in its release profile.
