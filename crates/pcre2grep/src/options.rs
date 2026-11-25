@@ -523,6 +523,8 @@ pub fn help() -> String {
 
 /// `decode_number()`. A number may have spaces before it and K or M after
 /// it. A malformed number ends the program.
+// `c_ulong` is `u64` outside Windows, where the conversion does nothing.
+#[allow(clippy::useless_conversion)]
 pub fn decode_number(data: &[u8], op: &Item, longop: bool) -> u64 {
     let mut i = data.iter().take_while(|c| is_space(c)).count();
     // The original counts in an `unsigned long`, which has 32 bits on

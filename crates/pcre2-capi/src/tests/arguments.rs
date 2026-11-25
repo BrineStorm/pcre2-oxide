@@ -708,7 +708,14 @@ fn pattern_convert_checks_its_arguments_like_the_original() {
             ),
             0
         );
-        assert_eq!(length, b"(?s)\\Aa(*COMMIT)[^\\\\]*+\\z".len());
+        // The default separator of a glob is a backslash on Windows and a
+        // slash elsewhere, `default_convert_context` of the original.
+        let expected: &[u8] = if cfg!(windows) {
+            b"(?s)\\Aa(*COMMIT)[^\\\\]*+\\z"
+        } else {
+            b"(?s)\\Aa(*COMMIT)[^/]*+\\z"
+        };
+        assert_eq!(length, expected.len());
     }
 }
 
