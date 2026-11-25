@@ -75,8 +75,12 @@ def build(tree, label, layout):
     """Builds pcre2.dll of a tree in a layout and copies it under a name of
     its own, as two libraries with one name load as one."""
     target = PERF / "build" / f"{layout}-{label}"
+    # Revisions before the crates were named for crates.io call the package pcre2-dll.
+    dylib = "pcre2-oxide-sys-cdylib"
+    if b'name = "pcre2-dll"' in (tree / "crates" / "pcre2-dll" / "Cargo.toml").read_bytes():
+        dylib = "pcre2-dll"
     cargo(
-        ["build", "--release", "-p", "pcre2-oxide-sys-cdylib", "--target-dir", str(target)],
+        ["build", "--release", "-p", dylib, "--target-dir", str(target)],
         tree,
         LAYOUTS[layout],
     )
