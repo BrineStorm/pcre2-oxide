@@ -330,11 +330,14 @@ fn bytes_of(argument: OsString) -> Vec<u8> {
     }
 }
 
+/// `FNBUFSIZ` of pcre2grep.c, the size of the buffer for a line of a file
+/// of names.
+const FNBUFSIZ: usize = 2048;
+
 /// The lines of a file of names as `fgets()` reads them into the buffer of
 /// `FNBUFSIZ` bytes in pcre2grep.c, `main()`. A longer line comes in parts
-/// that are names of their own, and a name ends at a zero byte.
+/// that are names of their own.
 fn fgets_lines(content: &[u8]) -> impl Iterator<Item = &[u8]> {
-    const FNBUFSIZ: usize = 2048;
     let mut rest = content;
     std::iter::from_fn(move || {
         if rest.is_empty() {
@@ -347,8 +350,7 @@ fn fgets_lines(content: &[u8]) -> impl Iterator<Item = &[u8]> {
             .map_or(limit, |i| i + 1);
         let (line, after) = rest.split_at(length);
         rest = after;
-        let end = line.iter().position(|&c| c == 0).unwrap_or(line.len());
-        Some(&line[..end])
+        Some(line)
     })
 }
 
@@ -1059,19 +1061,33 @@ impl Grep {
             }
         };
         for list in self.file_lists.clone() {
-            let content = match files::read_whole(&list, false) {
-                Ok(content) => content,
-                Err(error) => {
-                    errorln!(
-                        "pcre2grep: Failed to open {}: {}",
-                        String::from_utf8_lossy(&list),
-                        files::strerror(&error)
-                    );
-                    return 2;
-                }
+            // The standard input is read a line at a time, so that a name
+            // `-` in it searches the rest.
+            let content = match list.as_slice() {
+                b"-" => None,
+                _ => match files::read_whole(&list, false) {
+                    Ok(content) => Some(content),
+                    Err(error) => {
+                        errorln!(
+                            "pcre2grep: Failed to open {}: {}",
+                            String::from_utf8_lossy(&list),
+                            files::strerror(&error)
+                        );
+                        return 2;
+                    }
+                },
             };
-            for line in fgets_lines(&content) {
-                let mut name = line;
+            let mut lines = content.as_deref().map(fgets_lines);
+            loop {
+                let line = match &mut lines {
+                    Some(lines) => lines.next().map(<[u8]>::to_vec),
+                    None => files::stdin_fgets(FNBUFSIZ),
+                };
+                let Some(line) = line else {
+                    break;
+                };
+                // A name ends at a zero byte.
+                let mut name = &line[..line.iter().position(|&c| c == 0).unwrap_or(line.len())];
                 while name.last().is_some_and(options::is_space) {
                     name = &name[..name.len() - 1];
                 }

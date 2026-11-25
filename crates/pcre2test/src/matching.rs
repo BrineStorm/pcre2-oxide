@@ -194,10 +194,6 @@ impl<U: CodeUnit> Session<'_, U> {
                 );
             }
 
-            // A missing subject is an empty one only with a length of zero.
-            // Otherwise the match fails before any request of memory, also
-            // in the repeats of -malloc and of the search for the limits.
-            let null_subject = control2 & CTL2_NULL_SUBJECT != 0 && !matched_text.is_empty();
             let mut capcount;
             if control & (CTL_FINDLIMITS | CTL_FINDLIMITS_NOHEAP) != 0 {
                 // The least limits are found with the options of the line
@@ -210,14 +206,8 @@ impl<U: CodeUnit> Session<'_, U> {
                 let skip_heap = usize::from(control & CTL_FINDLIMITS_NOHEAP != 0);
                 capcount = 0;
                 for (error, what) in limits.into_iter().skip(skip_heap) {
-                    capcount = self.check_match_limit(
-                        &code,
-                        (!null_subject).then_some(matched_text),
-                        offset,
-                        options,
-                        error,
-                        what,
-                    );
+                    capcount =
+                        self.check_match_limit(&code, matched_text, offset, options, error, what);
                 }
                 if capcount == 0 {
                     self.cprint(
@@ -235,11 +225,7 @@ impl<U: CodeUnit> Session<'_, U> {
                 }
                 self.callouts().reset();
                 self.memory.reset_called();
-                capcount = if null_subject {
-                    PCRE2_ERROR_NULL
-                } else {
-                    self.match_once(&code, matched_text, offset, options | g_notempty)
-                };
+                capcount = self.match_once(&code, matched_text, offset, options | g_notempty);
                 self.flush_callouts();
                 if capcount == 0 {
                     self.cprint(
@@ -267,11 +253,8 @@ impl<U: CodeUnit> Session<'_, U> {
                         // original sets outfile to NULL.
                         self.callouts().silent = true;
                         self.memory.fail_after(Some(i));
-                        capcount = if null_subject {
-                            PCRE2_ERROR_NULL
-                        } else {
-                            self.match_once(&code, matched_text, offset, options | g_notempty)
-                        };
+                        capcount =
+                            self.match_once(&code, matched_text, offset, options | g_notempty);
                         self.memory.fail_after(None);
                         self.callouts().silent = false;
                         self.flush_callouts();
@@ -404,7 +387,7 @@ impl<U: CodeUnit> Session<'_, U> {
     fn check_match_limit(
         &mut self,
         code: &TestCode<U>,
-        subject: Option<&[U]>,
+        subject: &[U],
         offset: usize,
         options: u32,
         error: i32,
@@ -437,11 +420,7 @@ impl<U: CodeUnit> Session<'_, U> {
             }
             // The repeated matches show no callouts and no memory.
             self.callouts().silent = true;
-            // Without a subject each try fails with PCRE2_ERROR_NULL.
-            let capcount = match subject {
-                Some(subject) => self.match_once(code, subject, offset, options),
-                None => PCRE2_ERROR_NULL,
-            };
+            let capcount = self.match_once(code, subject, offset, options);
             self.callouts().silent = false;
             if capcount == error {
                 if mid & 0x8000_0000 != 0 {
@@ -495,6 +474,14 @@ impl<U: CodeUnit> Session<'_, U> {
         options: u32,
     ) -> i32 {
         let control = self.dat_datctl.shared.control;
+        // A missing subject is an empty one only with a length of zero,
+        // which zero_terminate never gives. Otherwise the match fails before
+        // any request of memory.
+        if self.dat_datctl.shared.control2 & CTL2_NULL_SUBJECT != 0
+            && (control & CTL_ZERO_TERMINATE != 0 || !subject.is_empty())
+        {
+            return PCRE2_ERROR_NULL;
+        }
         let null_context = control & CTL_NULLCONTEXT != 0;
         if control & CTL_DFA == 0 {
             let context = (!null_context).then_some(&self.dat_context);

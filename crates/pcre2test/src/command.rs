@@ -170,6 +170,7 @@ impl<U: CodeUnit> Session<'_, U> {
         } else {
             self.patstack.pop().expect("a pattern on the stack")
         };
+        self.flush_callouts();
         self.show_pattern_info(&code);
         self.pattern_utf = code.real_code().overall_options & PCRE2_UTF != 0;
         self.compiled_code = Some(code);

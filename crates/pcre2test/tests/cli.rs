@@ -170,8 +170,14 @@ fn terminal_gets_prompts_and_no_echo() {
 }
 
 /// `-S` sets the limit of the stack where the system has `setrlimit()`, and
-/// the program goes on with the arguments after the number.
-#[cfg(target_os = "linux")]
+/// the program goes on with the arguments after the number. The C interface
+/// that calls it is built for 64-bit little-endian targets.
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    target_endian = "little",
+    not(target_arch = "mips64")
+))]
 #[test]
 fn stack_size_is_set_or_too_big() {
     let run = |args: &[&str]| {
@@ -195,4 +201,46 @@ fn stack_size_is_set_or_too_big() {
         (exit_code, stderr.as_str()),
         (1, "pcre2test: Argument for -S is too big\n")
     );
+
+    // A limit above the soft one and below the hard one is set.
+    let stack = || {
+        let limits = std::fs::read_to_string("/proc/self/limits").unwrap();
+        let line = limits
+            .lines()
+            .find(|l| l.starts_with("Max stack size"))
+            .unwrap();
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        (fields[3].parse::<u64>().ok(), fields[4].parse::<u64>().ok())
+    };
+    if let (Some(soft), hard) = stack() {
+        let mib = soft / (1024 * 1024) + 1;
+        if mib <= 2047 && hard.is_none_or(|hard| mib * 1024 * 1024 <= hard) {
+            let (exit_code, _, stderr) = run(&["-S", &mib.to_string(), "-q"]);
+            assert_eq!((exit_code, stderr.as_str()), (0, ""));
+            assert_eq!(stack().0, Some(mib * 1024 * 1024));
+        }
+    }
+}
+
+/// `-S` above the hard limit of the stack names that limit in MiB or KiB.
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    target_endian = "little",
+    not(target_arch = "mips64")
+))]
+#[test]
+fn stack_size_above_the_hard_limit() {
+    for (kib, text) in [("4096", "4MiB"), ("4097", "4097KiB")] {
+        let output = std::process::Command::new("sh")
+            .args(["-c", "ulimit -s $1 && exec \"$0\" -S 5 -q"])
+            .arg(env!("CARGO_BIN_EXE_pcre2test"))
+            .arg(kib)
+            .output()
+            .unwrap();
+        let expected =
+            format!("pcre2test: requested stack size 5MiB is greater than hard limit {text}\n");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
+        assert_eq!(output.status.code(), Some(1));
+    }
 }

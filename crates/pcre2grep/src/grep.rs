@@ -396,7 +396,14 @@ impl Grep {
                 // were searched, for the next reader.
                 if let Some((file, start)) = &mut input.seek_back {
                     use std::io::Seek;
-                    let _ = file.seek(std::io::SeekFrom::Start(*start + filepos as u64));
+                    // A seek ends the end of the file, as fseek() does,
+                    // so that a later `-` reads the rest.
+                    if file
+                        .seek(std::io::SeekFrom::Start(*start + filepos as u64))
+                        .is_ok()
+                    {
+                        input.at_end = false;
+                    }
                 }
                 // The original adds the place as a `long int`.
                 if let Some(start) = input.crt_seek_back.filter(|&start| start >= 0) {
@@ -499,8 +506,14 @@ impl Grep {
                             let offsets = self.offsets().to_vec();
                             for &n in &self.only_matching {
                                 if n == 0 || (n as i32) < mrc {
-                                    let n = n as usize;
-                                    let (a, b) = (offsets[2 * n], offsets[2 * n + 1]);
+                                    // The original doubles the number as an
+                                    // `int`, so 2^31 wraps to group 0. Where it
+                                    // reads before the vector, nothing shows.
+                                    let Ok(index) = usize::try_from((n as i32).wrapping_mul(2))
+                                    else {
+                                        continue;
+                                    };
+                                    let (a, b) = (offsets[index], offsets[index + 1]);
                                     let (start, end) = (a.min(b), a.max(b));
                                     if end > start {
                                         if printed {

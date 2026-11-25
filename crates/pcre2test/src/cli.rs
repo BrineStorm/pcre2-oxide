@@ -339,6 +339,7 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
     };
     settings.colour_errors = on(colour, streams.stderr_is_terminal());
     let output_to_stdout = args[op..].len() < 2;
+    settings.output_to_file = !output_to_stdout;
     settings.colour_output = on(colour, output_to_stdout && streams.stdout_is_terminal());
 
     // The list of error numbers is shown once the mode is known, on the

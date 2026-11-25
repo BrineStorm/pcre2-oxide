@@ -192,6 +192,11 @@ fn groups_by_number() {
         (&b"ac"[..], &b"c"[..], false)
     );
     assert!(caps.get(4).is_none() && caps.get(usize::MAX).is_none());
+    let mut locations = regex.capture_locations();
+    regex.captures_read(&mut locations, b"ac").unwrap();
+    assert_eq!(locations.get(3), Some((1, 2)));
+    assert!(locations.get(4).is_none() && locations.get(usize::MAX / 2 + 1).is_none());
+    assert!(locations.get(usize::MAX).is_none());
     assert!(regex.captures(b"ab").unwrap().is_none());
     // An unset group at the end still has its slot.
     let caps = Regex::new("(a)|(b)")
@@ -591,6 +596,16 @@ fn limits_stop_every_kind_of_search() {
         limit
     );
     assert_eq!(code(regex.is_match(&subject).unwrap_err()), limit);
+    // A limit after some replacements gives no part of the result.
+    let regex = build(r"\d|(a+)+$", |b| b.match_limit(1000));
+    let subject = [&b"1 "[..], &[b'a'; 25], b"b"].concat();
+    assert_eq!(code(regex.replace_all(&subject, b"x").unwrap_err()), limit);
+    assert_eq!(
+        code(regex.substitute(&subject, b"x", global).unwrap_err()),
+        limit
+    );
+    let first = [&b"x "[..], &subject[2..]].concat();
+    assert_eq!(&*regex.replace(&subject, b"x").unwrap(), &first[..]);
 }
 
 #[test]

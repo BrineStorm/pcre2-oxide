@@ -666,6 +666,19 @@ mod tests {
     }
 
     #[test]
+    fn the_subject_buffer_doubles_up_to_the_address_space() {
+        let mut session = Session::<u8>::new(b"");
+        session.grow_dbuffer(1 << 14);
+        assert_eq!(session.dbuffer_size, 1 << 15);
+        session.grow_dbuffer(usize::MAX / 2);
+        assert_eq!(session.dbuffer_size, usize::MAX / 2 + 1);
+        session.grow_dbuffer(usize::MAX - 1);
+        assert_eq!(session.dbuffer_size, usize::MAX);
+        session.grow_dbuffer(usize::MAX);
+        assert_eq!(session.dbuffer_size, usize::MAX);
+    }
+
+    #[test]
     fn white_space_around_the_data_is_dropped() {
         assert_eq!(subject(b"    abc\n", false), b"abc");
         assert_eq!(subject(b"abc", false), b"abc");

@@ -43,7 +43,7 @@ pub use errors::{error_list, error_list_in_mode};
 pub use info::{show_info, PatternModifiers};
 pub use input::LineSource;
 use input::{is_space, skip_space, BinaryZero, LineReader};
-use memory::TestMemory;
+use memory::{TestBlock, TestMemory};
 use modifiers::{DatCtl, PatCtl, DEFAULT_OVECCOUNT};
 use pcre2_oxide::raw::internal::TABLES_LENGTH;
 use pcre2_oxide::raw::{Code, CodeUnit, CompileContext, MatchContext, MatchData};
@@ -155,12 +155,19 @@ pub struct Settings {
     /// `-malloc`, each call is repeated with a failure of each request of
     /// memory in turn.
     pub malloc: bool,
+    /// The output goes to a file, which is closed before the memory of the
+    /// run is given back.
+    pub output_to_file: bool,
 }
 
 /// A compiled pattern and a block of results with the memory functions of
 /// the driver.
 type TestCode<U> = Code<U, TestMemory>;
 type TestMatchData<U> = MatchData<U, TestMemory>;
+
+/// The name of a locale, its tables and the block that the original takes
+/// for them.
+type LocaleTables = (Vec<u8>, Arc<[u8; TABLES_LENGTH]>, Option<TestBlock<u8>>);
 
 pub use colour::ColourSetting;
 
@@ -357,6 +364,7 @@ struct Session<'a, U: CodeUnit = u8> {
     /// requests with `\=memory`, and `-malloc`, which fails them in turn.
     memory: TestMemory,
     malloc_testing: bool,
+    output_to_file: bool,
     /// The directory in which the file names of commands start.
     files: PathBuf,
     /// The character tables that `#loadtables` loaded, `tables3` of the
@@ -364,7 +372,7 @@ struct Session<'a, U: CodeUnit = u8> {
     tables3: Option<Arc<[u8; TABLES_LENGTH]>>,
     /// The name of the last locale of a pattern with its tables,
     /// `locale_name` and `locale_tables` of the original.
-    locale_tables: Option<(Vec<u8>, Arc<[u8; TABLES_LENGTH]>)>,
+    locale_tables: Option<LocaleTables>,
     /// The size of the input buffers of the original, `pbuffer8_size`. It
     /// limits a converted pattern.
     pbuffer_size: usize,
@@ -439,6 +447,7 @@ impl<'a, U: CodeUnit> Session<'a, U> {
             callout_state,
             memory,
             malloc_testing: false,
+            output_to_file: false,
             files: files.to_path_buf(),
             tables3: None,
             locale_tables: None,
@@ -524,6 +533,7 @@ impl<'a, U: CodeUnit> Session<'a, U> {
     fn apply(&mut self, settings: &Settings) -> Result<(), Vec<u8>> {
         self.preprocess_only = settings.preprocess_only;
         self.malloc_testing = settings.malloc;
+        self.output_to_file = settings.output_to_file;
         self.colour_output = settings.colour_output;
         self.colour_errors = settings.colour_errors;
         colour::set_output_colour(self.colour_output);
@@ -652,6 +662,7 @@ impl<'a, U: CodeUnit> Session<'a, U> {
                 Outcome::Endif => skipping_endif = true,
                 Outcome::Abend => {
                     self.cprint(Clr::TestError, "** pcre2test run abandoned\n");
+                    self.free_globals();
                     return 1;
                 }
             }
@@ -659,6 +670,7 @@ impl<'a, U: CodeUnit> Session<'a, U> {
 
         if skipping_endif {
             self.cprint(Clr::TestError, "** Expected #endif\n");
+            self.free_globals();
             return 1;
         }
         if self.at_terminal() {
@@ -669,7 +681,29 @@ impl<'a, U: CodeUnit> Session<'a, U> {
                 self.cprint(colour::Clr::Profiling, &line);
             }
         }
+        self.free_globals();
         0
+    }
+
+    /// The memory given back at the end of a run, `free_globals()` of
+    /// pcre2test_inc.h. It shows only after a subject line that ended before
+    /// it turned the showing of memory off, and only on the standard
+    /// output, as the original closes a file of output before.
+    fn free_globals(&mut self) {
+        if self.output_to_file {
+            self.memory.set_show(false);
+        }
+        self.locale_tables = None;
+        self.match_data =
+            MatchData::new_in(1, TestMemory::malloc()).expect("memory for an empty match data");
+        self.compiled_code = None;
+        while self.patstack.pop().is_some() {}
+        // The two general contexts and the two of each other kind, made at
+        // the start.
+        for _ in 0..8 {
+            self.memory.free_unremembered();
+        }
+        self.flush_callouts();
     }
 
     /// Gives the output so far to a streamed run, which shows it line by

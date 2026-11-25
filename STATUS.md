@@ -152,7 +152,7 @@ check the fixes.
   32-bit target a frame and the counts of the heap limit are larger than in the 32-bit
   original, and the tests of memory sizes run on 64-bit targets alone. The C interface and
   `pcre2grep` follow the 64-bit little-endian build of the original. On other targets
-  `pcre2test` knows only the C locale and has no `-unittest`.
+  `pcre2test` knows only the C locale and has no `-unittest` or `-S`.
 - With `\=memory` the driver models the addresses that the heap of C gives, so that a
   request after a return that was not shown finds the stale entry of `my_malloc()` as the
   original does. The heap reuses an address depending on its history, so even a short file
@@ -170,4 +170,6 @@ check the fixes.
 - On Windows `pcre2grep` takes its arguments and the names of files in Unicode and shows
   them in UTF-8. The original takes them in the ANSI code page of the system, which
   cannot name every file.
+- On Windows `pcre2grep` opens files and directories with long names. The original fails on
+  a name that makes the full path longer than about 260 characters.
 - `pcre2grep` reads `.gz` and `.bz2` files with its own decoders, which give the data and the errors of zlib 1.4 and libbz2 1.0.8.

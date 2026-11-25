@@ -44,10 +44,17 @@ LOAD = b"#load nosuchfile\n/a/\n    a\n"
 NULL_LIMITS = (
     b"/abc/\n    abc\\=find_limits,null_subject\n    \\=find_limits,null_subject\n"
     b"    abc\\=find_limits_noheap,null_subject\n\n"
-    b"/a+b/\n    aab\\=find_limits,null_subject,dfa\n"
+    b"/a+b/\n    aab\\=find_limits,null_subject,dfa\n\n"
+    b"/abc/\n    \\=null_subject,zero_terminate\n    \\=null_subject,zero_terminate,find_limits\n"
+    b"    \\x00abc\\=null_subject,zero_terminate\n    \\=null_subject,zero_terminate,dfa\n"
 )
 # A data line that ends early leaves the showing of memory on for the next pattern.
 STALE_MEMORY = b"/a/\n    a\\=memory,replace=[x]b\n\n/b/\n    b\n"
+# The same for a conversion, a locale, a copy on the stack and the end of the run.
+STALE_MEMORY_END = (
+    b"/a/\n    a\\=memory,replace=[x]b\n\n/b/convert=glob\n\n/c/locale=C\n\n"
+    b"/d/pushcopy\n\n#popcopy\n\n/e/push\n/f/pushcopy\n"
+)
 # A repeat that needs more memory than there is.
 BIG_REPEAT = b"/a/\n    \\[" + b"a" * 4096 + b"]{2147483646}\n"
 
@@ -93,6 +100,8 @@ CASES = [
     (["-q"], BIG_REPEAT),
     (["-q"], STALE_MEMORY),
     (["-q", "-16"], STALE_MEMORY),
+    (["-q"], STALE_MEMORY_END),
+    (["-q", "-32"], STALE_MEMORY_END),
     (["-q", "-"], SIMPLE),
     (["-q", "reallydoesnotexist"], b""),
     (["-q", "-", "reallydoesnotexist/outfile"], SIMPLE),

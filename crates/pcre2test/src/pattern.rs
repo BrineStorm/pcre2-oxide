@@ -305,7 +305,7 @@ impl<U: CodeUnit> Session<'_, U> {
                 return Ok(Outcome::Skip);
             }
             let tables = match &self.locale_tables {
-                Some((name, tables)) if *name == locale => Some(tables.clone()),
+                Some((name, tables, _)) if *name == locale => Some(tables.clone()),
                 _ => crate::sys::tables_for_locale(&locale).map(Arc::new),
             };
             let Some(tables) = tables else {
@@ -317,7 +317,20 @@ impl<U: CodeUnit> Session<'_, U> {
             };
             self.pat_context
                 .set_character_tables(Some(Tables::Shared(tables.clone())));
-            self.locale_tables = Some((locale, tables));
+            if self
+                .locale_tables
+                .as_ref()
+                .is_none_or(|(name, ..)| *name != locale)
+            {
+                // New tables take the memory of the general context, after
+                // the old ones are given back, pcre2_maketables().
+                self.locale_tables = None;
+                let block = self
+                    .memory
+                    .block::<u8>(pcre2_oxide::raw::internal::TABLES_LENGTH);
+                self.flush_callouts();
+                self.locale_tables = Some((locale, tables, block));
+            }
         } else {
             match self.pat_patctl.tables_id {
                 0 => {}
@@ -599,6 +612,7 @@ impl<U: CodeUnit> Session<'_, U> {
                     } else {
                         code.try_copy_with_tables().map(Rc::new)
                     };
+                    self.flush_callouts();
                     let Some(pushed) = pushed else {
                         return Ok(Outcome::Abend);
                     };
@@ -688,14 +702,28 @@ impl<U: CodeUnit> Session<'_, U> {
                 }
             }
             Ok(converted) => {
+                let bytes = (converted.len() + 1) * (U::WIDTH as usize / 8);
+                // Without a buffer the library takes the memory of the
+                // context for the result, after the memory functions,
+                // pcre2_convert.c. It is given back after the copy.
+                let block = (convert_length == CONVERT_UNSET).then(|| {
+                    self.memory
+                        .block::<u8>(bytes + 3 * std::mem::size_of::<usize>())
+                });
+                self.flush_callouts();
                 pchars(&mut self.out, &converted, utf);
                 self.print("\n");
                 // The original copies the result into its pattern buffer.
-                if (converted.len() + 1) * (U::WIDTH as usize / 8) > self.pattern_buffer_size() {
+                let too_long = bytes > self.pattern_buffer_size();
+                if too_long {
                     self.cprint(
                         Clr::TestError,
                         "** Pattern conversion is too long for the buffer\n",
                     );
+                }
+                drop(block);
+                self.flush_callouts();
+                if too_long {
                     return Some(Outcome::Skip);
                 }
                 self.pattern = converted;

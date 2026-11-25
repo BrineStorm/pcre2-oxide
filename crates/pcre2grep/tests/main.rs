@@ -59,6 +59,65 @@ fn a_limit_leaves_the_standard_input_after_the_last_match() {
     assert_eq!(rest, text[start as usize..]);
 }
 
+/// A second `-` searches the rest of a file on the standard input that the
+/// limit left after its last match.
+#[test]
+fn a_second_dash_searches_the_rest_after_a_limit() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let path = dir.join("limit_twice_on_stdin.txt");
+    std::fs::write(&path, "one\ntwo match\nthree\nfour match\nfive\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_pcre2grep"))
+        .args(["-m1", "match", "-", "-"])
+        .stdin(std::fs::File::open(&path).unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "(standard input):two match\n(standard input):four match\n"
+    );
+    assert_eq!(output.status.code(), Some(0));
+}
+
+/// A name `-` in a list of files on the standard input searches the rest
+/// of it.
+#[test]
+fn a_dash_in_a_file_list_on_stdin_searches_the_rest() {
+    let (stderr, stdout, code) = run(&["--file-list=-", "line"], b"-\nline a\n-\nline b\n");
+    assert_eq!(stderr, "");
+    assert_eq!(stdout, "(standard input):line a\n(standard input):line b\n");
+    assert_eq!(code, Some(0));
+}
+
+/// A path in a recursive search fits a buffer of 2048 bytes with its
+/// zero. The original on Windows cannot open such long names at all.
+#[cfg(unix)]
+#[test]
+fn a_recursive_name_too_long_for_the_buffer_stops_the_directory() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("long_names");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a"), "x\n").unwrap();
+    // The name of the child is the directory, a slash and `a`.
+    for (length, fits) in [(2045, true), (2046, false)] {
+        let mut name = dir.to_str().unwrap().to_string();
+        while name.len() + 2 <= length {
+            name.push_str("/.");
+        }
+        if name.len() < length {
+            name.push('/');
+        }
+        let (stderr, stdout, code) = run(&["-rc", "x", &name], b"");
+        if fits {
+            assert_eq!((stderr.as_str(), code), ("", Some(0)), "{length}");
+            assert!(stdout.ends_with("/a:1\n"), "{stdout}");
+        } else {
+            assert_eq!(
+                (stderr.as_str(), stdout.as_str(), code),
+                ("pcre2grep: recursive filename is too long\n", "", Some(2))
+            );
+        }
+    }
+}
+
 /// Runs pcre2grep with arguments and a standard input, for its standard
 /// error, standard output and exit code. Lines end with LF in both.
 fn run(args: &[&str], stdin: &[u8]) -> (String, String, Option<i32>) {
@@ -95,6 +154,19 @@ fn a_capture_limit_beyond_an_int_takes_no_group() {
     }
     let (_, stdout, code) = run(&["--om-capture=2147483647", "-o", "x"], b"x\n");
     assert_eq!((stdout.as_str(), code), ("x\n", Some(0)));
+}
+
+/// A group above that of an `int` is negative there, and the original
+/// doubles it as an `int`. 2^31 wraps to group 0, and a group that would be
+/// read before the vector shows nothing.
+#[test]
+fn a_group_beyond_an_int_wraps_or_shows_nothing() {
+    let (_, stdout, code) = run(&["-o2147483648", "-o1", "x"], b"x\n");
+    assert_eq!((stdout.as_str(), code), ("x\n", Some(0)));
+    for group in ["-o4294967295", "-o3221225472"] {
+        let (stderr, stdout, code) = run(&[group, "x"], b"x\n");
+        assert_eq!((stderr.as_str(), stdout.as_str(), code), ("", "", Some(0)));
+    }
 }
 
 /// A pattern may be 8192 bytes long, given as an argument or on a line of

@@ -199,6 +199,12 @@ impl TestMemory {
         self.with(|state| state.got(bytes, ok))?
     }
 
+    /// `my_free()` of a block that the model does not keep, such as a
+    /// context that the original made at the start.
+    pub(crate) fn free_unremembered(&self) {
+        self.free(Some((0, 0)));
+    }
+
     fn free(&self, block: Option<(u64, usize)>) {
         if let Some((address, room)) = block {
             self.with(|state| state.free(address, room));

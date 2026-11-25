@@ -70,6 +70,46 @@ pub fn strerror(error: &std::io::Error) -> String {
     }
 }
 
+/// The next line of the standard input as `fgets()` reads it into a buffer
+/// of `size` bytes, so that a search of `-` gets the rest of it.
+pub fn stdin_fgets(size: usize) -> Option<Vec<u8>> {
+    let mut line = Vec::new();
+    if pcre2_oxide_sys::c_stdin_eof().is_some() {
+        while line.len() + 1 < size {
+            let Some(byte) = pcre2_oxide_sys::c_stdin_byte() else {
+                break;
+            };
+            line.push(byte);
+            if byte == b'\n' {
+                break;
+            }
+        }
+    } else {
+        use std::io::BufRead;
+        let mut stdin = std::io::stdin().lock();
+        while line.len() + 1 < size {
+            let Ok(buffer) = stdin.fill_buf() else {
+                break;
+            };
+            if buffer.is_empty() {
+                STDIN_ENDED.store(true, std::sync::atomic::Ordering::Relaxed);
+                break;
+            }
+            let room = buffer.len().min(size - 1 - line.len());
+            let (length, done) = match buffer[..room].iter().position(|&c| c == b'\n') {
+                Some(i) => (i + 1, true),
+                None => (room, false),
+            };
+            line.extend_from_slice(&buffer[..length]);
+            stdin.consume(length);
+            if done {
+                break;
+            }
+        }
+    }
+    (!line.is_empty()).then_some(line)
+}
+
 /// The whole of a file, or of the standard input for `-`.
 ///
 /// On Windows the original reads the standard input in text mode, and a
@@ -380,6 +420,13 @@ impl Grep {
                     let mut child = pathname.to_vec();
                     child.push(b'/');
                     child.extend(name_bytes(entry.file_name()));
+                    // The name of a child goes into a buffer of FNBUFSIZ
+                    // bytes, pcre2grep.c, grep_or_recurse().
+                    if child.len() + 1 > 2048 {
+                        errorln!("pcre2grep: recursive filename is too long");
+                        rc = 2;
+                        break;
+                    }
                     let frc = self.grep_or_recurse(&child, false);
                     if frc > 1 {
                         rc = frc;
