@@ -567,3 +567,60 @@ fn groups_of_many_matches_share_one_block() {
 fn a_regex_is_small_to_move() {
     assert!(std::mem::size_of::<Regex>() <= 8 * std::mem::size_of::<usize>());
 }
+
+#[test]
+fn limits_stop_every_kind_of_search() {
+    let regex = build("(a+)+$", |b| b.match_limit(10));
+    let subject = [&[b'a'; 20][..], b"b"].concat();
+    let code = |error: Error| (error.kind(), error.code());
+    let limit = (ErrorKind::Match, PCRE2_ERROR_MATCHLIMIT);
+    assert_eq!(code(regex.captures(&subject).unwrap_err()), limit);
+    let mut locations = regex.capture_locations();
+    assert_eq!(
+        code(regex.captures_read(&mut locations, &subject).unwrap_err()),
+        limit
+    );
+    let mut captures = regex.captures_iter(&subject);
+    assert_eq!(code(captures.next().unwrap().unwrap_err()), limit);
+    assert!(captures.next().is_none());
+    assert_eq!(code(regex.replace(&subject, b"x").unwrap_err()), limit);
+    assert_eq!(code(regex.replace_all(&subject, b"x").unwrap_err()), limit);
+    let global = PCRE2_SUBSTITUTE_GLOBAL;
+    assert_eq!(
+        code(regex.substitute(&subject, b"x", global).unwrap_err()),
+        limit
+    );
+    assert_eq!(code(regex.is_match(&subject).unwrap_err()), limit);
+}
+
+#[test]
+#[should_panic(expected = "no group at index '2'")]
+fn a_missing_group_by_index_panics() {
+    let regex = Regex::new("(a)|(b)").unwrap();
+    let captures = regex.captures(b"a").unwrap().unwrap();
+    let _ = &captures[2];
+}
+
+#[test]
+#[should_panic(expected = "no group named 'n'")]
+fn a_missing_group_by_name_panics() {
+    let regex = Regex::new("(?<m>a)").unwrap();
+    let captures = regex.captures(b"a").unwrap().unwrap();
+    let _ = &captures["n"];
+}
+
+#[test]
+fn unknown_extra_options_are_a_compile_error() {
+    // pcre2_compile.c checks the extra options of the context against the
+    // public ones and gives error 117 at offset 0.
+    for bits in [0x8000_0000, 0x0080_0000] {
+        let error = RegexBuilder::new()
+            .extra_options(bits)
+            .build("abc")
+            .unwrap_err();
+        assert_eq!(
+            (error.kind(), error.code(), error.offset()),
+            (ErrorKind::Compile, 117, Some(0))
+        );
+    }
+}
