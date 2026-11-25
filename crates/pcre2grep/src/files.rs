@@ -218,6 +218,33 @@ fn test_incexc(path: &[u8], include: &[Pattern], exclude: &[Pattern]) -> bool {
         })
 }
 
+/// The standard input of the C library. `fill_buffer()` of the original
+/// reads it with `fread()`, and `read_one_line()` with `fgetc()`.
+struct CrtStdin {
+    ended: bool,
+}
+
+impl Read for CrtStdin {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.ended || buf.is_empty() {
+            return Ok(0);
+        }
+        if let [byte] = buf {
+            return Ok(match pcre2_oxide_sys::c_stdin_byte() {
+                Some(c) => {
+                    *byte = c;
+                    1
+                }
+                None => 0,
+            });
+        }
+        // One call of fread() gives all there is, as in fill_buffer().
+        let count = pcre2_oxide_sys::c_stdin_read(buf);
+        self.ended = count < buf.len();
+        Ok(count)
+    }
+}
+
 impl Grep {
     /// The name for the output of a file, when names are shown.
     fn printname<'a>(&self, name: &'a [u8], only_one_at_top: bool) -> Option<&'a [u8]> {
@@ -231,27 +258,42 @@ impl Grep {
         let stdin = std::io::stdin();
         let tty = stdin.is_terminal();
         let line_buffered = self.line_buffered || tty;
-        // With -m the original reads a file on the standard input without a
-        // buffer and leaves it after the lines it searched.
-        let seekable = (self.count_limit >= 0 && !tty)
-            .then(stdin_file)
-            .flatten()
-            .and_then(|mut file| {
+        let limited = self.count_limit >= 0;
+        // Where the C library is at hand, the standard input is read with
+        // its stream functions, in text mode on Windows, as the original
+        // reads it. With -m it has no buffer, and a file on it is left
+        // after the lines that were searched.
+        if let Some(eof) = pcre2_oxide_sys::c_stdin_eof() {
+            if limited {
+                pcre2_oxide_sys::c_stdin_unbuffer();
+            }
+            if eof {
+                return 1;
+            }
+            let mut input = Input::new(Box::new(CrtStdin { ended: false }), line_buffered);
+            if limited && !tty {
+                input.crt_seek_back = Some(pcre2_oxide_sys::c_stdin_tell());
+            }
+            let name = self.stdin_name.clone();
+            return self.grep_file(&mut input, &name, printname);
+        }
+        // Elsewhere -m reads the standard input without a buffer, from a
+        // handle of its own, and seeks a file on it back after the lines
+        // that were searched.
+        let unbuffered = (limited && !tty).then(stdin_file).flatten();
+        let mut input = match unbuffered.and_then(|file| Some((file.try_clone().ok()?, file))) {
+            Some((reader, mut file)) => {
                 use std::io::Seek;
-                let start = file.stream_position().ok()?;
-                Some((file, start))
-            });
-        let mut input = match seekable {
-            Some((file, start)) => {
-                let reader = file.try_clone().ok();
-                let mut input = match reader {
-                    Some(reader) => Input::new(Box::new(reader), line_buffered),
-                    None => Input::new(Box::new(stdin.lock()), line_buffered),
+                // A file is read as it is, so that the place to seek back
+                // to counts its bytes.
+                let start = file.stream_position().ok();
+                let mut input = match start {
+                    Some(_) => Input::new(Box::new(reader), line_buffered),
+                    None => Input::new(Box::new(TextMode::new(reader)), line_buffered),
                 };
-                input.seek_back = Some((file, start));
+                input.seek_back = start.map(|start| (file, start));
                 input
             }
-            // The original reads the standard input in text mode on Windows.
             None => Input::new(Box::new(TextMode::new(stdin.lock())), line_buffered),
         };
         let name = self.stdin_name.clone();

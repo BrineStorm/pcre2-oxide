@@ -341,9 +341,42 @@ pub fn c_write_stdout(bytes: &[u8]) -> bool {
     terminal::write_stdout(bytes)
 }
 
+/// `feof(stdin)` of the C library, or nothing when the C library is not at
+/// hand. pcre2grep of the original reads its standard input with the stream
+/// functions below, in text mode on Windows.
+pub fn c_stdin_eof() -> Option<bool> {
+    terminal::stdin_eof()
+}
+
+/// `setbuf(stdin, NULL)`, which pcre2grep of the original calls before it
+/// searches the standard input with `-m`.
+pub fn c_stdin_unbuffer() {
+    terminal::stdin_unbuffer();
+}
+
+/// `ftell(stdin)`, negative when it fails.
+pub fn c_stdin_tell() -> i64 {
+    terminal::stdin_tell()
+}
+
+/// `fseek(stdin, position, SEEK_SET)` with the `long` of C.
+pub fn c_stdin_seek(position: i64) {
+    terminal::stdin_seek(position);
+}
+
+/// `fread(buffer, 1, length, stdin)`.
+pub fn c_stdin_read(buffer: &mut [u8]) -> usize {
+    terminal::stdin_read(buffer)
+}
+
+/// `fgetc(stdin)`, nothing at the end.
+pub fn c_stdin_byte() -> Option<u8> {
+    terminal::stdin_byte()
+}
+
 #[cfg(all(windows, not(miri)))]
 mod terminal {
-    use std::ffi::{c_char, c_int, c_void};
+    use std::ffi::{c_char, c_int, c_long, c_void};
     use std::sync::OnceLock;
 
     use super::function;
@@ -354,6 +387,12 @@ mod terminal {
     type Fwrite = unsafe extern "C" fn(*const c_void, usize, usize, *mut c_void) -> usize;
     type Fflush = unsafe extern "C" fn(*mut c_void) -> c_int;
     type Setmode = unsafe extern "C" fn(c_int, c_int) -> c_int;
+    type Fread = unsafe extern "C" fn(*mut c_void, usize, usize, *mut c_void) -> usize;
+    type Fgetc = unsafe extern "C" fn(*mut c_void) -> c_int;
+    type Feof = unsafe extern "C" fn(*mut c_void) -> c_int;
+    type Ftell = unsafe extern "C" fn(*mut c_void) -> c_long;
+    type Fseek = unsafe extern "C" fn(*mut c_void, c_long, c_int) -> c_int;
+    type Setbuf = unsafe extern "C" fn(*mut c_void, *mut c_char);
 
     /// The functions of the runtime for the standard streams.
     struct Crt {
@@ -362,6 +401,12 @@ mod terminal {
         fgets: Fgets,
         fwrite: Fwrite,
         fflush: Fflush,
+        fread: Fread,
+        fgetc: Fgetc,
+        feof: Feof,
+        ftell: Ftell,
+        fseek: Fseek,
+        setbuf: Setbuf,
     }
 
     fn crt() -> Option<&'static Crt> {
@@ -375,6 +420,14 @@ mod terminal {
                 function(c"fflush")?,
                 function(c"_setmode")?,
             );
+            let (fread, fgetc, feof, ftell, fseek, setbuf) = (
+                function(c"fread")?,
+                function(c"fgetc")?,
+                function(c"feof")?,
+                function(c"ftell")?,
+                function(c"fseek")?,
+                function(c"setbuf")?,
+            );
             // SAFETY: the functions have these types. The standard output
             // goes into binary mode once, as in main() of the original.
             unsafe {
@@ -387,6 +440,12 @@ mod terminal {
                     fgets: std::mem::transmute::<*mut c_void, Fgets>(fgets),
                     fwrite: std::mem::transmute::<*mut c_void, Fwrite>(fwrite),
                     fflush: std::mem::transmute::<*mut c_void, Fflush>(fflush),
+                    fread: std::mem::transmute::<*mut c_void, Fread>(fread),
+                    fgetc: std::mem::transmute::<*mut c_void, Fgetc>(fgetc),
+                    feof: std::mem::transmute::<*mut c_void, Feof>(feof),
+                    ftell: std::mem::transmute::<*mut c_void, Ftell>(ftell),
+                    fseek: std::mem::transmute::<*mut c_void, Fseek>(fseek),
+                    setbuf: std::mem::transmute::<*mut c_void, Setbuf>(setbuf),
                 })
             }
         })
@@ -434,6 +493,47 @@ mod terminal {
         }
         true
     }
+
+    pub fn stdin_eof() -> Option<bool> {
+        let crt = crt()?;
+        // SAFETY: the stream is the standard input of the runtime.
+        Some(unsafe { (crt.feof)((crt.iob)(0)) } != 0)
+    }
+
+    pub fn stdin_unbuffer() {
+        if let Some(crt) = crt() {
+            // SAFETY: the stream is the standard input of the runtime.
+            unsafe { (crt.setbuf)((crt.iob)(0), std::ptr::null_mut()) };
+        }
+    }
+
+    pub fn stdin_tell() -> i64 {
+        // SAFETY: the stream is the standard input of the runtime.
+        crt().map_or(-1, |crt| i64::from(unsafe { (crt.ftell)((crt.iob)(0)) }))
+    }
+
+    pub fn stdin_seek(position: i64) {
+        // A position past the `long` of C cannot come from ftell().
+        let (Some(crt), Ok(position)) = (crt(), c_long::try_from(position)) else {
+            return;
+        };
+        // SAFETY: the stream is the standard input of the runtime.
+        unsafe { (crt.fseek)((crt.iob)(0), position, 0) };
+    }
+
+    pub fn stdin_read(buffer: &mut [u8]) -> usize {
+        // SAFETY: the stream is the standard input of the runtime, and
+        // fread() writes at most the length of the buffer.
+        crt().map_or(0, |crt| unsafe {
+            (crt.fread)(buffer.as_mut_ptr().cast(), 1, buffer.len(), (crt.iob)(0))
+        })
+    }
+
+    pub fn stdin_byte() -> Option<u8> {
+        let crt = crt()?;
+        // SAFETY: the stream is the standard input of the runtime.
+        u8::try_from(unsafe { (crt.fgetc)((crt.iob)(0)) }).ok()
+    }
 }
 
 #[cfg(any(not(windows), miri))]
@@ -459,6 +559,26 @@ mod terminal {
 
     pub fn write_stdout(_bytes: &[u8]) -> bool {
         false
+    }
+
+    pub fn stdin_eof() -> Option<bool> {
+        None
+    }
+
+    pub fn stdin_unbuffer() {}
+
+    pub fn stdin_tell() -> i64 {
+        -1
+    }
+
+    pub fn stdin_seek(_position: i64) {}
+
+    pub fn stdin_read(_buffer: &mut [u8]) -> usize {
+        0
+    }
+
+    pub fn stdin_byte() -> Option<u8> {
+        None
     }
 }
 

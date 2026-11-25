@@ -30,3 +30,31 @@ fn lines_before_a_match_far_after_the_last_one() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
     assert_eq!(output.status.code(), Some(0));
 }
+
+/// `-m` on a file on the standard input. Its lines end as in text mode on
+/// Windows, so `$` matches before CRLF. The file is left after the last
+/// line that was searched, at a place that counts the lines as they were
+/// read, which on Windows falls short by a byte for each CRLF before it, as
+/// in the original.
+#[test]
+fn a_limit_leaves_the_standard_input_after_the_last_match() {
+    use std::io::{Read, Seek};
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let path = dir.join("limit_on_stdin.txt");
+    let nl = if cfg!(windows) { "\r\n" } else { "\n" };
+    let text = ["one", "two match", "three", "four match", "five", ""].join(nl);
+    std::fs::write(&path, &text).unwrap();
+    let mut file = std::fs::File::open(&path).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_pcre2grep"))
+        .args(["-m1", "match$"])
+        .stdin(file.try_clone().unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "two match\n");
+    assert_eq!(output.status.code(), Some(0));
+    let start = text.replace(nl, "\n").find("three").unwrap() as u64;
+    assert_eq!(file.stream_position().unwrap(), start);
+    let mut rest = String::new();
+    file.read_to_string(&mut rest).unwrap();
+    assert_eq!(rest, text[start as usize..]);
+}

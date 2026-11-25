@@ -42,6 +42,10 @@ pub struct Input<'a> {
     /// The standard input as a file, with its position at the start, when
     /// `-m` has to leave it after the last line that was searched.
     pub seek_back: Option<(std::fs::File, u64)>,
+    /// `stream_start` of the original, the place of the standard input of
+    /// the C library at the start, when `-m` has to leave it after the last
+    /// line that was searched.
+    pub crt_seek_back: Option<i64>,
 }
 
 impl<'a> Input<'a> {
@@ -61,6 +65,7 @@ impl<'a> Input<'a> {
             line_buffered: false,
             at_end: false,
             seek_back: None,
+            crt_seek_back: None,
         }
     }
 
@@ -387,6 +392,10 @@ impl Grep {
                 if let Some((file, start)) = &mut input.seek_back {
                     use std::io::Seek;
                     let _ = file.seek(std::io::SeekFrom::Start(*start + filepos as u64));
+                }
+                // The original adds the place as a `long int`.
+                if let Some(start) = input.crt_seek_back.filter(|&start| start >= 0) {
+                    pcre2_oxide_sys::c_stdin_seek(start + i64::from(filepos as i32));
                 }
                 rc = if self.count_limit == 0 { 1 } else { 0 };
                 break;

@@ -154,7 +154,4 @@ check the fixes.
 - `pcre2_maketables()` of the C interface reads the locale of the universal C runtime on
   Windows, which programs of current compilers use. A program on the older `msvcrt.dll`
   gets the tables of the locale that the universal C runtime has.
-- `pcre2grep` reads `.gz` and `.bz2` files with its own decoders, which give the data and the errors of zlib 1.4 and libbz2 1.0.8. With `-m` it leaves a file on its standard
-  input after the last line it read, where the system lets it have the standard input as
-  a file. On Windows it reads such a file in binary mode, where the original reads the
-  standard input in text mode.
+- `pcre2grep` reads `.gz` and `.bz2` files with its own decoders, which give the data and the errors of zlib 1.4 and libbz2 1.0.8.
