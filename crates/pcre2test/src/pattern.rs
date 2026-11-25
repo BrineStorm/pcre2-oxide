@@ -1,12 +1,14 @@
 //! Pattern lines. After `process_pattern()` in pcre2test_inc.h.
 
 use pcre2_oxide::raw::internal::{PCRE2_HASBKPORX, PCRE2_NL_SET};
+use pcre2_oxide::raw::memory::Memory;
 use pcre2_oxide::raw::{
     callout_enumerate, compile_in, pattern_convert, pattern_convert_into, serialize_encode,
     CodeUnit, CompileError, ConvertContext, ConvertError, StackGuard, Tables,
     PCRE2_CONVERT_NO_UTF_CHECK, PCRE2_CONVERT_UTF, PCRE2_ERROR_HEAP_FAILED,
-    PCRE2_ERROR_JIT_BADOPTION, PCRE2_ERROR_NULL, PCRE2_ERROR_NULL_PATTERN, PCRE2_LITERAL,
-    PCRE2_MATCH_INVALID_UTF, PCRE2_NEVER_UCP, PCRE2_NEVER_UTF, PCRE2_NO_UTF_CHECK, PCRE2_UTF,
+    PCRE2_ERROR_JIT_BADOPTION, PCRE2_ERROR_NOMEMORY, PCRE2_ERROR_NULL, PCRE2_ERROR_NULL_PATTERN,
+    PCRE2_LITERAL, PCRE2_MATCH_INVALID_UTF, PCRE2_NEVER_UCP, PCRE2_NEVER_UTF, PCRE2_NO_UTF_CHECK,
+    PCRE2_UTF,
 };
 use std::rc::Rc;
 use std::sync::Arc;
@@ -554,8 +556,18 @@ impl<U: CodeUnit> Session<'_, U> {
 
                 self.show_pattern_info(&code);
 
-                // Each pattern is checked to serialize.
-                if let Err(rc) = serialize_encode(&[&code]) {
+                // Each pattern is checked to serialize. The original encodes
+                // into a block of the general context, which a data line that
+                // ended before it turned \=memory off shows, pcre2test_inc.h
+                // after show_pattern_info(). The block starts with the memory
+                // functions, three pointers, pcre2_serialize.c.
+                let encoded = serialize_encode(&[&code]).and_then(|data| {
+                    let bytes = data.len() + 3 * std::mem::size_of::<usize>();
+                    let block = self.memory.block::<u8>(bytes);
+                    block.map(drop).ok_or(PCRE2_ERROR_NOMEMORY)
+                });
+                self.flush_callouts();
+                if let Err(rc) = encoded {
                     self.cprint(
                         Clr::TestError,
                         &format!("** pcre2_serialize_encode() returned {rc} instead of 1\n"),

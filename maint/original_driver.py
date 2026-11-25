@@ -46,6 +46,8 @@ NULL_LIMITS = (
     b"    abc\\=find_limits_noheap,null_subject\n\n"
     b"/a+b/\n    aab\\=find_limits,null_subject,dfa\n"
 )
+# A data line that ends early leaves the showing of memory on for the next pattern.
+STALE_MEMORY = b"/a/\n    a\\=memory,replace=[x]b\n\n/b/\n    b\n"
 # A repeat that needs more memory than there is.
 BIG_REPEAT = b"/a/\n    \\[" + b"a" * 4096 + b"]{2147483646}\n"
 
@@ -89,6 +91,8 @@ CASES = [
     (["-q"], LOAD),
     (["-q"], NULL_LIMITS),
     (["-q"], BIG_REPEAT),
+    (["-q"], STALE_MEMORY),
+    (["-q", "-16"], STALE_MEMORY),
     (["-q", "-"], SIMPLE),
     (["-q", "reallydoesnotexist"], b""),
     (["-q", "-", "reallydoesnotexist/outfile"], SIMPLE),
