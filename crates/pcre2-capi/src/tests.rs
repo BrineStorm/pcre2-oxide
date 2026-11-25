@@ -8,6 +8,8 @@ use pcre2_oxide::raw::*;
 
 use crate::exports::{bits16, bits32, bits8};
 
+mod arguments;
+
 #[test]
 fn compile_reports_errors_like_the_original() {
     let (mut error, mut offset) = (0, 0);
