@@ -45,6 +45,17 @@ pub const BUFSIZE: usize = 20480;
 pub const MAX_BUFSIZE: usize = 1_048_576;
 /// The longest pattern, `MAXPATLEN`.
 pub const MAXPATLEN: usize = 8192;
+
+/// `add_pattern()` of the original. Adds a pattern to a list, or says that
+/// it is too long.
+fn add_pattern(list: &mut Vec<Pattern>, text: &[u8]) -> bool {
+    if text.len() > MAXPATLEN {
+        errorln!("pcre2grep: pattern is too long (limit is {MAXPATLEN} bytes)");
+        return false;
+    }
+    list.push(Pattern::new(text));
+    true
+}
 /// The number of groups that `-o` can show by default.
 const DEFAULT_CAPTURE_MAX: u32 = 50;
 
@@ -433,11 +444,9 @@ impl Grep {
                     Id::IncludeDir => &mut self.include_dir_patterns,
                     _ => &mut self.patterns,
                 };
-                if data.len() > MAXPATLEN {
-                    errorln!("pcre2grep: pattern is too long (limit is {MAXPATLEN} bytes)");
+                if !add_pattern(list, data) {
                     exit(2);
                 }
-                list.push(Pattern::new(data));
             }
             Kind::FileList => {
                 let list = match op.id {
@@ -720,7 +729,10 @@ impl Grep {
             if !self.posix_pattern_file && line.is_empty() {
                 continue;
             }
-            list.push(Pattern::new(line));
+            if !add_pattern(&mut list, line) {
+                ok = false;
+                break;
+            }
             let mut index = list.len() - 1;
             while index < list.len() {
                 let from = Source::File(&filename, linenumber);
@@ -788,7 +800,9 @@ impl Grep {
             exit(usage(2));
         }
         for &n in &self.only_matching {
-            if n > self.capture_max {
+            // The original compares the numbers as an `int`, so a limit
+            // above that of an `int` takes no group at all.
+            if n as i32 > self.capture_max as i32 {
                 errorln!("pcre2grep: Requested group {n} cannot be captured.");
                 errorln!("pcre2grep: Use --om-capture to increase the size of the capture vector.");
                 return 2;
@@ -801,7 +815,7 @@ impl Grep {
             }
         }
 
-        let offset_size = self.capture_max + 1;
+        let offset_size = self.capture_max.wrapping_add(1);
         self.match_data_pair = [MatchData::new(offset_size), MatchData::new(offset_size)];
 
         if self.heap_limit != u32::MAX {
@@ -971,7 +985,9 @@ impl Grep {
             let Some((pattern, rest)) = args.split_first() else {
                 return usage(2);
             };
-            self.patterns.push(Pattern::new(pattern));
+            if !add_pattern(&mut self.patterns, pattern) {
+                return 2;
+            }
             args = rest;
         }
 

@@ -77,7 +77,14 @@ pub fn strerror(error: &std::io::Error) -> String {
 pub fn read_whole(name: &[u8], text: bool) -> std::io::Result<Vec<u8>> {
     if name == b"-" {
         let mut content = Vec::new();
-        TextMode::new(std::io::stdin().lock()).read_to_end(&mut content)?;
+        // The original reads it with the stream functions of the C library,
+        // which then find the standard input at its end for a search of it.
+        if pcre2_oxide_sys::c_stdin_eof().is_some() {
+            CrtStdin { ended: false }.read_to_end(&mut content)?;
+        } else {
+            TextMode::new(std::io::stdin().lock()).read_to_end(&mut content)?;
+            STDIN_ENDED.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         return Ok(content);
     }
     let content = std::fs::read(path_of(name))?;
@@ -218,6 +225,10 @@ fn test_incexc(path: &[u8], include: &[Pattern], exclude: &[Pattern]) -> bool {
         })
 }
 
+/// `feof(stdin)` without the C library, set when the standard input was
+/// read to its end.
+static STDIN_ENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The standard input of the C library. `fill_buffer()` of the original
 /// reads it with `fread()`, and `read_one_line()` with `fgetc()`.
 struct CrtStdin {
@@ -256,7 +267,9 @@ impl Grep {
     /// Searches the standard input.
     pub fn grep_stdin(&mut self, printname: Option<&[u8]>) -> i32 {
         let stdin = std::io::stdin();
-        let tty = stdin.is_terminal();
+        // `isatty()` of the C library, which on Windows takes a pipe of a
+        // terminal emulator such as mintty for a pipe.
+        let tty = pcre2_oxide_sys::c_isatty(0);
         let line_buffered = self.line_buffered || tty;
         let limited = self.count_limit >= 0;
         // Where the C library is at hand, the standard input is read with
@@ -276,6 +289,9 @@ impl Grep {
             }
             let name = self.stdin_name.clone();
             return self.grep_file(&mut input, &name, printname);
+        }
+        if STDIN_ENDED.load(std::sync::atomic::Ordering::Relaxed) {
+            return 1;
         }
         // Elsewhere -m reads the standard input without a buffer, from a
         // handle of its own, and seeks a file on it back after the lines
@@ -297,7 +313,11 @@ impl Grep {
             None => Input::new(Box::new(TextMode::new(stdin.lock())), line_buffered),
         };
         let name = self.stdin_name.clone();
-        self.grep_file(&mut input, &name, printname)
+        let rc = self.grep_file(&mut input, &name, printname);
+        if input.at_end() {
+            STDIN_ENDED.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        rc
     }
 
     /// Reports a file that cannot be opened, with the text of the C library
@@ -325,9 +345,9 @@ impl Grep {
             return self.grep_stdin(printname.as_deref());
         }
 
-        // Inclusion and exclusion look at the last part of the path.
-        let separator = |c: &u8| *c == b'/' || (cfg!(windows) && *c == b'\\');
-        let lastcomp = pathname.rsplit(separator).next().unwrap_or(pathname);
+        // Inclusion and exclusion look at the last part of the path, after
+        // the last `/`, which is `FILESEP` on Windows too.
+        let lastcomp = pathname.rsplit(|&c| c == b'/').next().unwrap_or(pathname);
         let path = path_of(pathname);
         let metadata = std::fs::metadata(&path);
 
@@ -370,8 +390,15 @@ impl Grep {
                 return rc;
             }
             // Reading a directory as a file gives no data on Unix. On
-            // Windows the C library cannot open it.
+            // Windows the C library cannot open it. There the original
+            // first tests it as a file that is not regular, since the test
+            // follows that for a name with wildcards.
             if cfg!(windows) {
+                if self.devices_skip
+                    || !test_incexc(lastcomp, &self.include_patterns, &self.exclude_patterns)
+                {
+                    return -1;
+                }
                 return self.open_failed(pathname, &path, None);
             }
             let printname = self.printname(pathname, only_one_at_top);

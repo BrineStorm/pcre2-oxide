@@ -58,3 +58,103 @@ fn a_limit_leaves_the_standard_input_after_the_last_match() {
     file.read_to_string(&mut rest).unwrap();
     assert_eq!(rest, text[start as usize..]);
 }
+
+/// Runs pcre2grep with arguments and a standard input, for its standard
+/// error, standard output and exit code. Lines end with LF in both.
+fn run(args: &[&str], stdin: &[u8]) -> (String, String, Option<i32>) {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pcre2grep"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(stdin).unwrap();
+    let output = child.wait_with_output().unwrap();
+    (
+        String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n"),
+        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
+        output.status.code(),
+    )
+}
+
+/// The original compares the group with the limit as an `int`, so a limit
+/// above that of an `int` takes no group.
+#[test]
+fn a_capture_limit_beyond_an_int_takes_no_group() {
+    for limit in ["--om-capture=4294967295", "--om-capture=2147483648"] {
+        let (stderr, stdout, code) = run(&[limit, "-o", "x"], b"x\n");
+        assert_eq!(
+            stderr,
+            "pcre2grep: Requested group 0 cannot be captured.\n\
+             pcre2grep: Use --om-capture to increase the size of the capture vector.\n"
+        );
+        assert_eq!((stdout.as_str(), code), ("", Some(2)));
+    }
+    let (_, stdout, code) = run(&["--om-capture=2147483647", "-o", "x"], b"x\n");
+    assert_eq!((stdout.as_str(), code), ("x\n", Some(0)));
+}
+
+/// A pattern may be 8192 bytes long, given as an argument or on a line of
+/// a file of patterns.
+#[test]
+fn a_pattern_above_the_limit_is_too_long() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let file = dir.join("long_pattern.txt");
+    let too_long = "a".repeat(8193);
+    std::fs::write(&file, format!("b\n{too_long}\n")).unwrap();
+    let message = "pcre2grep: pattern is too long (limit is 8192 bytes)\n";
+    let (stderr, _, code) = run(&[&too_long], b"");
+    assert_eq!((stderr.as_str(), code), (message, Some(2)));
+    let (stderr, _, code) = run(&["-f", file.to_str().unwrap()], b"");
+    assert_eq!((stderr.as_str(), code), (message, Some(2)));
+    let (stderr, stdout, code) = run(&[&too_long[1..]], b"x\n");
+    assert_eq!((stderr.as_str(), stdout.as_str(), code), ("", "", Some(1)));
+}
+
+/// Patterns or names of files read from the standard input leave it at its
+/// end, and a search of it then finds nothing to read, nor a count to show.
+#[test]
+fn the_standard_input_after_patterns_from_it_is_at_its_end() {
+    let (_, stdout, code) = run(&["-c", "-f", "-"], b"abc\n");
+    assert_eq!((stdout.as_str(), code), ("", Some(1)));
+    let (_, stdout, code) = run(&["-L", "-f", "-"], b"abc\n");
+    assert_eq!((stdout.as_str(), code), ("", Some(1)));
+    let (_, stdout, code) = run(&["-c", "x", "-", "-"], b"x\n");
+    assert_eq!((stdout.as_str(), code), ("(standard input):1\n", Some(0)));
+}
+
+/// On Windows the last part of a path for --include and --exclude follows
+/// the last `/` alone, and a directory read as a file is first tested as a
+/// file that is not regular.
+#[cfg(windows)]
+#[test]
+fn windows_paths_for_inclusion_and_directories_read_as_files() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("incexc");
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("sub").join("found.txt"), "x\n").unwrap();
+    let dir = dir.to_str().unwrap().replace('/', "\\");
+    let file = format!(r"{dir}\sub\found.txt");
+    let (_, stdout, code) = run(&["-l", "--include=^found", "x", &file], b"");
+    assert_eq!((stdout.as_str(), code), ("", Some(1)));
+    let (_, stdout, code) = run(&["-l", "--include=found", "x", &file], b"");
+    assert_eq!((stdout, code), (format!("{file}\n"), Some(0)));
+    let slashed = format!("{dir}/sub/found.txt");
+    let (_, stdout, code) = run(&["-l", "--include=^found", "x", &slashed], b"");
+    assert_eq!((stdout, code), (format!("{slashed}\n"), Some(0)));
+
+    for skipped in ["-Dskip", "--include=nothing", "--exclude=incexc"] {
+        let (stderr, _, code) = run(&["-dread", skipped, "x", &dir], b"");
+        assert_eq!((stderr.as_str(), code), ("", Some(1)), "{skipped}");
+    }
+    let (stderr, _, code) = run(&["-dread", "x", &dir], b"");
+    assert_eq!(
+        (stderr, code),
+        (
+            format!("pcre2grep: Failed to open {dir}: Permission denied\n"),
+            Some(2)
+        )
+    );
+}

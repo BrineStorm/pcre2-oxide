@@ -69,6 +69,11 @@ impl<'a> Input<'a> {
         }
     }
 
+    /// Whether the reader came to its end.
+    pub fn at_end(&self) -> bool {
+        self.at_end
+    }
+
     /// Reads one byte of a plain file, or nothing at the end or after an
     /// error.
     fn byte(&mut self) -> Option<u8> {
