@@ -150,6 +150,26 @@ fn counts_of_lines_wrap_at_32_bits_on_windows() {
     }
 }
 
+/// A file of names is read in lines of at most 2047 bytes, the rest of a
+/// longer line is the next name, and a name ends at a zero byte.
+#[test]
+fn names_of_a_file_list_are_lines_of_fgets() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let list = dir.join("fgets_list.txt");
+    let found = dir.join("fgets_found.txt");
+    std::fs::write(&found, "a\n").unwrap();
+    let found = found.to_str().unwrap();
+    let long = "x".repeat(2100);
+    std::fs::write(&list, format!("{long}\n{found}\0yz\n")).unwrap();
+    let option = format!("--file-list={}", list.to_str().unwrap());
+    let (stderr, stdout, code) = run(&[&option, "a"], b"");
+    let parts: Vec<&str> = stderr.lines().collect();
+    assert_eq!(parts.len(), 2);
+    assert!(parts[0].contains(&format!(" {}: ", &long[..2047])));
+    assert!(parts[1].contains(&format!(" {}: ", &long[2047..])));
+    assert_eq!((stdout, code), (format!("{found}:a\n"), Some(2)));
+}
+
 /// On Windows the last part of a path for --include and --exclude follows
 /// the last `/` alone, and a directory read as a file is first tested as a
 /// file that is not regular.

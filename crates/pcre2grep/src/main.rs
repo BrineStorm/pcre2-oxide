@@ -330,6 +330,28 @@ fn bytes_of(argument: OsString) -> Vec<u8> {
     }
 }
 
+/// The lines of a file of names as `fgets()` reads them into the buffer of
+/// `FNBUFSIZ` bytes in pcre2grep.c, `main()`. A longer line comes in parts
+/// that are names of their own, and a name ends at a zero byte.
+fn fgets_lines(content: &[u8]) -> impl Iterator<Item = &[u8]> {
+    const FNBUFSIZ: usize = 2048;
+    let mut rest = content;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let limit = rest.len().min(FNBUFSIZ - 1);
+        let length = rest[..limit]
+            .iter()
+            .position(|&c| c == b'\n')
+            .map_or(limit, |i| i + 1);
+        let (line, after) = rest.split_at(length);
+        rest = after;
+        let end = line.iter().position(|&c| c == 0).unwrap_or(line.len());
+        Some(&line[..end])
+    })
+}
+
 /// "1st", "2nd" and so on, `ordin()`.
 fn ordin(n: usize) -> String {
     let suffix = match n % 100 {
@@ -1048,7 +1070,7 @@ impl Grep {
                     return 2;
                 }
             };
-            for line in content.split_inclusive(|&c| c == b'\n') {
+            for line in fgets_lines(&content) {
                 let mut name = line;
                 while name.last().is_some_and(options::is_space) {
                     name = &name[..name.len() - 1];
