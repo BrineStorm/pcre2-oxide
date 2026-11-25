@@ -126,13 +126,19 @@ impl<'a> Input<'a> {
     }
 }
 
-/// Writes bytes to the standard output. A failed write is ignored, as by
-/// `FWRITE_IGNORE()`.
 /// The line end of the lines that pcre2grep makes itself, `STDOUT_NL`. The
 /// standard output is binary on Windows, where the original ends them with
 /// CRLF.
 pub const STDOUT_NL: &[u8] = if cfg!(windows) { b"\r\n" } else { b"\n" };
 
+/// Whether the end of the last match lies before `place`. It may lie below
+/// the buffer after a move of the buffer, where it wraps.
+fn below(restart: usize, place: usize) -> bool {
+    (restart as isize) < place as isize
+}
+
+/// Writes bytes to the standard output. A failed write is ignored, as by
+/// `FWRITE_IGNORE()`.
 pub fn put(bytes: &[u8]) {
     let _ = out().write_all(bytes);
 }
@@ -622,8 +628,11 @@ impl Grep {
                 };
                 bufflength = 2 * third + more;
                 endptr = bufflength;
+                // Without lines after a match the place may fall below the
+                // buffer, as the pointer of the original does. It then
+                // counts as below every line.
                 if lastmatchnumber > 0 {
-                    lastmatchrestart -= third;
+                    lastmatchrestart = lastmatchrestart.wrapping_sub(third);
                 }
             }
         }
@@ -710,13 +719,13 @@ impl Grep {
             let mut linecount: u64 = 0;
             let mut p = *ptr;
             while p > 0
-                && (*lastmatchnumber == 0 || p > *lastmatchrestart)
+                && (*lastmatchnumber == 0 || below(*lastmatchrestart, p))
                 && linecount < self.before_context as u64
             {
                 linecount += 1;
                 p = previous_line(buffer, p, 0, nl, utf);
             }
-            if *lastmatchnumber > 0 && p > *lastmatchrestart && !hyphenprinted {
+            if *lastmatchnumber > 0 && below(*lastmatchrestart, p) && !hyphenprinted {
                 if let Some(separator) = &self.group_separator {
                     put(separator);
                     put(STDOUT_NL);
