@@ -1,6 +1,9 @@
 # Status
 
-Upstream: PCRE2 10.49, tag `pcre2-10.49`.
+Upstream: PCRE2 10.49, tag `pcre2-10.49`, in the default configuration. The link size is 2,
+the newline is LF, `\R` matches all Unicode newlines, the limits are 250 for nested
+parentheses, 20000000 KiB of heap, 10000000 matches and depth 10000000, and there is no
+EBCDIC.
 
 ## Done
 
@@ -54,6 +57,10 @@ Upstream: PCRE2 10.49, tag `pcre2-10.49`.
 - `tests/original_*.txt` have the answers of the library of the original for the patterns
   and subjects of its test files. The scripts `maint/original_*.py` write them, and tests
   compare the code, the study, both matchers, substitution and the memory requests.
+- `-unittest` of the driver runs the unit tests of the original through the C interface
+  and passes in every width. `tests/original_driver.txt`, written by
+  `maint/original_driver.py`, checks the other options against the test program of the
+  original.
 - `maint/fuzz.py` compares random cases with the libraries of the original in the three
   widths, and the workflow `fuzz.yml` does it each night on Linux. `tests/regressions.txt`, written by `maint/regressions.py`, collects the cases of
   reviews and fuzzing.
@@ -117,6 +124,14 @@ check the fixes.
   where it would go back.
 - The bytes of padding between the names and the lists of characters are zero. The
   original leaves them as the memory had them.
+- `regexec()` with `REG_STARTEND` and a negative or reversed range returns `REG_INVARG`.
+  The original reads outside the string.
+- With `PCRE2_NO_UTF_CHECK` on a subject that is not valid UTF, a character that runs past
+  the end of the subject stops there. The original reads on past it.
+- `pcre2_get_ovector_count()`, `pcre2_get_ovector_pointer()`, `pcre2_get_startchar()`,
+  `pcre2_get_match_data_heapframes_size()` and `pcre2_next_match()` of the C interface
+  accept a NULL match data and return zero or NULL. The original reads through the
+  pointer.
 
 ## Differences of the system
 
@@ -147,11 +162,9 @@ check the fixes.
 - At a terminal the driver reads lines like the original built with its default configure
   options, which leave out readline and libedit. A build with one of them edits the line
   and keeps a history.
-  `-unittest` runs the unit tests of the original through the C interface and passes in
-  every width. `tests/original_driver.txt`, written by
-  `maint/original_driver.py`, checks the other options against the test program of the
-  original.
-- `pcre2_maketables()` of the C interface reads the locale of the universal C runtime on
-  Windows, which programs of current compilers use. A build with the feature `msvcrt`
-  reads the locale of `msvcrt.dll` for the programs of MinGW that use it.
+- `pcre2_maketables()` of the C interface on Windows reads the locale of `ucrtbase.dll`
+  from the system directory, which programs of current compilers share. A build with the
+  feature `msvcrt` reads that of `msvcrt.dll` for the programs of MinGW that use it. A
+  program with a static C runtime, the debug runtime or its own copy of the runtime has a
+  locale of its own, which the port does not see.
 - `pcre2grep` reads `.gz` and `.bz2` files with its own decoders, which give the data and the errors of zlib 1.4 and libbz2 1.0.8.

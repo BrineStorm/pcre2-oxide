@@ -36,8 +36,8 @@ fn main() -> Result<(), pcre2_oxide::Error> {
 ## Scope
 
 - `Regex` and `RegexBuilder` for subjects of bytes, with iterators and replacement.
-- The functions of `pcre2.h` in safe Rust in the module `raw`, for code units of 8, 16 and
-  32 bits. Compilation, `pcre2_match`, `pcre2_dfa_match`, UTF and Unicode properties,
+- Most of the API of `pcre2.h` in safe Rust in the module `raw`, for code units of 8, 16
+  and 32 bits. Compilation, `pcre2_match`, `pcre2_dfa_match`, UTF and Unicode properties,
   substitution, callouts, serialization and pattern conversion are all there.
 - `pcre2-oxide-compat` with the interface of the `pcre2` crate 0.2.11, so that code written
   for it builds unchanged. A `[patch.crates-io]` entry with `crates/pcre2-patch` builds

@@ -8,3 +8,7 @@
   captures and replacement in the syntax of PCRE2
 - The module `raw` has the functions of `pcre2.h` in safe Rust
 - `pcre2-oxide-compat` has the interface of the `pcre2` crate 0.2.11
+- `pcre2-oxide-sys` has the C interface of `pcre2.h` and `pcre2posix.h` for C code in a Rust
+  program
+- `pcre2-oxide-sys-cdylib` builds a library that replaces `libpcre2-8` and the other
+  libraries of the original
