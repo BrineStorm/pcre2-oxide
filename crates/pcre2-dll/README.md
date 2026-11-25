@@ -14,6 +14,10 @@ Matching is fastest with link-time optimization and one unit of code generation,
 of the downloaded crate gets with
 `CARGO_PROFILE_RELEASE_LTO=true CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 cargo build --release`.
 
+On Windows `pcre2_maketables()` reads the locale of the universal C runtime. For a program
+of MinGW that uses `msvcrt.dll`, `cargo build --release --features msvcrt` gives a library
+that reads the locale of `msvcrt.dll`.
+
 Licensed under the BSD licence of PCRE2 with its exception for binaries, see `LICENCE.md`. The
 library includes data of the Unicode Character Database, under the licence in
 `LICENCE-UNICODE.md`.

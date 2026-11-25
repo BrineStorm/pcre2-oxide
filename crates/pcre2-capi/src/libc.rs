@@ -1,6 +1,7 @@
 //! Functions of the C library that the original calls itself. On Windows
 //! the library is the universal C runtime, which programs of current
-//! compilers use, and its functions are found when they are first needed.
+//! compilers use, or `msvcrt.dll` with the feature `msvcrt`, and its
+//! functions are found when they are first needed.
 
 use std::ffi::c_void;
 
@@ -15,11 +16,18 @@ mod ucrt {
         fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
     }
 
+    /// The C runtime of the programs that the library serves.
+    const RUNTIME: &CStr = if cfg!(feature = "msvcrt") {
+        c"msvcrt.dll"
+    } else {
+        c"ucrtbase.dll"
+    };
+
     /// Looks for a library in the system directory alone.
     const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0800;
 
-    /// The module of the universal C runtime, loaded once from the system
-    /// directory, as an address. It stays loaded.
+    /// The module of the C runtime, loaded once from the system directory,
+    /// as an address. It stays loaded.
     fn ucrt() -> Option<usize> {
         static MODULE: OnceLock<Option<usize>> = OnceLock::new();
         *MODULE.get_or_init(|| {
@@ -27,7 +35,7 @@ mod ucrt {
             // given.
             let module = unsafe {
                 LoadLibraryExA(
-                    c"ucrtbase.dll".as_ptr(),
+                    RUNTIME.as_ptr(),
                     std::ptr::null_mut(),
                     LOAD_LIBRARY_SEARCH_SYSTEM32,
                 )
@@ -36,7 +44,7 @@ mod ucrt {
         })
     }
 
-    /// A function of the universal C runtime.
+    /// A function of the C runtime.
     pub fn function(name: &CStr) -> Option<*mut c_void> {
         let module = ucrt()? as *mut c_void;
         // SAFETY: the module is loaded, and the name ends with a zero.
@@ -383,6 +391,29 @@ mod terminal {
 
     type Isatty = unsafe extern "C" fn(c_int) -> c_int;
     type Iob = unsafe extern "C" fn(u32) -> *mut c_void;
+    type IobArray = unsafe extern "C" fn() -> *mut c_void;
+
+    /// The standard streams. The universal C runtime gives each with
+    /// `__acrt_iob_func()`, and `msvcrt.dll` gives the array of them with
+    /// `__iob_func()`.
+    enum Streams {
+        Ucrt(Iob),
+        Msvcrt(IobArray),
+    }
+
+    /// The `FILE` of `msvcrt.dll`, for the size of the entries of its
+    /// array.
+    #[repr(C)]
+    struct MsvcrtFile {
+        _ptr: *mut c_char,
+        _cnt: c_int,
+        _base: *mut c_char,
+        _flag: c_int,
+        _file: c_int,
+        _charbuf: c_int,
+        _bufsiz: c_int,
+        _tmpfname: *mut c_char,
+    }
     type Fgets = unsafe extern "C" fn(*mut c_char, c_int, *mut c_void) -> *mut c_char;
     type Fwrite = unsafe extern "C" fn(*const c_void, usize, usize, *mut c_void) -> usize;
     type Fflush = unsafe extern "C" fn(*mut c_void) -> c_int;
@@ -397,7 +428,7 @@ mod terminal {
     /// The functions of the runtime for the standard streams.
     struct Crt {
         isatty: Isatty,
-        iob: Iob,
+        iob: Streams,
         fgets: Fgets,
         fwrite: Fwrite,
         fflush: Fflush,
@@ -414,7 +445,7 @@ mod terminal {
         CRT.get_or_init(|| {
             let (isatty, iob, fgets, fwrite, fflush, setmode) = (
                 function(c"_isatty")?,
-                function(c"__acrt_iob_func")?,
+                streams()?,
                 function(c"fgets")?,
                 function(c"fwrite")?,
                 function(c"fflush")?,
@@ -436,7 +467,7 @@ mod terminal {
                 setmode(1, O_BINARY);
                 Some(Crt {
                     isatty: std::mem::transmute::<*mut c_void, Isatty>(isatty),
-                    iob: std::mem::transmute::<*mut c_void, Iob>(iob),
+                    iob,
                     fgets: std::mem::transmute::<*mut c_void, Fgets>(fgets),
                     fwrite: std::mem::transmute::<*mut c_void, Fwrite>(fwrite),
                     fflush: std::mem::transmute::<*mut c_void, Fflush>(fflush),
@@ -450,6 +481,34 @@ mod terminal {
             }
         })
         .as_ref()
+    }
+
+    fn streams() -> Option<Streams> {
+        // SAFETY: the functions have these types.
+        unsafe {
+            if let Some(iob) = function(c"__acrt_iob_func") {
+                return Some(Streams::Ucrt(std::mem::transmute::<*mut c_void, Iob>(iob)));
+            }
+            let array = function(c"__iob_func")?;
+            Some(Streams::Msvcrt(
+                std::mem::transmute::<*mut c_void, IobArray>(array),
+            ))
+        }
+    }
+
+    impl Crt {
+        /// The standard input for 0 and the standard output for 1.
+        fn stream(&self, n: u32) -> *mut c_void {
+            match self.iob {
+                // SAFETY: the runtime has the standard streams.
+                Streams::Ucrt(iob) => unsafe { iob(n) },
+                Streams::Msvcrt(array) => {
+                    // SAFETY: the array has the three standard streams.
+                    let first = unsafe { array() };
+                    first.wrapping_byte_add(n as usize * std::mem::size_of::<MsvcrtFile>())
+                }
+            }
+        }
     }
 
     pub fn isatty(fd: i32) -> bool {
@@ -466,7 +525,7 @@ mod terminal {
             // fgets() writes at most the size of the buffer, ending with a
             // zero.
             let read = unsafe {
-                let stdin = (crt.iob)(0);
+                let stdin = crt.stream(0);
                 (crt.fgets)(buffer.as_mut_ptr().cast(), buffer.len() as c_int, stdin)
             };
             if read.is_null() {
@@ -487,7 +546,7 @@ mod terminal {
         // SAFETY: the stream is the standard output of the runtime, and
         // fwrite() reads the given number of bytes.
         unsafe {
-            let stdout = (crt.iob)(1);
+            let stdout = crt.stream(1);
             (crt.fwrite)(bytes.as_ptr().cast(), 1, bytes.len(), stdout);
             (crt.fflush)(stdout);
         }
@@ -497,19 +556,19 @@ mod terminal {
     pub fn stdin_eof() -> Option<bool> {
         let crt = crt()?;
         // SAFETY: the stream is the standard input of the runtime.
-        Some(unsafe { (crt.feof)((crt.iob)(0)) } != 0)
+        Some(unsafe { (crt.feof)(crt.stream(0)) } != 0)
     }
 
     pub fn stdin_unbuffer() {
         if let Some(crt) = crt() {
             // SAFETY: the stream is the standard input of the runtime.
-            unsafe { (crt.setbuf)((crt.iob)(0), std::ptr::null_mut()) };
+            unsafe { (crt.setbuf)(crt.stream(0), std::ptr::null_mut()) };
         }
     }
 
     pub fn stdin_tell() -> i64 {
         // SAFETY: the stream is the standard input of the runtime.
-        crt().map_or(-1, |crt| i64::from(unsafe { (crt.ftell)((crt.iob)(0)) }))
+        crt().map_or(-1, |crt| i64::from(unsafe { (crt.ftell)(crt.stream(0)) }))
     }
 
     pub fn stdin_seek(position: i64) {
@@ -518,21 +577,21 @@ mod terminal {
             return;
         };
         // SAFETY: the stream is the standard input of the runtime.
-        unsafe { (crt.fseek)((crt.iob)(0), position, 0) };
+        unsafe { (crt.fseek)(crt.stream(0), position, 0) };
     }
 
     pub fn stdin_read(buffer: &mut [u8]) -> usize {
         // SAFETY: the stream is the standard input of the runtime, and
         // fread() writes at most the length of the buffer.
         crt().map_or(0, |crt| unsafe {
-            (crt.fread)(buffer.as_mut_ptr().cast(), 1, buffer.len(), (crt.iob)(0))
+            (crt.fread)(buffer.as_mut_ptr().cast(), 1, buffer.len(), crt.stream(0))
         })
     }
 
     pub fn stdin_byte() -> Option<u8> {
         let crt = crt()?;
         // SAFETY: the stream is the standard input of the runtime.
-        u8::try_from(unsafe { (crt.fgetc)((crt.iob)(0)) }).ok()
+        u8::try_from(unsafe { (crt.fgetc)(crt.stream(0)) }).ok()
     }
 }
 

@@ -21,6 +21,9 @@ doctest = false
 pcre2-oxide = { path = "../pcre2", version = "=0.1.0" }
 
 [features]
+# On Windows the functions of the C library come from msvcrt.dll, for
+# programs built against it, so that pcre2_maketables() reads their locale.
+msvcrt = []
 # The unit tests of `pcre2test -unittest`, which only the test program
 # builds into the crate. Not part of the API and outside semver.
 unittest = []

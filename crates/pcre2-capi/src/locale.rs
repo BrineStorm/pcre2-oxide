@@ -1,7 +1,7 @@
 //! The character tables of the current locale of the C library, as
 //! `pcre2_maketables()` of pcre2_maketables.c builds them. On Windows the
 //! library is the universal C runtime, which programs of current compilers
-//! use. Without the C library, as under Miri, the tables are those of the
+//! use, or `msvcrt.dll` with the feature `msvcrt`. Without the C library, as under Miri, the tables are those of the
 //! C locale.
 
 use std::ffi::c_int;
@@ -258,5 +258,15 @@ mod tests {
             tables[CTYPES_OFFSET + 0xe9] & CTYPE_LCLETTER,
             CTYPE_LCLETTER
         );
+    }
+
+    #[cfg(feature = "msvcrt")]
+    #[test]
+    fn the_feature_takes_the_c_functions_from_msvcrt() {
+        // Each runtime has only one of the functions for the standard
+        // streams.
+        assert!(crate::libc::function(c"__iob_func").is_some());
+        assert!(crate::libc::function(c"__acrt_iob_func").is_none());
+        assert!(crate::libc::c_stdin_eof().is_some());
     }
 }

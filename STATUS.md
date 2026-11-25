@@ -152,6 +152,6 @@ check the fixes.
   `maint/original_driver.py`, checks the other options against the test program of the
   original.
 - `pcre2_maketables()` of the C interface reads the locale of the universal C runtime on
-  Windows, which programs of current compilers use. A program on the older `msvcrt.dll`
-  gets the tables of the locale that the universal C runtime has.
+  Windows, which programs of current compilers use. A build with the feature `msvcrt`
+  reads the locale of `msvcrt.dll` for the programs of MinGW that use it.
 - `pcre2grep` reads `.gz` and `.bz2` files with its own decoders, which give the data and the errors of zlib 1.4 and libbz2 1.0.8.

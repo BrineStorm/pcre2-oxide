@@ -19,3 +19,8 @@ doctest = false
 
 [dependencies]
 pcre2-oxide-sys = { path = "../pcre2-capi", version = "=0.1.0" }
+
+[features]
+# On Windows the library takes the C functions from msvcrt.dll, for programs
+# built against it, so that pcre2_maketables() reads their locale.
+msvcrt = ["pcre2-oxide-sys/msvcrt"]
