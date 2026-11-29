@@ -97,4 +97,5 @@ that only contains such a binary package. The tables of Unicode are under the li
 Unicode in `crates/pcre2/LICENCE-UNICODE.md`. `pcre2grep` also has the licences of zlib and
 bzip2 for its decoders.
 
-Building the port and running its tests is in [CONTRIBUTING.md](CONTRIBUTING.md).
+Building the port and running its tests is in [CONTRIBUTING.md](CONTRIBUTING.md), and how its
+modules map onto the files of the original is in [ARCHITECTURE.md](ARCHITECTURE.md).
