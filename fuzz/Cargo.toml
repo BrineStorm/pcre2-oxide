@@ -1,0 +1,32 @@
+[package]
+name = "pcre2-oxide-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "BSD-3-Clause WITH PCRE2-exception"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+pcre2-oxide = { path = "../crates/pcre2" }
+
+# A workspace of its own keeps libFuzzer out of the build of the main
+# workspace, which has no outside dependencies.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "compile_match"
+path = "fuzz_targets/compile_match.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "substitute"
+path = "fuzz_targets/substitute.rs"
+test = false
+doc = false
+bench = false
