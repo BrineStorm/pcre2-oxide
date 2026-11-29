@@ -22,12 +22,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
+      # The action clones the repository without a token, which fails for a
+      # private one, so it builds from this checkout.
+      - uses: actions/checkout@v4
       - name: Build the fuzz targets
         id: build
         uses: google/clusterfuzzlite/actions/build_fuzzers@v1
         with:
           language: rust
           sanitizer: address
+          project-src-path: ${{ github.workspace }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Fuzz
         uses: google/clusterfuzzlite/actions/run_fuzzers@v1
         with:
