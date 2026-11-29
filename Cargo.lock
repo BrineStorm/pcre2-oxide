@@ -11,25 +11,25 @@ dependencies = [
 
 [[package]]
 name = "pcre2-oxide"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "pcre2-oxide-compat"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pcre2-oxide",
 ]
 
 [[package]]
 name = "pcre2-oxide-sys"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pcre2-oxide",
 ]
 
 [[package]]
 name = "pcre2-oxide-sys-cdylib"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pcre2-oxide-sys",
 ]

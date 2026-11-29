@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1
+
+- The README opens with badges and links to the documentation, the releases and the guides
+
 ## 0.1.0
 
 - A port of PCRE2 10.49 to pure Rust that passes the test files of the original in the 8-,

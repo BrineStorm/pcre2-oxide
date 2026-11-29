@@ -1,6 +1,6 @@
 [package]
 name = "pcre2-oxide-sys-cdylib"
-version = "0.1.0"
+version = "0.1.1"
 description = "The PCRE2 port as a library for C programs, with the C interface of libpcre2"
 edition.workspace = true
 rust-version.workspace = true
@@ -18,7 +18,7 @@ crate-type = ["cdylib"]
 doctest = false
 
 [dependencies]
-pcre2-oxide-sys = { path = "../pcre2-capi", version = "=0.1.0" }
+pcre2-oxide-sys = { path = "../pcre2-capi", version = "=0.1.1" }
 
 [features]
 # On Windows the library takes the C functions from msvcrt.dll, for programs

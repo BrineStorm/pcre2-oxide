@@ -1,6 +1,6 @@
 [package]
 name = "pcre2-oxide"
-version = "0.1.0"
+version = "0.1.1"
 description = "A port of the PCRE2 regular expression library to pure Rust"
 edition.workspace = true
 rust-version.workspace = true
