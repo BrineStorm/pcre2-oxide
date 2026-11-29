@@ -64,6 +64,8 @@ EBCDIC.
 - `maint/fuzz.py` compares random cases with the libraries of the original in the three
   widths, and the workflow `fuzz.yml` does it each night on Linux. `tests/regressions.txt`, written by `maint/regressions.py`, collects the cases of
   reviews and fuzzing.
+- `fuzz/` has libFuzzer targets for compilation, both matchers and substitution, and the
+  workflow `cflite.yml` runs them each night through ClusterFuzzLite.
 - `maint/abi_check.py` compares the C interface through ctypes with the libraries of the
   original.
 - The tests of the C interface pass under Miri with both borrow models, with
@@ -75,21 +77,13 @@ EBCDIC.
 
 ## Next
 
-The port is complete. The queue prepares the first release as `pcre2-oxide` 0.1.0 with a
-`Regex` type in the core crate. Publishing is the decision of the author.
+Version 0.1.0 of `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and
+`pcre2-oxide-sys-cdylib` is on crates.io, with the tag `v0.1.0` and a release archive of
+`pcre2.dll` and `pcre2grep.exe` on GitHub. The queue is empty.
 
 Every step ends with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
 `cargo test` and `maint/original_memory.py --check` on the release build of `pcre2.dll`, and
-`tests/PASSING.txt` loses no test. A step marked `hard` goes to a separate agent. Step 15
-waits for the word of the author.
-
-15. **Release.** Waits for the word of the author.
-    - Do: The repository gets the name `pcre2-oxide`. The tag `v0.1.0`, then
-      `cargo publish` for the core, then the compat crate, `pcre2-oxide-sys` and
-      `pcre2-oxide-sys-cdylib`. A release archive with `pcre2.dll`, `pcre2grep.exe` and every
-      licence file.
-    - Check: `cargo publish --dry-run -p pcre2-oxide` passes before the upload. The page on
-      docs.rs builds. A new project under `target/` builds with the crate from crates.io.
+`tests/PASSING.txt` loses no test.
 
 ## Deliberate differences
 

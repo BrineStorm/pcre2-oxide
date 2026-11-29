@@ -1,6 +1,25 @@
+<div align="center">
+
 # pcre2-oxide
 
-A port of the PCRE2 regular expression library to pure Rust.
+**The PCRE2 regular expression library, ported to pure Rust**
+
+[![crates.io](https://img.shields.io/crates/v/pcre2-oxide.svg?logo=rust)](https://crates.io/crates/pcre2-oxide)
+[![docs.rs](https://img.shields.io/docsrs/pcre2-oxide?logo=docsdotrs)](https://docs.rs/pcre2-oxide)
+[![CI](https://github.com/BrineStorm/pcre2-oxide/actions/workflows/ci.yml/badge.svg)](https://github.com/BrineStorm/pcre2-oxide/actions/workflows/ci.yml)
+[![PCRE2 10.49](https://img.shields.io/badge/PCRE2-10.49-informational)](https://github.com/PCRE2Project/pcre2/releases/tag/pcre2-10.49)
+[![Rust 1.97+](https://img.shields.io/badge/rust-1.97%2B-orange?logo=rust)](https://blog.rust-lang.org/)
+[![Licence](https://img.shields.io/badge/licence-BSD--3--Clause%20WITH%20PCRE2--exception-blue)](LICENCE.md)
+
+Every test file of PCRE2 passes · Same bytecode as the C library · 0.91× the time of the C library
+
+[Documentation](https://docs.rs/pcre2-oxide) ·
+[Releases](https://github.com/BrineStorm/pcre2-oxide/releases) ·
+[Architecture](ARCHITECTURE.md) ·
+[Performance](PERFORMANCE.md) ·
+[AI disclosure](AI-disclosure.md)
+
+</div>
 
 The port follows PCRE2 10.49. It compiles a pattern into the same code as the original,
 gives the same matches and reports the same error numbers and offsets. It builds with Cargo
@@ -58,6 +77,7 @@ dependencies outside the standard library.
   library of the original.
 - A fuzzer compares random patterns and subjects with the libraries of the original in all
   three widths, through both matchers, substitution, conversion and the POSIX functions.
+- ClusterFuzzLite runs libFuzzer each night and looks for panics, overflows and timeouts.
 - The C interface passes its tests under Miri with both borrow models and gives the results
   of the original through `ctypes`.
 
