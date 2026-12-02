@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `RegexBuilder::callout` calls a function of the caller at each callout of the pattern
+
 ## 0.1.1
 
 - The README opens with badges and links to the documentation, the releases and the guides

@@ -450,9 +450,10 @@ impl fmt::Debug for Regex {
     }
 }
 
-// A panic in a search leaves the pattern as it was. The match context can
-// have callouts of the caller, but `Regex` makes none and calls none after
-// a panic in one.
+// A panic in a search leaves the pattern as it was. A panic in a callout of
+// the builder unwinds through the search, the match data goes back to the
+// pool and is set up again by the next search. The state of the callout
+// itself is the business of the caller.
 impl UnwindSafe for Regex {}
 impl RefUnwindSafe for Regex {}
 

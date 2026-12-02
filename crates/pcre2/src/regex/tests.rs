@@ -639,3 +639,90 @@ fn unknown_extra_options_are_a_compile_error() {
         );
     }
 }
+
+mod callouts {
+    use super::*;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    #[test]
+    fn a_callout_sees_its_text_and_position() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        let regex = build(r#"(\d+)(?C"num")-(\w+)(?C"word")"#, |b| {
+            b.callout(move |block| {
+                let text = String::from_utf8_lossy(block.callout_string.unwrap_or_default());
+                let group = block.capture_last;
+                log.lock()
+                    .unwrap()
+                    .push((text.into_owned(), group, block.current_position));
+                0
+            })
+        });
+        assert_eq!(find(&regex, b"x 12-ab"), Some((2, 7)));
+        let seen = seen.lock().unwrap();
+        assert_eq!(*seen, [("num".into(), 1, 4), ("word".into(), 2, 7)]);
+    }
+
+    #[test]
+    fn a_positive_result_backtracks_and_a_negative_one_is_an_error() {
+        let byte = build(r"\b(\d+)(?C1)\b", |b| {
+            b.callout(|block| {
+                let start = block.offset_vector.get(2).unwrap();
+                let digits = &block.subject[start..block.current_position];
+                let value: u32 = std::str::from_utf8(digits).unwrap().parse().unwrap();
+                i32::from(value > 255)
+            })
+        });
+        assert_eq!(find(&byte, b"300 42"), Some((4, 6)));
+        assert_eq!(find(&byte, b"256 999"), None);
+
+        let stop = build("a(?C2)b", |b| b.callout(|_| PCRE2_ERROR_CALLOUT));
+        let error = stop.find(b"xab").unwrap_err();
+        assert_eq!(
+            (error.kind(), error.code(), error.offset()),
+            (ErrorKind::Match, PCRE2_ERROR_CALLOUT, None)
+        );
+        assert_eq!(find(&stop, b"xb"), None);
+    }
+
+    #[test]
+    fn replacements_and_automatic_callouts_call_the_function() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&calls);
+        let mut builder = RegexBuilder::new();
+        builder.callout(move |_| {
+            count.fetch_add(1, Ordering::Relaxed);
+            0
+        });
+        let regex = builder.clone().build("o(?C)").unwrap();
+        let replaced = regex.replace_all(b"foo", b"0").unwrap();
+        assert_eq!(&*replaced, b"f00");
+        assert_eq!(calls.swap(0, Ordering::Relaxed), 2);
+
+        // Before `a`, before `b` and at the end, as `pcre2test` shows with
+        // /auto_callout on the original.
+        let auto = builder.options(PCRE2_AUTO_CALLOUT).build("ab").unwrap();
+        assert_eq!(find(&auto, b"ab"), Some((0, 2)));
+        assert_eq!(calls.load(Ordering::Relaxed), 3);
+        assert_eq!(format!("{builder:?}").matches("Callout").count(), 1);
+    }
+
+    #[test]
+    fn a_panic_in_a_callout_leaves_the_regex_usable() {
+        let armed = Arc::new(AtomicBool::new(true));
+        let trap = Arc::clone(&armed);
+        let regex = build("a(?C1)b", |b| {
+            b.callout(move |_| {
+                if trap.swap(false, Ordering::Relaxed) {
+                    panic!("callout");
+                }
+                0
+            })
+        });
+        let result = catch_unwind(AssertUnwindSafe(|| regex.find(b"ab")));
+        assert!(result.is_err());
+        assert_eq!(find(&regex, b"xab"), Some((1, 3)));
+    }
+}

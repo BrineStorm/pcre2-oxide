@@ -30,7 +30,7 @@ EBCDIC.
   and the workspace needs Rust 1.97 or newer. `Error` gives the number, the offset and the
   message of the original, with `Display` and `std::error::Error`. `Regex` and `RegexBuilder`
   compile with options and limits, find the first match from any offset and give its groups
-  by number and by name. `find_iter` and `captures_iter` give the matches of a global search
+  by number and by name. `RegexBuilder::callout` sets a callout function for all searches of the pattern. `find_iter` and `captures_iter` give the matches of a global search
   of the original. `replace` and `replace_all` give the subject itself when nothing matches,
   and `substitute` takes the raw options.
 - The documentation of the core has examples on its front page, on `raw` and on the methods

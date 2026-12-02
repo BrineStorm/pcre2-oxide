@@ -1,11 +1,13 @@
 //! Compiling a pattern with options.
 
+use std::fmt;
 use std::sync::Arc;
 
 use super::{Error, ErrorKind, Regex};
 use crate::compile::compile;
 use crate::consts::*;
 use crate::context::{CompileContext, MatchContext};
+use crate::r#match::callout::{Callout, CalloutBlock};
 
 /// Compiles a pattern with options. All of them are off at first, as in
 /// `pcre2_compile()` with no options.
@@ -17,6 +19,17 @@ pub struct RegexBuilder {
     match_limit: Option<u32>,
     depth_limit: Option<u32>,
     heap_limit: Option<u32>,
+    callout: Option<CalloutHook>,
+}
+
+/// The callout function of a builder. A closure has no `Debug` of its own.
+#[derive(Clone)]
+struct CalloutHook(Callout);
+
+impl fmt::Debug for CalloutHook {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Callout")
+    }
 }
 
 impl RegexBuilder {
@@ -39,7 +52,8 @@ impl RegexBuilder {
         context.set_compile_extra_options(self.extra_options);
         let code = compile(pattern.as_bytes(), self.options, Some(&context))?;
         let limits = [self.match_limit, self.depth_limit, self.heap_limit];
-        let context = limits.iter().any(Option::is_some).then(|| {
+        let custom = limits.iter().any(Option::is_some) || self.callout.is_some();
+        let context = custom.then(|| {
             let mut context = MatchContext::new();
             if let Some(limit) = self.match_limit {
                 context.set_match_limit(limit);
@@ -49,6 +63,9 @@ impl RegexBuilder {
             }
             if let Some(limit) = self.heap_limit {
                 context.set_heap_limit(limit);
+            }
+            if let Some(CalloutHook(callout)) = &self.callout {
+                context.set_callout(Some(Arc::clone(callout)));
             }
             Arc::new(context)
         });
@@ -155,6 +172,50 @@ impl RegexBuilder {
     /// `PCRE2_ERROR_HEAPLIMIT`.
     pub fn heap_limit(&mut self, limit: u32) -> &mut RegexBuilder {
         self.heap_limit = Some(limit);
+        self
+    }
+
+    /// A function that the search calls at each callout of the pattern,
+    /// `(?C1)` or `(?C"text")`, as `pcre2_set_callout()` does. With
+    /// `PCRE2_AUTO_CALLOUT` in [`options`](RegexBuilder::options) it is
+    /// called before each item too.
+    ///
+    /// The function sees the position in the subject, the groups set so far
+    /// and the number or text of the callout. A result of 0 lets the match
+    /// go on. A positive result fails it at this point, so the search
+    /// backtracks as after any other failed item. A negative result ends
+    /// the search with an error of kind `Match` and this number, and
+    /// `PCRE2_ERROR_CALLOUT` is the one that the original keeps for this.
+    /// A search with [`replace`](Regex::replace) or
+    /// [`substitute`](Regex::substitute) calls it too.
+    ///
+    /// So a callout can test a condition that the syntax of PCRE2 has no
+    /// item for, as `(?{ code })` of Perl does. Here a number matches only
+    /// up to 255.
+    ///
+    /// ```
+    /// use pcre2_oxide::RegexBuilder;
+    ///
+    /// let byte = RegexBuilder::new()
+    ///     .callout(|block| {
+    ///         let (start, end) = (block.offset_vector.get(2), block.offset_vector.get(3));
+    ///         let digits = &block.subject[start.unwrap()..end.unwrap()];
+    ///         let value: u32 = std::str::from_utf8(digits).unwrap().parse().unwrap();
+    ///         i32::from(value > 255)
+    ///     })
+    ///     .build(r"\b(\d+)(?C1)\b")
+    ///     .unwrap();
+    /// assert_eq!(byte.find(b"300 42").unwrap().unwrap().range(), 4..6);
+    /// ```
+    ///
+    /// The function runs on the thread of the search and may run in many
+    /// searches at once, so state that it changes needs a `Mutex` or an
+    /// atomic. A `Regex` built with a callout keeps it for all its searches.
+    pub fn callout<F>(&mut self, callout: F) -> &mut RegexBuilder
+    where
+        F: Fn(&CalloutBlock) -> i32 + Send + Sync + 'static,
+    {
+        self.callout = Some(CalloutHook(Arc::new(callout)));
         self
     }
 }
