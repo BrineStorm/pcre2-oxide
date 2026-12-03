@@ -42,7 +42,7 @@ EBCDIC.
 - The core and the compat crate contain copies of `LICENCE.md` and `AUTHORS.md`. The core names
   the licence of Unicode for its tables, and `pcre2grep` the licences of zlib and bzip2 for
   its decoders.
-- `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and `pcre2-oxide-sys-cdylib` 0.1.1
+- `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and `pcre2-oxide-sys-cdylib` 0.1.2
   are ready to package. The tests that read the original and its corpora do nothing in an
   unpacked package. `pcre2grep` and `pcre2test` stay out of crates.io.
 - CI runs fmt, clippy, the tests on Linux and Windows, a build with Rust 1.97, Miri for the C
@@ -77,8 +77,8 @@ EBCDIC.
 
 ## Next
 
-Version 0.1.1 of `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and
-`pcre2-oxide-sys-cdylib` is on crates.io, with the tag `v0.1.1` and a release archive of
+Version 0.1.2 of `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and
+`pcre2-oxide-sys-cdylib` is on crates.io, with the tag `v0.1.2` and a release archive of
 `pcre2.dll` and `pcre2grep.exe` on GitHub. The queue is empty.
 
 Every step ends with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,

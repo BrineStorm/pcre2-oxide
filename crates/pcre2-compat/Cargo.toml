@@ -1,6 +1,6 @@
 [package]
 name = "pcre2-oxide-compat"
-version = "0.1.1"
+version = "0.1.2"
 description = "The interface of the pcre2 crate 0.2.11 over the pure Rust port of PCRE2"
 edition.workspace = true
 rust-version.workspace = true
@@ -12,4 +12,4 @@ categories = ["text-processing"]
 
 [dependencies]
 # The crate calls hidden parts of the core, which are outside semver.
-pcre2-oxide = { path = "../pcre2", version = "=0.1.1" }
+pcre2-oxide = { path = "../pcre2", version = "=0.1.2" }

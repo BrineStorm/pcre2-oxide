@@ -1,6 +1,6 @@
 [package]
 name = "pcre2-oxide-sys"
-version = "0.1.1"
+version = "0.1.2"
 description = "The C interface of PCRE2 over the pure Rust port, a drop-in replacement for libpcre2"
 edition.workspace = true
 rust-version.workspace = true
@@ -18,7 +18,7 @@ doctest = false
 [dependencies]
 # The interface uses items of the core that are hidden from its
 # documentation, so it takes one exact version.
-pcre2-oxide = { path = "../pcre2", version = "=0.1.1" }
+pcre2-oxide = { path = "../pcre2", version = "=0.1.2" }
 
 [features]
 # On Windows the functions of the C library come from msvcrt.dll, for

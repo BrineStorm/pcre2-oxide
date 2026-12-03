@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.2
 
 - `RegexBuilder::callout` calls a function of the caller at each callout of the pattern
 - A single search with `Regex` costs about a third less time
