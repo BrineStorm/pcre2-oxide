@@ -143,7 +143,9 @@ fn search_from_threads() {
     let regex = Regex::new("(\\d+)-(\\d+)").unwrap();
     let copy = regex.clone();
     std::thread::scope(|scope| {
-        for i in 0..8usize {
+        // More threads than lists of blocks, so some searches make blocks
+        // of their own and iterators give blocks back to other lists.
+        for i in 0..24usize {
             let regex = if i % 2 == 0 { &regex } else { &copy };
             scope.spawn(move || {
                 for j in 0..200usize {
@@ -151,6 +153,8 @@ fn search_from_threads() {
                     let m = regex.find(subject.as_bytes()).unwrap().unwrap();
                     assert_eq!(m.start(), j + 1);
                     assert_eq!(m.as_bytes(), format!("{i}-{j}").as_bytes());
+                    let all = regex.find_iter(b"1-2 3-4 5-6").count();
+                    assert_eq!(all, 3);
                 }
             });
         }
@@ -671,12 +675,13 @@ mod callouts {
             b.callout(|block| {
                 let start = block.offset_vector.get(2).unwrap();
                 let digits = &block.subject[start..block.current_position];
-                let value: u32 = std::str::from_utf8(digits).unwrap().parse().unwrap();
-                i32::from(value > 255)
+                let value = std::str::from_utf8(digits).unwrap().parse::<u32>();
+                value.map_or(1, |value| i32::from(value > 255))
             })
         });
         assert_eq!(find(&byte, b"300 42"), Some((4, 6)));
         assert_eq!(find(&byte, b"256 999"), None);
+        assert_eq!(find(&byte, b"4294967296 7"), Some((11, 12)));
 
         let stop = build("a(?C2)b", |b| b.callout(|_| PCRE2_ERROR_CALLOUT));
         let error = stop.find(b"xab").unwrap_err();
@@ -685,6 +690,14 @@ mod callouts {
             (ErrorKind::Match, PCRE2_ERROR_CALLOUT, None)
         );
         assert_eq!(find(&stop, b"xb"), None);
+
+        // As in the original, these two end the search with no match, the
+        // match at 4 too.
+        for code in [PCRE2_ERROR_NOMATCH, PCRE2_ERROR_PARTIAL] {
+            let end = build("a(?C1)b", move |b| b.callout(move |_| code));
+            assert_eq!(find(&end, b"xab ab"), None);
+            assert!(!end.is_match(b"ab").unwrap());
+        }
     }
 
     #[test]
@@ -729,22 +742,24 @@ mod callouts {
     #[test]
     fn a_callout_can_search_with_its_own_regex() {
         // Each search keeps a list of blocks locked, so the nested ones take
-        // the other lists and then new blocks.
-        let depth = Arc::new(AtomicUsize::new(0));
-        let this = Arc::new(std::sync::OnceLock::<Regex>::new());
-        let (level, inner) = (Arc::clone(&depth), Arc::clone(&this));
+        // the other lists and then new blocks. The iterators give their
+        // blocks back to a free list or drop them. Statics, since a regex
+        // that its own callout kept would never be freed.
+        static DEPTH: AtomicUsize = AtomicUsize::new(0);
+        static THIS: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
         let regex = build("a(?C1)b", |b| {
-            b.callout(move |_| {
-                if level.fetch_add(1, Ordering::Relaxed) < 20 {
-                    let regex = inner.get().unwrap();
+            b.callout(|_| {
+                if DEPTH.fetch_add(1, Ordering::Relaxed) < 40 {
+                    let regex = THIS.get().unwrap();
                     assert_eq!(find(regex, b"ab"), Some((0, 2)));
                     assert!(regex.is_match(b"ab").unwrap());
+                    assert_eq!(regex.find_iter(b"ab").count(), 1);
                 }
                 0
             })
         });
-        assert!(this.set(regex).is_ok());
-        assert_eq!(find(this.get().unwrap(), b"xab"), Some((1, 3)));
-        assert!(depth.load(Ordering::Relaxed) > 20);
+        assert!(THIS.set(regex).is_ok());
+        assert_eq!(find(THIS.get().unwrap(), b"xab"), Some((1, 3)));
+        assert!(DEPTH.load(Ordering::Relaxed) > 40);
     }
 }

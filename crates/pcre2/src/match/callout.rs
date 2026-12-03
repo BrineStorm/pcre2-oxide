@@ -46,7 +46,8 @@ impl<'a> OffsetVector<'a> {
         self.len() == 0
     }
 
-    /// The offset at an index, or nothing after the end of the vector.
+    /// The offset at an index, or nothing after the end of the vector. A
+    /// group that is not set has `PCRE2_UNSET` at both ends.
     pub fn get(&self, index: usize) -> Option<usize> {
         match self.0 {
             Source::Frame(words) => words.get(index).map(Word::whole),

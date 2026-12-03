@@ -6,12 +6,14 @@ use crate::compile::Code;
 use crate::match_data::MatchData;
 
 /// The number of lists of free blocks, so that several threads search one
-/// pattern without waiting for a lock.
-const SHARDS: usize = 8;
+/// pattern without waiting for a lock. A single search keeps its list
+/// locked, so this many of them run at once with blocks of the pool, and
+/// more make a block for each search.
+const SHARDS: usize = 16;
 
 /// The most free blocks that one list keeps. A thread needs more than one
 /// only for searches inside the loop of an iterator.
-const KEPT: usize = 4;
+const KEPT: usize = 2;
 
 /// Frames of the matcher above this size are freed when a block goes back,
 /// so that one search that needed many frames does not keep them.

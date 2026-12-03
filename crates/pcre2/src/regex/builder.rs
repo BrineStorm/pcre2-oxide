@@ -1,6 +1,7 @@
 //! Compiling a pattern with options.
 
 use std::fmt;
+use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::sync::Arc;
 
 use super::{Error, ErrorKind, Regex};
@@ -25,6 +26,12 @@ pub struct RegexBuilder {
 /// The callout function of a builder. A closure has no `Debug` of its own.
 #[derive(Clone)]
 struct CalloutHook(Callout);
+
+// A panic in the callout unwinds through the search as in `Regex`, which
+// keeps the same function. The state of the function is the business of the
+// caller.
+impl UnwindSafe for CalloutHook {}
+impl RefUnwindSafe for CalloutHook {}
 
 impl fmt::Debug for CalloutHook {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -184,8 +191,11 @@ impl RegexBuilder {
     /// and the number or text of the callout. A result of 0 lets the match
     /// go on. A positive result fails it at this point, so the search
     /// backtracks as after any other failed item. A negative result ends
-    /// the search with an error of kind `Match` and this number, and
-    /// `PCRE2_ERROR_CALLOUT` is the one that the original keeps for this.
+    /// the search. `PCRE2_ERROR_NOMATCH` and `PCRE2_ERROR_PARTIAL` end it
+    /// with no match, as in the original. Any other number gives an error
+    /// of kind `Match` with this number, and `PCRE2_ERROR_CALLOUT` is the
+    /// one that the original keeps for this. The numbers of the errors of a
+    /// bad UTF-8 subject also give an offset, so they are a poor choice.
     /// A search with [`replace`](Regex::replace) or
     /// [`substitute`](Regex::substitute) calls it too.
     ///
@@ -200,8 +210,8 @@ impl RegexBuilder {
     ///     .callout(|block| {
     ///         let (start, end) = (block.offset_vector.get(2), block.offset_vector.get(3));
     ///         let digits = &block.subject[start.unwrap()..end.unwrap()];
-    ///         let value: u32 = std::str::from_utf8(digits).unwrap().parse().unwrap();
-    ///         i32::from(value > 255)
+    ///         let value = std::str::from_utf8(digits).unwrap().parse::<u32>();
+    ///         value.map_or(1, |value| i32::from(value > 255))
     ///     })
     ///     .build(r"\b(\d+)(?C1)\b")
     ///     .unwrap();

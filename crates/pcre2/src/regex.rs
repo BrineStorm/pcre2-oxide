@@ -460,6 +460,7 @@ impl RefUnwindSafe for Regex {}
 const _: () = {
     const fn shared<T: Send + Sync + UnwindSafe + RefUnwindSafe>() {}
     shared::<Regex>();
+    shared::<RegexBuilder>();
     shared::<MatchData<u8>>();
     shared::<MatchData<u16>>();
     shared::<MatchData<u32>>();
