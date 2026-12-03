@@ -11,7 +11,9 @@ codes and messages, the check of the offset limit and the result of a fresh matc
 ported, and so are the results and the block of a callout and the changes to recursion
 and assertions in `pcre2_match`, the check of a DFA restart and the changes to substitution.
 The test program takes the limits of 32-bit numbers as values and knows the new outputs of the
-locale test. testinput2 and testinput6 pass in full.
+locale test. The POSIX functions refuse unknown flags and null arguments, give the new codes
+for errors of a match and leave unset a group that ends past `INT_MAX`. testinput2, testinput6
+and testinput18 pass in full.
 
 ## Done
 

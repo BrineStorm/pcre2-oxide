@@ -44,6 +44,22 @@ pub const REG_NOSPEC: i32 = 0x1000;
 /// Defined for programs written for POSIX. It changes nothing.
 pub const REG_EXTENDED: i32 = 0;
 
+/// The flags that `regcomp()` knows. Any other one is refused.
+#[doc(hidden)]
+pub const REG_CFLAGS: i32 = REG_ICASE
+    | REG_NEWLINE
+    | REG_DOTALL
+    | REG_NOSUB
+    | REG_UTF
+    | REG_UCP
+    | REG_UNGREEDY
+    | REG_PEND
+    | REG_NOSPEC;
+
+/// The flags that `regexec()` knows. Any other one is refused.
+#[doc(hidden)]
+pub const REG_EFLAGS: i32 = REG_NOTBOL | REG_NOTEOL | REG_NOTEMPTY | REG_STARTEND;
+
 // The error codes.
 /// An internal error.
 pub const REG_ASSERT: i32 = 1;
@@ -161,7 +177,8 @@ impl RegexT {
 }
 
 /// A failed `regcomp()`. The offset in the pattern is the one of the
-/// library, which `regerror()` shows.
+/// library, which `regerror()` shows. It is `usize::MAX` when the flags are
+/// refused before the pattern is looked at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RegcompError {
     /// The POSIX error code, one of the `REG_` errors.
@@ -181,8 +198,15 @@ pub struct RegMatch {
     pub rm_eo: i32,
 }
 
-/// Compiles a pattern with POSIX flags, `pcre2_regcomp()`.
+/// Compiles a pattern with POSIX flags, `pcre2_regcomp()`. An unknown flag
+/// gives `REG_INVARG`.
 pub fn regcomp(pattern: &[u8], cflags: i32) -> Result<RegexT, RegcompError> {
+    if cflags & !REG_CFLAGS != 0 {
+        return Err(RegcompError {
+            code: REG_INVARG,
+            erroffset: usize::MAX,
+        });
+    }
     let mut options = 0;
     for (flag, option) in [
         (REG_ICASE, PCRE2_CASELESS),
@@ -230,7 +254,9 @@ pub fn regcomp_error(errorcode: i32) -> i32 {
 /// entries of `pmatch` get the offsets of the groups, unless the pattern
 /// was compiled with `REG_NOSUB`. With `REG_STARTEND` the first entry of
 /// `pmatch` gives the part of the string to match, and the offsets stay
-/// relative to the whole string. Returns 0 or a POSIX error code.
+/// relative to the whole string. An offset past `i32::MAX` cannot be given,
+/// and its group gets -1 in both offsets. Returns 0 or a POSIX error code,
+/// `REG_INVARG` for an unknown flag.
 pub fn regexec(
     preg: &RegexT,
     string: &[u8],
@@ -238,6 +264,9 @@ pub fn regexec(
     pmatch: Option<&mut [RegMatch]>,
     eflags: i32,
 ) -> i32 {
+    if eflags & !REG_EFLAGS != 0 {
+        return REG_INVARG;
+    }
     let mut options = 0;
     if eflags & REG_NOTBOL != 0 {
         options |= PCRE2_NOTBOL;
@@ -256,16 +285,17 @@ pub fn regexec(
 
     // The start moves the string rather than being a starting offset. The
     // original trusts the offsets, the port refuses ones outside the string.
-    let (so, eo) = if eflags & REG_STARTEND != 0 {
+    let (start, end) = if eflags & REG_STARTEND != 0 {
         let Some(first) = pmatch.as_deref().and_then(<[RegMatch]>::first) else {
             return REG_INVARG;
         };
-        (first.rm_so, first.rm_eo)
+        let (Ok(start), Ok(end)) = (usize::try_from(first.rm_so), usize::try_from(first.rm_eo))
+        else {
+            return REG_INVARG;
+        };
+        (start, end)
     } else {
-        (0, i32::try_from(string.len()).unwrap_or(i32::MAX))
-    };
-    let (Ok(start), Ok(end)) = (usize::try_from(so), usize::try_from(eo)) else {
-        return REG_INVARG;
+        (0, string.len())
     };
     let Some(part) = string.get(start..end) else {
         return REG_INVARG;
@@ -276,25 +306,17 @@ pub fn regexec(
     if rc >= 0 {
         let pmatch = pmatch.unwrap_or_default();
         let ovector = data.ovector();
-        let offset = |value: usize| {
-            if value == PCRE2_UNSET {
-                -1
-            } else {
-                (value + start) as i32
-            }
+        // A result of 0 says that all the pairs of the block were set.
+        let set = if rc == 0 {
+            ovector.len() / 2
+        } else {
+            rc as usize
         };
-        let set = (rc as usize).min(nmatch);
         for (i, entry) in pmatch[..nmatch].iter_mut().enumerate() {
             *entry = if i < set {
-                RegMatch {
-                    rm_so: offset(ovector[2 * i]),
-                    rm_eo: offset(ovector[2 * i + 1]),
-                }
+                reg_match(ovector[2 * i], ovector[2 * i + 1], start)
             } else {
-                RegMatch {
-                    rm_so: -1,
-                    rm_eo: -1,
-                }
+                UNSET_MATCH
             };
         }
         return 0;
@@ -303,17 +325,53 @@ pub fn regexec(
     regexec_error(rc)
 }
 
-/// The POSIX code of a match that failed.
+/// The offsets of an unset group.
+#[doc(hidden)]
+pub const UNSET_MATCH: RegMatch = RegMatch {
+    rm_so: -1,
+    rm_eo: -1,
+};
+
+/// The offsets of a group from a pair of the ovector, moved by the start
+/// of `REG_STARTEND`. A group that is unset or ends past `i32::MAX` is
+/// unset, pcre2posix.c, pcre2_regexec().
+#[doc(hidden)]
+pub fn reg_match(start: usize, end: usize, moved: usize) -> RegMatch {
+    let offset = |value: usize| {
+        if value == PCRE2_UNSET {
+            None
+        } else {
+            value
+                .checked_add(moved)
+                .and_then(|value| i32::try_from(value).ok())
+        }
+    };
+    match (offset(start), offset(end)) {
+        (Some(rm_so), Some(rm_eo)) => RegMatch { rm_so, rm_eo },
+        _ => UNSET_MATCH,
+    }
+}
+
+/// The POSIX code of a match that failed. The limits and the memory give
+/// `REG_ESPACE`, and the errors of the pattern that only a match finds give
+/// `REG_BADPAT`.
 #[doc(hidden)]
 pub fn regexec_error(rc: i32) -> i32 {
     if (PCRE2_ERROR_UTF8_ERR21..=PCRE2_ERROR_UTF8_ERR1).contains(&rc) {
         return REG_INVARG;
     }
     match rc {
-        PCRE2_ERROR_HEAPLIMIT | PCRE2_ERROR_MATCHLIMIT | PCRE2_ERROR_NOMEMORY => REG_ESPACE,
+        PCRE2_ERROR_BAD_BACKSLASH_K | PCRE2_ERROR_RECURSELOOP => REG_BADPAT,
+        PCRE2_ERROR_DEPTHLIMIT
+        | PCRE2_ERROR_HEAPLIMIT
+        | PCRE2_ERROR_MATCHLIMIT
+        | PCRE2_ERROR_JIT_STACKLIMIT
+        | PCRE2_ERROR_NOMEMORY => REG_ESPACE,
         PCRE2_ERROR_NOMATCH => REG_NOMATCH,
         PCRE2_ERROR_BADMODE
         | PCRE2_ERROR_BADMAGIC
+        | PCRE2_ERROR_BADOFFSET
+        | PCRE2_ERROR_BADOFFSETLIMIT
         | PCRE2_ERROR_BADOPTION
         | PCRE2_ERROR_BADUTFOFFSET
         | PCRE2_ERROR_NULL => REG_INVARG,
@@ -324,8 +382,8 @@ pub fn regexec_error(rc: i32) -> i32 {
 /// Writes the message of a POSIX error code into a buffer, with a zero
 /// after it, `pcre2_regerror()`. A longer message is cut, and the zero
 /// still ends it in a buffer with any room. The offset of a failed
-/// compilation follows the message. Returns the size that the whole
-/// message needs, with its zero.
+/// compilation follows the message, unless it is `usize::MAX`. Returns the
+/// size that the whole message needs, with its zero.
 pub fn regerror(errcode: i32, erroffset: Option<usize>, errbuf: &mut [u8]) -> usize {
     let message = usize::try_from(errcode)
         .ok()
@@ -334,9 +392,8 @@ pub fn regerror(errcode: i32, erroffset: Option<usize>, errbuf: &mut [u8]) -> us
         .copied()
         .unwrap_or("unknown error code");
     let mut text = message.as_bytes().to_vec();
-    if let Some(offset) = erroffset {
-        // The original shows the offset as an int.
-        text.extend_from_slice(format!(" at offset {}", offset as i32).as_bytes());
+    if let Some(offset) = erroffset.filter(|&offset| offset != usize::MAX) {
+        text.extend_from_slice(format!(" at offset {offset}").as_bytes());
     }
     if let Some(room) = errbuf.len().checked_sub(1) {
         let length = text.len().min(room);
@@ -391,6 +448,48 @@ mod tests {
         assert_eq!(error(b"[[:bad:]]", 0).code, REG_ECTYPE);
         assert_eq!(error(b"(?<", 0).code, REG_BADPAT);
         assert_eq!(error(b"\xff", REG_UTF).code, REG_BADPAT);
+        assert_eq!(
+            error(b"a", REG_NOTBOL),
+            RegcompError {
+                code: REG_INVARG,
+                erroffset: usize::MAX
+            }
+        );
+    }
+
+    #[test]
+    fn unknown_flags_of_a_match_are_refused() {
+        let regex = regcomp(b"a", 0).unwrap();
+        assert_eq!(regexec(&regex, b"a", 0, None, REG_ICASE), REG_INVARG);
+        assert_eq!(regexec(&regex, b"a", 0, None, 1 << 20), REG_INVARG);
+    }
+
+    #[test]
+    fn the_errors_of_a_match_have_posix_codes() {
+        let code = |pattern: &[u8], subject: &[u8]| {
+            regexec(&regcomp(pattern, 0).unwrap(), subject, 0, None, 0)
+        };
+        assert_eq!(code(b"(*LIMIT_DEPTH=1)(a)", b"a"), REG_ESPACE);
+        assert_eq!(code(b"(*LIMIT_MATCH=1)(a)", b"a"), REG_ESPACE);
+        assert_eq!(code(b"(?R)", b"a"), REG_BADPAT);
+        assert_eq!(code(b"(?(DEFINE)(?<k>b\\K))a(?=(?&k))", b"ab"), REG_BADPAT);
+        assert_eq!(regexec_error(PCRE2_ERROR_BADOFFSET), REG_INVARG);
+        assert_eq!(regexec_error(PCRE2_ERROR_JIT_STACKLIMIT), REG_ESPACE);
+    }
+
+    #[test]
+    fn offsets_past_the_range_of_an_int_are_unset() {
+        let big = i32::MAX as usize;
+        assert_eq!(
+            reg_match(1, big, 0),
+            RegMatch {
+                rm_so: 1,
+                rm_eo: i32::MAX
+            }
+        );
+        assert_eq!(reg_match(1, big, 1), UNSET_MATCH);
+        assert_eq!(reg_match(PCRE2_UNSET, 2, 0), UNSET_MATCH);
+        assert_eq!(reg_match(usize::MAX - 1, usize::MAX - 1, 5), UNSET_MATCH);
     }
 
     #[test]
@@ -404,5 +503,11 @@ mod tests {
         assert_eq!(&small, b"matc\0");
         assert_eq!(regerror(99, None, &mut []), 19);
         assert_eq!(regerror(0, None, &mut buffer), 19);
+        // The offset is not cut to an int, and the greatest one means none.
+        assert_eq!(
+            regerror(REG_EBRACK, Some(i32::MAX as usize + 1), &mut buffer),
+            "unbalanced [] at offset 2147483648\0".len()
+        );
+        assert_eq!(regerror(REG_EBRACK, Some(usize::MAX), &mut buffer), 14);
     }
 }
