@@ -159,8 +159,8 @@ impl Regex {
     /// Whether the pattern matches in `subject` from the offset `start`.
     /// Lookbehinds and `\b` see the bytes before `start`.
     pub fn is_match_at(&self, subject: &[u8], start: usize) -> Result<bool, Error> {
-        let mut guard = self.pool.get();
-        self.search(guard.data(), subject, start, 0, &mut UtfScan::default())
+        self.pool
+            .with(|data| self.search(data, subject, start, 0, &mut UtfScan::default()))
     }
 
     /// The first match in `subject`.
@@ -195,12 +195,10 @@ impl Regex {
         options: u32,
         scan: &mut UtfScan,
     ) -> Result<Option<Match<'s>>, Error> {
-        let mut guard = self.pool.get();
-        let data = guard.data();
-        if !self.search(data, subject, start, options, scan)? {
-            return Ok(None);
-        }
-        Ok(Some(whole(data, subject)))
+        self.pool.with(|data| {
+            let matched = self.search(data, subject, start, options, scan)?;
+            Ok(matched.then(|| whole(data, subject)))
+        })
     }
 
     /// The first match in `subject` with its groups.
@@ -256,11 +254,11 @@ impl Regex {
         if !Arc::ptr_eq(&locs.code, &self.code) {
             *locs = self.capture_locations();
         }
-        let mut guard = self.pool.get();
-        let data = guard.data();
-        let matched = self.search(data, subject, start, options, scan);
-        locs.set(data, matched == Ok(true));
-        Ok(matched?.then(|| whole(data, subject)))
+        self.pool.with(|data| {
+            let matched = self.search(data, subject, start, options, scan);
+            locs.set(data, matched == Ok(true));
+            Ok(matched?.then(|| whole(data, subject)))
+        })
     }
 
     /// The name of each group, with `None` for a group without one. The

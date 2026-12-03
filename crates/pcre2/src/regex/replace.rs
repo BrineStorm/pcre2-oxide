@@ -39,13 +39,13 @@ pub(super) fn replace<'s>(
             return Err(Error::new(ErrorKind::Substitute, error.code, offset));
         }
     }
-    let mut guard = regex.pool.get();
-    let data = guard.data();
-    if !regex.search(data, subject, 0, 0, &mut UtfScan::default())? {
-        return Ok(Cow::Borrowed(subject));
-    }
-    let options = options | PCRE2_SUBSTITUTE_MATCHED;
-    run(regex, Some(data), subject, replacement, options).map(Cow::Owned)
+    regex.pool.with(|data| {
+        if !regex.search(data, subject, 0, 0, &mut UtfScan::default())? {
+            return Ok(Cow::Borrowed(subject));
+        }
+        let options = options | PCRE2_SUBSTITUTE_MATCHED;
+        run(regex, Some(data), subject, replacement, options).map(Cow::Owned)
+    })
 }
 
 /// `pcre2_substitute()` into a buffer that grows to the result.
@@ -55,13 +55,16 @@ pub(super) fn substitute(
     replacement: &[u8],
     options: u32,
 ) -> Result<Vec<u8>, Error> {
-    let mut guard = regex.pool.get();
     // A block of the pool has no match of the caller. With
     // PCRE2_SUBSTITUTE_MATCHED the call goes without a block and gives
     // PCRE2_ERROR_NULL, the error of the original for a match that is
     // missing.
-    let data = (options & PCRE2_SUBSTITUTE_MATCHED == 0).then(|| guard.data());
-    run(regex, data, subject, replacement, options)
+    if options & PCRE2_SUBSTITUTE_MATCHED != 0 {
+        return run(regex, None, subject, replacement, options);
+    }
+    regex
+        .pool
+        .with(|data| run(regex, Some(data), subject, replacement, options))
 }
 
 /// One substitution with `data` as the match data of the caller.

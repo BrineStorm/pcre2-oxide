@@ -725,4 +725,26 @@ mod callouts {
         assert!(result.is_err());
         assert_eq!(find(&regex, b"xab"), Some((1, 3)));
     }
+
+    #[test]
+    fn a_callout_can_search_with_its_own_regex() {
+        // Each search keeps a list of blocks locked, so the nested ones take
+        // the other lists and then new blocks.
+        let depth = Arc::new(AtomicUsize::new(0));
+        let this = Arc::new(std::sync::OnceLock::<Regex>::new());
+        let (level, inner) = (Arc::clone(&depth), Arc::clone(&this));
+        let regex = build("a(?C1)b", |b| {
+            b.callout(move |_| {
+                if level.fetch_add(1, Ordering::Relaxed) < 20 {
+                    let regex = inner.get().unwrap();
+                    assert_eq!(find(regex, b"ab"), Some((0, 2)));
+                    assert!(regex.is_match(b"ab").unwrap());
+                }
+                0
+            })
+        });
+        assert!(this.set(regex).is_ok());
+        assert_eq!(find(this.get().unwrap(), b"xab"), Some((1, 3)));
+        assert!(depth.load(Ordering::Relaxed) > 20);
+    }
 }

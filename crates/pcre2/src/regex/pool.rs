@@ -1,6 +1,6 @@
 //! Blocks of match data for the searches of one `Regex`.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 use crate::compile::Code;
 use crate::match_data::MatchData;
@@ -50,27 +50,63 @@ impl Pool {
         }
     }
 
-    pub(crate) fn get(&self) -> PoolGuard<'_> {
+    /// The first list from the one of the current thread that no other
+    /// thread has locked, with its number. A list that another thread has
+    /// locked is passed over for the next one, and the callers make a new
+    /// block when all of them are busy. Both cost less than the wait. A
+    /// search that panicked in a callout leaves its list poisoned, and the
+    /// list serves on, as its block is reset by the next match.
+    fn free_list(&self) -> Option<(usize, MutexGuard<'_, Vec<MatchData>>)> {
         let first = shard_index();
-        // A list that another thread has locked is passed over for the next
-        // one, and a new block is made when all of them are busy. Both cost
-        // less than the wait.
-        for step in 0..SHARDS {
+        (0..SHARDS).find_map(|step| {
             let shard = (first + step) % SHARDS;
-            if let Ok(mut free) = self.shards[shard].0.try_lock() {
-                let data = free.pop();
-                return PoolGuard {
-                    pool: self,
-                    shard,
-                    data: Some(data.unwrap_or_else(|| MatchData::from_pattern(&*self.code))),
-                };
+            match self.shards[shard].0.try_lock() {
+                Ok(free) => Some((shard, free)),
+                Err(TryLockError::Poisoned(poisoned)) => Some((shard, poisoned.into_inner())),
+                Err(TryLockError::WouldBlock) => None,
             }
-        }
+        })
+    }
+
+    /// A block for searches that keep it between calls, as an iterator
+    /// does.
+    pub(crate) fn get(&self) -> PoolGuard<'_> {
+        let Some((shard, mut free)) = self.free_list() else {
+            return PoolGuard {
+                pool: self,
+                shard: shard_index(),
+                data: Some(MatchData::from_pattern(&*self.code)),
+            };
+        };
+        let data = free.pop();
         PoolGuard {
             pool: self,
-            shard: first,
-            data: Some(MatchData::from_pattern(&*self.code)),
+            shard,
+            data: Some(data.unwrap_or_else(|| MatchData::from_pattern(&*self.code))),
         }
+    }
+
+    /// Calls `f` with a block for one search. The block stays in its list,
+    /// which stays locked for the call, so a search locks once and moves no
+    /// block. With `get()` it locked twice, and this took a third of the
+    /// time of a short search. A callout that searches with the same
+    /// `Regex` finds the list locked and takes the next one.
+    pub(crate) fn with<R>(&self, f: impl FnOnce(&mut MatchData) -> R) -> R {
+        let Some((_, mut free)) = self.free_list() else {
+            return f(&mut MatchData::from_pattern(&*self.code));
+        };
+        let data = match free.last_mut() {
+            Some(data) => data,
+            None => {
+                free.push(MatchData::from_pattern(&*self.code));
+                &mut free[0]
+            }
+        };
+        let result = f(data);
+        if data.heapframes_size() > KEPT_FRAMES {
+            data.reset_heapframes();
+        }
+        result
     }
 }
 
@@ -96,11 +132,16 @@ impl Drop for PoolGuard<'_> {
         if data.heapframes_size() > KEPT_FRAMES {
             data.reset_heapframes();
         }
-        let mut free = self.pool.shards[self.shard]
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if free.len() < KEPT {
+        // A list is locked for the whole of a search now, maybe by a search
+        // of this thread that a callout made, so the block goes to a list
+        // that is free or is dropped. A wait could last as long as a search,
+        // or forever.
+        let free = match self.pool.shards[self.shard].0.try_lock() {
+            Ok(free) => Some(free),
+            Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => self.pool.free_list().map(|(_, free)| free),
+        };
+        if let Some(mut free) = free.filter(|free| free.len() < KEPT) {
             free.push(data);
         }
     }
@@ -135,5 +176,19 @@ mod tests {
         drop(guards);
         assert_eq!(lists(&pool).iter().sum::<usize>(), KEPT);
         assert_eq!(lists(&pool).iter().max(), Some(&KEPT));
+    }
+
+    #[test]
+    fn a_search_uses_its_block_in_place_and_after_a_panic() {
+        let code = Arc::new(compile(b"a", 0, None).unwrap());
+        let pool = Pool::new(code);
+        // The address of the vector of offsets, which stays when a block moves.
+        let block = |pool: &Pool| pool.with(|data| data.ovector().as_ptr().addr());
+        let first = block(&pool);
+        let panicked = std::panic::catch_unwind(|| pool.with(|_| panic!("callout")));
+        assert!(panicked.is_err());
+        assert!(pool.shards.iter().any(|s| s.0.is_poisoned()));
+        assert_eq!(block(&pool), first);
+        assert_eq!(pool.get().data().ovector().as_ptr().addr(), first);
     }
 }
