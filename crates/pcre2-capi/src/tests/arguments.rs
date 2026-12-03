@@ -861,8 +861,9 @@ unsafe fn with_callout(
 }
 
 /// A positive answer of a callout fails the match at that point, which
-/// then backtracks, and a negative answer stops the match with that
-/// result, pcre2_match.c, match(), OP_CALLOUT.
+/// then backtracks, and a negative answer stops the match, pcre2_match.c,
+/// match(), OP_CALLOUT. An answer from PCRE2_ERROR_CALLOUT_MAX down is the
+/// result, and the other codes of the library give PCRE2_ERROR_CALLOUT.
 #[test]
 fn a_callout_may_fail_or_stop_a_match() {
     let matched = |pattern, subject, answer| {
@@ -884,9 +885,13 @@ fn a_callout_may_fail_or_stop_a_match() {
             (1, vec![1, 2], vec![first, second])
         );
     }
-    for result in [PCRE2_ERROR_CALLOUT, -77] {
+    for (answer, result) in [
+        (PCRE2_ERROR_CALLOUT, PCRE2_ERROR_CALLOUT),
+        (-77, PCRE2_ERROR_CALLOUT),
+        (PCRE2_ERROR_CALLOUT_MAX, PCRE2_ERROR_CALLOUT_MAX),
+    ] {
         assert_eq!(
-            matched(pattern, b"xab", (1, result)),
+            matched(pattern, b"xab", (1, answer)),
             (result, vec![], vec![first])
         );
     }
@@ -913,10 +918,8 @@ fn a_callout_may_fail_or_stop_a_match() {
 }
 
 /// In a DFA match a positive answer of a callout drops the path of that
-/// callout, and a negative answer ends the search from that start with
-/// that result. The answer of no match lets the search go on from the
-/// next start, as any failed start does, pcre2_dfa_match.c,
-/// internal_dfa_match(), OP_CALLOUT, and the loop of pcre2_dfa_match().
+/// callout, and a negative answer ends the search, as in the other
+/// matcher, pcre2_dfa_match.c, internal_dfa_match(), OP_CALLOUT.
 #[test]
 fn a_callout_may_fail_or_stop_a_dfa_match() {
     let matched = |pattern, subject, answer| {
@@ -940,13 +943,18 @@ fn a_callout_may_fail_or_stop_a_dfa_match() {
             (1, vec![1, 3], both.clone())
         );
     }
-    for result in [PCRE2_ERROR_CALLOUT, -77, PCRE2_ERROR_NOMATCH] {
+    for (answer, result) in [
+        (PCRE2_ERROR_CALLOUT, PCRE2_ERROR_CALLOUT),
+        (-77, PCRE2_ERROR_CALLOUT),
+        (PCRE2_ERROR_CALLOUT_MAX, PCRE2_ERROR_CALLOUT_MAX),
+        (PCRE2_ERROR_NOMATCH, PCRE2_ERROR_NOMATCH),
+    ] {
         assert_eq!(
-            matched(pattern, b"xab", (1, result)),
+            matched(pattern, b"xab", (1, answer)),
             (result, vec![], vec![(1, 1, 1)])
         );
         assert_eq!(
-            matched(pattern, b"xab", (2, result)),
+            matched(pattern, b"xab", (2, answer)),
             (result, vec![], both.clone())
         );
     }
@@ -973,34 +981,19 @@ fn a_callout_may_fail_or_stop_a_dfa_match() {
         matched(pattern, b"aab", (3, PCRE2_ERROR_CALLOUT)),
         (PCRE2_ERROR_CALLOUT, vec![], vec![(2, 0, 0), (3, 0, 1)])
     );
-    // After the answer of no match the callouts are called again from the
-    // second start.
+    // The answer of no match ends the search without a try at the second
+    // start.
     assert_eq!(
         matched(pattern, b"aab", (1, PCRE2_ERROR_NOMATCH)),
-        (
-            PCRE2_ERROR_NOMATCH,
-            vec![],
-            vec![
-                (2, 0, 0),
-                (3, 0, 1),
-                (1, 0, 2),
-                (2, 1, 1),
-                (3, 1, 2),
-                (1, 1, 2)
-            ]
-        )
+        (PCRE2_ERROR_NOMATCH, vec![], all.clone())
     );
     assert_eq!(
         matched(pattern, b"aab", (2, PCRE2_ERROR_NOMATCH)),
-        (PCRE2_ERROR_NOMATCH, vec![], vec![(2, 0, 0), (2, 1, 1)])
+        (PCRE2_ERROR_NOMATCH, vec![], vec![(2, 0, 0)])
     );
     assert_eq!(
         matched(pattern, b"aab", (3, PCRE2_ERROR_NOMATCH)),
-        (
-            PCRE2_ERROR_NOMATCH,
-            vec![],
-            vec![(2, 0, 0), (3, 0, 1), (2, 1, 1), (3, 1, 2)]
-        )
+        (PCRE2_ERROR_NOMATCH, vec![], vec![(2, 0, 0), (3, 0, 1)])
     );
 }
 

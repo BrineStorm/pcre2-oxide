@@ -722,9 +722,10 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 }
                 let offset_top = st.fr().offset_top();
                 st.give_offsets_back(start, offset_top);
-                let mark = st.fr().mark();
+                let (mark, capture_last) = (st.fr().mark(), st.fr().capture_last());
                 let mut previous = st.frame_mut(start);
                 previous.set_offset_top(offset_top);
+                previous.set_capture_last(capture_last);
                 previous.set_mark(mark);
                 let back = st.f() - start;
                 st.fm().set_back_frame(back);

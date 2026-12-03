@@ -28,6 +28,13 @@ use groups::RwsBlocks;
 pub(crate) use space::Waiting;
 use space::{Caller, Calls, Need, Run, Space, BASE_VALUES, FRAME_ARRAY};
 
+/// The result of a call of the matcher for a group or the pattern that did
+/// not match at its position, `DFA_NOMATCH` in pcre2_dfa_match.c. It
+/// differs from `PCRE2_ERROR_NOMATCH`, so that a callout that returns that
+/// code ends the whole match.
+pub(crate) const DFA_NOMATCH: i32 = -999;
+const _: () = assert!(PCRE2_ERROR_CALLOUT_MAX < DFA_NOMATCH);
+
 /// The options that a DFA match accepts, `PUBLIC_DFA_MATCH_OPTIONS`.
 pub const PUBLIC_DFA_MATCH_OPTIONS: u32 = PCRE2_ANCHORED
     | PCRE2_ENDANCHORED
@@ -487,7 +494,11 @@ fn after_start<U: CodeUnit>(
     caller: &mut Caller<'_>,
     rc: i32,
 ) -> Option<i32> {
-    if rc != PCRE2_ERROR_NOMATCH || search.anchored {
+    // A callout that returns PCRE2_ERROR_NOMATCH ends the match.
+    if rc != DFA_NOMATCH || search.anchored {
+        if rc == DFA_NOMATCH {
+            return Some(PCRE2_ERROR_NOMATCH);
+        }
         if rc == PCRE2_ERROR_PARTIAL {
             if let [first, second, ..] = caller.ov {
                 first.set(run.start_match);
