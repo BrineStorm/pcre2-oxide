@@ -704,6 +704,8 @@ pub(crate) struct CompileBlock<'a, U: CodeUnit = u8> {
     pub had_pruneorskip: bool,
     /// The pattern has a call of a group or of the whole pattern.
     pub had_recurse: bool,
+    /// The pattern has a call of the whole pattern.
+    pub had_whole_pattern_recurse: bool,
     /// The groups with names, in the order of the pattern. The first pass
     /// leaves them here, in the memory of `pcre2_compile()` for them.
     pub named_groups: &'a [cgroup::NamedGroup],
@@ -1183,6 +1185,7 @@ fn compile_parsed<U: CodeUnit, M: Memory>(
         had_accept: false,
         had_pruneorskip: false,
         had_recurse: false,
+        had_whole_pattern_recurse: false,
         named_groups: &[],
         name_entry_size: 0,
         dupnames: false,
@@ -1491,6 +1494,7 @@ fn finish_compile<U: CodeUnit, M: Memory>(
             utf: start.external_options & PCRE2_UTF != 0,
             ucp: start.external_options & PCRE2_UCP != 0,
             had_recurse: cb.had_recurse,
+            had_whole_pattern_recurse: cb.had_whole_pattern_recurse,
             fcc: cb.fcc,
             cbits: cb.cbits,
             ctypes: cb.ctypes,

@@ -114,8 +114,40 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         previous.set_mark(mark);
         previous.set_start_match(start_match);
         previous.add_ecode(1 + U::LINK_SIZE);
+        let after = st.frame(p).ecode();
+        if self.op(after) == OP_CREF {
+            self.accept_returns_groups(st, p, after);
+        }
         self.jump_to = p;
         Err(Stop::Jump)
+    }
+
+    /// Gives the groups in the list after `OP_RECURSE` from the frame of an
+    /// (*ACCEPT) in the call to the frame `p` of the call, and moves its
+    /// code after the list, pcre2_match.c, `OP_ACCEPT` in a recursion. The
+    /// list goes up, so the groups from the first one after the highest
+    /// capture of the call on are not set in it and keep their values.
+    fn accept_returns_groups(&mut self, st: &mut Stack<'_>, p: usize, mut ecode: usize) {
+        let offset_top = st.fr().offset_top();
+        let mut max_offset = st.frame(p).offset_top();
+        while self.op(ecode) == OP_CREF {
+            let at = (2 * self.imm2(ecode + 1) as usize).wrapping_sub(2);
+            ecode += 1 + U::IMM2_SIZE;
+            if at > offset_top {
+                continue;
+            }
+            st.give_pair_back(p, at);
+            let set = st
+                .offsets()
+                .get(at)
+                .is_some_and(|w| w.whole() != PCRE2_UNSET);
+            if set && at >= max_offset {
+                max_offset = at + 2;
+            }
+        }
+        let mut previous = st.frame_mut(p);
+        previous.set_ecode(ecode);
+        previous.set_offset_top(max_offset);
     }
 
     /// The end of a call at the closing of its group, `OP_KET` of the
@@ -159,6 +191,10 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let offset_top = st.fr().offset_top() + 2;
         let mut ecode = st.fr().ecode();
         let mut offset = 2;
+        // The top of the caller goes up to the highest group in the list
+        // that the call set. A group in the list may be unset while a
+        // higher one is set, and the called group itself never is.
+        let mut new_top = st.frame(p).offset_top();
 
         loop {
             let group = 2 * self.imm2(ecode + 1) as usize;
@@ -172,6 +208,13 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 }
                 break;
             }
+            let set = st
+                .offsets()
+                .get(group - 2)
+                .is_some_and(|w| w.whole() != PCRE2_UNSET);
+            if set && group > new_top {
+                new_top = group;
+            }
             self.take_offsets(st, p, offset - 2, group - offset);
             offset = group + 2;
             if self.op(ecode) != OP_CREF {
@@ -180,13 +223,8 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         }
 
         self.take_offsets(st, p, offset - 2, offset_top.saturating_sub(offset));
-        let previous_top = st.frame(p).offset_top();
         let mut frame = st.fm();
         frame.set_ecode(ecode);
-        frame.set_offset_top(if offset <= previous_top {
-            previous_top
-        } else {
-            offset - 2
-        });
+        frame.set_offset_top(new_top);
     }
 }

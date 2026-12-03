@@ -120,6 +120,8 @@ pub(crate) struct AutoPossess<'a, U: CodeUnit> {
     pub ucp: bool,
     /// The pattern calls a group as a subroutine.
     pub had_recurse: bool,
+    /// The pattern calls the whole pattern.
+    pub had_whole_pattern_recurse: bool,
     /// The table that flips the case of a character.
     pub fcc: &'a [u8],
     /// The maps of the characters of each type.
@@ -630,9 +632,11 @@ impl<U: CodeUnit> Scan<'_, U> {
         }
 
         match c {
-            // A greedy repeat at the end of the pattern can always be
-            // possessive. A lazy one never can.
-            OP_END => return pass_if(base.flag),
+            // A greedy repeat at the end of the pattern can be possessive
+            // unless the whole pattern is called, because after the call
+            // the repeat may have to give characters back. A lazy one never
+            // can, pcre2_auto_possess.c, compare_opcodes(), OP_END.
+            OP_END => return pass_if(base.flag && !self.cb.had_whole_pattern_recurse),
 
             // At the end of some kinds of group the check goes on after
             // the group. A group that repeats ends with another opcode,

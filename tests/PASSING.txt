@@ -3,14 +3,14 @@
 # is written by the oracle test and only grows.
 testinput1 full
 testinput1 9-7184
-testinput2 11-3984 3998-4004 4013-5375 5401-5905 5930-6738 6764-8500 8515 8521 8529-8534 8551-8729
-testinput2 8743-8762 8787 8795-8801 8824-8874 8884-8927 8970-8982
+testinput2 11-5375 5401-5905 5930-6738 6764-8729 8743-8927 8970-8982
 testinput3 5-54 60-104
 testinput4 full
 testinput4 10-3117
 testinput5 full
 testinput5 6-3705
-testinput6 5-5272 5286-5330
+testinput6 full
+testinput6 5-5330
 testinput7 full
 testinput7 5-2736
 testinput8 full
@@ -42,14 +42,14 @@ testinput27 full
 testinput27 7-3306
 testinput1-16 full
 testinput1-16 9-7184
-testinput2-16 11-3984 3998-4004 4013-5375 5401-5905 5930-6738 6764-8500 8515 8521 8529-8534
-testinput2-16 8551-8729 8743-8762 8787 8795-8801 8824-8874 8884-8927 8970-8982
+testinput2-16 11-5375 5401-5905 5930-6738 6764-8729 8743-8927 8970-8982
 testinput3-16 5-54 60-104
 testinput4-16 full
 testinput4-16 10-3117
 testinput5-16 full
 testinput5-16 6-3705
-testinput6-16 5-5272 5286-5330
+testinput6-16 full
+testinput6-16 5-5330
 testinput7-16 full
 testinput7-16 5-2736
 testinput8-16 full
@@ -81,14 +81,14 @@ testinput27-16 full
 testinput27-16 7-3306
 testinput1-32 full
 testinput1-32 9-7184
-testinput2-32 11-3984 3998-4004 4013-5375 5401-5905 5930-6738 6764-8500 8515 8521 8529-8534
-testinput2-32 8551-8729 8743-8762 8787 8795-8801 8824-8874 8884-8927 8970-8982
+testinput2-32 11-5375 5401-5905 5930-6738 6764-8729 8743-8927 8970-8982
 testinput3-32 5-54 60-104
 testinput4-32 full
 testinput4-32 10-3117
 testinput5-32 full
 testinput5-32 6-3705
-testinput6-32 5-5272 5286-5330
+testinput6-32 full
+testinput6-32 5-5330
 testinput7-32 full
 testinput7-32 5-2736
 testinput8-32 full
