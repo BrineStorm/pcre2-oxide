@@ -494,9 +494,11 @@ impl ConvertContext {
     }
 
     /// `pcre2_set_glob_escape()`. The escape is an ASCII punctuation
-    /// character, or zero for none.
+    /// character, or zero for none. The characters of glob syntax cannot be
+    /// escapes, pcre2_context.c, `globpunct`.
     pub fn set_glob_escape(&mut self, escape: u32) -> i32 {
-        let punctuation = u8::try_from(escape).is_ok_and(|escape| escape.is_ascii_punctuation());
+        let punctuation = u8::try_from(escape)
+            .is_ok_and(|escape| escape.is_ascii_punctuation() && !b"!*-:?[]^".contains(&escape));
         if escape != 0 && !punctuation {
             return PCRE2_ERROR_BADDATA;
         }
