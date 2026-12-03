@@ -489,13 +489,10 @@ impl Grep {
                         }
                         let (start, end) = self.match_bounds();
                         if self.line_offsets {
-                            put(format!("{},{}", start as i32, (end - start) as i32).as_bytes());
+                            put(format!("{},{}", start, end - start).as_bytes());
                             put(STDOUT_NL);
                         } else if self.file_offsets {
-                            put(
-                                format!("{},{}", (filepos + start) as i32, (end - start) as i32)
-                                    .as_bytes(),
-                            );
+                            put(format!("{},{}", filepos + start, end - start).as_bytes());
                             put(STDOUT_NL);
                         } else if let Some(text) = self.output_text.clone() {
                             let offsets = self.offsets().to_vec();
