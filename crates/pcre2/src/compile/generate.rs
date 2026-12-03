@@ -1439,6 +1439,9 @@ impl<'a, 'b, U: CodeUnit, M: Memory> Generator<'a, 'b, U, M> {
 
         b.groupsetfirstcu = false;
         self.cb.had_recurse = true;
+        if number == 0 {
+            self.cb.had_whole_pattern_recurse = true;
+        }
         if b.cu.firstcuflags == REQ_UNSET {
             b.cu.firstcuflags = REQ_NONE;
         }

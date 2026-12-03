@@ -81,6 +81,18 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         Ok(())
     }
 
+    /// Whether a call was entered after the innermost open assertion.
+    /// A running call always has a frame among the open groups.
+    fn innermost_is_call(&self, st: &Stack<'_>, offset: usize) -> Result<bool, i32> {
+        let kind = std::cell::Cell::new(0);
+        self.open_group(st, offset, |frame_type| {
+            kind.set(frame_type & GF_IDMASK);
+            matches!(kind.get(), GF_ASSERT | GF_CONDASSERT | GF_RECURSE)
+        })?
+        .ok_or(PCRE2_ERROR_INTERNAL)?;
+        Ok(kind.get() == GF_RECURSE)
+    }
+
     /// `OP_END`, `OP_ACCEPT` and `OP_ASSERT_ACCEPT`. At the end of the
     /// pattern the match is recorded and `match()` returns at once. It
     /// runs once in a match, so the loop of the engine calls it and stays
@@ -89,6 +101,16 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     pub(super) fn end(&mut self, st: &mut Stack<'_>, op: u8) -> Flow {
         let frame = st.fr();
         let (eptr, start_match) = (frame.eptr(), frame.start_match());
+        // OP_ASSERT_ACCEPT stands for an (*ACCEPT) inside an assertion,
+        // but its group may be called from outside the assertion. Then the
+        // call is the innermost of the two and the (*ACCEPT) ends only the
+        // call, pcre2_match.c, OP_ASSERT_ACCEPT.
+        if op == OP_ASSERT_ACCEPT
+            && frame.current_recurse() != RECURSE_UNSET
+            && self.innermost_is_call(st, frame.last_group_offset())?
+        {
+            return self.accept_in_recursion(st);
+        }
         if op == OP_ASSERT_ACCEPT {
             if eptr > self.mb.last_used_ptr {
                 self.mb.last_used_ptr = eptr;

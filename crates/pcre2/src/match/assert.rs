@@ -54,7 +54,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         if self.is_lookahead(ecode) && self.lookahead_branch(st, ecode)? == Some(false) {
             return self.assert_resume(st, MATCH_NOMATCH);
         }
-        self.assertion_branch(st, ecode, RM3, GF_NOCAPTURE)
+        self.assertion_branch(st, ecode, RM3, GF_ASSERT)
     }
 
     /// `RM3`, after a branch of a positive assertion failed or accepted.
@@ -78,7 +78,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         if self.op(next) != OP_ALT {
             return FAIL;
         }
-        self.assertion_branch(st, next, RM3, GF_NOCAPTURE)
+        self.assertion_branch(st, next, RM3, GF_ASSERT)
     }
 
     /// `OP_ASSERT_NOT` and `OP_ASSERTBACK_NOT`.
@@ -90,7 +90,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 return self.assert_not_resume(st, rrc);
             }
         }
-        self.assertion_branch(st, ecode, RM4, GF_NOCAPTURE)
+        self.assertion_branch(st, ecode, RM4, GF_ASSERT)
     }
 
     /// `RM4`, after a branch of a negative assertion. A branch that matches
@@ -104,7 +104,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 let next = ecode + self.link(ecode + 1);
                 if self.op(next) == OP_ALT {
                     st.fm().set_ecode(next);
-                    return self.assertion_branch(st, next, RM4, GF_NOCAPTURE);
+                    return self.assertion_branch(st, next, RM4, GF_ASSERT);
                 }
                 st.fm().set_ecode(next + 1 + U::LINK_SIZE);
                 Ok(())
@@ -170,7 +170,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         self.mb.end_subject = end;
         self.mb.true_end_subject = end;
         self.mb.moptions &= !PCRE2_NOTEOL;
-        self.rmatch(st, ecode, RM38, GF_NOCAPTURE)
+        self.rmatch(st, ecode, RM38, GF_ASSERT)
     }
 
     /// Puts back the end of the subject and the options from outside a
@@ -213,7 +213,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             self.leave_scs(st);
             return FAIL;
         }
-        self.rmatch(st, next + 1 + U::LINK_SIZE, RM38, GF_NOCAPTURE)
+        self.rmatch(st, next + 1 + U::LINK_SIZE, RM38, GF_ASSERT)
     }
 
     /// `RM39`, after the rest of the pattern behind a scan of a substring.
