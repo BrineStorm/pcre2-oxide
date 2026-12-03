@@ -1939,3 +1939,205 @@ fn substituting_takes_no_memory_of_rust() {
         bits8::match_context_free(mcontext);
     }
 }
+
+/// The getters of contexts give the defaults of the build, the values of
+/// the setters and the values of a copy, and refuse null pointers, in each
+/// width, pcre2_context.c, pcre2_get_bsr() and the ones after it.
+#[test]
+fn contexts_give_back_their_settings_in_each_width() {
+    use pcre2_oxide::raw::config::{
+        BSR_DEFAULT, HEAP_LIMIT, MATCH_LIMIT, MATCH_LIMIT_DEPTH, NEWLINE_DEFAULT, PARENS_NEST_LIMIT,
+    };
+    macro_rules! check {
+        ($bits:ident) => {{
+            // SAFETY: the contexts and the values live through the calls.
+            unsafe {
+                let ccontext = $bits::compile_context_create(ptr::null());
+                let compile_settings = |ccontext| {
+                    let (mut bsr, mut length, mut newline, mut nest) = (0, 0, 0, 0);
+                    assert_eq!($bits::get_bsr(ccontext, &mut bsr), 0);
+                    assert_eq!($bits::get_max_pattern_length(ccontext, &mut length), 0);
+                    assert_eq!($bits::get_newline(ccontext, &mut newline), 0);
+                    assert_eq!($bits::get_parens_nest_limit(ccontext, &mut nest), 0);
+                    (bsr, length, newline, nest)
+                };
+                assert_eq!(
+                    compile_settings(ccontext),
+                    (BSR_DEFAULT, PCRE2_UNSET, NEWLINE_DEFAULT, PARENS_NEST_LIMIT)
+                );
+                assert_eq!($bits::set_bsr(ccontext, PCRE2_BSR_ANYCRLF), 0);
+                assert_eq!($bits::set_max_pattern_length(ccontext, 77), 0);
+                assert_eq!($bits::set_newline(ccontext, PCRE2_NEWLINE_CRLF), 0);
+                assert_eq!($bits::set_newline(ccontext, 99), PCRE2_ERROR_BADDATA);
+                assert_eq!($bits::set_parens_nest_limit(ccontext, 9), 0);
+                let copy = $bits::compile_context_copy(ccontext);
+                let set = (PCRE2_BSR_ANYCRLF, 77, PCRE2_NEWLINE_CRLF, 9);
+                assert_eq!(compile_settings(ccontext), set);
+                assert_eq!(compile_settings(copy), set);
+
+                let mcontext = $bits::match_context_create(ptr::null());
+                let match_settings = |mcontext| {
+                    let (mut offset, mut depth, mut heap, mut matches) = (0, 0, 0, 0);
+                    assert_eq!($bits::get_offset_limit(mcontext, &mut offset), 0);
+                    assert_eq!($bits::get_depth_limit(mcontext, &mut depth), 0);
+                    assert_eq!($bits::get_heap_limit(mcontext, &mut heap), 0);
+                    assert_eq!($bits::get_match_limit(mcontext, &mut matches), 0);
+                    (offset, depth, heap, matches)
+                };
+                assert_eq!(
+                    match_settings(mcontext),
+                    (PCRE2_UNSET, MATCH_LIMIT_DEPTH, HEAP_LIMIT, MATCH_LIMIT)
+                );
+                assert_eq!($bits::set_offset_limit(mcontext, 999), 0);
+                assert_eq!($bits::set_depth_limit(mcontext, 5), 0);
+                assert_eq!($bits::set_heap_limit(mcontext, 6), 0);
+                assert_eq!($bits::set_match_limit(mcontext, 7), 0);
+                assert_eq!(match_settings(mcontext), (999, 5, 6, 7));
+
+                let (mut value, mut size) = (0u32, 0usize);
+                assert_eq!($bits::get_bsr(ptr::null(), &mut value), PCRE2_ERROR_NULL);
+                assert_eq!(
+                    $bits::get_newline(ccontext, ptr::null_mut()),
+                    PCRE2_ERROR_NULL
+                );
+                assert_eq!(
+                    $bits::get_max_pattern_length(ptr::null(), &mut size),
+                    PCRE2_ERROR_NULL
+                );
+                assert_eq!(
+                    $bits::get_heap_limit(ptr::null(), &mut value),
+                    PCRE2_ERROR_NULL
+                );
+                assert_eq!(
+                    $bits::get_offset_limit(mcontext, ptr::null_mut()),
+                    PCRE2_ERROR_NULL
+                );
+                $bits::compile_context_free(ccontext);
+                $bits::compile_context_free(copy);
+                $bits::match_context_free(mcontext);
+            }
+        }};
+    }
+    check!(bits8);
+    check!(bits16);
+    check!(bits32);
+}
+
+/// `pcre2_get_subject()` gives the subject of the caller, the copy of it
+/// with a zero after it, or null for a subject that was null, also after a
+/// substitution, pcre2_match.c 9025-9045.
+#[test]
+fn match_data_gives_back_the_subject_of_the_last_match() {
+    let (mut error, mut offset) = (0, 0);
+    let pattern: Vec<u16> = "a*".encode_utf16().collect();
+    // SAFETY: the pattern, the subjects and the blocks live through the
+    // test, and the subject of the block is read while it is alive.
+    unsafe {
+        let code = bits16::compile(
+            pattern.as_ptr(),
+            pattern.len(),
+            0,
+            &mut error,
+            &mut offset,
+            ptr::null(),
+        );
+        let data = bits16::match_data_create_from_pattern(code, ptr::null());
+        let subject: Vec<u16> = "aab".encode_utf16().collect();
+        let mut length = 0;
+
+        assert_eq!(
+            bits16::match_(code, subject.as_ptr(), 3, 1, 0, data, ptr::null()),
+            1
+        );
+        assert_eq!(bits16::get_subject(data, &mut length), subject.as_ptr());
+        assert_eq!(length, 3);
+        assert_eq!(bits16::get_subject(data, ptr::null_mut()), subject.as_ptr());
+
+        let copy = PCRE2_COPY_MATCHED_SUBJECT;
+        assert_eq!(
+            bits16::match_(code, subject.as_ptr(), 3, 0, copy, data, ptr::null()),
+            1
+        );
+        let kept = bits16::get_subject(data, &mut length);
+        assert_ne!(kept, subject.as_ptr());
+        assert_eq!(std::slice::from_raw_parts(kept, 4), [97, 97, 98, 0]);
+        assert_eq!(length, 3);
+
+        // An empty copy is a block with the zero alone.
+        assert_eq!(
+            bits16::match_(code, subject.as_ptr(), 0, 0, copy, data, ptr::null()),
+            1
+        );
+        let kept = bits16::get_subject(data, &mut length);
+        assert_eq!((kept.is_null(), *kept, length), (false, 0, 0));
+
+        assert_eq!(
+            bits16::match_(code, ptr::null(), 0, 0, 0, data, ptr::null()),
+            1
+        );
+        assert_eq!(bits16::get_subject(data, &mut length), ptr::null());
+        assert_eq!(length, 0);
+        // The null subject is the subject of that match for a substitution.
+        let mut buffer = [0u16; 4];
+        let mut size = buffer.len();
+        let matched = PCRE2_SUBSTITUTE_MATCHED;
+        let rc = bits16::substitute(
+            code,
+            ptr::null(),
+            0,
+            0,
+            matched,
+            data,
+            ptr::null(),
+            [120u16].as_ptr(),
+            1,
+            buffer.as_mut_ptr(),
+            &mut size,
+        );
+        assert_eq!((rc, size, buffer[0]), (1, 1, 120));
+
+        assert_eq!(
+            bits16::match_(code, subject.as_ptr(), 3, 0, 0, data, ptr::null()),
+            1
+        );
+        let mut size = buffer.len();
+        let rc = bits16::substitute(
+            code,
+            ptr::null(),
+            0,
+            0,
+            0,
+            data,
+            ptr::null(),
+            [120u16].as_ptr(),
+            1,
+            buffer.as_mut_ptr(),
+            &mut size,
+        );
+        assert_eq!(rc, 1);
+        assert_eq!(bits16::get_subject(data, &mut length), ptr::null());
+
+        let mut workspace = [0; 100];
+        let mut dfa = |subject: *const u16, length| {
+            bits16::dfa_match(
+                code,
+                subject,
+                length,
+                0,
+                0,
+                data,
+                ptr::null(),
+                workspace.as_mut_ptr(),
+                workspace.len(),
+            )
+        };
+        assert_eq!(dfa(subject.as_ptr(), 3), 1);
+        assert_eq!(bits16::get_subject(data, &mut length), subject.as_ptr());
+        assert_eq!(dfa(ptr::null(), 0), 1);
+        assert_eq!(bits16::get_subject(data, &mut length), ptr::null());
+
+        assert_eq!(bits16::get_subject(ptr::null(), &mut length), ptr::null());
+        bits16::match_data_free(data);
+        bits16::code_free(code);
+    }
+}

@@ -75,6 +75,7 @@ pub unsafe fn substitute_<U: CodeUnit>(
         memctl,
         pattern: code,
     };
+    let null_subject = subject.is_null();
     // SAFETY: the caller promises the strings, the blocks and the room.
     unsafe {
         let subject = units(subject, length);
@@ -87,7 +88,8 @@ pub unsafe fn substitute_<U: CodeUnit>(
         // The context of the caller is read for each match and before each
         // substitute callout, as a callout may change it.
         let context = || mcontext.as_ref().map(MatchContext::live);
-        let mut view = (!match_data.is_null()).then(|| View::new(match_data, code));
+        let mut view = (!match_data.is_null())
+            .then(|| View::new(match_data, code).with_null_subject(null_subject));
         substitute_live(
             &code,
             subject,

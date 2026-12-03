@@ -15,7 +15,7 @@ macro_rules! exports {
         use crate::caller::{copy_caller_object, free_caller_object};
         use crate::compile::{CodeBlock, EnumerateFn};
         use crate::context::{
-            self, set, CompileContext, ConvertContext, GeneralContext, GuardFn, MatchContext,
+            self, get, set, CompileContext, ConvertContext, GeneralContext, GuardFn, MatchContext,
         };
         use crate::match_data::{self, MatchDataBlock};
         use crate::matcher::{self, CalloutFnC};
@@ -175,6 +175,42 @@ macro_rules! exports {
             unsafe { set(ccontext, |c| c.set(|c| c.set_optimize(directive))) }
         }
 
+        /// Gives which characters `\R` matches in a compile context.
+        #[export_name = concat!("pcre2_get_bsr_", $w)]
+        pub unsafe extern "C" fn get_bsr(
+            ccontext: *const CompileContext,
+            value: *mut u32,
+        ) -> c_int {
+            unsafe { get(ccontext, value, |c| u32::from(c.bsr_convention)) }
+        }
+
+        /// Gives the greatest length of a pattern in a compile context.
+        #[export_name = concat!("pcre2_get_max_pattern_length_", $w)]
+        pub unsafe extern "C" fn get_max_pattern_length(
+            ccontext: *const CompileContext,
+            length: *mut usize,
+        ) -> c_int {
+            unsafe { get(ccontext, length, |c| c.max_pattern_length) }
+        }
+
+        /// Gives the newline convention of a compile context.
+        #[export_name = concat!("pcre2_get_newline_", $w)]
+        pub unsafe extern "C" fn get_newline(
+            ccontext: *const CompileContext,
+            newline: *mut u32,
+        ) -> c_int {
+            unsafe { get(ccontext, newline, |c| u32::from(c.newline_convention)) }
+        }
+
+        /// Gives the limit on nested parentheses of a compile context.
+        #[export_name = concat!("pcre2_get_parens_nest_limit_", $w)]
+        pub unsafe extern "C" fn get_parens_nest_limit(
+            ccontext: *const CompileContext,
+            limit: *mut u32,
+        ) -> c_int {
+            unsafe { get(ccontext, limit, |c| c.parens_nest_limit) }
+        }
+
         // Match contexts.
 
         /// Creates a match context with the default settings.
@@ -233,6 +269,42 @@ macro_rules! exports {
             limit: usize,
         ) -> c_int {
             unsafe { set(mcontext, |c| c.set(|c| c.set_offset_limit(limit))) }
+        }
+
+        /// Gives the depth limit of backtracking of a match context.
+        #[export_name = concat!("pcre2_get_depth_limit_", $w)]
+        pub unsafe extern "C" fn get_depth_limit(
+            mcontext: *const MatchContext<U>,
+            limit: *mut u32,
+        ) -> c_int {
+            unsafe { get(mcontext, limit, |c| c.depth_limit) }
+        }
+
+        /// Gives the heap limit of backtracking, in kibibytes, of a match context.
+        #[export_name = concat!("pcre2_get_heap_limit_", $w)]
+        pub unsafe extern "C" fn get_heap_limit(
+            mcontext: *const MatchContext<U>,
+            limit: *mut u32,
+        ) -> c_int {
+            unsafe { get(mcontext, limit, |c| c.heap_limit) }
+        }
+
+        /// Gives the limit on calls of the match function of a match context.
+        #[export_name = concat!("pcre2_get_match_limit_", $w)]
+        pub unsafe extern "C" fn get_match_limit(
+            mcontext: *const MatchContext<U>,
+            limit: *mut u32,
+        ) -> c_int {
+            unsafe { get(mcontext, limit, |c| c.match_limit) }
+        }
+
+        /// Gives the offset past which no match may start of a match context.
+        #[export_name = concat!("pcre2_get_offset_limit_", $w)]
+        pub unsafe extern "C" fn get_offset_limit(
+            mcontext: *const MatchContext<U>,
+            limit: *mut usize,
+        ) -> c_int {
+            unsafe { get(mcontext, limit, |c| c.offset_limit) }
         }
 
         /// The old name of `pcre2_set_depth_limit()`.
@@ -506,6 +578,23 @@ macro_rules! exports {
         #[export_name = concat!("pcre2_get_startchar_", $w)]
         pub unsafe extern "C" fn get_startchar(match_data: *const MatchDataBlock<U>) -> usize {
             unsafe { match_data.as_ref() }.map_or(0, |block| block.startchar)
+        }
+
+        /// Gives the subject of the last match, or its copy, and puts its
+        /// length where `length` points unless that is null.
+        #[export_name = concat!("pcre2_get_subject_", $w)]
+        pub unsafe extern "C" fn get_subject(
+            match_data: *const MatchDataBlock<U>,
+            length: *mut usize,
+        ) -> *const U {
+            let Some(block) = (unsafe { match_data.as_ref() }) else {
+                return std::ptr::null();
+            };
+            let (subject, subject_length) = match_data::subject(block);
+            if let Some(length) = unsafe { length.as_mut() } {
+                *length = subject_length;
+            }
+            subject
         }
 
         /// Gives the options and the offset for the next match of a global search.
