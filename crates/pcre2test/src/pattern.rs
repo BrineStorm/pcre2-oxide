@@ -1054,8 +1054,8 @@ fn expand_pattern(
                 if at(pe) == b']' && at(pe + 1) == b'{' {
                     let repeated = pe - pp - 2;
                     pe += 2;
-                    let (number, used) = strtoul(line.get(pe..).unwrap_or(&[]));
-                    if u32_overflow(number) {
+                    let (number, used, range) = strtoul(line.get(pe..).unwrap_or(&[]));
+                    if u32_overflow(number, range) {
                         return Err(ExpandError::Message("** Pattern repeat count too large\n"));
                     }
                     let number = number as u32;
@@ -1392,10 +1392,26 @@ mod tests {
             expand(b"\\[a]{4294967296}"),
             Err(ExpandError::Message("** Pattern repeat count too large\n"))
         );
-        assert_eq!(
-            expand(b"\\[a]{-1}"),
-            Err(ExpandError::Message("** Pattern repeat count too large\n"))
-        );
+        // The greatest count of 32 bits is valid. No memory is given here
+        // for its copies.
+        let without_memory =
+            |text: &[u8]| expand_pattern(text, b"", &mut 50_000, &mut |_: usize| None);
+        assert!(matches!(
+            without_memory(b"\\[a]{4294967295}"),
+            Err(ExpandError::Memory(_))
+        ));
+        // A long of 32 bits, as on Windows, reads -1 as that count.
+        if cfg!(any(windows, target_pointer_width = "32")) {
+            assert!(matches!(
+                without_memory(b"\\[a]{-1}"),
+                Err(ExpandError::Memory(_))
+            ));
+        } else {
+            assert_eq!(
+                expand(b"\\[a]{-1}"),
+                Err(ExpandError::Message("** Pattern repeat count too large\n"))
+            );
+        }
         // The count is checked before the closing brace is looked for.
         assert_eq!(
             expand(b"\\[a]{99999999999"),

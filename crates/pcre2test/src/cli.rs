@@ -126,10 +126,11 @@ Options:
 ";
 
 /// Whether a text is a whole number for `strtoul()`, which may also be
-/// empty, as the original checks `-S` and `-t`.
-fn whole_number(text: &[u8]) -> Option<u64> {
-    let (value, used) = strtoul(text);
-    (used == text.len()).then_some(value)
+/// empty, as the original checks `-S` and `-t`. Returns the value and
+/// whether it does not fit, as `strtoul()` gives them.
+fn whole_number(text: &[u8]) -> Option<(u64, bool)> {
+    let (value, used, range) = strtoul(text);
+    (used == text.len()).then_some((value, range))
 }
 
 /// Runs the test program with its arguments, without the name of the
@@ -211,7 +212,7 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
             b"-E" => settings.preprocess_only = true,
             b"-q" => settings.quiet = true,
             b"-S" if more && next.and_then(|value| whole_number(value)).is_some() => {
-                let mib = next
+                let (mib, _) = next
                     .and_then(|value| whole_number(value))
                     .unwrap_or_default();
                 if let Err(error) = crate::sys::set_stack_size(mib) {
@@ -248,7 +249,7 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
                 settings.show_total_times = bytes[1] == b'T';
                 let count = next.and_then(|value| whole_number(value));
                 let repeats = match count {
-                    Some(0) => {
+                    Some((0, false)) => {
                         let arg = String::from_utf8_lossy(bytes);
                         test_error(
                             streams,
@@ -257,8 +258,8 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
                         );
                         return 1;
                     }
-                    Some(value) => {
-                        if u32_overflow(value) {
+                    Some((value, range)) => {
+                        if u32_overflow(value, range) {
                             let arg = String::from_utf8_lossy(bytes);
                             test_error(
                                 streams,
