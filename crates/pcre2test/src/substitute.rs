@@ -330,6 +330,8 @@ impl<U: CodeUnit> Session<'_, U> {
         let rlen = seen(&text, text.len());
         let null_replacement = control2 & CTL2_NULL_REPLACEMENT != 0;
         missing |= null_replacement && (zero_terminate || rlen != 0);
+        // A missing buffer is an empty one only with a room of zero.
+        missing |= control2 & CTL2_NULL_SUBSTITUTE_BUFFER != 0 && nsize != 0;
 
         // The substitute_subject modifier changes the subject between the
         // match and the substitution. The subject stays where it is and
@@ -474,6 +476,19 @@ impl<U: CodeUnit> Session<'_, U> {
         if control2 & CTL2_ALLVECTOR != 0 {
             let ovector = self.match_data.ovector().to_vec();
             self.show_ovector(&ovector);
+        }
+        // The match data that the substitution was given stays as its last
+        // match left it, and the copy and get modifiers read it.
+        if own_data {
+            let rc = self.match_data.rc();
+            let count = if rc == 0 {
+                self.match_data.ovector().len() / 2
+            } else {
+                usize::try_from(rc).unwrap_or(0)
+            };
+            if !self.copy_and_get(code, &buffer[..slen], utf, count) {
+                return Outcome::Abend;
+            }
         }
         if control2 & CTL2_HEAPFRAMES_SIZE != 0 {
             let size = self.match_data.heapframes_size();

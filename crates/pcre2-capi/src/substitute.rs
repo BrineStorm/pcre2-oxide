@@ -5,9 +5,9 @@
 use std::ffi::{c_int, c_void};
 
 use pcre2_oxide::raw::{
-    substitute_live, CaseText, CodeUnit, SubstituteCalloutBlock, PCRE2_ERROR_BADOFFSET,
-    PCRE2_ERROR_BADOPTION, PCRE2_ERROR_NULL, PCRE2_PARTIAL_HARD, PCRE2_PARTIAL_SOFT,
-    PCRE2_SUBSTITUTE_REPLACEMENT_ONLY, PCRE2_UNSET,
+    substitute_live, CaseText, CodeUnit, SubstituteCalloutBlock, PCRE2_ERROR_BADOPTION,
+    PCRE2_ERROR_NULL, PCRE2_PARTIAL_HARD, PCRE2_PARTIAL_SOFT, PCRE2_SUBSTITUTE_REPLACEMENT_ONLY,
+    PCRE2_UNSET,
 };
 
 use crate::compile::{code_ref, CodeBlock};
@@ -40,6 +40,13 @@ pub unsafe fn substitute_<U: CodeUnit>(
     let Some(blength) = (unsafe { blength.as_mut() }) else {
         return PCRE2_ERROR_NULL;
     };
+    // The pattern is checked first, and its errors leave the length as it
+    // was.
+    // SAFETY: the caller promises a live pattern.
+    let code = match unsafe { code_ref(code) } {
+        Ok(code) => code,
+        Err(error) => return error,
+    };
     let room = *blength;
     *blength = PCRE2_UNSET;
     // The original refuses a partial match without the replacement alone
@@ -48,19 +55,13 @@ pub unsafe fn substitute_<U: CodeUnit>(
     if partial && options & PCRE2_SUBSTITUTE_REPLACEMENT_ONLY == 0 {
         return PCRE2_ERROR_BADOPTION;
     }
-    if (replacement.is_null() && rlength != 0) || (subject.is_null() && length != 0) {
+    // A null string or buffer is an empty one only without a length.
+    if (replacement.is_null() && rlength != 0)
+        || (subject.is_null() && length != 0)
+        || (buffer.is_null() && room != 0)
+    {
         return PCRE2_ERROR_NULL;
     }
-    // SAFETY: the caller promises a live pattern.
-    let code = match unsafe { code_ref(code) } {
-        Ok(code) => code,
-        // The match of the original checks the offset before the pattern.
-        // SAFETY: the caller promises the subject.
-        Err(_) if start_offset > unsafe { units(subject, length) }.len() => {
-            return PCRE2_ERROR_BADOFFSET
-        }
-        Err(error) => return error,
-    };
     // The block of the substitution comes from the memory functions of the
     // context, or else of the pattern, pcre2_substitute.c 887-909.
     // SAFETY: the caller promises live blocks or null.
@@ -78,7 +79,7 @@ pub unsafe fn substitute_<U: CodeUnit>(
     unsafe {
         let subject = units(subject, length);
         let replacement = units(replacement, rlength);
-        let buffer: &mut [U] = if buffer.is_null() || room == 0 {
+        let buffer: &mut [U] = if room == 0 {
             &mut []
         } else {
             std::slice::from_raw_parts_mut(buffer, room)
