@@ -352,9 +352,11 @@ mod tests {
         assert!(expected.len() > 130, "the switch was not parsed");
 
         for code in -100..=320 {
-            let (at_start, later) = match expected.get(&code).map(String::as_str) {
+            // The spacing of the original changed with clang-format.
+            let result = expected.get(&code).map(|result| result.replace(' ', ""));
+            let (at_start, later) = match result.as_deref() {
                 None => (-1, -1),
-                Some("(erroroffset > 0)? 1 : 0") => (0, 1),
+                Some("(erroroffset>0)?1:0") => (0, 1),
                 Some(result) => {
                     let direction = result.parse().expect("a plain number");
                     (direction, direction)

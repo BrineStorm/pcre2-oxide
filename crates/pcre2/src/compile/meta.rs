@@ -427,7 +427,13 @@ mod tests {
         let theirs: Vec<u8> = table
             .lines()
             .filter_map(|line| {
-                let value = line.split("/*").next()?.trim().trim_end_matches(',');
+                let value = line
+                    .split("/*")
+                    .next()?
+                    .split("//")
+                    .next()?
+                    .trim()
+                    .trim_end_matches(',');
                 if value.is_empty() {
                     return None;
                 }

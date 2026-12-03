@@ -616,7 +616,7 @@ fn every_function_works_with_memory_of_the_caller() {
         bits16::jit_stack_assign(context, ptr::null_mut(), ptr::null_mut());
         bits16::jit_free_unused_memory(general);
         bits16::jit_stack_free(ptr::null_mut());
-        assert_eq!(bits16::set_offset_limit(context, 100), 0);
+        assert_eq!(bits16::set_offset_limit(context, 4), 0);
         assert_eq!(bits16::set_match_limit(context, 1000), 0);
         assert_eq!(bits16::set_depth_limit(context, 1000), 0);
         assert_eq!(bits16::set_heap_limit(context, 1000), 0);

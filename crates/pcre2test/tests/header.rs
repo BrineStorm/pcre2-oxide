@@ -120,11 +120,11 @@ fn inserts() -> [(&'static str, String); 3] {
     ]
 }
 
-/// Reads one line of a message list, which is a sequence of string literals
-/// and inserts, and returns the text without the zero that ends it.
-fn message_of_line(line: &str) -> String {
+/// Reads the text of one message, which is a sequence of string literals
+/// and inserts.
+fn message_of_text(body: &str, inserts: &[(&str, String)]) -> String {
     let mut text = String::new();
-    let mut rest = line.trim();
+    let mut rest = body.trim();
     while !rest.is_empty() {
         if let Some(literal) = rest.strip_prefix('"') {
             let mut characters = literal.char_indices();
@@ -132,51 +132,57 @@ fn message_of_line(line: &str) -> String {
                 match characters.next() {
                     Some((index, '"')) => break index,
                     Some((_, '\\')) => match characters.next() {
-                        Some((_, '0')) => text.push('\0'),
                         Some((_, c)) => text.push(c),
-                        None => panic!("an unfinished escape in {line}"),
+                        None => panic!("an unfinished escape in {body}"),
                     },
                     Some((_, c)) => text.push(c),
-                    None => panic!("an unfinished string in {line}"),
+                    None => panic!("an unfinished string in {body}"),
                 }
             };
             rest = literal[end + 1..].trim_start();
-        } else if rest.starts_with("/*") {
-            // A comment ends the line.
-            break;
         } else {
-            let inserts = inserts();
             let (name, value) = inserts
                 .iter()
                 .find(|(name, _)| rest.starts_with(name))
-                .unwrap_or_else(|| panic!("an unknown insert in {line}"));
+                .unwrap_or_else(|| panic!("an unknown insert in {body}"));
             text.push_str(value);
             rest = rest[name.len()..].trim_start();
         }
     }
-    text.strip_suffix('\0')
-        .unwrap_or_else(|| panic!("no zero at the end of {line}"))
-        .to_string()
+    text
 }
 
-/// The messages of one list of pcre2_error.c for a build that is not for
-/// EBCDIC.
-fn original_messages(source: &str, list: &str) -> Vec<String> {
-    let mut in_else = false;
+/// The messages of one list of pcre2_error.c, such as
+/// `COMPILE_ERROR_TEXTS`, by their numbers. The list is a macro with an
+/// `X(eNNN, text)` entry on each line. The numbers of the match errors
+/// are written without their sign.
+fn original_messages(source: &str, list: &str) -> Vec<(i32, String)> {
+    // The message of `\c` is a macro of its own, and a build that is not
+    // for EBCDIC takes its first definition.
+    let backslash_c = source
+        .lines()
+        .find_map(|line| line.strip_prefix("#define PCRE2_ERROR_BACKSLASH_C_SYNTAX_MESSAGE "))
+        .expect("the message of \\c");
+    let mut inserts = inserts().to_vec();
+    inserts.push((
+        "PCRE2_ERROR_BACKSLASH_C_SYNTAX_MESSAGE",
+        message_of_text(backslash_c, &[]),
+    ));
     source
         .lines()
-        .skip_while(|line| !line.contains(list))
+        .skip_while(|line| !line.starts_with(&format!("#define {list} ")))
         .skip(1)
-        .take_while(|line| line.trim() != ";")
-        .filter(|line| {
-            match line.trim() {
-                "#else" => in_else = true,
-                "#endif" => in_else = false,
-                _ => {}
-            }
-            !in_else && line.trim_start().starts_with('"')
+        .map_while(|line| {
+            // Some entries have a comment after them.
+            let entry = line.split(" /*").next().unwrap();
+            let entry = entry.trim().trim_end_matches('\\').trim_end();
+            let entry = entry.strip_prefix("X(e")?.strip_suffix(')')?;
+            let (number, body) = entry.split_once(',').expect("a numbered message");
+            Some((
+                number.parse().expect("a number"),
+                message_of_text(body, &inserts),
+            ))
         })
-        .map(message_of_line)
         .collect()
 }
 
@@ -186,11 +192,12 @@ fn error_messages_match_the_original() {
     let source = std::fs::read_to_string(root.join("upstream/src/pcre2_error.c"))
         .expect("upstream/src/pcre2_error.c is missing, clone the original");
 
-    let compile = original_messages(&source, "compile_error_texts[]");
+    let compile = original_messages(&source, "COMPILE_ERROR_TEXTS");
     assert!(compile.len() > 100, "the compile messages were not parsed");
-    for (number, message) in (100..).zip(&compile) {
+    for ((number, message), expected) in compile.iter().zip(100..) {
+        assert_eq!(*number, expected, "the compile messages are out of order");
         assert_eq!(
-            pcre2_oxide::raw::error_message(number),
+            pcre2_oxide::raw::error_message(*number),
             Some(message.as_str())
         );
     }
@@ -199,11 +206,12 @@ fn error_messages_match_the_original() {
         None
     );
 
-    let matching = original_messages(&source, "match_error_texts[]");
+    let matching = original_messages(&source, "MATCH_ERROR_TEXTS");
     assert!(matching.len() > 70, "the match messages were not parsed");
-    for (index, message) in matching.iter().enumerate().skip(1) {
+    for ((number, message), expected) in matching.iter().zip(0..) {
+        assert_eq!(*number, expected, "the match messages are out of order");
         assert_eq!(
-            pcre2_oxide::raw::error_message(-(index as i32)),
+            pcre2_oxide::raw::error_message(-*number),
             Some(message.as_str())
         );
     }
@@ -216,11 +224,14 @@ fn error_messages_match_the_original() {
 #[test]
 fn message_lines_are_decoded() {
     assert_eq!(
-        message_of_line(r#"  "\\ at end of pattern\0""#),
+        message_of_text(r#" "\\ at end of pattern""#, &[]),
         "\\ at end of pattern"
     );
     assert_eq!(
-        message_of_line(r#"  "too long (maximum " XSTRING(MAX_NAME_SIZE) " code units)\0""#),
+        message_of_text(
+            r#" "too long (maximum " XSTRING(MAX_NAME_SIZE) " code units)""#,
+            &inserts()
+        ),
         "too long (maximum 128 code units)"
     );
 }
