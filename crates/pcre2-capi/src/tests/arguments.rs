@@ -1010,7 +1010,7 @@ fn a_callout_may_fail_or_stop_a_dfa_match() {
 
 /// With `REG_PEND` the pattern of `regcomp()` ends at `re_endp`, so it may
 /// have a zero in it or stop before the zero of its string. Without the
-/// flag the field is not read, pcre2posix.c, pcre2_regcomp().
+/// flag the field is cleared, pcre2posix.c, pcre2_regcomp().
 #[test]
 fn regcomp_with_reg_pend_ends_the_pattern_at_re_endp() {
     use crate::exports::posix;
@@ -1020,7 +1020,7 @@ fn regcomp_with_reg_pend_ends_the_pattern_at_re_endp() {
     };
 
     // Compiles a pattern, which has a zero after it, with `re_endp` after
-    // `end` bytes of it. The field stays as it was.
+    // `end` bytes of it. The field stays as it was with `REG_PEND`.
     let comp = |pattern: &[u8], end: usize, flags: c_int| {
         assert_eq!(pattern.last(), Some(&0));
         // SAFETY: the pattern has its zero, and the end lies in it.
@@ -1029,7 +1029,12 @@ fn regcomp_with_reg_pend_ends_the_pattern_at_re_endp() {
             let start = pattern.as_ptr().cast::<c_char>();
             regex.re_endp = start.add(end);
             let rc = posix::regcomp(&mut regex, start, flags);
-            assert_eq!(regex.re_endp, start.add(end));
+            let kept = if flags & REG_PEND != 0 {
+                start.add(end)
+            } else {
+                ptr::null()
+            };
+            assert_eq!(regex.re_endp, kept);
             (rc, regex)
         }
     };

@@ -25,7 +25,8 @@ testinput15 full
 testinput15 12-254
 testinput16 full
 testinput16 5-7
-testinput18 5-165 172
+testinput18 full
+testinput18 5-178
 testinput19 full
 testinput19 6-25
 testinput20 full
