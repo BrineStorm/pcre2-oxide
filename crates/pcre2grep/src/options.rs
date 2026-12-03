@@ -522,46 +522,62 @@ pub fn help() -> String {
 }
 
 /// `decode_number()`. A number may have spaces before it and K or M after
-/// it. A malformed number ends the program.
-// `c_ulong` is `u64` outside Windows, where the conversion does nothing.
-#[allow(clippy::useless_conversion)]
+/// it. A malformed number, or one that does not fit the setting of the
+/// option, ends the program. The limit is that of an `int`, or of the
+/// 32-bit settings and the sizes of buffers.
 pub fn decode_number(data: &[u8], op: &Item, longop: bool) -> u64 {
+    let limit = match op.kind {
+        Kind::U32Number => u64::from(u32::MAX),
+        Kind::Size => usize::MAX as u64,
+        _ => i32::MAX as u64,
+    };
     let mut i = data.iter().take_while(|c| is_space(c)).count();
-    // The original counts in an `unsigned long`, which has 32 bits on
-    // Windows and wraps there.
-    let mut n: std::ffi::c_ulong = 0;
+    let mut n: u64 = 0;
+    let mut too_large = false;
     while let Some(&c) = data.get(i).filter(|c| c.is_ascii_digit()) {
-        n = n.wrapping_mul(10).wrapping_add((c - b'0').into());
+        let digit = u64::from(c - b'0');
+        if n > (limit - digit) / 10 {
+            too_large = true;
+        } else {
+            n = n * 10 + digit;
+        }
         i += 1;
     }
-    match data.get(i).map(u8::to_ascii_uppercase) {
-        Some(b'K') => {
-            n = n.wrapping_mul(1024);
-            i += 1;
-        }
-        Some(b'M') => {
-            n = n.wrapping_mul(1024 * 1024);
-            i += 1;
-        }
-        _ => {}
+    let multiplier = match data.get(i).map(u8::to_ascii_uppercase) {
+        Some(b'K') => 1024,
+        Some(b'M') => 1024 * 1024,
+        _ => 1,
+    };
+    if multiplier != 1 {
+        i += 1;
     }
-    if i < data.len() {
+    if n > limit / multiplier {
+        too_large = true;
+    } else {
+        n *= multiplier;
+    }
+    if i < data.len() || too_large {
+        let problem = if i < data.len() {
+            "Malformed"
+        } else {
+            "Out-of-range"
+        };
         let text = String::from_utf8_lossy(data);
         match op.id {
             Id::Letter(c) if !longop => {
                 errorln!(
-                    "pcre2grep: Malformed number \"{text}\" after -{}",
+                    "pcre2grep: {problem} number \"{text}\" after -{}",
                     char::from(c)
                 );
             }
             _ => {
                 let name = op.long_name.split('=').next().unwrap_or_default();
-                errorln!("pcre2grep: Malformed number \"{text}\" after --{name}");
+                errorln!("pcre2grep: {problem} number \"{text}\" after --{name}");
             }
         }
         exit(usage(2));
     }
-    n.into()
+    n
 }
 
 /// `isspace()` of the C locale, which counts the vertical tab too.
