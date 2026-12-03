@@ -2790,15 +2790,15 @@ mod tests {
         let copy = PCRE2_COPY_MATCHED_SUBJECT;
         assert_eq!(run(&abc, b"abc", 0, &mut data), ("-null +20480".into(), 1));
         assert_eq!(run(&abc, b"abc", 0, &mut data), ("".into(), 1));
-        assert_eq!(run(&abc, b"abc", copy, &mut data), ("+3".into(), 1));
-        assert_eq!(run(&abc, b"abc", copy, &mut data), ("-3 +3".into(), 1));
-        assert_eq!(run(&abc, b"abc", 0, &mut data), ("-3".into(), 1));
+        assert_eq!(run(&abc, b"abc", copy, &mut data), ("+4".into(), 1));
+        assert_eq!(run(&abc, b"abc", copy, &mut data), ("-4 +4".into(), 1));
+        assert_eq!(run(&abc, b"abc", 0, &mut data), ("-4".into(), 1));
         assert_eq!(run(&abc, b"xyz", copy, &mut data), ("".into(), -1));
         assert_eq!(run(&abc, b"", copy, &mut data), ("".into(), -1));
 
         let star = compile(b"a*", 0, None).unwrap();
-        assert_eq!(run(&star, b"", copy, &mut data), ("".into(), 1));
-        assert_eq!(run(&abc, b"abc", 0, &mut data), ("-null".into(), 1));
+        assert_eq!(run(&star, b"", copy, &mut data), ("+1".into(), 1));
+        assert_eq!(run(&abc, b"abc", 0, &mut data), ("-1".into(), 1));
 
         // The buffer of frames doubles and the old one goes back after the
         // new one is there.

@@ -127,7 +127,8 @@ pub trait Results<U: CodeUnit> {
     /// forgets the subject, pcre2_match.c 7110-7116.
     fn release_subject(&mut self);
 
-    /// Keeps a copy of the subject of a match, pcre2_match.c 8165-8179.
+    /// Keeps a copy of the subject of a match with a zero after it,
+    /// pcre2_match.c 9025-9040.
     /// False when there is no memory for it.
     fn keep_subject(&mut self, subject: &[U]) -> bool;
 
@@ -185,7 +186,13 @@ pub trait Results<U: CodeUnit> {
             self.set_used(leftchar, rightchar);
         }
         if outcome.writes_lengths() {
-            self.set_lengths(outcome.subject.len(), outcome.start_offset);
+            // A match whose copy of the subject failed leaves no length,
+            // pcre2_match.c 9029-9033, pcre2_dfa_match.c 4549-4554.
+            let length = match outcome.rc {
+                crate::consts::PCRE2_ERROR_NOMEMORY => 0,
+                _ => outcome.subject.len(),
+            };
+            self.set_lengths(length, outcome.start_offset);
         }
         // A match that kept a copy of the subject points to the copy.
         if !self.keeps_copy() {
@@ -247,12 +254,9 @@ impl<U: CodeUnit, M: Memory> InternalBlocks<U, MatchData<U, M>> for M {
     }
 }
 
-/// The copy of the subject of a block.
+/// The copy of the subject of a block, with a zero after the subject.
 enum Kept<U: CodeUnit, M: Memory> {
     No,
-    /// The copy of an empty subject, which takes no memory. The original
-    /// gives it back as a null pointer.
-    Empty,
     Copy(M::Block<U>),
 }
 
@@ -434,8 +438,7 @@ impl<U: CodeUnit, M: Memory> MatchData<U, M> {
     pub fn copied_subject(&self) -> Option<&[U]> {
         match &self.kept {
             Kept::No => None,
-            Kept::Empty => Some(&[]),
-            Kept::Copy(block) => Some(block.ready()),
+            Kept::Copy(block) => block.ready().split_last().map(|(_, subject)| subject),
         }
     }
 
@@ -558,21 +561,22 @@ impl<U: CodeUnit, M: Memory> Results<U> for MatchData<U, M> {
     fn release_subject(&mut self) {
         match std::mem::replace(&mut self.kept, Kept::No) {
             Kept::No => {}
-            Kept::Empty => self.memory.free_null(),
             Kept::Copy(copy) => drop(copy),
         }
         self.subject_id = None;
     }
 
+    /// The copy has a zero after the subject and is made for an empty
+    /// subject too, pcre2_match.c 9025-9040.
     fn keep_subject(&mut self, subject: &[U]) -> bool {
-        if subject.is_empty() {
-            self.kept = Kept::Empty;
-            return true;
-        }
-        let Some(mut copy) = self.memory.block::<U>(size_of_val(subject)) else {
+        let Some(mut copy) = self
+            .memory
+            .block::<U>(size_of_val(subject) + size_of::<U>())
+        else {
             return false;
         };
         copy.extend_from(subject);
+        copy.extend_from(&[U::default()]);
         self.kept = Kept::Copy(copy);
         true
     }
@@ -650,10 +654,10 @@ mod tests {
         assert_eq!(memory.take(), "+168");
         assert!(data.renew(20480));
         assert!(data.keep_subject(b"abc"));
-        assert_eq!(memory.take(), "-null +20480 +3");
+        assert_eq!(memory.take(), "-null +20480 +4");
         assert_eq!(data.copied_subject(), Some(&b"abc"[..]));
         drop(data);
-        assert_eq!(memory.take(), "-20480 -3 -168");
+        assert_eq!(memory.take(), "-20480 -4 -168");
 
         for (pairs, request) in [(0, "+136"), (70_000, "+1048680")] {
             let data = MatchData::<u8, _>::new_in(pairs, memory.clone());
@@ -739,19 +743,19 @@ mod tests {
         data.release_subject();
         assert_eq!(memory.take(), "");
 
-        // The copy of an empty subject is a null pointer in the original,
-        // which it frees like any copy.
+        // Each copy has a zero after the subject, an empty one too.
         assert!(data.keep_subject(b""));
         assert_eq!(data.copied_subject(), Some(&b""[..]));
         data.release_subject();
         assert_eq!(
             (memory.take().as_str(), data.copied_subject()),
-            ("-null", None)
+            ("+1 -1", None)
         );
 
         assert!(data.keep_subject(b"abcd"));
+        assert_eq!(data.copied_subject(), Some(&b"abcd"[..]));
         data.release_subject();
-        assert_eq!(memory.take(), "+4 -4");
+        assert_eq!(memory.take(), "+5 -5");
 
         let none = Recorder {
             budget: Some(1),
@@ -761,7 +765,7 @@ mod tests {
         assert!(!data.keep_subject(&[1, 2]));
         assert_eq!(
             (none.take().as_str(), data.copied_subject()),
-            ("+136 +4!", None)
+            ("+136 +6!", None)
         );
     }
 
@@ -792,14 +796,15 @@ mod tests {
         let rc = dfa_match(&code, b"aaaaaa", 0, 0, &mut data, None, &mut workspace);
         assert_eq!((rc, lengths(&data)), (1, (6, 0)));
 
-        // A match whose copy of the subject fails has written them.
+        // A match whose copy of the subject fails writes the start offset
+        // and no length.
         let memory = Recorder {
             budget: Some(2),
             ..Recorder::default()
         };
         let mut data = MatchData::new_in(2, memory.clone()).unwrap();
         let rc = match_pattern(&code, b"aa", 0, PCRE2_COPY_MATCHED_SUBJECT, &mut data, None);
-        assert_eq!((rc, lengths(&data)), (PCRE2_ERROR_NOMEMORY, (2, 0)));
+        assert_eq!((rc, lengths(&data)), (PCRE2_ERROR_NOMEMORY, (0, 0)));
     }
 
     #[test]

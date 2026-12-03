@@ -29,7 +29,7 @@ pub trait Memory: Clone {
     /// eight bytes of each and has their sizes after the link.
     fn chain<T: Copy + Default>(&self) -> Self::Chain<T>;
 
-    /// `memctl.free(NULL)`, which the original calls in three places.
+    /// `memctl.free(NULL)`, which the original calls in two places.
     fn free_null(&self) {}
 
     /// A block of other functions that these functions give back, as the

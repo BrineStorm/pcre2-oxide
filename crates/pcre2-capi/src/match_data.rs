@@ -183,6 +183,13 @@ pub fn mark<U: CodeUnit>(block: &MatchDataBlock<U>) -> *const U {
     block.mark
 }
 
+/// `pcre2_get_subject()`. The subject of the last match and its length.
+/// The subject is the copy that the block keeps, if any, and null after
+/// an error or a subject that was null.
+pub fn subject<U: CodeUnit>(block: &MatchDataBlock<U>) -> (*const U, usize) {
+    (block.subject, block.subject_length)
+}
+
 /// `pcre2_next_match()`. Returns 1 with the start offset and the options
 /// of the next match, or 0 when there is none.
 ///
@@ -220,6 +227,10 @@ pub struct View<'p, U: CodeUnit> {
     /// The pattern of the call, which the code of the block points to
     /// after a match.
     pattern: Pattern<'p, U>,
+    /// Whether the subject of the caller is null. The library sees it as
+    /// an empty one, and the block notes it as null, as the original
+    /// notes the pointer of its caller, pcre2_match.c 9044.
+    null_subject: bool,
 }
 
 impl<'p, U: CodeUnit> View<'p, U> {
@@ -230,7 +241,28 @@ impl<'p, U: CodeUnit> View<'p, U> {
     /// `block` is a live block that stays alive and in place while the
     /// view is used.
     pub unsafe fn new(block: *mut MatchDataBlock<U>, pattern: Pattern<'p, U>) -> Self {
-        View { block, pattern }
+        View {
+            block,
+            pattern,
+            null_subject: false,
+        }
+    }
+
+    /// The view for a call whose subject is null or not.
+    pub fn with_null_subject(self, null_subject: bool) -> Self {
+        View {
+            null_subject,
+            ..self
+        }
+    }
+
+    /// The pointer that the block notes for a subject of the call.
+    fn subject_pointer(&self, subject: &[U]) -> *const U {
+        if self.null_subject {
+            ptr::null()
+        } else {
+            subject.as_ptr()
+        }
     }
 
     /// The view of a block with the pattern of its last match, which only
@@ -402,7 +434,7 @@ impl<U: CodeUnit> Results<U> for View<'_, U> {
     fn is_subject(&self, subject: &[U]) -> bool {
         let fields = self.fields();
         subject.len() == fields.subject_length
-            && (ptr::eq(subject.as_ptr(), fields.subject)
+            && (ptr::eq(self.subject_pointer(subject), fields.subject)
                 || (fields.flags & COPIED_SUBJECT != 0 && self.subject() == subject))
     }
 
@@ -418,15 +450,19 @@ impl<U: CodeUnit> Results<U> for View<'_, U> {
 
     fn keep_subject(&mut self, subject: &[U]) -> bool {
         let fields = self.fields_mut();
-        // An empty subject is kept as null, pcre2_match.c 8167-8176.
+        // The copy has a zero after the subject, which callers of
+        // pcre2_get_subject() may want, and is made for an empty subject
+        // too, pcre2_match.c 9025-9040.
         fields.subject = ptr::null();
-        if !subject.is_empty() {
-            let Some(mut copy) = fields.memctl.block::<U>(size_of_val(subject)) else {
-                return false;
-            };
-            copy.extend_from(subject);
-            fields.subject = copy.into_raw();
-        }
+        let Some(mut copy) = fields
+            .memctl
+            .block::<U>(size_of_val(subject) + size_of::<U>())
+        else {
+            return false;
+        };
+        copy.extend_from(subject);
+        copy.extend_from(&[U::default()]);
+        fields.subject = copy.into_raw();
         fields.flags |= COPIED_SUBJECT;
         true
     }
@@ -436,7 +472,8 @@ impl<U: CodeUnit> Results<U> for View<'_, U> {
     }
 
     fn set_subject(&mut self, subject: Option<&[U]>) {
-        self.fields_mut().subject = subject.map_or(ptr::null(), <[U]>::as_ptr);
+        let subject = subject.map_or(ptr::null(), |subject| self.subject_pointer(subject));
+        self.fields_mut().subject = subject;
     }
 
     fn set_pattern(&mut self, _code_id: usize, mark: Option<usize>, options: u32, dfa: bool) {
