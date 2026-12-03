@@ -136,7 +136,7 @@ impl<U: CodeUnit> StartBits<'_, U> {
                 if U::WIDTH != 8 {
                     self.set_bit(other.min(0xff));
                 } else if self.utf {
-                    let mut buffer = [0; 6];
+                    let mut buffer = [0; 4];
                     ord2utf(other, &mut buffer);
                     self.set_bit(u32::from(buffer[0]));
                 } else if other < 256 {
@@ -162,7 +162,7 @@ impl<U: CodeUnit> StartBits<'_, U> {
         }
         for c in 128..256u32 {
             if self.tables[CBITS_OFFSET + (c / 8) as usize] & (1 << (c & 7)) != 0 {
-                let mut buffer = [0; 6];
+                let mut buffer = [0; 4];
                 ord2utf(c, &mut buffer);
                 self.set_bit(u32::from(buffer[0]));
             }
@@ -300,7 +300,7 @@ impl<U: CodeUnit> StartBits<'_, U> {
     /// Sets the bits from the first byte of one character to the first
     /// byte of another.
     fn set_first_bytes(&mut self, start: u32, end: u32) {
-        let mut buffer = [0; 6];
+        let mut buffer = [0; 4];
         ord2utf(start, &mut buffer);
         let first = buffer[0];
         ord2utf(end, &mut buffer);
@@ -542,7 +542,7 @@ impl<U: CodeUnit> StartBits<'_, U> {
                         {
                             let mut c = c;
                             if U::WIDTH == 8 && self.utf {
-                                let mut buffer = [0; 6];
+                                let mut buffer = [0; 4];
                                 ord2utf(c, &mut buffer);
                                 c = u32::from(buffer[0]);
                             }

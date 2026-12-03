@@ -226,7 +226,7 @@ impl CodeUnit for u8 {
     }
 
     fn ord2utf(c: u32, buffer: &mut [Self]) -> usize {
-        let mut units = [0; 6];
+        let mut units = [0; 4];
         let length = utf::ord2utf(c, &mut units);
         buffer[..length].copy_from_slice(&units[..length]);
         length

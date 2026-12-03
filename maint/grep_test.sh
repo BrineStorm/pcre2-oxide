@@ -15,13 +15,15 @@ mkdir -p "$root/target/greptest"
 # Git for Windows turns arguments such as "/" into Windows paths for
 # programs that are not its own. With that turned off, the paths of the
 # script have to be Windows paths, which a copy of the script gets from
-# `pwd -W`. The callouts of the tests run /bin/echo, which the copy finds
-# where Git for Windows has it, and the last tests read /dev/null, which is
+# `pwd -W`. The callouts of the tests run echo, which the copy takes from
+# where Git for Windows has it instead of a search of PATH, whose folders
+# are not Windows paths. The last tests read /dev/null, which is
 # NUL for Windows. The script takes a path that does not start with / as
 # relative to its folder, so a Windows path with a drive counts as absolute
 # too. Lines of the output end with CRLF on Windows, after a CR that a
 # test prints, so the comparison ignores white space at their ends, as the
-# script of 10.49 did.
+# script of 10.49 did. The last UTF-8 test searches such output again, so
+# its search splits lines at CRLF.
 #
 # On Windows a callout joins the arguments of a program into one command
 # line, and the program splits it again at white space. The newline at the
@@ -50,9 +52,11 @@ if [ -x "$root/target/$profile/pcre2grep.exe" ]; then
   sed -e 's/^builddir=`pwd`$/builddir=`pwd -W`/' \
       -e 's#^  /\*) ;;$#  /*|?:/*) ;;#' \
       -e 's/cf="diff -u"$/cf="diff -ub"/' \
-      -e "s#/bin/echo#$echo#g" \
+      -e "s/-u -q '^/-u -q -N ANYCRLF '^/" \
+      -e "s#^  echo_prog=/bin/echo\$#  echo_prog='$echo'#" \
+      -e 's/^  for dir in \$PATH; do$/  for dir in; do/' \
       -e 's#^\(checkspecial .*\)/dev/null#\1NUL#' \
-      -e 's#\$srcdir/testdata/\(grepoutputCU*\) testtrygrep#'"$root"'/target/greptest/\1 testtrygrep#' \
+      -e 's#"\$srcdir/testdata/\(grepoutputCU*\)" testtrygrep#"'"$root"'/target/greptest/\1" testtrygrep#' \
       "$script" >"$root/target/greptest/RunGrepTest"
   script="$root/target/greptest/RunGrepTest"
 fi
