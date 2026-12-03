@@ -4,8 +4,8 @@
 //! calls, `more_workspace()` and `do_callout_dfa()` of pcre2_dfa_match.c.
 
 use super::frame::RWS_RSIZE;
-use super::frame::{nested_offset, Flow, Frame, Offsets, Pending, RecursionInfo, Res, Store};
-use super::{MatchBlock, Waiting};
+use super::frame::{nested_offset, Flow, Frame, Pending, RecursionInfo, Res, Store};
+use super::{MatchBlock, Waiting, DFA_NOMATCH};
 use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::internal::*;
@@ -182,7 +182,6 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
         &mut self,
         f: &mut Frame,
         ws: &mut [i32],
-        ov: &Offsets,
         code: usize,
         waiting: &Waiting<'_, M>,
     ) -> Res<Flow> {
@@ -197,7 +196,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
             self.op(code + U::LINK_SIZE + 1),
             OP_CALLOUT | OP_CALLOUT_STR
         ) {
-            let (rrc, length) = self.do_callout(f, ov, code, 1 + U::LINK_SIZE);
+            let (rrc, length) = self.do_callout(f, code, 1 + U::LINK_SIZE);
             if rrc < 0 {
                 return Err(rrc);
             }
@@ -344,7 +343,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                 failed,
             } => {
                 self.release(f);
-                if rc < 0 && rc != PCRE2_ERROR_NOMATCH {
+                if rc < 0 && rc != DFA_NOMATCH {
                     return Err(rc);
                 }
                 if (rc >= 0) == wanted {
@@ -361,7 +360,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                     return Err(PCRE2_ERROR_DFA_RECURSE);
                 }
                 if rc < 0 {
-                    if rc != PCRE2_ERROR_NOMATCH {
+                    if rc != DFA_NOMATCH {
                         return Err(rc);
                     }
                     return Ok(Flow::Next);
@@ -388,7 +387,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                 // The group is tried again after each match that is not
                 // empty.
                 if rc < 0 {
-                    if rc != PCRE2_ERROR_NOMATCH {
+                    if rc != DFA_NOMATCH {
                         return Err(rc);
                     }
                 } else if offset(1) != offset(0) {
@@ -425,7 +424,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
             Pending::Once { code } => {
                 self.release(f);
                 if rc < 0 {
-                    if rc != PCRE2_ERROR_NOMATCH {
+                    if rc != DFA_NOMATCH {
                         return Err(rc);
                     }
                     return Ok(Flow::Next);
@@ -472,13 +471,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
     /// `do_callout_dfa()`. The callout is `extracode` code units after
     /// `code`, which is so for one in a condition. Gives the result of
     /// the function, or 0 without one, and the length of the callout.
-    pub(super) fn do_callout(
-        &self,
-        f: &Frame,
-        offsets: &Offsets,
-        code: usize,
-        extracode: usize,
-    ) -> (i32, usize) {
+    pub(super) fn do_callout(&self, f: &Frame, code: usize, extracode: usize) -> (i32, usize) {
         let at = code + extracode;
         let numbered = self.op(at) == OP_CALLOUT;
         let length = if numbered {
@@ -502,23 +495,17 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                 self.op(start),
             )
         };
-        // This matcher has no captures and no marks. A nested call has its
-        // offsets in a block of workspace, and the callout gets the first
-        // two of them, the ones it sees.
-        let pair;
-        let offsets: &[Cell<usize>] = match offsets {
-            Offsets::Caller(offsets) => offsets,
-            Offsets::Nested(_) => {
-                pair = offsets.first_pair().map(Cell::new);
-                &pair
-            }
-        };
+        // This matcher has no captures and no marks, and the offsets of the
+        // whole match are unset in a callout, as in the other matcher. The
+        // original unsets them in the vector of the results and puts them
+        // back after the call. The callout sees only these two.
+        let offsets = [Cell::new(PCRE2_UNSET), Cell::new(PCRE2_UNSET)];
         let block = CalloutBlock {
             version: 2,
             callout_number,
             capture_top: 1,
             capture_last: 0,
-            offset_vector: offsets.into(),
+            offset_vector: offsets.as_slice().into(),
             mark: None,
             subject: &self.subject[..self.end_subject],
             start_match: f.current_subject,
@@ -531,7 +518,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
             pattern_code: self.code,
             callout_flags: 0,
         };
-        (callout(&block), length)
+        (callout_result(callout(&block)), length)
     }
 }
 

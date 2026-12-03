@@ -1010,8 +1010,9 @@ impl<U: CodeUnit, M: Memory> Parser<'_, '_, '_, U, M> {
             self.parse()?;
         }
 
-        // The callout for the final item.
-        self.manage_callouts(self.ptr);
+        // The callout for the final item, which a callout of the pattern
+        // just before the end replaces.
+        self.callouts_unless_manual(self.ptr);
 
         // Trailing items for word and line matching.
         if self.xoptions & PCRE2_EXTRA_MATCH_LINE != 0 {

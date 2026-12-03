@@ -15,13 +15,15 @@ use crate::internal::*;
 
 impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Takes the captures of the frame of an (*ACCEPT) in an assertion into
-    /// the current frame.
+    /// the current frame, with the number of the last one.
     fn take_accepted_captures(&mut self, st: &mut Stack<'_>) -> Result<(), i32> {
         let accepted = self.assert_accept_frame.ok_or(PCRE2_ERROR_INTERNAL)?;
-        let frame = st.accepted_frame(accepted);
-        let offset_top = frame.ok_or(PCRE2_ERROR_INTERNAL)?.offset_top();
+        let frame = st.accepted_frame(accepted).ok_or(PCRE2_ERROR_INTERNAL)?;
+        let (offset_top, capture_last) = (frame.offset_top(), frame.capture_last());
         st.take_accepted_offsets(accepted, 0..offset_top);
-        st.fm().set_offset_top(offset_top);
+        let mut frame = st.fm();
+        frame.set_offset_top(offset_top);
+        frame.set_capture_last(capture_last);
         Ok(())
     }
 
