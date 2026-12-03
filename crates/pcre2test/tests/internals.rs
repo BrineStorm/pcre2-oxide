@@ -24,7 +24,11 @@ fn without_comments(source: &str) -> String {
         rest = &rest[start + end + 2..];
     }
     text.push_str(rest);
-    text
+    // clang-format also left `//` comments in the original.
+    text.lines()
+        .map(|line| line.split("//").next().unwrap())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The body of a macro that runs over several lines, without the
@@ -85,9 +89,10 @@ fn length(expression: &str) -> usize {
 #[test]
 fn opcodes_match_the_original() {
     let header = read("upstream/src/pcre2_internal.h");
-    let start = header.find("enum {\n  OP_END,").expect("the opcode enum");
-    let end = start + header[start..].find("OP_TABLE_LENGTH").unwrap();
-    let theirs: Vec<String> = without_comments(&header[start + "enum {".len()..end])
+    let first = header.find("\n  OP_END,").expect("the opcode enum");
+    let start = header[..first].rfind("enum {").unwrap() + "enum {".len();
+    let end = first + header[first..].find("OP_TABLE_LENGTH").unwrap();
+    let theirs: Vec<String> = without_comments(&header[start..end])
         .split(',')
         .map(|name| name.trim().to_string())
         .filter(|name| !name.is_empty())
@@ -264,7 +269,7 @@ fn internal_constants_match_the_original() {
     );
     let mut required = definitions(flags);
     required.extend(definitions(tables));
-    assert_eq!(required.len(), 47, "the sections were not parsed");
+    assert_eq!(required.len(), 48, "the sections were not parsed");
     for (name, values) in &required {
         let ours = ours
             .get(name)

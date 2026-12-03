@@ -159,7 +159,7 @@ mod tests {
             format!("replacement error at offset 3: {}", error.message())
         );
         assert_eq!(
-            Error::new(ErrorKind::Match, 0, None).message(),
+            Error::new(ErrorKind::Match, 1, None).message(),
             "unknown error"
         );
     }

@@ -266,7 +266,7 @@ fn error_list_shows_messages_and_unknown_numbers() {
          Error -62: bad serialized data\n\
          Error -2: partial match\n\
          Error -1: no match\n\
-         Error 0: PCRE2_ERROR_BADDATA (unknown error number)\n\
+         Error 0: no error\n\
          Error 100: no error\n\
          Error 101: \\ at end of pattern\n\
          Error 191: PCRE2_EXTRA_ALLOW_SURROGATE_ESCAPES is not allowed in UTF-16 mode\n\
@@ -275,7 +275,7 @@ fn error_list_shows_messages_and_unknown_numbers() {
     // Like strtol(), the list takes white space, a sign and no number at all.
     assert_eq!(
         pcre2test::error_list(" +101,").0,
-        b"Error 101: \\ at end of pattern\nError 0: PCRE2_ERROR_BADDATA (unknown error number)\n"
+        b"Error 101: \\ at end of pattern\nError 0: no error\n"
     );
 }
 
@@ -554,7 +554,7 @@ fn error_without_a_place_and_with_an_offset_abandons_the_run() {
     assert_eq!(
         String::from_utf8(result.output).unwrap(),
         "/(*TURKISH_CASING)a/\n\
-         Failed: error 204 at offset 17: PCRE2_EXTRA_TURKISH_CASING require Unicode (UTF or \
+         Failed: error 204 at offset 17: PCRE2_EXTRA_TURKISH_CASING requires Unicode (UTF or \
          UCP) mode\n\
          ** Unexpected non-zero erroroffset 17 for error code 204\n\
          ** pcre2test run abandoned\n"

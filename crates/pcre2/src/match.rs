@@ -281,6 +281,11 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     if start_offset > length {
         return Err(PCRE2_ERROR_BADOFFSET);
     }
+    // pcre2_match.c rejects an offset limit beyond the subject before it
+    // looks at the pattern.
+    if settings.offset_limit != PCRE2_UNSET && settings.offset_limit > length {
+        return Err(PCRE2_ERROR_BADOFFSETLIMITVALUE);
+    }
 
     // (*NOTEMPTY) and (*NOTEMPTY_ATSTART) in the pattern set the match
     // options of the same names.
@@ -2962,6 +2967,25 @@ mod tests {
         let scan = &mut UtfScan::default();
         let rc = match_prepared(&prepared, b"a", 0, 0, &settings, &mut data, scan);
         assert_eq!(rc, PCRE2_ERROR_HEAPLIMIT);
+    }
+
+    #[test]
+    fn offset_limit_beyond_the_subject_is_an_error() {
+        // pcre2_match.c checks the limit after the start offset and before
+        // the pattern, and keeps the code in the match data.
+        let code = compile(b"a", 0, None).unwrap();
+        let mut data = MatchData::from_pattern(&code);
+        let mut context = MatchContext::new();
+        context.set_offset_limit(2);
+        let settings = context.settings();
+        let rc = match_in(&code, b"a", 0, 0, &settings, &mut data);
+        assert_eq!((rc, data.rc()), (PCRE2_ERROR_BADOFFSETLIMITVALUE, rc));
+        let rc = match_in(&code, b"a", 2, 0, &settings, &mut data);
+        assert_eq!(rc, PCRE2_ERROR_BADOFFSET);
+        // A limit at the end of the subject needs the option of the pattern.
+        context.set_offset_limit(1);
+        let rc = match_in(&code, b"a", 0, 0, &context.settings(), &mut data);
+        assert_eq!(rc, PCRE2_ERROR_BADOFFSETLIMIT);
     }
 
     /// The answers of a search that keeps the check of its subject from the

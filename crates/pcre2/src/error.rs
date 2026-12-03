@@ -12,11 +12,11 @@ use crate::internal::COMPILE_ERROR_BASE;
 const BACKSLASH_C_IN_LOOKBEHIND: i32 = COMPILE_ERROR_BASE + 36;
 
 /// Returns the text of an error message, or `None` for a number that is no
-/// error number.
+/// error number. Zero is "no error", as in pcre2_error.c.
 pub fn error_message(enumber: i32) -> Option<&'static str> {
     let (texts, index) = if enumber >= COMPILE_ERROR_BASE {
         (COMPILE_ERROR_TEXTS, (enumber - COMPILE_ERROR_BASE) as usize)
-    } else if enumber < 0 {
+    } else if enumber <= 0 {
         (MATCH_ERROR_TEXTS, enumber.unsigned_abs() as usize)
     } else {
         return None;
@@ -43,14 +43,15 @@ fn error_message_of<U: CodeUnit>(enumber: i32) -> Option<&'static str> {
 /// zero after it, in code units of the buffer. Returns the length of the
 /// message, `PCRE2_ERROR_BADDATA` for an unknown error number, or
 /// `PCRE2_ERROR_NOMEMORY` when the buffer is too small. A message that
-/// does not fit is cut, and the zero is still written.
+/// does not fit is cut, and the zero is still written. The number is
+/// checked before the size of the buffer.
 pub fn get_error_message<U: CodeUnit>(enumber: i32, buffer: &mut [U]) -> i32 {
-    if buffer.is_empty() {
-        return PCRE2_ERROR_NOMEMORY;
-    }
     let Some(message) = error_message_of::<U>(enumber) else {
         return PCRE2_ERROR_BADDATA;
     };
+    if buffer.is_empty() {
+        return PCRE2_ERROR_NOMEMORY;
+    }
     let length = message.len().min(buffer.len() - 1);
     for (unit, &byte) in buffer.iter_mut().zip(&message.as_bytes()[..length]) {
         *unit = U::from_u32(u32::from(byte));
@@ -170,7 +171,7 @@ const COMPILE_ERROR_TEXTS: &[&str] = &[
     "compiled pattern would be longer than the limit set by the application",
     "octal value given by \\ddd is greater than \\377 (forbidden by PCRE2_EXTRA_PYTHON_OCTAL)",
     "using callouts is disabled by the application",
-    "PCRE2_EXTRA_TURKISH_CASING require Unicode (UTF or UCP) mode",
+    "PCRE2_EXTRA_TURKISH_CASING requires Unicode (UTF or UCP) mode",
     "PCRE2_EXTRA_TURKISH_CASING requires UTF in 8-bit mode",
     "PCRE2_EXTRA_TURKISH_CASING and PCRE2_EXTRA_CASELESS_RESTRICT are not compatible",
     "extended character class nesting is too deep",
@@ -243,7 +244,7 @@ const MATCH_ERROR_TEXTS: &[&str] = &[
     "no more memory",
     "unknown substring",
     "non-unique substring name",
-    "NULL argument passed with non-zero length",
+    "NULL argument passed",
     "nested recursion at the same subject position",
     "matching depth limit exceeded",
     "requested value is not available",
@@ -262,13 +263,15 @@ const MATCH_ERROR_TEXTS: &[&str] = &[
     "internal error: invalid substring offset",
     "feature is not supported by the JIT compiler",
     "error performing replacement case transformation",
-    "replacement too large (longer than PCRE2_SIZE)",
+    "replacement too large (string would be longer than SIZE_MAX)",
     "substitute pattern differs from prior match call",
     "substitute subject differs from prior match call",
     "substitute start offset differs from prior match call",
     "substitute options differ from prior match call",
     "disallowed use of \\K in lookaround",
     "replacement $' or $_ not supported with partial match",
+    "bad offset limit value",
+    "match data object has not been used by any match function",
 ];
 
 #[cfg(test)]
@@ -279,6 +282,11 @@ mod tests {
     #[test]
     fn messages_are_found_by_number() {
         assert_eq!(error_message(100), Some("no error"));
+        assert_eq!(error_message(0), Some("no error"));
+        assert_eq!(
+            error_message(PCRE2_ERROR_FRESHMATCHDATA),
+            Some("match data object has not been used by any match function")
+        );
         assert_eq!(
             error_message(PCRE2_ERROR_END_BACKSLASH),
             Some("\\ at end of pattern")
@@ -300,10 +308,15 @@ mod tests {
 
     #[test]
     fn numbers_outside_the_lists_have_no_message() {
-        for enumber in [0, 1, 99, 221, 300, -77, -80, i32::MAX, i32::MIN] {
+        for enumber in [1, 99, 221, 300, -79, -80, i32::MAX, i32::MIN] {
             assert_eq!(error_message(enumber), None, "{enumber}");
             assert_eq!(
                 get_error_message(enumber, &mut [0u8; 8]),
+                PCRE2_ERROR_BADDATA
+            );
+            // An unknown number counts before an empty buffer.
+            assert_eq!(
+                get_error_message::<u8>(enumber, &mut []),
                 PCRE2_ERROR_BADDATA
             );
         }
@@ -345,7 +358,7 @@ mod tests {
     #[test]
     fn every_error_constant_of_the_lists_has_a_message() {
         assert_eq!(COMPILE_ERROR_TEXTS.len(), 121);
-        assert_eq!(MATCH_ERROR_TEXTS.len(), 77);
+        assert_eq!(MATCH_ERROR_TEXTS.len(), 79);
         assert!(COMPILE_ERROR_TEXTS
             .iter()
             .chain(MATCH_ERROR_TEXTS)

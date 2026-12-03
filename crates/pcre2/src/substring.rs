@@ -147,6 +147,11 @@ pub(crate) fn first_set_number<U: CodeUnit, P: Compiled<U> + ?Sized, D: Results<
     if match_data.matched_by_dfa() {
         return Err(PCRE2_ERROR_DFA_UFUNC);
     }
+    // A failed match fails before the name is looked up, pcre2_substring.c.
+    let rc = match_data.rc();
+    if rc < 0 {
+        return Err(rc);
+    }
     let (first, last) = substring_nametable_scan(code, name)?;
     let mut failure = PCRE2_ERROR_UNAVAILABLE;
     for number in NameTable::of(code.real_code()).numbers(first, last - first + 1) {
@@ -361,6 +366,26 @@ mod tests {
         assert_eq!(
             substring_get_byname(&data, &code, b"x", b"n"),
             Err(PCRE2_ERROR_NOMATCH)
+        );
+        // The error comes before the name is looked up.
+        assert_eq!(
+            substring_length_byname(&data, &code, b"unknown"),
+            Err(PCRE2_ERROR_NOMATCH)
+        );
+
+        // A block that no match used says so.
+        let data = MatchData::from_pattern(&code);
+        assert_eq!(
+            substring_length_bynumber(&data, &code, 0),
+            Err(PCRE2_ERROR_FRESHMATCHDATA)
+        );
+        assert_eq!(
+            substring_length_byname(&data, &code, b"unknown"),
+            Err(PCRE2_ERROR_FRESHMATCHDATA)
+        );
+        assert_eq!(
+            substring_list_get(&data, b"x"),
+            Err(PCRE2_ERROR_FRESHMATCHDATA)
         );
     }
 

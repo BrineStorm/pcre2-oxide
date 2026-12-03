@@ -320,6 +320,12 @@ pub const PCRE2_ERROR_DIFFSUBSOFFSET: i32 = -73;
 pub const PCRE2_ERROR_DIFFSUBSOPTIONS: i32 = -74;
 pub const PCRE2_ERROR_BAD_BACKSLASH_K: i32 = -75;
 pub const PCRE2_ERROR_PARTIALSUBS: i32 = -76;
+pub const PCRE2_ERROR_BADOFFSETLIMITVALUE: i32 = -77;
+pub const PCRE2_ERROR_FRESHMATCHDATA: i32 = -78;
+/// The highest error code that a callout may return for an error of its
+/// own. The match function passes this code and lower ones to its caller
+/// unchanged, as it does `PCRE2_ERROR_CALLOUT` and `PCRE2_ERROR_NOMATCH`.
+pub const PCRE2_ERROR_CALLOUT_MAX: i32 = -1000;
 
 // Requests for pcre2_pattern_info().
 

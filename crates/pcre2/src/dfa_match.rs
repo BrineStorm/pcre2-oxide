@@ -177,6 +177,10 @@ fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory, D: Results<U> 
     if start_offset > length {
         return PCRE2_ERROR_BADOFFSET;
     }
+    // pcre2_dfa_match.c rejects an offset limit beyond the subject.
+    if settings.offset_limit != PCRE2_UNSET && settings.offset_limit > length {
+        return PCRE2_ERROR_BADOFFSETLIMITVALUE;
+    }
     let partial = options & (PCRE2_PARTIAL_HARD | PCRE2_PARTIAL_SOFT) != 0;
     if partial && (re.overall_options | options) & PCRE2_ENDANCHORED != 0 {
         return PCRE2_ERROR_BADOPTION;

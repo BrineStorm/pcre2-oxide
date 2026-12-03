@@ -5,6 +5,11 @@ the newline is LF, `\R` matches all Unicode newlines, the limits are 250 for nes
 parentheses, 20000000 KiB of heap, 10000000 matches and depth 10000000, and there is no
 EBCDIC.
 
+This branch follows the development of PCRE2 10.50, the `main` branch of the original, in
+`upstream/`. The tests of the original that pass are recorded anew against it. The new error
+codes and messages, the check of the offset limit and the result of a fresh match data are
+ported.
+
 ## Done
 
 - The library for code units of 8, 16 and 32 bits. Compiling into the code of the original,

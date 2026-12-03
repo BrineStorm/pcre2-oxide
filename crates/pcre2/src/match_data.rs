@@ -19,7 +19,7 @@ use std::fmt;
 
 use crate::code_unit::CodeUnit;
 use crate::compile::Compiled;
-use crate::consts::{PCRE2_ERROR_NOMATCH, PCRE2_ERROR_PARTIAL};
+use crate::consts::{PCRE2_ERROR_FRESHMATCHDATA, PCRE2_ERROR_NOMATCH, PCRE2_ERROR_PARTIAL};
 use crate::memory::{Block, Heap, Memory};
 
 #[doc(hidden)]
@@ -362,7 +362,9 @@ impl<U: CodeUnit, M: Memory> MatchData<U, M> {
             memory,
             heapframes_size: 0,
             oveccount,
-            rc: 0,
+            // A match data block that no match used reports so,
+            // pcre2_match_data.c.
+            rc: PCRE2_ERROR_FRESHMATCHDATA,
             mark_at: None,
             subject_length: 0,
             start_offset: 0,
