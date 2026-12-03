@@ -903,11 +903,12 @@ mod tests {
                 .collect()
         };
 
-        // The entry of the name, with padding up to a multiple of four.
+        // The entry of the name, with padding of 0xcd up to a multiple of
+        // four.
         // Then the lists of the second class, which start with the count
         // of their items. The lists of the first class come last, after
         // two bytes of padding.
-        let mut expected = vec![0, 1, b'a', b'b', 0, 0, 0, 0];
+        let mut expected = vec![0, 1, b'a', b'b', 0, 0xcd, 0xcd, 0xcd];
         expected.extend(u16s(&[7, 0x401, 0x405, 0x409, 0x40d, 0x411, 0x415, 0x419]));
         expected.extend(u16s(&[0xdead, 6, 0x201, 0x205, 0x209, 0x20d, 0x211, 0x215]));
         assert_eq!([re.name_table, re.char_lists].concat(), expected);
