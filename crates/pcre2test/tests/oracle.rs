@@ -80,7 +80,8 @@ const WIDE_FILES: &[(&str, &str)] = &[
 /// The expected outputs of the test of a French locale, one of which must
 /// match, as in the RunTest script. They differ where the locales of
 /// systems differ.
-const LOCALE_OUTPUTS: &str = "testoutput3 testoutput3A testoutput3B testoutput3C";
+const LOCALE_OUTPUTS: &str =
+    "testoutput3 testoutput3A testoutput3B testoutput3C testoutput3D testoutput3E testoutput3F testoutput3G";
 
 /// The names that the test of a French locale tries, in this order, after
 /// the RunTest script. The first one is the Windows name of the French

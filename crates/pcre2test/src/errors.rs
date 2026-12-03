@@ -88,10 +88,12 @@ fn error_list_of<U: CodeUnit>(list: &str) -> (Vec<u8>, Option<String>) {
     let mut out = Vec::new();
     let mut rest = list.as_bytes();
     loop {
-        let (number, used) = strtol(rest);
+        let (number, used, range) = strtol(rest);
         let after = rest.get(used).copied();
         let errorcode = match number {
-            number if !s32_overflow(number) && matches!(after, None | Some(b',')) => number as i32,
+            number if !s32_overflow(number, range) && matches!(after, None | Some(b',')) => {
+                number as i32
+            }
             _ => {
                 let rest = String::from_utf8_lossy(rest);
                 let complaint = format!("pcre2test: \"{rest}\" is not a valid error number list\n");

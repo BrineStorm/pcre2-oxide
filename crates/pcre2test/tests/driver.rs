@@ -352,12 +352,9 @@ fn error_list_refuses_what_is_no_list_of_numbers() {
     );
     assert!(pcre2test::error_list("2147483648").1.is_some());
     assert!(pcre2test::error_list("-2147483649").1.is_some());
-    // With a long of 32 bits, on Windows and on 32-bit targets, the
-    // original refuses the limits of an int too.
-    assert_eq!(
-        pcre2test::error_list("-2147483648").1.is_some(),
-        cfg!(any(windows, target_pointer_width = "32"))
-    );
+    // The limits of an int are valid with a long of any size.
+    assert!(pcre2test::error_list("-2147483648").1.is_none());
+    assert!(pcre2test::error_list("2147483647").1.is_none());
 }
 
 #[test]

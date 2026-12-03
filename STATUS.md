@@ -10,7 +10,8 @@ This branch follows the development of PCRE2 10.50, the `main` branch of the ori
 codes and messages, the check of the offset limit and the result of a fresh match data are
 ported, and so are the results and the block of a callout and the changes to recursion
 and assertions in `pcre2_match`, the check of a DFA restart and the changes to substitution.
-testinput6 passes in full.
+The test program takes the limits of 32-bit numbers as values and knows the new outputs of the
+locale test. testinput2 and testinput6 pass in full.
 
 ## Done
 

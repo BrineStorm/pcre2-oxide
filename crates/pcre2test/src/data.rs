@@ -227,8 +227,8 @@ impl<U: CodeUnit> Session<'_, U> {
                     return Stop::Dropped;
                 }
                 p += 1;
-                let (count, used) = strtol(&line[p.min(end)..]);
-                if crate::modifiers::s32_overflow(count) {
+                let (count, used, range) = strtol(&line[p.min(end)..]);
+                if crate::modifiers::s32_overflow(count, range) {
                     self.cprint(Clr::TestError, "** Repeat count too large\n");
                     return Stop::Dropped;
                 }
