@@ -1123,7 +1123,7 @@ fn pattern_is_a_block_in_the_layout_of_the_original() {
         assert_eq!(word(104) & 7, 1);
         assert_eq!((half(136), half(140), half(142)), (1, 4, 1));
         // The padding at the end of the header is set.
-        assert_eq!(word(148), 0);
+        assert_eq!(word(148), 0xcdcd_cdcd);
         let mut names = ptr::null::<u8>();
         bits8::pattern_info(code, PCRE2_INFO_NAMETABLE, (&raw mut names).cast());
         assert_eq!(names, block.add(152).cast_const());

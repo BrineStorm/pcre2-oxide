@@ -480,6 +480,10 @@ impl<U: CodeUnit, M: Memory> std::fmt::Debug for Code<U, M> {
 /// 64-bit build of the original.
 pub(crate) const REAL_CODE_SIZE: usize = 152;
 
+/// The value of the bytes of padding in a compiled pattern, which the
+/// original sets so that serialized patterns have no undefined bytes.
+pub(crate) const PADDING_BYTES: u32 = 0xcdcd_cdcd;
+
 /// The offset in `pcre2_real_code` of its first field after the pointers,
 /// which are the memory functions, the tables and the JIT code.
 pub(crate) const HEADER_OFFSET: usize = 40;
@@ -1400,9 +1404,17 @@ fn write_code<U: CodeUnit, M: Memory>(
     }
     let name_table = &*name_table;
 
-    // The second run writes the code. The original leaves the bytes of
-    // the padding before the lists of characters as they are, here they
-    // are zero.
+    // The padding between the table of names and the lists of characters
+    // gets the bytes of the original, pcre2_compile.c, `name_table_padding`.
+    if !char_lists.is_empty() {
+        let names_bytes = sizes.names * unit_bytes;
+        let padding = (names_bytes.next_multiple_of(4) - names_bytes) / unit_bytes;
+        for unit in char_lists.iter_mut().take(padding) {
+            *unit = U::from_u32(PADDING_BYTES);
+        }
+    }
+
+    // The second run writes the code.
     cb.assert_depth = 0;
     cb.req_varyopt = 0;
     cb.had_accept = false;

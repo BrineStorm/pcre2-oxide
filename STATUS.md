@@ -13,8 +13,9 @@ and assertions in `pcre2_match`, the check of a DFA restart and the changes to s
 The test program takes the limits of 32-bit numbers as values and knows the new outputs of the
 locale test. The POSIX functions refuse unknown flags and null arguments, give the new codes
 for errors of a match and leave unset a group that ends past `INT_MAX`. Glob conversion refuses glob
-syntax characters as escapes and keeps an escaped `^` literal. testinput2, testinput6,
-testinput18 and testinput24 pass in full.
+syntax characters as escapes and keeps an escaped `^` literal. Serialized data with no patterns
+is refused, and the padding of a compiled pattern has the bytes of the original. testinput2,
+testinput6, testinput18, testinput20 and testinput24 pass in full.
 
 ## Done
 

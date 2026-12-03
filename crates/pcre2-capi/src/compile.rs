@@ -55,7 +55,7 @@ const _: () = assert!(
 pub const TABLES_BLOCK_SIZE: usize = TABLES_LENGTH + size_of::<usize>();
 
 /// The bytes of padding at the end of `pcre2_real_code`, which the original
-/// sets to zero so that copies of a pattern are equal byte by byte.
+/// sets to 0xcd so that serialized patterns have no undefined bytes.
 const PADDING: usize = size_of::<Header>() - offset_of!(Header, optimization_flags) - 4;
 
 /// A live pattern of the width `U` in its block, for the functions of the
@@ -267,7 +267,7 @@ pub unsafe fn compile_pattern<U: CodeUnit>(
         });
         code.cast::<u8>()
             .add(size_of::<CodeBlock<U>>() - PADDING)
-            .write_bytes(0, PADDING);
+            .write_bytes(0xcd, PADDING);
     }
     code
 }
