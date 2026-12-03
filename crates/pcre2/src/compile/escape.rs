@@ -1465,6 +1465,15 @@ mod tests {
     }
 
     /// Reads a source file of the original.
+    /// The text without `//` comments, which the original has since its
+    /// sources were formatted with clang-format.
+    fn without_line_comments(text: &str) -> String {
+        text.lines()
+            .map(|line| line.split("//").next().unwrap())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     fn original(root: &std::path::Path, path: &str) -> String {
         let bytes = std::fs::read(root.join(path))
             .unwrap_or_else(|_| panic!("{path} is missing, clone the original"));
@@ -1492,11 +1501,14 @@ mod tests {
 
         // The enumeration of the original numbers the escapes from 1.
         let header = original(&workspace, "upstream/src/pcre2_internal.h");
-        let start = header.find("enum { ESC_A = 1,").expect("the escapes");
-        let end = start + header[start..].find("};").unwrap();
-        let names: Vec<&str> = header[start + "enum {".len()..end]
+        let first = header.find("ESC_A = 1,").expect("the escapes");
+        let start = header[..first].rfind("enum {").unwrap() + "enum {".len();
+        let end = first + header[first..].find("};").unwrap();
+        let enumeration = without_line_comments(&header[start..end]);
+        let names: Vec<&str> = enumeration
             .split(',')
             .map(|name| name.split('=').next().unwrap().trim())
+            .filter(|name| !name.is_empty())
             .collect();
         assert_eq!(names.len(), ours.len());
         for (name, value) in names.iter().zip(1..) {
@@ -1509,7 +1521,9 @@ mod tests {
             .find("static const short int escapes[] = {")
             .expect("the escape table");
         let body = &compile[start..];
-        let mut rest = &body[body.find('{').unwrap() + 1..body.find("};").unwrap()];
+        let table =
+            without_line_comments(&body[body.find('{').unwrap() + 1..body.find("};").unwrap()]);
+        let mut rest = table.as_str();
         let mut text = String::new();
         while let Some(comment) = rest.find("/*") {
             text.push_str(&rest[..comment]);

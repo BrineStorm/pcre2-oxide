@@ -113,6 +113,15 @@ fn arguments_are_checked_like_in_the_original() {
     };
     assert_eq!(rc(limited, &mut workspace), PCRE2_ERROR_BADOFFSETLIMIT);
 
+    // A limit beyond the subject is an error of its own.
+    let mut context = MatchContext::new();
+    context.set_offset_limit(3);
+    let beyond = Run {
+        context: Some(&context),
+        ..Run::default()
+    };
+    assert_eq!(rc(beyond, &mut workspace), PCRE2_ERROR_BADOFFSETLIMITVALUE);
+
     // A restart needs the workspace of a partial match.
     for (which, count) in [(-1, 1), (2, 1), (0, 0), (1, 167)] {
         workspace[0] = which;

@@ -116,15 +116,16 @@ mod tests {
 
     #[test]
     fn unknown_number_is_named_only_where_it_is_expected() {
+        assert_eq!(printed(0, false), (true, " (no error)\n".to_string()));
         assert_eq!(
-            printed(0, true),
+            printed(1, true),
             (
                 false,
                 " (PCRE2_ERROR_BADDATA (unknown error number))\n".to_string()
             )
         );
         assert_eq!(
-            printed(0, false),
+            printed(1, false),
             (
                 false,
                 "\n** pcre2test internal error: cannot interpret error number\n\
