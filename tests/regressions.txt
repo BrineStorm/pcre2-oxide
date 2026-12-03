@@ -155,7 +155,7 @@ a0000 5b612d7a5d2b5b5c707b4c7d5c645d 0 616263	M 1 0 3 ; D 0 0 3
 # b'\\w+(?=\\d(*ACCEPT)x)' on b'ab1'
 4000 5c772b283f3d5c64282a414343455054297829 0 616231	M 1 0 2 ; D -42
 # conversion b'[!a]' with options 30
-V 30 5b21615d 2f 5c	V 0 283f73295c415b5e73615d5c7a
+V 30 5b21615d 2f 5c	V 0 283f73295c415b5e615d5c7a
 # conversion b'**/a[.-0]*' with options 10
 V 10 2a2a2f615b2e2d305d2a 2f 5c	V 0 283f7329283f3a5c417c2f29615b2e2d305d283f3c212f29283f3e5b5e2f5d2a2b5c7a29
 # conversion b'^a\\(b\\)*\\1+' with options 4

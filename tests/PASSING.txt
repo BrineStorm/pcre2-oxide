@@ -35,7 +35,8 @@ testinput21 full
 testinput21 4-16
 testinput22 full
 testinput22 6-104
-testinput24 4-331 339-350 372-380 396-494
+testinput24 full
+testinput24 4-494
 testinput25 full
 testinput25 4-20
 testinput26 full
@@ -75,7 +76,8 @@ testinput21-16 full
 testinput21-16 4-16
 testinput22-16 full
 testinput22-16 6-104
-testinput24-16 4-331 339-350 372-380 396-494
+testinput24-16 full
+testinput24-16 4-494
 testinput25-16 full
 testinput25-16 4-20
 testinput26-16 full
@@ -115,7 +117,8 @@ testinput21-32 full
 testinput21-32 4-16
 testinput22-32 full
 testinput22-32 6-104
-testinput24-32 4-331 339-350 372-380 396-494
+testinput24-32 full
+testinput24-32 4-494
 testinput25-32 full
 testinput25-32 4-20
 testinput26-32 full
