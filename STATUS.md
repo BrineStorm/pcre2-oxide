@@ -20,6 +20,9 @@ UTF-8 has no 5- and 6-byte forms. pcre2grep finds the exact bytes of Unicode new
 refuses surrogates in output escapes. RunGrepTest passes. testinput2, testinput6,
 testinput10, testinput18, testinput20 and testinput24 pass in full. The results of
 `tests/original_match.txt` for subjects with first bytes from 0xf8 are those of 10.50.
+The C interface gives back the settings of contexts and the subject of the last match, which
+is null for a null subject, and a kept copy of the subject ends with a zero. The unit tests of
+`-unittest` are still those of 10.49.
 
 ## Done
 

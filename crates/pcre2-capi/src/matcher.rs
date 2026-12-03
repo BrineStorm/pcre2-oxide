@@ -80,6 +80,7 @@ unsafe fn run_match<'p, U: CodeUnit>(
     code: Pattern<'p, U>,
     match_data: *mut MatchDataBlock<U>,
     mcontext: *const MatchContext<U>,
+    null_subject: bool,
     run: impl FnOnce(&mut View<'p, U>, &MatchSettings<'_, U>) -> c_int,
 ) -> c_int {
     // The match works with a copy of the context, as the original copies
@@ -90,7 +91,7 @@ unsafe fn run_match<'p, U: CodeUnit>(
         .as_ref()
         .map_or_else(MatchSettings::default, LiveContext::settings);
     // SAFETY: the caller promises the block.
-    let mut view = unsafe { View::new(match_data, code) };
+    let mut view = unsafe { View::new(match_data, code) }.with_null_subject(null_subject);
     run(&mut view, &settings)
 }
 
@@ -115,6 +116,7 @@ pub unsafe fn match_<U: CodeUnit>(
         public_options: PUBLIC_MATCH_OPTIONS,
         wscount: None,
     };
+    let null_subject = subject.is_null();
     // SAFETY: the caller promises valid pointers.
     let (code, subject) = match unsafe { arguments(code, subject, length, match_data, checks) } {
         Ok(arguments) => arguments,
@@ -123,9 +125,13 @@ pub unsafe fn match_<U: CodeUnit>(
     // The frames of the match come from the memory functions of the block.
     // SAFETY: as above.
     unsafe {
-        run_match(code, match_data, mcontext, |data, settings| {
-            match_in(&code, subject, start_offset, options, settings, data)
-        })
+        run_match(
+            code,
+            match_data,
+            mcontext,
+            null_subject,
+            |data, settings| match_in(&code, subject, start_offset, options, settings, data),
+        )
     }
 }
 
@@ -157,6 +163,7 @@ pub unsafe fn dfa_match_<U: CodeUnit>(
         public_options: PUBLIC_DFA_MATCH_OPTIONS,
         wscount: Some(wscount),
     };
+    let null_subject = subject.is_null();
     // SAFETY: the caller promises valid pointers.
     let (code, subject) = match unsafe { arguments(code, subject, length, match_data, checks) } {
         Ok(arguments) => arguments,
@@ -171,18 +178,24 @@ pub unsafe fn dfa_match_<U: CodeUnit>(
             Some(context) => context.memctl,
             None => (*code.block()).memctl,
         };
-        run_match(code, match_data, mcontext, |data, settings| {
-            dfa_match_in(
-                &code,
-                subject,
-                start_offset,
-                options,
-                data,
-                settings,
-                workspace,
-                &memctl,
-            )
-        })
+        run_match(
+            code,
+            match_data,
+            mcontext,
+            null_subject,
+            |data, settings| {
+                dfa_match_in(
+                    &code,
+                    subject,
+                    start_offset,
+                    options,
+                    data,
+                    settings,
+                    workspace,
+                    &memctl,
+                )
+            },
+        )
     }
 }
 

@@ -294,6 +294,25 @@ pub unsafe fn memctl_from(gcontext: *const GeneralContext) -> Memctl {
     unsafe { gcontext.as_ref() }.map_or(Memctl::DEFAULT, |gcontext| gcontext.memctl)
 }
 
+/// Writes a setting of a context where the caller asks for it, or gives
+/// `PCRE2_ERROR_NULL` when either pointer is null. The original only
+/// asserts that both are there, pcre2_context.c, pcre2_get_bsr().
+///
+/// # Safety
+///
+/// `context` is null or a live context, and `value` is null or has the
+/// room for a value.
+pub unsafe fn get<T, V>(context: *const T, value: *mut V, getter: impl FnOnce(&T) -> V) -> c_int {
+    // SAFETY: the caller promises a live context and the room.
+    match unsafe { (context.as_ref(), value.as_mut()) } {
+        (Some(context), Some(value)) => {
+            *value = getter(context);
+            0
+        }
+        _ => PCRE2_ERROR_NULL,
+    }
+}
+
 /// Runs a setter on a context, or gives `PCRE2_ERROR_NULL` for null.
 ///
 /// # Safety
