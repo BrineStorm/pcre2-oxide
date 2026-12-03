@@ -1890,8 +1890,8 @@ mod tests {
         );
         assert_eq!(found_in(&endless, b"axaxa").0, PCRE2_ERROR_RECURSELOOP);
 
-        // ^(?1(2))\2(?(DEFINE)(a(.)(*ACCEPT)b)). After (*ACCEPT) the
-        // original runs into the list of the call.
+        // ^(?1(2))\2(?(DEFINE)(a(.)(*ACCEPT)b)). (*ACCEPT) gives the
+        // groups of the list back and the match goes on after the list.
         let accept = original(
             0x0080_2001,
             0x8001_c000,
@@ -1900,7 +1900,58 @@ mod tests {
             "89002d1b7600119300027200028d001d978b001600011d618b000600020c7a0006a80001a61d627a\
              00167a001d7a002d00",
         );
-        assert_eq!(found_in(&accept, b"axx").0, PCRE2_ERROR_INTERNAL);
+        assert_eq!(
+            found_in(&accept, b"axx"),
+            (3, vec![0, 3, U, U, 1, 2], (0, 3))
+        );
+    }
+
+    #[test]
+    fn a_call_gives_back_only_the_groups_of_its_list() {
+        // A group of the list that the call left unset does not count.
+        let pattern: &[u8] = b"(?&r(2))(x)?(?(DEFINE)(?<r>(a)))";
+        assert_eq!(
+            found(pattern, b"a"),
+            (1, vec![0, 1, U, U, U, U, U, U], (0, 1))
+        );
+        let pattern: &[u8] = b"(?&r(3))(?(DEFINE)(?<r>(a)|(b)))";
+        assert_eq!(
+            found(pattern, b"a"),
+            (1, vec![0, 1, U, U, U, U, U, U], (0, 1))
+        );
+        assert_eq!(
+            found(pattern, b"b"),
+            (4, vec![0, 1, U, U, U, U, 0, 1], (0, 1))
+        );
+
+        // After (*ACCEPT) in the call too. The groups after the highest
+        // capture of the call keep their values, where the original
+        // runs into the list.
+        let pattern: &[u8] = b"^(?:(?&r(2,3))x|aa)(?(DEFINE)(?<r>(.)(.)(*ACCEPT)(.)))";
+        assert_eq!(
+            found(pattern, b"abx"),
+            (4, vec![0, 3, U, U, 0, 1, 1, 2, U, U], (0, 3))
+        );
+        assert_eq!(found(pattern, b"aby").0, PCRE2_ERROR_NOMATCH);
+        let pattern: &[u8] = b"^(?:(?&r(4))x|aa)(?(DEFINE)(?<r>(.)(*ACCEPT)(.)(.)))";
+        assert_eq!(found(pattern, b"abx").0, PCRE2_ERROR_NOMATCH);
+        assert_eq!(
+            found(pattern, b"ax"),
+            (1, vec![0, 2, U, U, U, U, U, U, U, U], (0, 2))
+        );
+    }
+
+    #[test]
+    fn accept_in_a_called_assertion_ends_only_the_call() {
+        // The group with (*ACCEPT) stands in an assertion, but the call
+        // from outside it is the innermost of the two.
+        let pattern: &[u8] = b"^(?1)b(?(DEFINE)(?=(a(*ACCEPT)x)))";
+        assert_eq!(found(pattern, b"ab").0, 1);
+        let pattern: &[u8] = b"^(?=(?1)b)(?(DEFINE)(?=(a(*ACCEPT)x)))";
+        assert_eq!(found(pattern, b"ab").0, 1);
+        // Inside the assertion itself (*ACCEPT) ends the assertion.
+        let pattern: &[u8] = b"^(?=(a(*ACCEPT)x))ab";
+        assert_eq!(found(pattern, b"ab"), (2, vec![0, 2, 0, 1], (0, 2)));
     }
 
     #[test]

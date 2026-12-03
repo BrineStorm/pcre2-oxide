@@ -41,6 +41,8 @@ pub(crate) const GF_CAPTURE: u32 = 0x0001_0000;
 pub(crate) const GF_NOCAPTURE: u32 = 0x0002_0000;
 pub(crate) const GF_CONDASSERT: u32 = 0x0003_0000;
 pub(crate) const GF_RECURSE: u32 = 0x0004_0000;
+/// The frame of a branch of an assertion other than a condition.
+pub(crate) const GF_ASSERT: u32 = 0x0005_0000;
 pub(crate) const GF_IDMASK: u32 = 0xffff_0000;
 pub(crate) const GF_DATAMASK: u32 = 0x0000_ffff;
 

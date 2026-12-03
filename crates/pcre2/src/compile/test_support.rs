@@ -55,6 +55,7 @@ pub(super) fn block(pattern: &[u8], newline: Newline) -> CompileBlock<'_> {
         had_accept: false,
         had_pruneorskip: false,
         had_recurse: false,
+        had_whole_pattern_recurse: false,
         named_groups: &[],
         name_entry_size: 0,
         dupnames: false,
