@@ -370,7 +370,6 @@ fn layout_of_a_record_matches_the_original() {
 }
 
 #[test]
-#[ignore = "the next version of the original has shorter tables, not ported yet"]
 fn utf8_tables_match_the_original() {
     let source = read("upstream/src/pcre2_tables.c");
     assert_eq!(numbers(&source, "utf8_table1"), wide(&port::UTF8_TABLE1));

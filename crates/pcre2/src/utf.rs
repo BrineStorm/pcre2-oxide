@@ -4,34 +4,32 @@
 //! pcre2_ord2utf.c. The UTF-8 tables of pcre2_tables.c.
 
 use crate::consts::{
-    PCRE2_ERROR_UTF8_ERR1, PCRE2_ERROR_UTF8_ERR10, PCRE2_ERROR_UTF8_ERR11, PCRE2_ERROR_UTF8_ERR12,
-    PCRE2_ERROR_UTF8_ERR13, PCRE2_ERROR_UTF8_ERR14, PCRE2_ERROR_UTF8_ERR15, PCRE2_ERROR_UTF8_ERR16,
-    PCRE2_ERROR_UTF8_ERR17, PCRE2_ERROR_UTF8_ERR18, PCRE2_ERROR_UTF8_ERR19, PCRE2_ERROR_UTF8_ERR2,
-    PCRE2_ERROR_UTF8_ERR20, PCRE2_ERROR_UTF8_ERR21, PCRE2_ERROR_UTF8_ERR3, PCRE2_ERROR_UTF8_ERR4,
-    PCRE2_ERROR_UTF8_ERR5, PCRE2_ERROR_UTF8_ERR6, PCRE2_ERROR_UTF8_ERR7, PCRE2_ERROR_UTF8_ERR8,
-    PCRE2_ERROR_UTF8_ERR9,
+    PCRE2_ERROR_UTF8_ERR1, PCRE2_ERROR_UTF8_ERR11, PCRE2_ERROR_UTF8_ERR12, PCRE2_ERROR_UTF8_ERR13,
+    PCRE2_ERROR_UTF8_ERR14, PCRE2_ERROR_UTF8_ERR15, PCRE2_ERROR_UTF8_ERR16, PCRE2_ERROR_UTF8_ERR17,
+    PCRE2_ERROR_UTF8_ERR2, PCRE2_ERROR_UTF8_ERR20, PCRE2_ERROR_UTF8_ERR21, PCRE2_ERROR_UTF8_ERR3,
+    PCRE2_ERROR_UTF8_ERR6, PCRE2_ERROR_UTF8_ERR7, PCRE2_ERROR_UTF8_ERR8,
 };
 
-/// The largest values that fit a UTF-8 character of one to six bytes.
-pub static UTF8_TABLE1: [i32; 6] = [0x7f, 0x7ff, 0xffff, 0x1f_ffff, 0x3ff_ffff, 0x7fff_ffff];
+/// The largest values that fit a UTF-8 character of one to four bytes.
+pub static UTF8_TABLE1: [i32; 4] = [0x7f, 0x7ff, 0xffff, 0x10_ffff];
 
 /// The marker bits of the first byte of a character, by the number of
 /// additional bytes.
-pub static UTF8_TABLE2: [u8; 6] = [0, 0xc0, 0xe0, 0xf0, 0xf8, 0xfc];
+pub static UTF8_TABLE2: [u8; 4] = [0, 0xc0, 0xe0, 0xf0];
 
 /// The mask of the data bits of the first byte of a character, by the
 /// number of additional bytes.
-pub static UTF8_TABLE3: [u8; 6] = [0xff, 0x1f, 0x0f, 0x07, 0x03, 0x01];
+pub static UTF8_TABLE3: [u8; 4] = [0xff, 0x1f, 0x0f, 0x07];
 
 /// The number of additional bytes of a character, by the low six bits of
-/// its first byte. The last two entries belong to 0xfe and 0xff, which
-/// start no character.
+/// its first byte, for the first bytes 0xc0 to 0xf7. The check refuses the
+/// first bytes above them.
 #[rustfmt::skip]
-pub static UTF8_TABLE4: [u8; 64] = [
+pub static UTF8_TABLE4: [u8; 56] = [
     1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
     1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
     2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
-    3,3,3,3,3,3,3,3,4,4,4,4,5,5,5,5,
+    3,3,3,3,3,3,3,3,
 ];
 
 /// The reason why a string is no valid UTF-8 and the place of the bad
@@ -45,21 +43,19 @@ pub struct UtfError {
 }
 
 /// The errors for an additional byte without the top bits 10, from the
-/// second byte of a character to the sixth.
-const BAD_BYTE: [i32; 5] = [
+/// second byte of a character to the fourth.
+const BAD_BYTE: [i32; 3] = [
     PCRE2_ERROR_UTF8_ERR6,
     PCRE2_ERROR_UTF8_ERR7,
     PCRE2_ERROR_UTF8_ERR8,
-    PCRE2_ERROR_UTF8_ERR9,
-    PCRE2_ERROR_UTF8_ERR10,
 ];
 
 /// Checks that a string is valid UTF-8. The check runs at the start of a
 /// compile or a match, and the code after it relies on a valid string.
 ///
 /// A character has at most four bytes and a value up to 0x10ffff outside
-/// the surrogates, as RFC 3629 asks. The form of the older characters of
-/// five and six bytes is still checked, to report them by their own errors.
+/// the surrogates, as RFC 3629 asks. A first byte of the older characters
+/// of five and six bytes is refused by itself.
 pub fn valid_utf(string: &[u8]) -> Result<(), UtfError> {
     let mut p = 0;
     while p < string.len() {
@@ -77,16 +73,23 @@ pub fn valid_utf(string: &[u8]) -> Result<(), UtfError> {
             return error(PCRE2_ERROR_UTF8_ERR21); // Invalid 0xfe or 0xff byte
         }
 
-        // The number of additional bytes, 1 to 5.
+        if c >= 0xf8 {
+            // An obsolete first byte of five or six bytes.
+            return error(if c < 0xfc {
+                PCRE2_ERROR_UTF8_ERR11
+            } else {
+                PCRE2_ERROR_UTF8_ERR12
+            });
+        }
+
+        // The number of additional bytes, 1 to 3.
         let ab = usize::from(UTF8_TABLE4[usize::from(c & 0x3f)]);
         let length = string.len() - p;
         if length < ab {
             return error(match ab - length {
                 1 => PCRE2_ERROR_UTF8_ERR1,
                 2 => PCRE2_ERROR_UTF8_ERR2,
-                3 => PCRE2_ERROR_UTF8_ERR3,
-                4 => PCRE2_ERROR_UTF8_ERR4,
-                _ => PCRE2_ERROR_UTF8_ERR5,
+                _ => PCRE2_ERROR_UTF8_ERR3,
             });
         }
 
@@ -108,11 +111,6 @@ pub fn valid_utf(string: &[u8]) -> Result<(), UtfError> {
             3 if c == 0xf0 && d & 0x30 == 0 => return error(PCRE2_ERROR_UTF8_ERR17),
             // Above 0x10ffff
             3 if c > 0xf4 || (c == 0xf4 && d > 0x8f) => return error(PCRE2_ERROR_UTF8_ERR13),
-            4 if c == 0xf8 && d & 0x38 == 0 => return error(PCRE2_ERROR_UTF8_ERR18),
-            5 if c == 0xfc && d & 0x3c == 0 => return error(PCRE2_ERROR_UTF8_ERR19),
-            // RFC 3629 excludes the characters of five and six bytes.
-            4 => return error(PCRE2_ERROR_UTF8_ERR11),
-            5 => return error(PCRE2_ERROR_UTF8_ERR12),
             _ => {}
         }
     }
@@ -120,17 +118,13 @@ pub fn valid_utf(string: &[u8]) -> Result<(), UtfError> {
 }
 
 /// Writes a character in UTF-8 at the start of a buffer and returns the
-/// number of bytes. The value is not checked. A value up to 0x7fffffff
-/// gets the old form of up to six bytes, and of a larger value the low
-/// byte is written, like in the original.
-pub fn ord2utf(cvalue: u32, buffer: &mut [u8; 6]) -> usize {
-    // The original compares the value as a signed number. A value with the
-    // top bit is negative there, so it is below every limit and takes one
-    // byte.
-    let signed = cvalue as i32;
-    let additional = UTF8_TABLE1
+/// number of bytes. The value is a code point up to 0x10ffff, which the
+/// original asserts. A larger value takes four bytes, with its high bits
+/// in the first byte cut off like in the original.
+pub fn ord2utf(cvalue: u32, buffer: &mut [u8; 4]) -> usize {
+    let additional = UTF8_TABLE1[..3]
         .iter()
-        .take_while(|&&limit| signed > limit)
+        .take_while(|&&limit| cvalue > limit as u32)
         .count();
     let mut value = cvalue;
     for byte in buffer[1..=additional].iter_mut().rev() {
@@ -166,14 +160,14 @@ pub(crate) fn get_char_inc(text: &[u8], ptr: &mut usize, utf: bool) -> u32 {
 
 /// The rest of a character of several bytes after its first byte. Out of
 /// line, so that the reading of one byte stays small where it is inlined.
+/// A first byte above 0xf7 is read like one of four bytes, as the macros of
+/// the original do, which expect valid UTF-8.
 #[inline(never)]
 fn get_char_rest(text: &[u8], ptr: &mut usize, first: u8) -> u32 {
     let (additional, mut c) = match first {
         0xc0..=0xdf => (1, u32::from(first & 0x1f)),
         0xe0..=0xef => (2, u32::from(first & 0x0f)),
-        0xf0..=0xf7 => (3, u32::from(first & 0x07)),
-        0xf8..=0xfb => (4, u32::from(first & 0x03)),
-        _ => (5, u32::from(first & 0x01)),
+        _ => (3, u32::from(first & 0x07)),
     };
     for _ in 0..additional {
         let next = text.get(*ptr).copied().unwrap_or(0);
@@ -187,10 +181,13 @@ fn get_char_rest(text: &[u8], ptr: &mut usize, first: u8) -> u32 {
 
 /// The number of code units after the first code unit of a character,
 /// `GET_EXTRALEN` where `HAS_EXTRALEN` holds, and zero for a character of
-/// one code unit.
+/// one code unit. A first byte above 0xf7 is read like one of four bytes,
+/// where the original reads past its table.
 pub(crate) fn extra_units(first: u8) -> usize {
     if first >= 0xc0 {
-        usize::from(UTF8_TABLE4[usize::from(first & 0x3f)])
+        UTF8_TABLE4
+            .get(usize::from(first & 0x3f))
+            .map_or(3, |&n| usize::from(n))
     } else {
         0
     }
@@ -233,6 +230,12 @@ mod tests {
         assert_eq!(read(b"\xe2\x82", true).1, 2);
         assert_eq!(read(b"\xf0", true).1, 1);
         assert_eq!(read(b"\xfd", true).1, 1);
+        // An obsolete first byte of five or six bytes takes three more, as
+        // in the original.
+        assert_eq!(read(b"\xf8\x88\x80\x80\x80", true), (0x8000, 4));
+        assert_eq!(read(b"\xfd\xbf\xbf\xbf\xbf\xbf", true), (0x17_ffff, 4));
+        assert_eq!(extra_units(0xf8), 3);
+        assert_eq!(extra_units(0xff), 3);
     }
 
     #[test]
@@ -289,21 +292,16 @@ mod tests {
 
     #[test]
     fn every_error_has_its_code_and_the_offset_of_the_character() {
-        let cases: [(&[u8], i32); 43] = [
+        let cases: [(&[u8], i32); 36] = [
             // Bytes are missing at the end. This is found before the bytes
             // that are present are looked at.
             (b"\xc3", PCRE2_ERROR_UTF8_ERR1),
             (b"\xe2\x82", PCRE2_ERROR_UTF8_ERR1),
             (b"\xe2A", PCRE2_ERROR_UTF8_ERR1),
             (b"\xf0\x9f\x98", PCRE2_ERROR_UTF8_ERR1),
-            (b"\xfc\x84\x80\x80\x80", PCRE2_ERROR_UTF8_ERR1),
             (b"\xe2", PCRE2_ERROR_UTF8_ERR2),
             (b"\xf0\x9f", PCRE2_ERROR_UTF8_ERR2),
             (b"\xf0", PCRE2_ERROR_UTF8_ERR3),
-            (b"\xf8\x88", PCRE2_ERROR_UTF8_ERR3),
-            (b"\xf8", PCRE2_ERROR_UTF8_ERR4),
-            (b"\xfd\xbf", PCRE2_ERROR_UTF8_ERR4),
-            (b"\xfc", PCRE2_ERROR_UTF8_ERR5),
             // An additional byte lacks the top bits 10.
             (b"\xc3A", PCRE2_ERROR_UTF8_ERR6),
             (b"\xe2A\x82", PCRE2_ERROR_UTF8_ERR6),
@@ -312,14 +310,14 @@ mod tests {
             (b"\xe0\x80\xff", PCRE2_ERROR_UTF8_ERR7),
             (b"\xf0\x9fA\x80", PCRE2_ERROR_UTF8_ERR7),
             (b"\xf0\x9f\x98A", PCRE2_ERROR_UTF8_ERR8),
-            (b"\xf8\x88\x80A\x80", PCRE2_ERROR_UTF8_ERR8),
-            (b"\xf8\x88\x80\x80A", PCRE2_ERROR_UTF8_ERR9),
-            (b"\xfc\x84\x80\x80A\x80", PCRE2_ERROR_UTF8_ERR9),
-            (b"\xfc\x84\x80\x80\x80A", PCRE2_ERROR_UTF8_ERR10),
-            // Characters of five and six bytes.
+            // A first byte of five and six bytes, whatever follows it.
+            (b"\xf8", PCRE2_ERROR_UTF8_ERR11),
             (b"\xf8\x88\x80\x80\x80", PCRE2_ERROR_UTF8_ERR11),
+            (b"\xfa\x7f", PCRE2_ERROR_UTF8_ERR11),
             (b"\xfb\xbf\xbf\xbf\xbf", PCRE2_ERROR_UTF8_ERR11),
+            (b"\xfc", PCRE2_ERROR_UTF8_ERR12),
             (b"\xfc\x84\x80\x80\x80\x80", PCRE2_ERROR_UTF8_ERR12),
+            (b"\xfd\x7f", PCRE2_ERROR_UTF8_ERR12),
             (b"\xfd\xbf\xbf\xbf\xbf\xbf", PCRE2_ERROR_UTF8_ERR12),
             // Above the last code point.
             (b"\xf4\x90\x80\x80", PCRE2_ERROR_UTF8_ERR13),
@@ -335,10 +333,8 @@ mod tests {
             (b"\xe0\x9f\xbf", PCRE2_ERROR_UTF8_ERR16),
             (b"\xf0\x80\x80\x80", PCRE2_ERROR_UTF8_ERR17),
             (b"\xf0\x8f\xbf\xbf", PCRE2_ERROR_UTF8_ERR17),
-            (b"\xf8\x80\x80\x80\x80", PCRE2_ERROR_UTF8_ERR18),
-            (b"\xf8\x87\xbf\xbf\xbf", PCRE2_ERROR_UTF8_ERR18),
-            (b"\xfc\x80\x80\x80\x80\x80", PCRE2_ERROR_UTF8_ERR19),
-            (b"\xfc\x83\xbf\xbf\xbf\xbf", PCRE2_ERROR_UTF8_ERR19),
+            (b"\xf8\x80\x80\x80\x80", PCRE2_ERROR_UTF8_ERR11),
+            (b"\xfc\x80\x80\x80\x80\x80", PCRE2_ERROR_UTF8_ERR12),
             // A byte that starts no character.
             (b"\x80", PCRE2_ERROR_UTF8_ERR20),
         ];
@@ -349,7 +345,7 @@ mod tests {
             text.extend_from_slice(bytes);
             assert_eq!(valid_utf(&text), error(code, 6), "{bytes:x?} after text");
             // What follows a character that is complete does not matter.
-            let missing = PCRE2_ERROR_UTF8_ERR5..=PCRE2_ERROR_UTF8_ERR1;
+            let missing = PCRE2_ERROR_UTF8_ERR3..=PCRE2_ERROR_UTF8_ERR1;
             if !missing.contains(&code) {
                 text.extend_from_slice(b"z\xff");
                 assert_eq!(valid_utf(&text), error(code, 6), "{bytes:x?} in text");
@@ -404,11 +400,10 @@ mod tests {
 
     #[test]
     fn order_of_the_checks_is_the_one_of_the_original() {
-        let cases: [(&[u8], i32); 16] = [
+        let cases: [(&[u8], i32); 15] = [
             // Of two bad additional bytes the first one is reported.
             (b"\xe2AA", PCRE2_ERROR_UTF8_ERR6),
             (b"\xf0\x9fAA", PCRE2_ERROR_UTF8_ERR7),
-            (b"\xfc\x84A\x80A\x80", PCRE2_ERROR_UTF8_ERR7),
             // A bad additional byte is reported before the value of the
             // character is looked at.
             (b"\xc0A", PCRE2_ERROR_UTF8_ERR6),
@@ -417,10 +412,10 @@ mod tests {
             (b"\xf0\x80\x80A", PCRE2_ERROR_UTF8_ERR8),
             (b"\xf4\x90A\x80", PCRE2_ERROR_UTF8_ERR7),
             (b"\xf5\x80\x80A", PCRE2_ERROR_UTF8_ERR8),
-            (b"\xf8\x80\x80\x80A", PCRE2_ERROR_UTF8_ERR9),
-            (b"\xfc\x80\x80\x80\x80A", PCRE2_ERROR_UTF8_ERR10),
-            // An overlong sequence starts with the lowest first byte of its
-            // length alone.
+            // A first byte of five or six bytes is refused before the bytes
+            // after it are looked at.
+            (b"\xf8\x80\x80\x80A", PCRE2_ERROR_UTF8_ERR11),
+            (b"\xfc\x80\x80\x80\x80A", PCRE2_ERROR_UTF8_ERR12),
             (b"\xf9\x80\x80\x80\x80", PCRE2_ERROR_UTF8_ERR11),
             (b"\xfb\x87\xbf\xbf\xbf", PCRE2_ERROR_UTF8_ERR11),
             (b"\xfd\x80\x80\x80\x80\x80", PCRE2_ERROR_UTF8_ERR12),
@@ -457,7 +452,7 @@ mod tests {
     }
 
     fn written(cvalue: u32) -> Vec<u8> {
-        let mut buffer = [0xaa; 6];
+        let mut buffer = [0xaa; 4];
         let length = ord2utf(cvalue, &mut buffer);
         assert!(buffer[length..].iter().all(|&byte| byte == 0xaa));
         buffer[..length].to_vec()
@@ -482,38 +477,27 @@ mod tests {
     }
 
     #[test]
-    fn large_values_are_written_in_the_old_form() {
+    fn large_values_take_four_bytes() {
         assert_eq!(written(0x11_0000), b"\xf4\x90\x80\x80");
         assert_eq!(written(0x1f_ffff), b"\xf7\xbf\xbf\xbf");
-        assert_eq!(written(0x20_0000), b"\xf8\x88\x80\x80\x80");
-        assert_eq!(written(0x3ff_ffff), b"\xfb\xbf\xbf\xbf\xbf");
-        assert_eq!(written(0x400_0000), b"\xfc\x84\x80\x80\x80\x80");
-        assert_eq!(written(0x7fff_ffff), b"\xfd\xbf\xbf\xbf\xbf\xbf");
-        for cvalue in [0x20_0000, 0x3ff_ffff, 0x400_0000, 0x7fff_ffff] {
-            let bytes = written(cvalue);
-            let mut ptr = 0;
-            assert_eq!(get_char_inc(&bytes, &mut ptr, true), cvalue);
-            assert_eq!(ptr, bytes.len());
-        }
-        // A value with the top bit is negative for the original and takes
-        // one byte.
-        assert_eq!(written(0x8000_0000), b"\x00");
-        assert_eq!(written(0x8000_0041), b"A");
-        assert_eq!(written(0xffff_ffff), b"\xff");
+        // The high bits of a larger value spill into the marker bits.
+        assert_eq!(written(0x20_0000), b"\xf8\x80\x80\x80");
+        assert_eq!(written(0xffff_ffff), b"\xff\xbf\xbf\xbf");
     }
 
     #[test]
     fn tables_agree_with_each_other() {
         for (additional, &limit) in UTF8_TABLE1.iter().enumerate() {
             // The data bits of the first byte and of the additional bytes
-            // make the largest value.
+            // make the largest value, which for four bytes stops at the
+            // largest code point.
             let first = if additional == 0 {
                 0x7f
             } else {
                 i32::from(UTF8_TABLE3[additional])
             };
             let rest = 6 * additional;
-            assert_eq!((first << rest) | ((1 << rest) - 1), limit);
+            assert_eq!(((first << rest) | ((1 << rest) - 1)).min(0x10_ffff), limit);
             if additional > 0 {
                 // The marker bits are the ones above the data bits and
                 // the zero bit that ends them.

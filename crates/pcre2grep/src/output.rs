@@ -134,11 +134,11 @@ fn at(string: &[u8], i: usize) -> u8 {
 }
 
 /// Writes a character in UTF-8, `ord2utf8()`, for code points up to
-/// 0x7fffffff.
+/// 0x10ffff.
 fn utf8_of(value: u32) -> Vec<u8> {
-    const LIMITS: [u32; 6] = [0x7f, 0x7ff, 0xffff, 0x1f_ffff, 0x3ff_ffff, 0x7fff_ffff];
-    const FIRST: [u8; 6] = [0, 0xc0, 0xe0, 0xf0, 0xf8, 0xfc];
-    let extra = LIMITS.iter().position(|&limit| value <= limit).unwrap_or(5);
+    const LIMITS: [u32; 3] = [0x7f, 0x7ff, 0xffff];
+    const FIRST: [u8; 4] = [0, 0xc0, 0xe0, 0xf0];
+    let extra = LIMITS.iter().position(|&limit| value <= limit).unwrap_or(3);
     let mut bytes = vec![0u8; extra + 1];
     let mut value = value;
     for byte in bytes[1..].iter_mut().rev() {
@@ -264,6 +264,9 @@ pub fn decode_dollar_escape(
         let max = if utf { 0x10_ffff } else { 0xff };
         if value != STDOUT_NL_CODE && value > max {
             error(i, &format!("code point greater than 0x{max:x} is invalid"));
+            rc = Dollar::Error;
+        } else if utf && (0xd800..=0xdfff).contains(&value) {
+            error(i, &format!("surrogate code point 0x{value:x} is invalid"));
             rc = Dollar::Error;
         }
     }

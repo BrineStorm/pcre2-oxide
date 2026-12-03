@@ -145,7 +145,7 @@ impl<U: CodeUnit> Printer<'_, U> {
         // Malformed UTF-8 occurs when the check of the pattern was turned
         // off. A bad byte is not swallowed. It is printed with \X in place
         // of \x as an indication.
-        if c & 0xc0 != 0xc0 {
+        if c & 0xc0 != 0xc0 || c >= 0xf8 {
             let _ = write!(self.out, "\\X{{{c:x}}}");
             return 0;
         }
