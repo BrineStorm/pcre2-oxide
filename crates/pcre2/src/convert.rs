@@ -355,16 +355,10 @@ fn convert_posix<U: CodeUnit>(
 /// The output of a glob conversion. `pcre2_output_context` of the original.
 /// The size counts every code unit, also the ones past the room, which are
 /// dropped.
-///
-/// The original writes strings through a small buffer, `out_str`, and a
-/// negative class in `parse_range` writes one code unit more from it than
-/// it sets. That unit is left over from an earlier string. The port keeps
-/// the buffer to give the same output.
 struct GlobOutput<U> {
     text: Vec<U>,
     size: usize,
     room: Option<usize>,
-    out_str: [u8; 8],
 }
 
 impl<U: CodeUnit> GlobOutput<U> {
@@ -390,22 +384,9 @@ impl<U: CodeUnit> GlobOutput<U> {
         }
     }
 
-    /// `convert_glob_write_str()` with the string that the original puts
-    /// into `out_str` first.
-    fn write_str(&mut self, string: &[u8]) {
-        self.out_str[..string.len()].copy_from_slice(string);
-        self.write_out_str(string.len());
-    }
-
-    /// `convert_glob_write_str()`, the start of `out_str`.
-    fn write_out_str(&mut self, length: usize) {
-        let out_str = self.out_str;
-        self.write(&out_str[..length]);
-    }
-
     /// `convert_glob_print_commit()`.
     fn commit(&mut self) {
-        self.write_str(b"(*COMMIT");
+        self.write(b"(*COMMIT");
         self.write(b")");
     }
 
@@ -419,7 +400,7 @@ impl<U: CodeUnit> GlobOutput<U> {
 
     /// `convert_glob_print_wildcard()`, any character but the separator.
     fn wildcard(&mut self, separator: u8, with_escape: bool) {
-        self.write_str(b"[^");
+        self.write(b"[^");
         self.separator(separator, with_escape);
         self.write(b"]");
     }
@@ -548,19 +529,14 @@ impl Glob {
                 return PCRE2_ERROR_MISSING_SQUARE_BRACKET;
             }
             is_negative = true;
-            // A negative class does not match the separator either. Without
-            // the separator the original still writes a third unit.
-            out.out_str[0] = b'[';
-            out.out_str[1] = b'^';
-            let mut length = 2;
+            // A negative class does not match the separator either.
+            out.write(b"[^");
             if !self.no_wildsep {
                 if self.with_escape {
-                    out.out_str[length] = b'\\';
-                    length += 1;
+                    out.write(b"\\");
                 }
-                out.out_str[length] = self.separator_unit();
+                out.write(&[self.separator_unit()]);
             }
-            out.write_out_str(length + 1);
         } else {
             out.write(b"[");
         }
@@ -569,7 +545,7 @@ impl Glob {
         let mut prev_c = 0;
 
         if unit_is(pattern, pos, b']') {
-            out.write_str(b"\\]");
+            out.write(b"\\]");
             has_prev_c = true;
             prev_c = u32::from(b']');
             pos += 1;
@@ -584,7 +560,7 @@ impl Glob {
                 // A positive class that matches the separator must not
                 // match it in a wildcard position.
                 if !is_negative && !self.no_wildsep && separator_seen {
-                    out.write_str(b"(?<!");
+                    out.write(b"(?<!");
                     out.separator(self.separator_unit(), self.with_escape);
                     out.write(b")");
                 }
@@ -643,7 +619,7 @@ impl Glob {
                 prev_c = c;
             }
 
-            if u8::try_from(c).is_ok_and(|c| b"[]\\-".contains(&c)) {
+            if u8::try_from(c).is_ok_and(|c| b"[]\\-^".contains(&c)) {
                 out.write(b"\\");
             }
             if c == separator {
@@ -693,7 +669,6 @@ fn convert_glob<U: CodeUnit>(
         text: Vec::new(),
         size: 0,
         room,
-        out_str: [0; 8],
     };
     let mut in_atomic = false;
     let mut after_starstar = false;
@@ -701,14 +676,14 @@ fn convert_glob<U: CodeUnit>(
     let mut result = 0;
     let mut pos = 0;
 
-    out.write_str(b"(?s)");
+    out.write(b"(?s)");
 
     // A glob that starts with a wildcard that may match the empty string
     // or a separator is not anchored by \A.
     let mut is_start =
         !(unit_is(pattern, 0, b'*') && (no_wildsep || (!no_starstar && unit_is(pattern, 1, b'*'))));
     if is_start {
-        out.write_str(b"\\A");
+        out.write(b"\\A");
     }
 
     while pos < end {
@@ -749,7 +724,7 @@ fn convert_glob<U: CodeUnit>(
                     if !is(pattern[pos], separator) {
                         continue;
                     }
-                    out.write_str(b"(?:\\A|");
+                    out.write(b"(?:\\A|");
                     out.separator(sep, with_escape);
                     out.write(b")");
                     pos += 1;
@@ -759,13 +734,13 @@ fn convert_glob<U: CodeUnit>(
                 out.commit();
 
                 if !after_separator || !is(pattern[pos], separator) {
-                    out.write_str(b".*?");
+                    out.write(b".*?");
                     continue;
                 }
 
-                out.write_str(b"(?:.*?");
+                out.write(b"(?:.*?");
                 out.separator(sep, with_escape);
-                out.write_str(b")??");
+                out.write(b")??");
                 pos += 1;
                 continue;
             }
@@ -787,7 +762,7 @@ fn convert_glob<U: CodeUnit>(
 
             if !is_start {
                 if after_starstar {
-                    out.write_str(b"(?>");
+                    out.write(b"(?>");
                     in_atomic = true;
                 } else {
                     out.commit();
@@ -799,7 +774,7 @@ fn convert_glob<U: CodeUnit>(
             } else {
                 out.wildcard(sep, with_escape);
             }
-            out.write_str(if pos >= end { b"*+" } else { b"*?" });
+            out.write(if pos >= end { b"*+" } else { b"*?" });
             continue;
         }
 
@@ -837,7 +812,7 @@ fn convert_glob<U: CodeUnit>(
 
     if result == 0 {
         if !no_slash_z {
-            out.write_str(b"\\z");
+            out.write(b"\\z");
         }
         if in_atomic {
             out.write(b")");
@@ -885,12 +860,17 @@ mod tests {
     }
 
     #[test]
-    fn a_negative_class_without_wild_separators_is_written_like_in_the_original() {
-        // The third unit is the `s` of `(?s)`, left over in `out_str`.
+    fn a_negative_class_without_wild_separators_leaves_the_separator_out() {
         let context = ConvertContext::new();
         let options = PCRE2_CONVERT_GLOB_NO_WILD_SEPARATOR;
         let converted = pattern_convert(b"[!a]", options, Some(&context));
-        assert_eq!(converted.unwrap(), br"(?s)\A[^sa]\z");
+        assert_eq!(converted.unwrap(), br"(?s)\A[^a]\z");
+    }
+
+    #[test]
+    fn an_escaped_caret_in_a_glob_class_stays_a_literal() {
+        assert_eq!(glob(br"[\^]").unwrap(), br"(?s)\A[\^]\z");
+        assert_eq!(glob(b"[a^]").unwrap(), br"(?s)\A[a\^]\z");
     }
 
     #[test]
@@ -1056,6 +1036,14 @@ mod tests {
             PCRE2_ERROR_BADDATA
         );
         assert_eq!(context.set_glob_escape(0x1_0021), PCRE2_ERROR_BADDATA);
+        // The characters of glob syntax are no escapes.
+        for syntax in b"!*-:?[]^" {
+            assert_eq!(
+                context.set_glob_escape(u32::from(*syntax)),
+                PCRE2_ERROR_BADDATA
+            );
+        }
+        assert_eq!(context.set_glob_escape(u32::from(b'~')), 0);
         assert_eq!(context.set_glob_escape(0), 0);
         assert_eq!(context.glob_escape(), 0);
         assert_eq!(context.set_glob_separator(u32::from(b'.')), 0);
