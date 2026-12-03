@@ -9,7 +9,7 @@ This branch follows the development of PCRE2 10.50, the `main` branch of the ori
 `upstream/`. The tests of the original that pass are recorded anew against it. The new error
 codes and messages, the check of the offset limit and the result of a fresh match data are
 ported, and so are the results and the block of a callout and the changes to recursion
-and assertions in `pcre2_match`. testinput6 passes in full.
+and assertions in `pcre2_match` and the check of a DFA restart. testinput6 passes in full.
 
 ## Done
 

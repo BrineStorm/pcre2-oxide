@@ -203,19 +203,15 @@ fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory, D: Results<U> 
     options |= (re.flags & SET) >> (SET.trailing_zeros() - NOTEMPTY.trailing_zeros());
 
     // A restart goes on from the states that a partial match left in the
-    // workspace. The original checks the count against the room of both
-    // lists of states together, and then reads that many states from the
-    // start of the second list. A count whose states would end past the
-    // workspace makes the original read outside of it. The port refuses
-    // such a count as a bad restart.
+    // workspace. The first two ints say which of the two lists of states is
+    // active and how many states it has. Each list has room for the same
+    // number of states, and the workspace is indexed with an int, so the
+    // room counts only the part of it that an int reaches,
+    // pcre2_dfa_match.c, PCRE2_DFA_RESTART.
     if options & PCRE2_DFA_RESTART != 0 {
-        let room = (wscount - 2) / (2 * INTS_PER_STATEBLOCK);
+        let room = (wscount.min(i32::MAX as usize) - 2) / (2 * INTS_PER_STATEBLOCK);
         let count = workspace[1];
-        if workspace[0] & -2 != 0
-            || count < 1
-            || count as usize > (wscount - 2) / INTS_PER_STATEBLOCK
-            || 2 + (room + count as usize) * INTS_PER_STATEBLOCK > wscount
-        {
+        if workspace[0] & -2 != 0 || count < 1 || count as usize > room {
             return PCRE2_ERROR_DFA_BADRESTART;
         }
     }
