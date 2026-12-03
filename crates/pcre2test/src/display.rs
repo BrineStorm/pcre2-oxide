@@ -2,15 +2,22 @@
 //! `utf16_to_ord()` and `error_direction()` in pcre2test.c and the `ptrunc`
 //! functions of the three widths in pcre2test_inc.h.
 
-use pcre2_oxide::raw::internal::ord2utf;
 use pcre2_oxide::raw::CodeUnit;
+
+// The tables of the original definition of UTF-8 in RFC 2279, with values
+// up to 0x7fffffff in up to six bytes. The library knows only RFC 3629,
+// and the driver needs the old form to make invalid UTF and to show values
+// above the code points.
+
+/// The greatest code point that fits into `n + 1` bytes.
+const RFC2279_UTF8_TABLE1: [u32; 6] = [0x7f, 0x7ff, 0xffff, 0x1f_ffff, 0x3ff_ffff, 0x7fff_ffff];
+
+/// The marker bits of the first byte of a character with `n` more bytes.
+const RFC2279_UTF8_TABLE2: [u8; 6] = [0, 0xc0, 0xe0, 0xf0, 0xf8, 0xfc];
 
 /// The first byte of a UTF-8 character with `n` more bytes keeps the bits
 /// of this mask as data.
-const UTF8_TABLE3: [u32; 6] = [0xff, 0x1f, 0x0f, 0x07, 0x03, 0x01];
-
-/// The greatest code point that fits into `n + 1` bytes.
-const UTF8_TABLE1: [u32; 6] = [0x7f, 0x7ff, 0xffff, 0x1f_ffff, 0x3ff_ffff, 0x7fff_ffff];
+const RFC2279_UTF8_TABLE3: [u32; 6] = [0xff, 0x1f, 0x0f, 0x07, 0x03, 0x01];
 
 /// Reads one UTF-8 character from the start of `bytes`, which is not empty.
 /// The original definition of UTF-8 is used, with values up to 0x7fffffff
@@ -38,7 +45,7 @@ pub(crate) fn utf8_to_ord<U: CodeUnit>(bytes: &[U]) -> (i32, u32) {
     }
 
     let mut shift = 6 * additional;
-    let mut d = (c & UTF8_TABLE3[additional]) << shift;
+    let mut d = (c & RFC2279_UTF8_TABLE3[additional]) << shift;
     for j in 0..additional {
         let Some(next) = byte(j + 1) else {
             return (0, 0);
@@ -51,10 +58,10 @@ pub(crate) fn utf8_to_ord<U: CodeUnit>(bytes: &[U]) -> (i32, u32) {
     }
 
     // The encoding must be the shortest one for the value.
-    let needed = UTF8_TABLE1
+    let needed = RFC2279_UTF8_TABLE1
         .iter()
         .position(|&greatest| d <= greatest)
-        .unwrap_or(UTF8_TABLE1.len());
+        .unwrap_or(RFC2279_UTF8_TABLE1.len());
     if needed != additional {
         return (-(additional as i32 + 1), 0);
     }
@@ -89,13 +96,30 @@ pub(crate) fn utf_to_ord<U: CodeUnit>(text: &[U]) -> (i32, u32) {
     }
 }
 
+/// Writes a value up to 0x7fffffff in UTF-8 of RFC 2279 at the start of a
+/// buffer and returns the number of bytes, `ord_to_utf8()`. A larger value
+/// is written like 0x7fffffff, with its high bits cut off.
+pub(crate) fn ord_to_utf8(cvalue: u32, buffer: &mut [u8; 6]) -> usize {
+    let additional = RFC2279_UTF8_TABLE1
+        .iter()
+        .position(|&greatest| cvalue <= greatest)
+        .unwrap_or(5);
+    let mut value = cvalue;
+    for byte in buffer[1..=additional].iter_mut().rev() {
+        *byte = 0x80 | (value & 0x3f) as u8;
+        value >>= 6;
+    }
+    buffer[0] = RFC2279_UTF8_TABLE2[additional] | value as u8;
+    additional + 1
+}
+
 /// Writes a character in UTF-8, `ord_to_utf8()`, as the driver shows the
 /// characters of the wide modes. A value above 0x7fffffff has no such
 /// form and writes nothing.
 pub(crate) fn put_utf8(out: &mut Vec<u8>, c: u32) {
     if c <= 0x7fff_ffff {
         let mut buffer = [0; 6];
-        let length = ord2utf(c, &mut buffer);
+        let length = ord_to_utf8(c, &mut buffer);
         out.extend_from_slice(&buffer[..length]);
     }
 }

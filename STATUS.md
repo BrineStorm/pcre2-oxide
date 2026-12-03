@@ -16,8 +16,10 @@ for errors of a match and leave unset a group that ends past `INT_MAX`. Glob con
 syntax characters as escapes and keeps an escaped `^` literal. Serialized data with no patterns
 is refused, and the padding of a compiled pattern has the bytes of the original. pcre2grep
 refuses numbers of options that do not fit their settings and shows file offsets past 2 GiB.
-`grepoutput` passes, `grepoutput8` waits for the removal of 5- and 6-byte UTF-8. testinput2,
-testinput6, testinput18, testinput20 and testinput24 pass in full.
+UTF-8 has no 5- and 6-byte forms. pcre2grep finds the exact bytes of Unicode newlines and
+refuses surrogates in output escapes. RunGrepTest passes. testinput2, testinput6,
+testinput10, testinput18, testinput20 and testinput24 pass in full. The results of
+`tests/original_match.txt` for subjects with first bytes from 0xf8 are those of 10.50.
 
 ## Done
 

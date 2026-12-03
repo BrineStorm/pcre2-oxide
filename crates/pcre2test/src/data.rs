@@ -7,7 +7,7 @@ use crate::colour::Clr;
 use pcre2_oxide::raw::internal::MAX_UTF_CODE_POINT;
 use pcre2_oxide::raw::CodeUnit;
 
-use crate::display::utf8_to_ord;
+use crate::display::{ord_to_utf8, utf8_to_ord};
 use crate::input::is_space;
 use crate::modifiers::{
     show_controls, strtol, Ctx, CTL2_ALLVECTOR, CTL2_HEAPFRAMES_SIZE,
@@ -282,18 +282,19 @@ impl<U: CodeUnit> Session<'_, U> {
                     c = u32::from(at(p));
                     p += 1;
                 }
-                // In UTF mode the line was checked, so a first byte of a
-                // character has its other bytes. With utf8_input alone the
-                // bytes are taken as they come.
-                if utf && c >= 0xc0 {
-                    let (n, character) = utf8_to_ord(&line[p - 1..]);
-                    if n > 0 {
-                        c = character;
-                        p += n as usize - 1;
+                // A character in UTF-8 of RFC 2279, which the line has in
+                // UTF mode or with utf8_input.
+                if (utf || utf8_input) && c >= 0xc0 {
+                    let (n, character) = utf8_to_ord(&line[p - 1..end]);
+                    if n <= 0 {
+                        self.cprint(
+                            Clr::TestError,
+                            "** Failed: invalid UTF-8 string cannot be used as input\n",
+                        );
+                        return Stop::Dropped;
                     }
-                } else if utf8_input && c >= 0xc0 {
-                    p -= 1;
-                    c = u8::get_char_inc(&line, &mut p, true);
+                    c = character;
+                    p += n as usize - 1;
                 }
                 c |= topbit;
             } else {
@@ -457,7 +458,7 @@ impl<U: CodeUnit> Session<'_, U> {
     fn store_character(&mut self, c: u32, encoding: Encoding, utf: bool, q: &mut Vec<U>) -> bool {
         let as_utf = utf || encoding == Encoding::Utf;
         let width = U::WIDTH;
-        let mut units = [U::default(); 6];
+        let mut units = [U::default(); 2];
         match width {
             // The way a character was written can ask for one byte in UTF
             // mode. The wide modes have no such form.
@@ -497,8 +498,13 @@ impl<U: CodeUnit> Session<'_, U> {
                         ),
                     );
                 }
-                let length = U::ord2utf(c, &mut units);
-                q.extend_from_slice(&units[..length]);
+                let mut bytes = [0; 6];
+                let length = ord_to_utf8(c, &mut bytes);
+                q.extend(
+                    bytes[..length]
+                        .iter()
+                        .map(|&byte| U::from_u32(u32::from(byte))),
+                );
             }
             16 if !as_utf => {
                 if c > 0xffff {

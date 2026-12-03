@@ -18,7 +18,8 @@ testinput8 full
 testinput8 10-187
 testinput9 full
 testinput9 4-298
-testinput10 4-16 70 121-800 816
+testinput10 full
+testinput10 4-816
 testinput14 full
 testinput14 4-102
 testinput15 full

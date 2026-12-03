@@ -7,27 +7,6 @@ use pcre2_oxide::raw::{
     PCRE2_NEWLINE_NUL,
 };
 
-/// The number of bytes after the first one of a UTF-8 character, by the
-/// low six bits of a first byte from 0xc0, `utf8_table4`.
-const UTF8_TABLE4: [u8; 64] = [
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5,
-];
-
-/// The bits of a first byte that belong to the character, `utf8_table3`.
-const UTF8_TABLE3: [u32; 6] = [0xff, 0x1f, 0x0f, 0x07, 0x03, 0x01];
-
-/// Reads a UTF-8 character at `p` that has `extra` more bytes.
-fn utf8_char(buffer: &[u8], p: usize, extra: usize) -> u32 {
-    let mut shift = 6 * extra;
-    let mut c = (u32::from(buffer[p]) & UTF8_TABLE3[extra]) << shift;
-    for i in 1..=extra {
-        shift -= 6;
-        c |= (u32::from(buffer[p + i]) & 0x3f) << shift;
-    }
-    c
-}
-
 /// `end_of_line()`. Finds the end of the line that starts at `p`, before
 /// `end`. Gives the position after the line with its newline and the
 /// length of the newline, which is zero at the end of the data.
@@ -62,23 +41,24 @@ pub fn end_of_line(
             }
             (end, 0)
         }
+        // In UTF mode NEL is 0xc2 0x85, and LS and PS are 0xe2 0x80 0xa8
+        // and 0xa9. These exact bytes end a line, also inside invalid UTF-8.
         PCRE2_NEWLINE_ANY => {
             while p < end {
-                let mut extra = 0;
-                let mut c = u32::from(buffer[p]);
-                if utf && c >= 0xc0 {
-                    extra = usize::from(UTF8_TABLE4[(c & 0x3f) as usize]);
-                    if end - p < 1 + extra {
-                        // The end comes halfway through a character.
-                        return (end, 0);
-                    }
-                    c = utf8_char(buffer, p, extra);
-                }
-                p += 1 + extra;
+                let c = buffer[p];
+                p += 1;
+                let rest = &buffer[p..end];
                 match c {
-                    0x0a | 0x0b | 0x0c | 0x85 | 0x2028 | 0x2029 => return (p, 1 + extra),
-                    0x0d if extra == 0 && p < end && buffer[p] == b'\n' => return (p + 1, 2),
-                    0x0d => return (p, 1 + extra),
+                    b'\n' | 0x0b | 0x0c => return (p, 1),
+                    b'\r' if rest.starts_with(b"\n") => return (p + 1, 2),
+                    b'\r' => return (p, 1),
+                    0x85 if !utf => return (p, 1),
+                    0xc2 if utf && rest.starts_with(&[0x85]) => return (p + 1, 2),
+                    0xe2 if utf
+                        && (rest.starts_with(&[0x80, 0xa8]) || rest.starts_with(&[0x80, 0xa9])) =>
+                    {
+                        return (p + 2, 3)
+                    }
                     _ => {}
                 }
             }
@@ -137,44 +117,28 @@ pub fn previous_line(
             }
             p
         }
+        // The bytes of the newlines are those of `end_of_line()`. The scan
+        // looks for the last byte of a newline and then checks the bytes
+        // before it.
         PCRE2_NEWLINE_ANY => {
-            if p - start >= 2 && buffer[p - 2] == b'\r' && buffer[p - 1] == b'\n' {
+            let line = &buffer[start..p];
+            let ls_ps = line.ends_with(&[0xe2, 0x80, 0xa8]) || line.ends_with(&[0xe2, 0x80, 0xa9]);
+            if line.ends_with(b"\r\n") || (utf && line.ends_with(&[0xc2, 0x85])) {
                 p -= 2;
-            } else {
-                if utf {
-                    while p > start && buffer[p - 1] & 0xc0 == 0x80 {
-                        p -= 1;
-                    }
-                }
-                if p > start {
-                    p -= 1;
-                }
+            } else if utf && ls_ps {
+                p -= 3;
+            } else if p > start {
+                p -= 1;
             }
             while p > start {
-                let mut pp = p - 1;
-                let c = if utf {
-                    while pp > start && buffer[pp] & 0xc0 == 0x80 {
-                        pp -= 1;
-                    }
-                    let c = u32::from(buffer[pp]);
-                    if c >= 0xc0 {
-                        let extra = usize::from(UTF8_TABLE4[(c & 0x3f) as usize]);
-                        if p - pp < 1 + extra {
-                            // Go back over a broken character.
-                            p = pp;
-                            continue;
-                        }
-                        utf8_char(buffer, pp, extra)
-                    } else {
-                        c
-                    }
-                } else {
-                    u32::from(buffer[pp])
-                };
-                if matches!(c, 0x0a | 0x0b | 0x0c | 0x0d | 0x85 | 0x2028 | 0x2029) {
-                    return p;
+                p -= 1;
+                let before = &buffer[start..p];
+                match buffer[p] {
+                    b'\n' | 0x0b | 0x0c | b'\r' => return p + 1,
+                    0x85 if !utf || before.ends_with(&[0xc2]) => return p + 1,
+                    0xa8 | 0xa9 if utf && before.ends_with(&[0xe2, 0x80]) => return p + 1,
+                    _ => {}
                 }
-                p = pp;
             }
             p
         }
@@ -237,5 +201,37 @@ mod tests {
         assert_eq!(previous_line(text, 3, 0, PCRE2_NEWLINE_LF, false), 0);
         let crlf = b"ab\r\ncd\r\n";
         assert_eq!(previous_line(crlf, 8, 0, PCRE2_NEWLINE_CRLF, false), 4);
+    }
+
+    /// In UTF mode the exact bytes of NEL, LS and PS end a line, also after
+    /// or inside invalid UTF-8, and nothing else outside ASCII does.
+    #[test]
+    fn utf_newlines_are_their_exact_bytes() {
+        let any = |text: &[u8], p| end_of_line(text, p, text.len(), PCRE2_NEWLINE_ANY, true);
+        assert_eq!(any(b"a\xc2\x85b", 0), (3, 2));
+        assert_eq!(any(b"a\xe2\x80\xa9b", 0), (4, 3));
+        // A first byte of four bytes does not swallow the LF after it.
+        assert_eq!(any(b"a\xf0\nb", 0), (3, 1));
+        assert_eq!(any(b"a\xe2\x80\xa8", 0), (4, 3));
+        // The byte 0x85 and broken sequences are no newlines.
+        assert_eq!(any(b"a\x85b", 0), (3, 0));
+        assert_eq!(any(b"a\xe2\x80", 0), (3, 0));
+        assert_eq!(any(b"a\xe2\x80\xaab", 0), (5, 0));
+        // Outside UTF mode 0x85 is NEL by itself.
+        assert_eq!(
+            end_of_line(b"a\x85b", 0, 3, PCRE2_NEWLINE_ANY, false),
+            (2, 1)
+        );
+
+        let back = |text: &[u8], p| previous_line(text, p, 0, PCRE2_NEWLINE_ANY, true);
+        let text = b"a\xc2\x85b\xe2\x80\xa8c\xf0\nd";
+        assert_eq!(back(text, 10), 7);
+        assert_eq!(back(text, 7), 3);
+        assert_eq!(back(text, 3), 0);
+        assert_eq!(back(b"x\x85y\n", 4), 0);
+        assert_eq!(
+            previous_line(b"x\x85y\n", 4, 0, PCRE2_NEWLINE_ANY, false),
+            2
+        );
     }
 }
