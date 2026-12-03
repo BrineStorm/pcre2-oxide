@@ -139,34 +139,43 @@ fn run(args: &[&str], stdin: &[u8]) -> (String, String, Option<i32>) {
     )
 }
 
-/// The original compares the group with the limit as an `int`, so a limit
-/// above that of an `int` takes no group.
+/// A capture limit may be as large as a 32-bit number.
 #[test]
-fn a_capture_limit_beyond_an_int_takes_no_group() {
+fn a_capture_limit_up_to_32_bits_takes_groups() {
     for limit in ["--om-capture=4294967295", "--om-capture=2147483648"] {
-        let (stderr, stdout, code) = run(&[limit, "-o", "x"], b"x\n");
-        assert_eq!(
-            stderr,
-            "pcre2grep: Requested group 0 cannot be captured.\n\
-             pcre2grep: Use --om-capture to increase the size of the capture vector.\n"
-        );
-        assert_eq!((stdout.as_str(), code), ("", Some(2)));
+        let (_, stdout, code) = run(&[limit, "-o1", "(x)"], b"x\n");
+        assert_eq!((stdout.as_str(), code), ("x\n", Some(0)));
     }
-    let (_, stdout, code) = run(&["--om-capture=2147483647", "-o", "x"], b"x\n");
-    assert_eq!((stdout.as_str(), code), ("x\n", Some(0)));
 }
 
-/// A group above that of an `int` is negative there, and the original
-/// doubles it as an `int`. 2^31 wraps to group 0, and a group that would be
-/// read before the vector shows nothing.
+/// A number that does not fit the setting of its option ends the program
+/// before any search.
 #[test]
-fn a_group_beyond_an_int_wraps_or_shows_nothing() {
-    let (_, stdout, code) = run(&["-o2147483648", "-o1", "x"], b"x\n");
-    assert_eq!((stdout.as_str(), code), ("x\n", Some(0)));
-    for group in ["-o4294967295", "-o3221225472"] {
-        let (stderr, stdout, code) = run(&[group, "x"], b"x\n");
-        assert_eq!((stderr.as_str(), stdout.as_str(), code), ("", "", Some(0)));
+fn numbers_beyond_their_setting_are_refused() {
+    let usage = "Usage: pcre2grep [-AaBCcDdEeFfHhIilLMmNnOoPqrstuUVvwxZ] [long options] [pattern] [files]\n\
+                 Type \"pcre2grep --help\" for more information and the long options.\n";
+    for (option, name) in [
+        ("-o2147483648", "-o"),
+        ("--only-matching=3000000000", "--only-matching"),
+        ("--om-capture=4294967296", "--om-capture"),
+        ("--max-count=2147483648", "--max-count"),
+        ("-A2097152K", "-A"),
+        ("--heap-limit=4194304K", "--heap-limit"),
+        ("--buffer-size=18446744073709551617", "--buffer-size"),
+        (
+            "--max-buffer-size=18446744073709551616M",
+            "--max-buffer-size",
+        ),
+        ("--buffer-size=18446744073709551615", "--buffer-size"),
+    ] {
+        let (stderr, stdout, code) = run(&[option, "x"], b"x\n");
+        let number = option.trim_start_matches(name).trim_start_matches('=');
+        let message = format!("pcre2grep: Out-of-range number \"{number}\" after {name}\n");
+        assert_eq!(stderr, message + usage, "{option}");
+        assert_eq!((stdout.as_str(), code), ("", Some(2)));
     }
+    let (_, stdout, code) = run(&["-A2097151K", "--max-count=2147483647", "x"], b"x\n");
+    assert_eq!((stdout.as_str(), code), ("x\n", Some(0)));
 }
 
 /// A pattern may be 8192 bytes long, given as an argument or on a line of
@@ -209,17 +218,6 @@ fn a_vertical_tab_is_a_space() {
     std::fs::write(&file, "a\x0b\n").unwrap();
     let (_, stdout, code) = run(&["-f", file.to_str().unwrap()], b"a\nb\n");
     assert_eq!((stdout.as_str(), code), ("a\n", Some(0)));
-}
-
-/// A count of lines is an `unsigned long` of C, which has 32 bits on
-/// Windows, so a larger number wraps there.
-#[cfg(windows)]
-#[test]
-fn counts_of_lines_wrap_at_32_bits_on_windows() {
-    for (count, lines) in [("4294967297", "a\nb\n"), ("4096M", "a\n")] {
-        let (_, stdout, code) = run(&["-A", count, "a"], b"a\nb\nc\n");
-        assert_eq!((stdout.as_str(), code), (lines, Some(0)));
-    }
 }
 
 /// A file of names is read in lines of at most 2047 bytes, the rest of a

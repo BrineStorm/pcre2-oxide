@@ -824,9 +824,7 @@ impl Grep {
             exit(usage(2));
         }
         for &n in &self.only_matching {
-            // The original compares the numbers as an `int`, so a limit
-            // above that of an `int` takes no group at all.
-            if n as i32 > self.capture_max as i32 {
+            if n > self.capture_max {
                 errorln!("pcre2grep: Requested group {n} cannot be captured.");
                 errorln!("pcre2grep: Use --om-capture to increase the size of the capture vector.");
                 return 2;
@@ -839,7 +837,7 @@ impl Grep {
             }
         }
 
-        let offset_size = self.capture_max.wrapping_add(1);
+        let offset_size = self.capture_max.saturating_add(1);
         self.match_data_pair = [MatchData::new(offset_size), MatchData::new(offset_size)];
 
         if self.heap_limit != u32::MAX {
@@ -1002,6 +1000,18 @@ impl Grep {
             errorln!("pcre2grep: --buffer-size must be greater than zero");
             return 2;
         }
+
+        // The main buffer is three times a third, and it grows up to three
+        // times the largest third.
+        if self.bufthird > usize::MAX / 3 {
+            errorln!(
+                "pcre2grep: Out-of-range number \"{}\" after --buffer-size",
+                self.bufthird
+            );
+            usage(2);
+            return 2;
+        }
+        self.max_bufthird = self.max_bufthird.min(usize::MAX / 3);
 
         // Without -e and -f, the first argument is the pattern.
         let mut args = args;
