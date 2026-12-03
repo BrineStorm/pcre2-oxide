@@ -612,6 +612,20 @@ fn serialization_checks_its_arguments_like_the_original() {
                 error
             );
         }
+        // A count that is not positive leaves the output alone.
+        for count in [0i32, -1, i32::MIN] {
+            let mut damaged = std::slice::from_raw_parts(bytes, size).to_vec();
+            damaged[12..16].copy_from_slice(&count.to_ne_bytes());
+            assert_eq!(
+                bits8::serialize_decode(decoded.as_mut_ptr(), 1, damaged.as_ptr(), general),
+                PCRE2_ERROR_BADSERIALIZEDDATA
+            );
+            assert_eq!(
+                bits8::serialize_get_number_of_codes(damaged.as_ptr()),
+                PCRE2_ERROR_BADSERIALIZEDDATA
+            );
+            assert!(decoded[0].is_null());
+        }
         // The configuration of the data names the width of its patterns.
         let mut wide = ptr::null_mut();
         assert_eq!(

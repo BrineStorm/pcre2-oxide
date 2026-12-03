@@ -20,7 +20,9 @@
 
 use crate::code_check::{self, CodeError};
 use crate::code_unit::CodeUnit;
-use crate::compile::{unit_bytes, Code, Header, PatternTables, RealCode, REAL_CODE_SIZE};
+use crate::compile::{
+    unit_bytes, Code, Header, PatternTables, RealCode, PADDING_BYTES, REAL_CODE_SIZE,
+};
 use crate::config::{MAX_NAME_COUNT, MAX_NAME_SIZE};
 use crate::consts::*;
 use crate::internal::{MAGIC_NUMBER, PCRE2_DEREF_TABLES, TABLES_LENGTH};
@@ -151,6 +153,9 @@ fn encode_code<U: CodeUnit>(re: RealCode<'_, U>, data: &mut Vec<u8>) {
     }
     header[OPTIMIZATION_FLAGS..OPTIMIZATION_FLAGS + 4]
         .copy_from_slice(&re.optimization_flags.to_le_bytes());
+    // The padding at the end of `pcre2_real_code` has the bytes of the
+    // original, pcre2_compile.c, `re_padding_offset`.
+    header[OPTIMIZATION_FLAGS + 4..].fill(PADDING_BYTES as u8);
 
     // The rest of the block.
     put_units(data, re.name_table);
@@ -181,13 +186,15 @@ fn data_header<U: CodeUnit>(bytes: &[u8]) -> Result<i32, i32> {
 
 /// `pcre2_serialize_get_number_of_codes()`. The count of patterns in
 /// serialized data, or a negative error code. Data of another width of
-/// code units gives `PCRE2_ERROR_BADMODE`.
+/// code units gives `PCRE2_ERROR_BADMODE`, and a count that is not
+/// positive gives `PCRE2_ERROR_BADSERIALIZEDDATA`.
 pub fn serialize_get_number_of_codes<U: CodeUnit>(bytes: &[u8]) -> i32 {
-    data_header::<U>(bytes).unwrap_or_else(|error| error)
+    serialized_data_count::<U>(bytes).unwrap_or_else(|error| error)
 }
 
 /// The count of patterns in the header of serialized data, with the checks
-/// of `pcre2_serialize_decode()` in the order of the original.
+/// of `pcre2_serialize_decode()` and
+/// `pcre2_serialize_get_number_of_codes()` in the order of the original.
 #[doc(hidden)]
 pub fn serialized_data_count<U: CodeUnit>(bytes: &[u8]) -> Result<i32, i32> {
     match bytes.get(12..16) {
@@ -397,6 +404,24 @@ mod tests {
     }
 
     #[test]
+    fn padding_in_the_data_has_the_bytes_of_the_original() {
+        // Names of one to four characters leave no to three bytes between
+        // the table of names and the lists of characters.
+        for (name, padding) in [("A", 0), ("AB", 3), ("ABC", 2), ("ABCD", 1)] {
+            let text =
+                format!(r"(?<{name}>[\x{{100}}\x{{200}}\x{{300}}\x{{400}}\x{{500}}\x{{600}}])");
+            let code = crate::compile(text.as_bytes(), PCRE2_UTF, None).expect("a valid pattern");
+            let data = serialize_encode(&[&code]).expect("data");
+            let block = &data[data.len() - code.real_code().blocksize as usize..];
+            assert_eq!(block[OPTIMIZATION_FLAGS + 4..REAL_CODE_SIZE], [0xcd; 4]);
+            // The entry is the number of the group, the name and a zero.
+            let names_end = REAL_CODE_SIZE + name.len() + 3;
+            assert_eq!(block[names_end - 1], 0);
+            assert_eq!(block[names_end..names_end + padding], vec![0xcd; padding]);
+        }
+    }
+
+    #[test]
     fn patterns_with_other_tables_are_refused() {
         let mut context = CompileContext::new();
         context.set_character_tables(Some(crate::Tables::Shared(std::sync::Arc::new(
@@ -424,6 +449,20 @@ mod tests {
             serialize_get_number_of_codes::<u8>(&data[..3]),
             PCRE2_ERROR_BADSERIALIZEDDATA
         );
+        // A count that is not positive is checked before the magic number.
+        for count in [0, -1, i32::MIN] {
+            let mut bad = data.clone();
+            bad[12..16].copy_from_slice(&count.to_le_bytes());
+            bad[0] ^= 1;
+            assert_eq!(
+                serialize_get_number_of_codes::<u8>(&bad),
+                PCRE2_ERROR_BADSERIALIZEDDATA
+            );
+            assert_eq!(
+                serialize_decode::<u8>(&bad, 1).err(),
+                Some(PCRE2_ERROR_BADSERIALIZEDDATA)
+            );
+        }
 
         let mut bad = data.clone();
         bad[0] ^= 1;
