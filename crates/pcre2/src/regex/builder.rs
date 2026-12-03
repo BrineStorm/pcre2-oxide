@@ -191,11 +191,11 @@ impl RegexBuilder {
     /// and the number or text of the callout. A result of 0 lets the match
     /// go on. A positive result fails it at this point, so the search
     /// backtracks as after any other failed item. A negative result ends
-    /// the search. `PCRE2_ERROR_NOMATCH` and `PCRE2_ERROR_PARTIAL` end it
-    /// with no match, as in the original. Any other number gives an error
-    /// of kind `Match` with this number, and `PCRE2_ERROR_CALLOUT` is the
-    /// one that the original keeps for this. The numbers of the errors of a
-    /// bad UTF-8 subject also give an offset, so they are a poor choice.
+    /// the search. `PCRE2_ERROR_NOMATCH` ends it with no match. A number
+    /// from `PCRE2_ERROR_CALLOUT_MAX` down gives an error of kind `Match`
+    /// with this number, for the errors of the application. The other
+    /// negative numbers belong to the library and give the error
+    /// `PCRE2_ERROR_CALLOUT`.
     /// A search with [`replace`](Regex::replace) or
     /// [`substitute`](Regex::substitute) calls it too.
     ///

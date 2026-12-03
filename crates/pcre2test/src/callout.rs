@@ -74,6 +74,16 @@ fn pchars_if<U: CodeUnit>(out: &mut Vec<u8>, text: &[U], utf: bool, print: bool)
     }
 }
 
+/// Ends the run when a check of a callout block fails. A callout cannot
+/// give up the run with its result, so this is the `ASSERT` of
+/// `callout_function()` in pcre2test_inc.h.
+fn check_block(holds: bool, check: &str) {
+    if !holds {
+        eprint!("** Invalid callout block: {check}\n** pcre2test run abandoned\n");
+        std::process::exit(1);
+    }
+}
+
 /// The callout function for the settings of a line.
 pub(crate) fn callout_function<U: CodeUnit>(
     state: Arc<Mutex<CalloutState>>,
@@ -162,12 +172,34 @@ fn show<U: CodeUnit>(
             let (start, end) = (offset(i), offset(i + 1));
             if start == PCRE2_UNSET {
                 out.extend_from_slice(b"<unset>");
-            } else if print_subject {
-                pchars(out, cb.subject.get(start..end).unwrap_or_default(), utf);
+            } else {
+                check_block(
+                    start <= end && end <= cb.subject.len(),
+                    "cb->offset_vector[i] <= cb->offset_vector[i + 1] && \
+                     cb->offset_vector[i + 1] <= cb->subject_length",
+                );
+                if print_subject {
+                    pchars(out, cb.subject.get(start..end).unwrap_or_default(), utf);
+                }
             }
             out.push(b'\n');
         }
     }
+
+    // The arithmetic below relies on the bounds.
+    check_block(
+        cb.start_match <= cb.subject.len(),
+        "cb->start_match <= cb->subject_length",
+    );
+    check_block(
+        cb.current_position <= cb.subject.len(),
+        "cb->current_position <= cb->subject_length",
+    );
+    let unset = |at| cb.offset_vector.get(at).unwrap_or(PCRE2_UNSET) == PCRE2_UNSET;
+    check_block(
+        unset(0) && unset(1),
+        "cb->offset_vector[0] == PCRE2_UNSET && cb->offset_vector[1] == PCRE2_UNSET",
+    );
 
     if settings.show_where {
         if print_subject {

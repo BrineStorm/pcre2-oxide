@@ -306,6 +306,21 @@ pub const UCD_BIDICLASS_SHIFT: u32 = 11;
 /// The bits of the offset of the Boolean properties in a record.
 pub const UCD_BPROPS_MASK: u16 = 0xfff;
 
+/// The result of a match callout as the matchers act on it,
+/// `CALLOUT_RESULT()` in pcre2_internal.h. A callout may return a value that
+/// is not negative, `PCRE2_ERROR_NOMATCH` or a value up to
+/// `PCRE2_ERROR_CALLOUT_MAX`. The other negative values belong to the
+/// library and give `PCRE2_ERROR_CALLOUT`, so that no matcher takes them
+/// for its own internal codes.
+pub(crate) fn callout_result(rc: i32) -> i32 {
+    use crate::consts::{PCRE2_ERROR_CALLOUT, PCRE2_ERROR_CALLOUT_MAX, PCRE2_ERROR_NOMATCH};
+    if rc >= PCRE2_ERROR_NOMATCH || rc <= PCRE2_ERROR_CALLOUT_MAX {
+        rc
+    } else {
+        PCRE2_ERROR_CALLOUT
+    }
+}
+
 /// The options that `pcre2_match()` accepts, `PUBLIC_MATCH_OPTIONS`.
 pub use crate::r#match::PUBLIC_MATCH_OPTIONS;
 

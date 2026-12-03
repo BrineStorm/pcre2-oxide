@@ -142,8 +142,10 @@ pub struct CalloutBlock<'a, U: CodeUnit = u8> {
     pub callout_flags: u32,
 }
 
-/// A callout function. A positive result fails the match at this point, a
-/// negative one ends the match with it as an error.
+/// A callout function. A positive result fails the match at this point and
+/// zero lets it go on. `PCRE2_ERROR_NOMATCH` ends the match without a match,
+/// and a value up to `PCRE2_ERROR_CALLOUT_MAX` ends it with that value as an
+/// error. The other negative values end it with `PCRE2_ERROR_CALLOUT`.
 pub type Callout<U = u8> = Arc<CalloutFn<U>>;
 
 /// The function behind a `Callout`.
@@ -169,8 +171,12 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             return (PCRE2_ERROR_INTERNAL, length);
         };
         let frame = st.fr();
-        let (offset_top, capture_last, eptr) =
-            (frame.offset_top(), frame.capture_last(), frame.eptr());
+        let (offset_top, capture_last, eptr, start_match) = (
+            frame.offset_top(),
+            frame.capture_last(),
+            frame.eptr(),
+            frame.start_match(),
+        );
         // The offsets start with an unset pair for the whole match. The
         // original passes its vector of offsets from two places before the
         // vector of the frame, where the last two fields of the frame are.
@@ -207,7 +213,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             offset_vector: OffsetVector::of_frame(vector),
             mark,
             subject: &self.subject[..self.callout_subject_length],
-            start_match: self.callout_start_match,
+            start_match,
             current_position: eptr,
             pattern_position: self.link(ecode + 1),
             next_item_length: self.link(ecode + 1 + U::LINK_SIZE),
@@ -217,7 +223,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             pattern_code: self.code,
             callout_flags: self.mb.callout_flags,
         };
-        let rc = callout(&block);
+        let rc = crate::internal::callout_result(callout(&block));
         self.mb.callout_flags = 0;
         if let Some(pair) = vector.first_chunk_mut() {
             *pair = saved;
@@ -418,11 +424,9 @@ mod tests {
     }
 
     #[test]
-    fn a_callout_with_the_code_of_accept_reads_the_frame_written_over_it() {
-        // The code of (*ACCEPT) from a callout takes the captures of the
-        // frame of an earlier (*ACCEPT) in a lookahead. The tries of the
-        // repeat before `b` make frames at its place, and the last one
-        // has group 1 unset, as in the original.
+    fn a_callout_with_the_code_of_accept_is_an_error() {
+        // The internal codes of the matcher are reserved, so a callout
+        // cannot pass one off as an (*ACCEPT) in a lookahead.
         let callout: Callout = Arc::new(|_: &CalloutBlock| -999);
         let mut context = MatchContext::new();
         context.set_callout(Some(callout));
@@ -431,7 +435,7 @@ mod tests {
             let code = compile(pattern.as_bytes(), PCRE2_NO_AUTO_POSSESS, None).unwrap();
             let mut data = MatchData::from_pattern(&code);
             let rc = match_pattern(&code, b"aac", 0, 0, &mut data, Some(&context));
-            assert_eq!((rc, &data.ovector()[..2]), (1, &[0, 1][..]), "{rest}");
+            assert_eq!(rc, PCRE2_ERROR_CALLOUT, "{rest}");
         }
     }
 }

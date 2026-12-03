@@ -1,7 +1,7 @@
 //! Printing of library error messages. After `print_error_message_file()`
 //! in pcre2test_inc.h and the `-error` option in pcre2test.c.
 
-use pcre2_oxide::raw::{get_error_message, CodeUnit, PCRE2_ERROR_BADDATA};
+use pcre2_oxide::raw::{get_error_message, CodeUnit, PCRE2_ERROR_BADDATA, PCRE2_ERROR_CALLOUT_MAX};
 
 use crate::colour::{cout, Clr};
 use crate::info::pchars_in;
@@ -19,6 +19,15 @@ pub(crate) fn print_error_message<U: CodeUnit>(
     after: &str,
     badcode_ok: bool,
 ) -> bool {
+    // Callouts may return their own error codes, which have no message.
+    if errorcode <= PCRE2_ERROR_CALLOUT_MAX {
+        cout(
+            out,
+            Clr::ApiError,
+            format!("{before}callout-defined error{after}").as_bytes(),
+        );
+        return true;
+    }
     let mut buffer = [U::default(); 128];
     let length = get_error_message(errorcode, &mut buffer);
     if length == PCRE2_ERROR_BADDATA && badcode_ok {

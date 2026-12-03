@@ -11,7 +11,7 @@
 
 use super::frame::{Flow, Frame, Offsets, Res, Store};
 use super::space::{area, with_child_offsets, Caller, Calls, Need, Run, Space, Waiting};
-use super::{MatchBlock, INTS_PER_STATEBLOCK};
+use super::{MatchBlock, DFA_NOMATCH, INTS_PER_STATEBLOCK};
 use crate::code_unit::CodeUnit;
 use crate::code_unit::{back_char, get_char_len};
 use crate::consts::*;
@@ -243,7 +243,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
             && (self.moptions | self.poptions) & PCRE2_ENDANCHORED != 0
             && f.ptr < self.end_subject
         {
-            f.match_count = PCRE2_ERROR_NOMATCH;
+            f.match_count = DFA_NOMATCH;
         }
         Ok(Some(f.match_count))
     }
@@ -615,7 +615,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                 return self.assertion(f, op, code);
             }
 
-            OP_COND | OP_SCOND => return self.condition(f, ws, ov, code, waiting),
+            OP_COND | OP_SCOND => return self.condition(f, ws, code, waiting),
 
             OP_RECURSE => return self.recurse(f, code, waiting),
 
@@ -626,7 +626,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
             OP_ONCE => return self.atomic_group(f, code),
 
             OP_CALLOUT | OP_CALLOUT_STR => {
-                let (rrc, length) = self.do_callout(f, ov, code, 0);
+                let (rrc, length) = self.do_callout(f, code, 0);
                 if rrc < 0 {
                     return Err(rrc);
                 }

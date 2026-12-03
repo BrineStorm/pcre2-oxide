@@ -1,7 +1,7 @@
 //! The frame of one call of `internal_dfa_match()` of pcre2_dfa_match.c,
 //! with the two lists of states that the call keeps in its workspace.
 
-use super::INTS_PER_STATEBLOCK;
+use super::{DFA_NOMATCH, INTS_PER_STATEBLOCK};
 use crate::consts::*;
 use crate::internal::NOTACHAR;
 use std::cell::Cell;
@@ -97,18 +97,6 @@ pub(super) fn nested_offset(ints: &[i32], index: usize) -> usize {
 }
 
 impl Offsets<'_> {
-    /// The first two offsets, which are all that a callout of this
-    /// matcher sees.
-    pub(super) fn first_pair(&self) -> [usize; 2] {
-        match self {
-            Offsets::Caller(offsets) => [
-                offsets.first().map_or(0, Cell::get),
-                offsets.get(1).map_or(0, Cell::get),
-            ],
-            Offsets::Nested(ints) => [nested_offset(ints, 0), nested_offset(ints, 1)],
-        }
-    }
-
     /// Moves the first `count` offsets up by two places.
     pub(super) fn shift(&mut self, count: usize) {
         match self {
@@ -215,7 +203,7 @@ impl Frame {
             new_states: 2 + wscount * INTS_PER_STATEBLOCK,
             active_count: 0,
             new_count: 0,
-            match_count: PCRE2_ERROR_NOMATCH,
+            match_count: DFA_NOMATCH,
             ptr: current_subject,
             c: NOTACHAR,
             clen: 0,

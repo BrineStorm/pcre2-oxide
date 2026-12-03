@@ -494,8 +494,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         branch_end: None,
         rmatch: Default::default(),
         callout: settings.callout,
-        callout_subject_length: end_subject,
-        callout_start_match: 0,
+        callout_subject_length: length,
         callout_at: 0,
         callout_result: None,
     };
@@ -562,7 +561,6 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             mb.end_offset_top = 0;
             mb.skip_arg_count = 0;
 
-            matcher.callout_start_match = start_match;
             let start = matcher.fails_at_once(start_match);
             rc = match start.result() {
                 Some(rc) => rc,
@@ -595,6 +593,11 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
                 // (*COMMIT) stops the advance of the start.
                 MATCH_COMMIT => {
                     rc = MATCH_NOMATCH;
+                    break;
+                }
+                // These codes never leave the matcher, pcre2_match.c 8830.
+                MATCH_ACCEPT | MATCH_KETRPOS => {
+                    rc = PCRE2_ERROR_INTERNAL;
                     break;
                 }
                 _ => break,
@@ -2687,26 +2690,29 @@ mod tests {
             run(b"(?(?C3)(?=a)a|b)", b"b", &[(3, PCRE2_ERROR_CALLOUT)]).0,
             PCRE2_ERROR_CALLOUT
         );
-        // A callout that gives the code of an (*ACCEPT) in an assertion
-        // takes the frame of an earlier (*ACCEPT), as the original does.
+        // The codes of the matcher itself are reserved, and a callout that
+        // gives one ends the match with PCRE2_ERROR_CALLOUT.
+        let accepted: &[u8] = b"(?=a(*ACCEPT))(a)(?=(?C1)b)";
+        for results in [
+            &[(1, MATCH_ACCEPT)],
+            &[(1, MATCH_KETRPOS)],
+            &[(1, PCRE2_ERROR_PARTIAL)],
+            &[(1, -50)],
+        ] {
+            assert_eq!(run(accepted, b"ab", results).0, PCRE2_ERROR_CALLOUT);
+        }
+        // An error of the application passes through.
         assert_eq!(
-            run(b"(?=a(*ACCEPT))(a)(?=(?C1)b)", b"ab", &[(1, MATCH_ACCEPT)]).0,
-            2
+            run(b"a(?C1)", b"a", &[(1, PCRE2_ERROR_CALLOUT_MAX)]).0,
+            PCRE2_ERROR_CALLOUT_MAX
         );
+        assert_eq!(run(b"a(?C1)", b"a", &[(1, i32::MIN)]).0, i32::MIN);
+        // PCRE2_ERROR_NOMATCH ends the match at once, without trying the
+        // later start positions and without a partial match.
         assert_eq!(
-            run(
-                b"(?=a(*ACCEPT))(a)(?(?=(?C1)b)b)",
-                b"ab",
-                &[(1, MATCH_ACCEPT)]
-            )
-            .0,
-            2
+            run(b"a(?C1)b", b"aab", &[(1, PCRE2_ERROR_NOMATCH)]),
+            (PCRE2_ERROR_NOMATCH, vec![(1, 1, 0, None)])
         );
-        // A lookahead in a pattern with (*ACCEPT) has its frames. The
-        // frame of the branch of `(?!a)` writes over the frame of the
-        // (*ACCEPT), so its capture is gone, as in the original.
-        let stale: &[u8] = b"(?:(?:(?=(a)(*ACCEPT))zz|(?:a|x)(?!a)|q)|a)(?=(?C1)x)";
-        assert_eq!(run(stale, b"aac", &[(1, MATCH_ACCEPT)]).0, 1);
     }
 
     #[test]

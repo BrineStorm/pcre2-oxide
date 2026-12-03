@@ -8,7 +8,7 @@ EBCDIC.
 This branch follows the development of PCRE2 10.50, the `main` branch of the original, in
 `upstream/`. The tests of the original that pass are recorded anew against it. The new error
 codes and messages, the check of the offset limit and the result of a fresh match data are
-ported.
+ported, and so are the results and the block of a callout.
 
 ## Done
 

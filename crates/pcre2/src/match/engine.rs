@@ -282,10 +282,9 @@ pub(crate) struct Matcher<'a, U: CodeUnit, D: Frames + Results<U>> {
     /// The arguments of the last `Stop::Recurse`.
     pub rmatch: Rmatch,
     /// The callout function of the match context, the part of the subject
-    /// that callouts see and the start of the current try.
+    /// that callouts see, all of the length passed to the match.
     pub callout: Option<&'a super::callout::CalloutFn<U>>,
     pub callout_subject_length: usize,
-    pub callout_start_match: usize,
     /// The code position of the callout that an opcode asks for, and the
     /// result and the length of that callout for the opcode when it comes
     /// again.

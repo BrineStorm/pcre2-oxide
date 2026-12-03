@@ -691,12 +691,23 @@ mod callouts {
         );
         assert_eq!(find(&stop, b"xb"), None);
 
-        // As in the original, these two end the search with no match, the
-        // match at 4 too.
-        for code in [PCRE2_ERROR_NOMATCH, PCRE2_ERROR_PARTIAL] {
+        // PCRE2_ERROR_NOMATCH ends the search with no match, the match at
+        // 4 too.
+        let end = build("a(?C1)b", |b| b.callout(|_| PCRE2_ERROR_NOMATCH));
+        assert_eq!(find(&end, b"xab ab"), None);
+        assert!(!end.is_match(b"ab").unwrap());
+
+        // The other codes of the library are reserved and give
+        // PCRE2_ERROR_CALLOUT. The codes from PCRE2_ERROR_CALLOUT_MAX down
+        // belong to the application and pass through.
+        for (code, error) in [
+            (PCRE2_ERROR_PARTIAL, PCRE2_ERROR_CALLOUT),
+            (PCRE2_ERROR_CALLOUT_MAX + 1, PCRE2_ERROR_CALLOUT),
+            (PCRE2_ERROR_CALLOUT_MAX, PCRE2_ERROR_CALLOUT_MAX),
+            (-5000, -5000),
+        ] {
             let end = build("a(?C1)b", move |b| b.callout(move |_| code));
-            assert_eq!(find(&end, b"xab ab"), None);
-            assert!(!end.is_match(b"ab").unwrap());
+            assert_eq!(end.find(b"xab ab").unwrap_err().code(), error);
         }
     }
 
