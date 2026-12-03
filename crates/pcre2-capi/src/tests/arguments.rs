@@ -261,10 +261,11 @@ fn dfa_match_checks_its_arguments_in_the_order_of_the_original() {
     }
 }
 
-/// `pcre2_substitute()` refuses a partial match before it looks at the
-/// strings, then a null string that has a length, then a missing block for
-/// a match that the caller made. The offset and the pattern are checked
-/// after them. An error leaves `PCRE2_UNSET` in the length,
+/// `pcre2_substitute()` checks the pattern first. Then it refuses a partial
+/// match before it looks at the strings, then a null string or buffer that
+/// has a length, then a missing block for a match that the caller made. The
+/// offset is checked after them. An error of the pattern leaves the length
+/// as it was, other errors leave `PCRE2_UNSET` in it,
 /// pcre2_substitute.c, pcre2_substitute().
 #[test]
 fn substitute_checks_its_arguments_in_the_order_of_the_original() {
@@ -393,7 +394,7 @@ fn substitute_checks_its_arguments_in_the_order_of_the_original() {
                 PCRE2_ERROR_BADOPTION,
                 "",
             ),
-            // The pattern is looked at by the match, after the offset.
+            // The pattern is checked before anything else.
             (
                 other,
                 (text, 2),
@@ -421,7 +422,7 @@ fn substitute_checks_its_arguments_in_the_order_of_the_original() {
                 0,
                 data,
                 (with, 1),
-                PCRE2_ERROR_BADOFFSET,
+                PCRE2_ERROR_BADMODE,
                 "",
             ),
             (
@@ -431,7 +432,7 @@ fn substitute_checks_its_arguments_in_the_order_of_the_original() {
                 PCRE2_PARTIAL_SOFT,
                 data,
                 (with, 1),
-                PCRE2_ERROR_BADOPTION,
+                PCRE2_ERROR_BADMODE,
                 "",
             ),
             (
@@ -441,7 +442,7 @@ fn substitute_checks_its_arguments_in_the_order_of_the_original() {
                 0,
                 data,
                 (with, 1),
-                PCRE2_ERROR_NULL,
+                PCRE2_ERROR_BADMODE,
                 "",
             ),
         ];
@@ -464,39 +465,49 @@ fn substitute_checks_its_arguments_in_the_order_of_the_original() {
                 &mut length,
             );
             assert_eq!(rc, result, "case {i}");
-            if rc < 0 {
+            if rc == PCRE2_ERROR_BADMODE || rc == PCRE2_ERROR_BADMAGIC {
+                assert_eq!(length, buffer.len(), "case {i}");
+            } else if rc < 0 {
                 assert_eq!(length, PCRE2_UNSET, "case {i}");
             } else {
                 assert_eq!(&buffer[..length], output.as_bytes(), "case {i}");
             }
         }
 
-        // The original reads the options of the pattern and the room of
-        // the buffer before any check. The port refuses a null pattern and
-        // a null place for the length, with the offset checked before the
-        // pattern as for the other patterns above.
+        // A null pattern or place for the length is refused first.
         let mut length = buffer.len();
-        let mut call = |pattern, offset, length: *mut usize| {
+        let call = |pattern, offset, output: *mut u8, length: *mut usize| {
             bits8::substitute(
                 pattern,
                 text,
                 2,
                 offset,
-                0,
+                PCRE2_SUBSTITUTE_OVERFLOW_LENGTH,
                 data,
                 ptr::null(),
                 with,
                 1,
-                buffer.as_mut_ptr(),
+                output,
                 length,
             )
         };
-        assert_eq!(call(code, 0, ptr::null_mut()), PCRE2_ERROR_NULL);
-        assert_eq!(call(ptr::null(), 0, &mut length), PCRE2_ERROR_NULL);
+        let output = buffer.as_mut_ptr();
+        assert_eq!(call(code, 0, output, ptr::null_mut()), PCRE2_ERROR_NULL);
+        assert_eq!(call(ptr::null(), 3, output, &mut length), PCRE2_ERROR_NULL);
+        assert_eq!(length, 16);
+
+        // A null buffer with no room asks for the length of the result.
+        assert_eq!(
+            call(code, 0, ptr::null_mut(), &mut length),
+            PCRE2_ERROR_NULL
+        );
         assert_eq!(length, PCRE2_UNSET);
-        length = 16;
-        assert_eq!(call(ptr::null(), 3, &mut length), PCRE2_ERROR_BADOFFSET);
-        assert_eq!(length, PCRE2_UNSET);
+        length = 0;
+        assert_eq!(
+            call(code, 0, ptr::null_mut(), &mut length),
+            PCRE2_ERROR_NOMEMORY
+        );
+        assert_eq!(length, 3);
 
         bits8::match_data_free(data);
         bits16::code_free(wide);

@@ -69,6 +69,7 @@ pub(crate) const CTL2_NULL_REPLACEMENT: u32 = 0x0000_4000;
 pub(crate) const CTL2_FRAMESIZE: u32 = 0x0000_8000;
 pub(crate) const CTL2_SUBSTITUTE_CASE_CALLOUT: u32 = 0x0001_0000;
 pub(crate) const CTL2_NULL_SUBSTITUTE_MATCH_DATA: u32 = 0x0002_0000;
+pub(crate) const CTL2_NULL_SUBSTITUTE_BUFFER: u32 = 0x0004_0000;
 pub(crate) const CTL2_HEAPFRAMES_SIZE: u32 = 0x2000_0000;
 /// A newline convention was set by a modifier.
 pub(crate) const CTL2_NL_SET: u32 = 0x4000_0000;
@@ -451,6 +452,7 @@ const MODLIST: &[Modifier] = &[
     m("null_pattern",                Which::Pat,  Kind::Ctl,   CTL2_NULL_PATTERN,                Field::Control2),
     m("null_replacement",            Which::Dat,  Kind::Ctl,   CTL2_NULL_REPLACEMENT,            Field::Control2),
     m("null_subject",                Which::Dat,  Kind::Ctl,   CTL2_NULL_SUBJECT,                Field::Control2),
+    m("null_substitute_buffer",      Which::Dat,  Kind::Ctl,   CTL2_NULL_SUBSTITUTE_BUFFER,      Field::Control2),
     m("null_substitute_match_data",  Which::Pnd,  Kind::Ctl,   CTL2_NULL_SUBSTITUTE_MATCH_DATA,  Field::Control2),
     m("offset",                      Which::Dat,  Kind::Siz,   0,                                Field::Offset),
     m("offset_limit",                Which::Ctm,  Kind::Siz,   0,                                Field::OffsetLimit),
@@ -1364,6 +1366,7 @@ const CONTROL_NAMES: &[(u8, u32, &str)] = &[
     (1, CTL_NULLCONTEXT, "null_context"),
     (2, CTL2_NULL_REPLACEMENT, "null_replacement"),
     (2, CTL2_NULL_SUBJECT, "null_subject"),
+    (2, CTL2_NULL_SUBSTITUTE_BUFFER, "null_substitute_buffer"),
     (
         2,
         CTL2_NULL_SUBSTITUTE_MATCH_DATA,
@@ -1433,7 +1436,7 @@ mod tests {
         assert!(scan_modifiers(b"").is_none());
         assert!(scan_modifiers(b"after").is_none());
         assert!(scan_modifiers(b"aftertextx").is_none());
-        assert_eq!(MODLIST.len(), 156);
+        assert_eq!(MODLIST.len(), 157);
     }
 
     #[test]
@@ -2059,7 +2062,8 @@ mod tests {
              callout_capture callout_extra callout_info callout_none callout_no_where dfa expand \
              find_limits find_limits_noheap framesize fullbincode getall global heapframes_size \
              hex info jitfast jitverify mark memory newline null_context null_replacement \
-             null_subject null_substitute_match_data posix posix_nosub push pushcopy \
+             null_subject null_substitute_buffer null_substitute_match_data posix posix_nosub \
+             push pushcopy \
              pushtablescopy startchar substitute_callout substitute_case_callout \
              substitute_extended substitute_literal substitute_matched \
              substitute_overflow_length substitute_replacement_only substitute_unknown_unset \

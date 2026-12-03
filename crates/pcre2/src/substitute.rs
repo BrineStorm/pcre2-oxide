@@ -1098,7 +1098,10 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
     /// like the replacement itself.
     fn expand<D: Results<U> + ?Sized>(&mut self, match_data: &D) -> Result<(), Failure> {
         let replacement = self.rview;
+        // A `\Q` that no `\E` ends stops at the end of its replacement,
+        // pcre2_substitute.c, escaped_literal.
         self.forcecase = NO_CASE;
+        self.escaped_literal = false;
         if self.option(PCRE2_SUBSTITUTE_LITERAL) {
             return self.put(self.replacement);
         }
@@ -1233,6 +1236,11 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
             let (start, end) = (match_data.ovector()[0], match_data.ovector()[1]);
             if end < start || start < start_offset {
                 return Err(PCRE2_ERROR_BADSUBSPATTERN.into());
+            }
+            // A match never ends past the subject. The original checks it
+            // anyway before it copies the subject up to the match.
+            if end > subject.len() {
+                return Err(PCRE2_ERROR_INTERNAL.into());
             }
             // Each match must end after the one before, or be an empty
             // one at the end of a match that was not empty. Otherwise the
@@ -1399,8 +1407,8 @@ fn check_existing_match<U: CodeUnit, D: Results<U> + ?Sized>(
 /// The options are those of a match and the `PCRE2_SUBSTITUTE_` ones.
 /// With `PCRE2_SUBSTITUTE_MATCHED` the match data has a match of the same
 /// pattern and subject, which is the first one to be replaced. That match
-/// data is left as it is. Any other match data gets the result of the
-/// last match, and the return code of the substitution.
+/// data is left as it is. Any other match data is left as its last match
+/// left it.
 #[allow(clippy::too_many_arguments)]
 pub fn substitute<U: CodeUnit, P: Compiled<U> + ?Sized>(
     code: &P,
@@ -1648,9 +1656,7 @@ fn substitute_in<
             failure.rc
         }
     };
-    if let Target::External(block) = target {
-        block.set_rc(rc);
-    }
+    // The block of the caller stays as the last match left it.
     rc
 }
 
@@ -1845,10 +1851,10 @@ mod tests {
     }
 
     #[test]
-    fn a_quote_without_an_end_stays_for_the_next_match() {
+    fn a_quote_without_an_end_ends_with_its_replacement() {
         assert_eq!(
             sub(b"a", b"aa", GLOBAL | EXTENDED, b"x\\Q$1"),
-            done(2, b"x$1x\\Q$1")
+            done(2, b"x$1x$1")
         );
     }
 
@@ -1974,17 +1980,17 @@ mod tests {
     }
 
     #[test]
-    fn a_match_data_of_the_caller_gets_the_last_match_and_the_count() {
+    fn a_match_data_of_the_caller_keeps_what_the_last_match_left() {
         let code = compile(b"a(.)", 0, None).unwrap();
         let mut data = MatchData::from_pattern(&code);
         let mut buffer = [0; 32];
         let mut length = 0;
-        let mut run = |replacement: &[u8], data: &mut MatchData| {
+        let mut run = |replacement: &[u8], options, data: &mut MatchData| {
             let rc = substitute(
                 &code,
                 b"abac",
                 0,
-                0,
+                options,
                 Some(data),
                 None,
                 replacement,
@@ -1993,12 +1999,16 @@ mod tests {
             );
             (rc, length, buffer)
         };
-        let (rc, length, buffer) = run(b"$1", &mut data);
+        let (rc, length, buffer) = run(b"$1", 0, &mut data);
         assert_eq!((rc, &buffer[..length]), (1, &b"bac"[..]));
-        assert_eq!((data.rc(), data.ovector()), (1, &[0, 2, 1, 2][..]));
-        let (rc, length, _) = run(b"$", &mut data);
+        assert_eq!((data.rc(), data.ovector()), (2, &[0, 2, 1, 2][..]));
+        let (rc, length, _) = run(b"$", 0, &mut data);
         assert_eq!((rc, length), (PCRE2_ERROR_BADREPLACEMENT, 1));
-        assert_eq!(data.rc(), PCRE2_ERROR_BADREPLACEMENT);
+        assert_eq!((data.rc(), data.ovector()), (2, &[0, 2, 1, 2][..]));
+        // A global substitution ends with a match that fails.
+        let (rc, length, buffer) = run(b"$1", PCRE2_SUBSTITUTE_GLOBAL, &mut data);
+        assert_eq!((rc, &buffer[..length]), (2, &b"bc"[..]));
+        assert_eq!(data.rc(), PCRE2_ERROR_NOMATCH);
     }
 
     #[test]

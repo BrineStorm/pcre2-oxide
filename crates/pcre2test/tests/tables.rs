@@ -37,13 +37,8 @@ fn original_rows(source: &str) -> Vec<Vec<String>> {
             };
             Some(fields(&row))
         })
-        .filter(|row| !PENDING.contains(&row[0].as_str()))
         .collect()
 }
-
-/// The modifiers and control bits of the next version of the original that
-/// the port does not have yet.
-const PENDING: &[&str] = &["\"null_substitute_buffer\"", "CTL2_NULL_SUBSTITUTE_BUFFER"];
 
 /// The rows of `MODLIST` in modifiers.rs.
 fn port_rows(source: &str) -> Vec<Vec<String>> {
@@ -119,9 +114,6 @@ fn control_bits(source: &str, prefix: &str, end_of_name: char) -> BTreeMap<Strin
                 return None;
             }
             let (name, rest) = definition.split_once(end_of_name)?;
-            if PENDING.contains(&name) {
-                return None;
-            }
             let hex = rest.split("0x").nth(1)?;
             let digits: String = hex
                 .chars()

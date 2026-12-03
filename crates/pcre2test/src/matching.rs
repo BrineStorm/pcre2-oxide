@@ -328,11 +328,11 @@ impl<U: CodeUnit> Session<'_, U> {
                 let ovector = self.match_data.ovector().to_vec();
                 let mark = self.match_data.mark(&code).map(<[U]>::to_vec);
                 self.show_partial(text, &ovector, utf, mark.as_deref());
-                if !self.copy_and_get(&code, matched_text, utf, 1) {
-                    return Outcome::Abend;
-                }
                 if control2 & CTL2_ALLVECTOR != 0 {
                     self.show_ovector(&ovector);
+                }
+                if !self.copy_and_get(&code, matched_text, utf, 1) {
+                    return Outcome::Abend;
                 }
                 break;
             } else {
@@ -634,7 +634,7 @@ impl<U: CodeUnit> Session<'_, U> {
     /// Shows the captured strings that the copy and get modifiers ask for,
     /// by number, by name and as a list, `copy_and_get()`. Returns false
     /// when an error has no message.
-    fn copy_and_get(
+    pub(crate) fn copy_and_get(
         &mut self,
         code: &TestCode<U>,
         subject: &[U],
