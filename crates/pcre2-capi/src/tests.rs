@@ -1434,6 +1434,70 @@ fn posix_functions_use_the_blocks_of_the_library() {
     }
 }
 
+/// The POSIX functions refuse null arguments and unknown flags with
+/// `REG_INVARG`, pcre2posix.c.
+#[test]
+fn posix_functions_refuse_bad_arguments() {
+    use crate::exports::posix;
+    use crate::posix::RegexT;
+    use pcre2_oxide::raw::posix::{RegMatch, REG_ICASE, REG_INVARG, REG_NOTBOL, REG_PEND};
+    // SAFETY: the blocks live through the test, and each is freed once.
+    unsafe {
+        let pattern = c"ab".as_ptr();
+        assert_eq!(posix::regcomp(ptr::null_mut(), pattern, 0), REG_INVARG);
+        posix::regfree(ptr::null_mut());
+
+        // A refused call clears the block, and so leaves nothing to free.
+        let mut regex: RegexT = std::mem::zeroed();
+        regex.re_nsub = 9;
+        regex.re_erroffset = 9;
+        regex.re_cflags = 9;
+        assert_eq!(posix::regcomp(&mut regex, ptr::null(), 0), REG_INVARG);
+        assert!(regex.re_pcre2_code.is_null() && regex.re_match_data.is_null());
+        assert_eq!(
+            (regex.re_nsub, regex.re_erroffset, regex.re_cflags),
+            (0, usize::MAX, 0)
+        );
+        assert_eq!(posix::regcomp(&mut regex, pattern, REG_NOTBOL), REG_INVARG);
+        assert_eq!(posix::regcomp(&mut regex, pattern, 1 << 20), REG_INVARG);
+        assert!(regex.re_pcre2_code.is_null());
+
+        // With `REG_PEND` the end is needed and may not come before the
+        // start. Without it, the end is cleared.
+        regex.re_endp = ptr::null();
+        assert_eq!(posix::regcomp(&mut regex, pattern, REG_PEND), REG_INVARG);
+        regex.re_endp = pattern.wrapping_sub(1);
+        assert_eq!(posix::regcomp(&mut regex, pattern, REG_PEND), REG_INVARG);
+        assert_eq!(posix::regcomp(&mut regex, pattern, 0), 0);
+        assert!(regex.re_endp.is_null());
+
+        let mut matches = [RegMatch { rm_so: 0, rm_eo: 0 }; 1];
+        let string = c"xab".as_ptr();
+        assert_eq!(
+            posix::regexec(ptr::null(), string, 1, matches.as_mut_ptr(), 0),
+            REG_INVARG
+        );
+        assert_eq!(
+            posix::regexec(&regex, string, 1, matches.as_mut_ptr(), REG_ICASE),
+            REG_INVARG
+        );
+        assert_eq!(
+            posix::regexec(&regex, string, 1, matches.as_mut_ptr(), 0),
+            0
+        );
+        assert_eq!(matches[0], RegMatch { rm_so: 1, rm_eo: 3 });
+        // A block with only one of the two parts is refused.
+        let match_data = regex.re_match_data;
+        regex.re_match_data = ptr::null_mut();
+        assert_eq!(
+            posix::regexec(&regex, string, 0, ptr::null_mut(), 0),
+            REG_INVARG
+        );
+        regex.re_match_data = match_data;
+        posix::regfree(&mut regex);
+    }
+}
+
 /// The allocator of Rust for the tests, which counts the requests of each
 /// thread.
 pub(crate) struct Counting;
