@@ -277,11 +277,9 @@ fn partial_matches_go_on_in_a_restart() {
 }
 
 #[test]
-fn restart_may_have_more_states_than_a_list_has_room_for() {
-    // The original checks the count of a restart against the room of both
-    // lists together and reads the states from the start of the second
-    // one. In 23 integers each list has room for 3 states, and a fourth
-    // one still ends inside the workspace.
+fn restart_has_no_more_states_than_a_list_has_room_for() {
+    // The count of a restart is checked against the room of one list. In
+    // 23 integers each list has room for 3 states, in 26 and 29 for 4.
     let code = compile(b"abcdef", 0, None).unwrap();
     let mut data = MatchData::new(10);
     let restart = |workspace: &mut [i32], data: &mut MatchData| {
@@ -289,11 +287,11 @@ fn restart_may_have_more_states_than_a_list_has_room_for() {
     };
     for (size, count, rc) in [
         (23, 3, 1),
-        (23, 4, 1),
-        (29, 5, 1),
-        // The values the original reads past the workspace for.
-        (23, 5, PCRE2_ERROR_DFA_BADRESTART),
+        (26, 4, 1),
+        (29, 4, 1),
+        (23, 4, PCRE2_ERROR_DFA_BADRESTART),
         (26, 5, PCRE2_ERROR_DFA_BADRESTART),
+        (29, 5, PCRE2_ERROR_DFA_BADRESTART),
     ] {
         let mut workspace = vec![0; size];
         let partial = dfa_match(
