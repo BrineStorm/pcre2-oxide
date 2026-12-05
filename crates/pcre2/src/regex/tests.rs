@@ -723,6 +723,7 @@ mod callouts {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "a panic aborts in wasm")]
     fn a_panic_in_a_callout_leaves_the_regex_usable() {
         let armed = Arc::new(AtomicBool::new(true));
         let trap = Arc::clone(&armed);

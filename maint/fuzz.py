@@ -135,7 +135,11 @@ ESCAPES = ["\\", "`", "!", "%", ""]
 
 def random_pattern(rng, utf, depth=0):
     """A random pattern, mostly valid, sometimes broken."""
-    atoms = ATOMS + (UNICODE_ATOMS if utf else [])
+    # \C in UTF mode can stop inside a character, and the original then reads
+    # past it with undefined results (pcre2pattern, "Matching a single code
+    # unit"): its own pcre2test crashes on such cases, and Linux and Windows
+    # builds give different answers.
+    atoms = [a for a in ATOMS if a != "\\C"] + UNICODE_ATOMS if utf else ATOMS
     parts = []
     for _ in range(rng.randint(1, 4 - depth)):
         if depth < 2 and rng.random() < 0.25:
