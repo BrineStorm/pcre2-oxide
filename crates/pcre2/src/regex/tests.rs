@@ -492,7 +492,7 @@ fn debug_leaves_out_the_subject() {
 }
 
 #[test]
-#[cfg_attr(target_family = "wasm", ignore = "a panic aborts in wasm")]
+#[cfg_attr(panic = "abort", ignore = "a panic aborts the tests")]
 fn a_panic_leaves_the_pattern_usable() {
     let regex = Regex::new("a").unwrap();
     let result = std::panic::catch_unwind(|| {
@@ -723,7 +723,7 @@ mod callouts {
     }
 
     #[test]
-    #[cfg_attr(target_family = "wasm", ignore = "a panic aborts in wasm")]
+    #[cfg_attr(panic = "abort", ignore = "a panic aborts the tests")]
     fn a_panic_in_a_callout_leaves_the_regex_usable() {
         let armed = Arc::new(AtomicBool::new(true));
         let trap = Arc::clone(&armed);

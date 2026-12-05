@@ -181,7 +181,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(target_family = "wasm", ignore = "a panic aborts in wasm")]
+    #[cfg_attr(panic = "abort", ignore = "a panic aborts the tests")]
     fn a_search_uses_its_block_in_place_and_after_a_panic() {
         let code = Arc::new(compile(b"a", 0, None).unwrap());
         let pool = Pool::new(code);

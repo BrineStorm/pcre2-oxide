@@ -37,6 +37,7 @@ import datetime
 import os
 import pathlib
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -135,11 +136,7 @@ ESCAPES = ["\\", "`", "!", "%", ""]
 
 def random_pattern(rng, utf, depth=0):
     """A random pattern, mostly valid, sometimes broken."""
-    # \C in UTF mode can stop inside a character, and the original then reads
-    # past it with undefined results (pcre2pattern, "Matching a single code
-    # unit"): its own pcre2test crashes on such cases, and Linux and Windows
-    # builds give different answers.
-    atoms = [a for a in ATOMS if a != "\\C"] + UNICODE_ATOMS if utf else ATOMS
+    atoms = ATOMS + (UNICODE_ATOMS if utf else [])
     parts = []
     for _ in range(rng.randint(1, 4 - depth)):
         if depth < 2 and rng.random() < 0.25:
@@ -158,6 +155,20 @@ def random_pattern(rng, utf, depth=0):
         # A broken pattern tests the error codes and offsets.
         cut = rng.randrange(len(pattern) + 1)
         pattern = pattern[:cut] + rng.choice("()[]{}\\*+?|") + pattern[cut:]
+    return pattern
+
+
+def without_c_walk(pattern, utf, width=8):
+    r"""The pattern with . for \C when \C and a back reference meet in UTF-8 or UTF-16.
+
+    There \C can leave a group that ends before it starts. A repeated back
+    reference to it walks past the end of the subject, and the original reads
+    the memory after it until its match limit, or crashes, or hangs on a
+    caseless reference. The port stops at the end, as STATUS.md lists among
+    its deliberate differences. In UTF-32 \C matches a whole character.
+    """
+    if utf and width != 32 and re.search(r"\\[1-9]", pattern):
+        return pattern.replace("\\C", ".")
     return pattern
 
 
@@ -187,7 +198,7 @@ def random_posix(rng):
     for flag in REG_EXEC_FLAGS:
         if rng.random() < 0.07:
             eflags |= flag
-    pattern = random_pattern(rng, utf).encode("utf-8")
+    pattern = without_c_walk(random_pattern(rng, utf), utf).encode("utf-8")
     units = SUBJECT_UNITS if utf else SUBJECT_UNITS[:9]
     subject = "".join(rng.choice(units) for _ in range(rng.randint(0, 12))).encode("utf-8")
     so, eo = -1, -1
@@ -218,7 +229,7 @@ ASTRAL = ["\U0001F600", "\U0001F1E6", "\U00010000", "\U0010FFFF", "\U0001D11E"]
 
 
 def random_wide(rng, width):
-    copts, pattern, mopts, subject = random_match(rng)
+    copts, pattern, mopts, subject = random_match(rng, width)
     utf = copts & UTF != 0
     text, subject_text = pattern.decode("utf-8"), subject.decode("utf-8", "replace")
     if utf and rng.random() < 0.4:
@@ -270,7 +281,7 @@ def random_case(rng, wide=False):
     return random_match(rng)
 
 
-def random_match(rng):
+def random_match(rng, width=8):
     utf = rng.random() < 0.4
     copts = UTF | (UCP if rng.random() < 0.5 else 0) if utf else 0
     for option in COMPILE_OPTIONS:
@@ -282,7 +293,7 @@ def random_match(rng):
             mopts |= option
     if mopts & 0x30 == 0x30:
         mopts &= ~0x10
-    pattern = random_pattern(rng, utf).encode("utf-8")
+    pattern = without_c_walk(random_pattern(rng, utf), utf, width).encode("utf-8")
     units = SUBJECT_UNITS if utf else SUBJECT_UNITS[:9]
     subject = "".join(rng.choice(units) for _ in range(rng.randint(0, 12))).encode("utf-8")
     if not utf and rng.random() < 0.2:

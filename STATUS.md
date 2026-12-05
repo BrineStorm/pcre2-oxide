@@ -116,6 +116,10 @@ check the fixes.
 - A match after `\C` in UTF can end before the offset where its search started. The
   original asserts that this never happens. The global search of the port ends there,
   where it would go back.
+- After `\C` in UTF-8 or UTF-16 a group can end before it starts. A repeated back reference
+  to it moves the position past the end of the subject, and the port stops there with the
+  error of the match limit. The original reads on past the subject until its limit and can
+  match there.
 - The bytes of padding between the names and the lists of characters are zero. The
   original leaves them as the memory had them.
 - `regexec()` with `REG_STARTEND` and a negative or reversed range returns `REG_INVARG`.
