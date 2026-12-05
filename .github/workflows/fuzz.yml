@@ -1,16 +1,16 @@
 name: Fuzz
 
-# Compares the port with the original on random cases once a night. The run
-# is short and on Linux alone, so it stays well inside the free minutes of a
-# private repository.
+# Compares the port with the original on random cases for three hours every
+# six hours. One Linux runner at half of the day leaves the other slots of the
+# account to other projects.
 on:
   schedule:
-    - cron: "17 3 * * *"
+    - cron: "17 3,9,15,21 * * *"
   workflow_dispatch:
     inputs:
       minutes:
         description: Minutes of fuzzing
-        default: "25"
+        default: "170"
 
 concurrency:
   group: fuzz
@@ -23,7 +23,7 @@ env:
 jobs:
   fuzz:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 200
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -48,7 +48,7 @@ jobs:
           cp -a build/libpcre2-*.so* original/
       - run: cargo build --bin pcre2fuzz
       - name: Fuzz
-        run: python3 maint/fuzz.py original/libpcre2-8.so.0 --minutes "${{ inputs.minutes || '25' }}" --busy --always
+        run: python3 maint/fuzz.py original/libpcre2-8.so.0 --minutes "${{ inputs.minutes || '170' }}" --busy --always
       - name: Summary
         if: always()
         run: tail -n 3 target/fuzz/log.txt || true

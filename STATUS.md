@@ -62,7 +62,7 @@ EBCDIC.
   `maint/original_driver.py`, checks the other options against the test program of the
   original.
 - `maint/fuzz.py` compares random cases with the libraries of the original in the three
-  widths, and the workflow `fuzz.yml` does it each night on Linux. `tests/regressions.txt`, written by `maint/regressions.py`, collects the cases of
+  widths, and the workflow `fuzz.yml` does it on Linux for three hours every six hours. `tests/regressions.txt`, written by `maint/regressions.py`, collects the cases of
   reviews and fuzzing.
 - `fuzz/` has libFuzzer targets for compilation, both matchers and substitution, and the
   workflow `cflite.yml` runs them each night through ClusterFuzzLite.
