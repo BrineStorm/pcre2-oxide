@@ -13,6 +13,7 @@ mod internals;
 mod lengths;
 mod matching;
 mod memory;
+mod native;
 mod oracle;
 mod packaging;
 mod printint;

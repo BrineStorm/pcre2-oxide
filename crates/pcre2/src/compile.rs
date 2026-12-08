@@ -46,10 +46,11 @@ use crate::internal::{
 };
 use crate::memory::{Block, Heap, Memory};
 use crate::newline::Newline;
+use crate::r#match::native::NativeCode;
 use crate::reader;
 use crate::tables::{Tables, DEFAULT_TABLES};
 use crate::ucd::ucd_othercase;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// The option bits that are allowed together with `PCRE2_LITERAL`.
 const PUBLIC_LITERAL_COMPILE_OPTIONS: u32 = PCRE2_ANCHORED
@@ -200,6 +201,9 @@ pub struct Code<U: CodeUnit = u8, M: Memory = Heap> {
     /// The memory functions of the block, which a copy takes its own from.
     memory: M,
     layout: Layout,
+    /// The native code of the pattern, which a match runs in place of the
+    /// engine of the frames where it covers the match.
+    native: OnceLock<NativeCode>,
 }
 
 // A pattern in the memory of Rust can go to another thread and be shared
@@ -315,6 +319,7 @@ impl<U: CodeUnit, M: Memory> Code<U, M> {
             block,
             memory: memory.clone(),
             layout,
+            native: OnceLock::new(),
         })
     }
 
@@ -348,6 +353,7 @@ impl<U: CodeUnit, M: Memory> Code<U, M> {
             block,
             memory: self.memory.clone(),
             layout: self.layout,
+            native: OnceLock::new(),
         })
     }
 
@@ -366,6 +372,22 @@ impl<U: CodeUnit, M: Memory> Code<U, M> {
     #[doc(hidden)]
     pub fn allow_invalid_utf(&mut self) {
         self.header.overall_options |= PCRE2_MATCH_INVALID_UTF;
+        self.native = OnceLock::new();
+    }
+
+    /// Gives the pattern native code, made from its program, which
+    /// `pcre2_jit_compile()` does in the original. A pattern keeps the
+    /// first native code that it gets, and a copy has none, as with JIT
+    /// code of the original. Returns whether the pattern has this code.
+    #[doc(hidden)]
+    pub fn set_native(&self, native: NativeCode) -> bool {
+        native.fits(&self.real_code()) && self.native.set(native).is_ok()
+    }
+
+    /// Whether the pattern has native code.
+    #[doc(hidden)]
+    pub fn has_native(&self) -> bool {
+        self.native.get().is_some()
     }
 
     /// The contents of the compiled pattern, for the code that reads it.
@@ -395,6 +417,8 @@ impl<U: CodeUnit, M: Memory> Code<U, M> {
     /// compiled pattern as the one of the original does.
     #[doc(hidden)]
     pub fn header_mut(&mut self) -> &mut Header {
+        // A change of the header may leave the native code behind.
+        self.native = OnceLock::new();
         &mut self.header
     }
 
@@ -458,6 +482,7 @@ impl<U: CodeUnit> Code<U> {
             block,
             memory: Heap,
             layout,
+            native: OnceLock::new(),
         }
     }
 }
@@ -605,12 +630,24 @@ pub trait Compiled<U: CodeUnit> {
     /// The contents of the compiled pattern.
     #[doc(hidden)]
     fn real_code(&self) -> RealCode<'_, U>;
+
+    /// The native code of the pattern.
+    #[doc(hidden)]
+    #[inline]
+    fn native(&self) -> Option<&NativeCode> {
+        None
+    }
 }
 
 impl<U: CodeUnit, M: Memory> Compiled<U> for Code<U, M> {
     #[inline]
     fn real_code(&self) -> RealCode<'_, U> {
         Code::real_code(self)
+    }
+
+    #[inline]
+    fn native(&self) -> Option<&NativeCode> {
+        self.native.get()
     }
 }
 
@@ -628,6 +665,11 @@ macro_rules! compiled_through {
             #[inline]
             fn real_code(&self) -> RealCode<'_, U> {
                 (**self).real_code()
+            }
+
+            #[inline]
+            fn native(&self) -> Option<&NativeCode> {
+                (**self).native()
             }
         }
     )*};

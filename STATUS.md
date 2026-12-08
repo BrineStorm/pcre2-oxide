@@ -84,7 +84,18 @@ those of a build for Windows, and the sizes of match contexts there are those of
 Version 0.1.2 of `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and
 `pcre2-oxide-sys-cdylib` is on crates.io, with the tag `v0.1.2` and a release archive of
 `pcre2.dll` and `pcre2grep.exe` on GitHub. It follows PCRE2 10.49, and the next version
-is 0.1.3, which follows 10.50. The queue is empty.
+is 0.1.3, which follows 10.50.
+
+Native code for the common patterns of 8 bits, in the crate `pcre2-oxide-jit` on Cranelift:
+
+1. Done. The program of a pattern, and the hook through which native code runs each try.
+2. The crate, its executable memory and `JitExt`.
+3. Code for single characters, classes, anchors, ``, the end and the limits.
+4. Code for repeats and their backtracking points.
+5. Code for groups, alternatives and captures.
+6. The test driver runs the test files with native code.
+7. Fuzzing with native code.
+8. Speed against the JIT of the original.
 
 Every step ends with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
 `cargo test` and `maint/original_memory.py --check` on the release build of `pcre2.dll`, and

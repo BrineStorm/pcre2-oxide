@@ -2,8 +2,13 @@
 //! reads pcre2_internal.h. They are no part of the public interface.
 
 pub use crate::compile::{Header, RealCode};
+pub use crate::match_data::{Word, WORD_BYTES};
 pub use crate::name_table::NameTable;
 pub use crate::opcodes::*;
+pub use crate::r#match::native::{
+    Attempt, FrameStack, Native, NativeCode, NATIVE_MATCH, NATIVE_NOMATCH,
+};
+pub use crate::r#match::program::{Inst, Item, Program, RepMode, NONE, UNLIMITED};
 pub use crate::serialize::{decoded_header_fits, serialized_data_count, serialized_data_header};
 pub use crate::tables::DEFAULT_TABLES;
 

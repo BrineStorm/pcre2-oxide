@@ -8,6 +8,8 @@ pub(crate) mod engine;
 mod frame;
 mod groups;
 mod hot;
+pub(crate) mod native;
+pub(crate) mod program;
 pub(crate) mod property;
 mod recurse;
 mod reference;
@@ -420,6 +422,14 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         Some(prepared) => (prepared.first_look, prepared.one_branch),
         None => first_look(re.code),
     };
+    // Native code runs each try where it covers the pattern and the
+    // match. It keeps the captures at the start of the buffer.
+    let native = match code.native() {
+        Some(native) if partial == 0 && options & native::NOT_NATIVE == 0 && native.fits(&re) => {
+            Some(native)
+        }
+        _ => None,
+    };
     let in_place = re.flags & PCRE2_HASACCEPT == 0;
     let first_in_place = in_place && one_branch;
 
@@ -430,6 +440,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         .extend(READY_STEP.max(frame_words))
         .get_mut(..frame_words)
     {
+        Some(first) if native.is_some() => unset_captures(&mut first[..ovec_len]),
         Some(_) if first_in_place => {}
         Some(first) => unset_captures(&mut first[HEADER_WORDS..]),
         None => {
@@ -563,9 +574,12 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             mb.skip_arg_count = 0;
 
             let start = matcher.fails_at_once(start_match);
-            rc = match start.result() {
-                Some(rc) => rc,
-                None => matcher.run(&mut frames, start_match, start),
+            // A try that fails at its first opcodes is counted there,
+            // whichever code would run it.
+            rc = match (start.result(), native) {
+                (Some(rc), _) => rc,
+                (None, Some(native)) => matcher.run_native(native, &mut frames, start_match),
+                (None, None) => matcher.run(&mut frames, start_match, start),
             };
 
             let mb = &mut matcher.mb;
