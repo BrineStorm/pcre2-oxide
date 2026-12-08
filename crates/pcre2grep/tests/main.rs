@@ -130,7 +130,11 @@ fn run(args: &[&str], stdin: &[u8]) -> (String, String, Option<i32>) {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(stdin).unwrap();
+    // pcre2grep may exit on a bad option before it reads its input, and then
+    // the write fails with a broken pipe.
+    if let Err(e) = child.stdin.take().unwrap().write_all(stdin) {
+        assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
+    }
     let output = child.wait_with_output().unwrap();
     (
         String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n"),
