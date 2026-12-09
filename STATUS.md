@@ -89,8 +89,9 @@ is 0.1.3, which follows 10.50.
 Native code for the common patterns of 8 bits, in the crate `pcre2-oxide-jit` on Cranelift:
 
 1. Done. The program of a pattern, and the hook through which native code runs each try.
-2. The crate, its executable memory and `JitExt`.
-3. Code for single characters, classes, anchors, ``, the end and the limits.
+2. Done. The crate, its executable memory and `JitExt`. The pages for AArch64 build
+   but run on no machine of the tests yet.
+3. Code for single characters, classes, anchors, `\b`, the end and the limits.
 4. Code for repeats and their backtracking points.
 5. Code for groups, alternatives and captures.
 6. The test driver runs the test files with native code.
@@ -98,7 +99,7 @@ Native code for the common patterns of 8 bits, in the crate `pcre2-oxide-jit` on
 8. Speed against the JIT of the original.
 
 Every step ends with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
-`cargo test` and `maint/original_memory.py --check` on the release build of `pcre2.dll`, and
+`cargo deny check`, `cargo test` and `maint/original_memory.py --check` on the release build of `pcre2.dll`, and
 `tests/PASSING.txt` loses no test.
 
 ## Deliberate differences

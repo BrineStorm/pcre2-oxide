@@ -1,0 +1,33 @@
+# The checks of the dependencies: advisories, licenses, duplicates and
+# sources. Cranelift and what it pulls in are the only crates from outside.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    # The license of PCRE2 and of this port.
+    "BSD-3-Clause WITH PCRE2-exception",
+    # The bzip2 code in pcre2grep.
+    "bzip2-1.0.6",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
