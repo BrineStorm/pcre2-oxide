@@ -8,8 +8,11 @@ use cranelift_codegen::ir::Function;
 use cranelift_codegen::isa::OwnedTargetIsa;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_codegen::Context;
-use pcre2_oxide::raw::internal::Program;
+use pcre2_oxide::raw::internal::{NativeCode, Program};
+use pcre2_oxide::raw::Code;
 
+use crate::call::JitCode;
+use crate::emit::{self, Newline};
 use crate::exec::ExecMemory;
 use crate::JitError;
 
@@ -57,11 +60,22 @@ pub(crate) fn assemble(isa: &OwnedTargetIsa, func: Function) -> Result<ExecMemor
     ExecMemory::new(&bytes).ok_or(JitError::Memory)
 }
 
-/// The native code of `program`. The emitter of the instructions comes in
-/// the next steps, until then every program stays on the interpreter.
-pub(crate) fn compile(_program: &Program) -> Result<(), JitError> {
-    isa().ok_or(JitError::Unsupported)?;
-    Err(JitError::Unsupported)
+/// Gives `code` the native code of `program`. A program with an
+/// instruction that the emitter does not cover stays on the interpreter.
+#[allow(unsafe_code)]
+pub(crate) fn compile(code: &Code, program: &Program) -> Result<(), JitError> {
+    let isa = isa().ok_or(JitError::Unsupported)?;
+    let convention = u32::from(code.real_code().header.newline_convention);
+    let newline = Newline::of_convention(convention).ok_or(JitError::Unsupported)?;
+    let func = emit::function(isa, program, newline).ok_or(JitError::Unsupported)?;
+    let mem = assemble(isa, func)?;
+    // SAFETY: the emitter made the code from `program`, whose classes the
+    // native code gets.
+    let native = unsafe { JitCode::new(mem, program.classes().into()) };
+    // Another thread may have given the pattern its code first, which is
+    // as good as this one.
+    code.set_native(NativeCode::new(program, Box::new(native)));
+    Ok(())
 }
 
 #[cfg(test)]

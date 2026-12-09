@@ -91,7 +91,9 @@ Native code for the common patterns of 8 bits, in the crate `pcre2-oxide-jit` on
 1. Done. The program of a pattern, and the hook through which native code runs each try.
 2. Done. The crate, its executable memory and `JitExt`. The pages for AArch64 build
    but run on no machine of the tests yet.
-3. Code for single characters, classes, anchors, `\b`, the end and the limits.
+3. Done. Code for single characters, classes, anchors, `\b`, the branches of the whole
+   pattern, the end and the limits, for every newline convention. Patterns with other
+   instructions stay on the interpreter.
 4. Code for repeats and their backtracking points.
 5. Code for groups, alternatives and captures.
 6. The test driver runs the test files with native code.

@@ -35,9 +35,15 @@ use pcre2_oxide::Regex;
     ),
     all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos"))
 ))]
-// Until the emitter of the instructions calls the path to executable
-// memory, only the tests do.
-#[cfg_attr(not(test), allow(dead_code))]
+#[allow(unsafe_code)]
+mod call;
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(windows, target_os = "linux", target_os = "macos")
+    ),
+    all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos"))
+))]
 mod codegen;
 #[cfg(any(
     all(
@@ -46,8 +52,15 @@ mod codegen;
     ),
     all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos"))
 ))]
+mod emit;
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(windows, target_os = "linux", target_os = "macos")
+    ),
+    all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos"))
+))]
 #[allow(unsafe_code)]
-#[cfg_attr(not(test), allow(dead_code))]
 mod exec;
 
 /// Why a pattern got no native code. The pattern still matches through
@@ -119,8 +132,8 @@ impl JitExt for Regex {
     ),
     all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos"))
 ))]
-fn native(_code: &Code, program: &Program) -> Result<(), JitError> {
-    codegen::compile(program)
+fn native(code: &Code, program: &Program) -> Result<(), JitError> {
+    codegen::compile(code, program)
 }
 
 #[cfg(not(any(
