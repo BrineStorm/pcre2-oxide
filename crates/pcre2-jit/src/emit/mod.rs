@@ -16,6 +16,7 @@
 //! stop the original.
 
 mod char;
+mod rep;
 #[cfg(test)]
 mod tests;
 
@@ -48,6 +49,12 @@ enum Resume {
     Fail,
     /// The branch of the whole pattern at an `Alt`.
     OuterNext(u32),
+    /// One more character of the lazy repeat at an instruction.
+    RepMin(u32),
+    /// One character less of the greedy repeat of a character or a type.
+    RepMax(u32),
+    /// One character less of the greedy repeat of a class.
+    RepClass(u32),
 }
 
 /// The state of a try.
@@ -70,8 +77,9 @@ struct Vars {
     buf: Variable,
     cap: Variable,
     hot_limit: Variable,
-    /// The position and the group of the point that backtracking popped.
+    /// The words of the point that backtracking popped.
     rec_eptr: Variable,
+    rec_aux: Variable,
     rec_group: Variable,
 }
 
@@ -164,6 +172,7 @@ pub(crate) fn function(isa: &OwnedTargetIsa, prog: &Program, newline: Newline) -
         cap: var(),
         hot_limit: var(),
         rec_eptr: var(),
+        rec_aux: var(),
         rec_group: var(),
     };
     let blocks = insts.iter().map(|_| b.create_block()).collect();
@@ -202,6 +211,7 @@ fn covered(inst: &Inst) -> bool {
         | Inst::One(_)
         | Inst::Anchor(_)
         | Inst::WordBoundary(_)
+        | Inst::Rep { .. }
         | Inst::OuterBra { .. }
         | Inst::Alt { .. } => true,
         // The end of the whole pattern.
@@ -299,7 +309,7 @@ impl Emitter<'_, '_> {
             let value = self.ctx_load(at);
             self.set(var, value);
         }
-        for var in [self.v.rec_eptr, self.v.rec_group] {
+        for var in [self.v.rec_eptr, self.v.rec_aux, self.v.rec_group] {
             self.set(var, zero);
         }
 
@@ -432,6 +442,12 @@ impl Emitter<'_, '_> {
                 let next = self.next(i)?;
                 self.word_boundary(boundary, next);
             }
+            Inst::Rep {
+                item,
+                mode,
+                min,
+                max,
+            } => self.rep(i, item, mode, min, max)?,
             Inst::OuterBra { next } => {
                 let after = self.next(i)?;
                 let at = if next == NONE {
@@ -517,6 +533,7 @@ impl Emitter<'_, '_> {
         let depth = self.b.ins().iadd_imm_s(depth, -1);
         self.set(self.v.depth, depth);
         self.set(self.v.rec_eptr, eptr);
+        self.set(self.v.rec_aux, aux);
         self.set(self.v.rec_group, group);
         let number = self.b.ins().ushr_imm_u(tag, 1);
         let number = self.b.ins().ireduce(I32, number);
@@ -588,6 +605,9 @@ impl Emitter<'_, '_> {
                 self.set(self.v.eptr, eptr);
                 self.set(self.v.group, group);
                 self.b.ins().jump(after, &[]);
+            }
+            Resume::RepMin(_) | Resume::RepMax(_) | Resume::RepClass(_) => {
+                self.rep_resumption(at)?;
             }
         }
         Some(())

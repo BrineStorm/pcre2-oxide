@@ -94,7 +94,8 @@ Native code for the common patterns of 8 bits, in the crate `pcre2-oxide-jit` on
 3. Done. Code for single characters, classes, anchors, `\b`, the branches of the whole
    pattern, the end and the limits, for every newline convention. Patterns with other
    instructions stay on the interpreter.
-4. Code for repeats and their backtracking points.
+4. Done. Code for repeats of a character, a type or a class, lazy, greedy and possessive,
+   with their backtracking points.
 5. Code for groups, alternatives and captures.
 6. The test driver runs the test files with native code.
 7. Fuzzing with native code.

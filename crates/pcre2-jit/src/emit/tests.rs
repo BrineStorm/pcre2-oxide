@@ -4,7 +4,7 @@ use pcre2_oxide::raw::{
     compile, match_pattern, Code, CompileContext, MatchContext, MatchData, PCRE2_ANCHORED,
     PCRE2_CASELESS, PCRE2_DOLLAR_ENDONLY, PCRE2_ENDANCHORED, PCRE2_ERROR_BADOPTION,
     PCRE2_ERROR_INTERNAL, PCRE2_NOTBOL, PCRE2_NOTEMPTY, PCRE2_NOTEMPTY_ATSTART, PCRE2_NOTEOL,
-    PCRE2_NO_JIT, PCRE2_NO_START_OPTIMIZE,
+    PCRE2_NO_AUTO_POSSESS, PCRE2_NO_JIT, PCRE2_NO_START_OPTIMIZE,
 };
 
 use crate::JitExt;
@@ -96,10 +96,32 @@ const PATTERNS: &[&str] = &[
     "[^a]|^b",
     "(?i)[^b]c",
     r"\B",
+    "a*",
+    "a+b",
+    "a*?b",
+    "a{2,3}?c",
+    "[ab]*c",
+    "[^x]+?x",
+    "(?i)a{2}b",
+    "(?i)a+?B",
+    ".*b",
+    "(?s).*b",
+    ".+?$",
+    r"\d+?\s",
+    r"\w*\b",
+    r"\W{1,2}\w",
+    "a++b",
+    "x?y",
+    r"\C*b",
+    r"\C{2}?b",
+    "a{0,2}",
+    "[a-c]{1,}+",
+    "[^b]{2,}?b|c*",
+    "(?i)[^a]*a",
 ];
 
 #[test]
-fn single_characters_and_anchors_match_as_in_the_interpreter() {
+fn characters_repeats_and_anchors_match_as_in_the_interpreter() {
     let mc = MatchContext::new();
     for newline in NEWLINES {
         for &pattern in PATTERNS {
@@ -109,6 +131,7 @@ fn single_characters_and_anchors_match_as_in_the_interpreter() {
                 PCRE2_CASELESS,
                 PCRE2_ENDANCHORED,
                 PCRE2_NO_START_OPTIMIZE,
+                PCRE2_NO_AUTO_POSSESS,
             ] {
                 let code = code(pattern.as_bytes(), options, newline);
                 for subject in SUBJECTS {
@@ -137,8 +160,22 @@ fn the_limits_stop_the_native_code_where_they_stop_the_interpreter() {
     // the native code, so the subjects let the tries reach later
     // branches.
     for subject in [&b"xxxxxxxxab"[..], b"aaaaaaaaab", b"abababac"] {
-        for pattern in ["ab", "ax|ab", "ax|ay|ab", "a|b|cd", "ab|ac$"] {
-            let code = code(pattern.as_bytes(), PCRE2_NO_START_OPTIMIZE, 2);
+        for pattern in [
+            "ab",
+            "ax|ab",
+            "ax|ay|ab",
+            "a|b|cd",
+            "ab|ac$",
+            "a*b",
+            "a*?b",
+            "[ab]*c",
+            "a+?c|a*b",
+            ".*c",
+            "x*a{2,5}?b",
+            "[^c]*?c",
+        ] {
+            let options = PCRE2_NO_START_OPTIMIZE | PCRE2_NO_AUTO_POSSESS;
+            let code = code(pattern.as_bytes(), options, 2);
             for limit in 0..40 {
                 let mut mc = MatchContext::new();
                 mc.set_match_limit(limit);
@@ -174,22 +211,36 @@ fn random_patterns_match_as_in_the_interpreter() {
         "a", "b", "(?i)a", "[ab]", "[^a]", ".", r"\d", r"\w", r"\s", r"\W", r"\b", r"\B", "^", "$",
         r"\A", r"\z", r"\Z", r"\G", "\n", "\r",
     ];
+    const QUANTIFIERS: &[&str] = &[
+        "*", "+", "?", "*?", "+?", "??", "*+", "++", "{2}", "{1,3}", "{2,}?", "{0,2}+",
+    ];
     const UNITS: &[u8] = b"abAB1 _\n\r\x85-";
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     let mc = MatchContext::new();
-    for _ in 0..400 {
+    for _ in 0..1000 {
         let mut pattern = String::new();
         for k in 0..1 + rng.next() % 6 {
             if k > 0 && rng.next().is_multiple_of(4) {
                 pattern.push('|');
             }
-            pattern.push_str(rng.pick(ATOMS));
+            let atom = rng.pick(ATOMS);
+            pattern.push_str(atom);
+            // A quantifier after an assertion is an error.
+            let assertion = ["^", "$", r"\b", r"\B", r"\A", r"\z", r"\Z", r"\G"].contains(atom);
+            if !assertion && rng.next().is_multiple_of(2) {
+                pattern.push_str(rng.pick(QUANTIFIERS));
+            }
         }
         let newline = 1 + (rng.next() % 6) as u32;
-        let options = *rng.pick(&[0, PCRE2_DOLLAR_ENDONLY, PCRE2_CASELESS]);
+        let options = *rng.pick(&[
+            0,
+            PCRE2_DOLLAR_ENDONLY,
+            PCRE2_CASELESS,
+            PCRE2_NO_AUTO_POSSESS,
+        ]);
         let code = code(pattern.as_bytes(), options, newline);
         for _ in 0..20 {
-            let subject: Vec<u8> = (0..rng.next() % 8).map(|_| *rng.pick(UNITS)).collect();
+            let subject: Vec<u8> = (0..rng.next() % 10).map(|_| *rng.pick(UNITS)).collect();
             let offset = (rng.next() % (subject.len() as u64 + 1)) as usize;
             let moptions = *rng.pick(&[0, PCRE2_NOTBOL, PCRE2_NOTEOL, PCRE2_NOTEMPTY]);
             let what = format!("{pattern:?} nl {newline} opt {options:#x}");

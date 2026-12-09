@@ -58,7 +58,7 @@ fn advance_one(item: Item) -> i64 {
 
 impl Emitter<'_, '_> {
     /// The code unit at a position that is inside the subject.
-    fn unit(&mut self, at: Value) -> Value {
+    pub(super) fn unit(&mut self, at: Value) -> Value {
         let addr = self.b.ins().iadd(self.e.subject, at);
         self.b.ins().uload8(I64, MemFlagsData::trusted(), addr, 0)
     }
@@ -72,7 +72,7 @@ impl Emitter<'_, '_> {
     }
 
     /// A byte of the character tables at a fixed place.
-    fn table_at(&mut self, at: usize) -> Value {
+    pub(super) fn table_at(&mut self, at: usize) -> Value {
         self.b
             .ins()
             .uload8(I64, MemFlagsData::trusted(), self.e.tables, at as i32)
@@ -101,7 +101,7 @@ impl Emitter<'_, '_> {
     }
 
     /// Whether `unit` at `eptr` passes the test of an item alone.
-    fn test_one(&mut self, item: Item, unit: Value, eptr: Value) -> Option<Value> {
+    pub(super) fn test_one(&mut self, item: Item, unit: Value, eptr: Value) -> Option<Value> {
         Some(match item {
             Item::Char(c) => self.b.ins().icmp_imm_u(IntCC::Equal, unit, i64::from(c)),
             // Both sides go to lower case, pcre2_match.c, OP_CHARI.
