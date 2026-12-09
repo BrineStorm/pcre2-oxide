@@ -16,6 +16,7 @@
 //! stop the original.
 
 mod char;
+mod group;
 mod rep;
 #[cfg(test)]
 mod tests;
@@ -30,7 +31,7 @@ use cranelift_codegen::ir::{
 };
 use cranelift_codegen::isa::OwnedTargetIsa;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
-use pcre2_oxide::raw::internal::{Inst, Program, NATIVE_MATCH, NATIVE_NOMATCH, NONE, OP_KET};
+use pcre2_oxide::raw::internal::{Inst, Program, NATIVE_MATCH, NATIVE_NOMATCH};
 use pcre2_oxide::raw::{PCRE2_ERROR_DEPTHLIMIT, PCRE2_ERROR_INTERNAL, PCRE2_ERROR_MATCHLIMIT};
 
 pub(crate) use self::char::Newline;
@@ -49,6 +50,12 @@ enum Resume {
     Fail,
     /// The branch of the whole pattern at an `Alt`.
     OuterNext(u32),
+    /// The branch at an `Alt` of a group without a point of a group.
+    BraNext(u32),
+    /// The branch at an `Alt` of a group with a point of a group.
+    GroupNext(u32),
+    /// The instruction at an index.
+    Goto(u32),
     /// One more character of the lazy repeat at an instruction.
     RepMin(u32),
     /// One character less of the greedy repeat of a character or a type.
@@ -120,11 +127,10 @@ struct Emitter<'p, 'f> {
     room: SigRef,
 }
 
-/// The function of a try of `prog`, or `None` when it has an instruction
-/// that the emitter does not cover or is too large.
+/// The function of a try of `prog`, or `None` when it is too large.
 pub(crate) fn function(isa: &OwnedTargetIsa, prog: &Program, newline: Newline) -> Option<Function> {
     let insts = prog.insts();
-    if insts.len() > MAX_INSTS || !insts.iter().all(covered) || isa.pointer_type() != I64 {
+    if insts.len() > MAX_INSTS || isa.pointer_type() != I64 {
         return None;
     }
     let call_conv = isa.default_call_conv();
@@ -202,24 +208,6 @@ pub(crate) fn function(isa: &OwnedTargetIsa, prog: &Program, newline: Newline) -
     em.b.seal_all_blocks();
     em.b.finalize(isa.frontend_config());
     Some(func)
-}
-
-/// Whether the emitter covers an instruction.
-fn covered(inst: &Inst) -> bool {
-    match *inst {
-        Inst::End
-        | Inst::One(_)
-        | Inst::Anchor(_)
-        | Inst::WordBoundary(_)
-        | Inst::Rep { .. }
-        | Inst::OuterBra { .. }
-        | Inst::Alt { .. } => true,
-        // The end of the whole pattern.
-        Inst::Ket {
-            kind, cap, pops, ..
-        } => kind == OP_KET && cap == 0 && !pops,
-        _ => false,
-    }
 }
 
 impl Emitter<'_, '_> {
@@ -379,14 +367,7 @@ impl Emitter<'_, '_> {
         let rc = self.b.inst_results(call)[0];
         let failed = self.b.ins().icmp_imm_u(IntCC::NotEqual, rc, 0);
         self.branch_if(failed, self.exit, &[BlockArg::Value(rc)]);
-        for (var, at) in [
-            (self.v.buf, off::BUF),
-            (self.v.cap, off::CAP),
-            (self.v.hot_limit, off::HOT_LIMIT),
-        ] {
-            let value = self.ctx_load(at);
-            self.set(var, value);
-        }
+        self.reload_buffer();
         self.limits(depth, true);
         self.b.ins().jump(store, &[]);
 
@@ -406,6 +387,18 @@ impl Emitter<'_, '_> {
                 .store(MemFlagsData::trusted(), value, addr, 8 * k as i32);
         }
         self.set(self.v.top, after);
+    }
+
+    /// The buffer after a call of `room`, which may move it.
+    fn reload_buffer(&mut self) {
+        for (var, at) in [
+            (self.v.buf, off::BUF),
+            (self.v.cap, off::CAP),
+            (self.v.hot_limit, off::HOT_LIMIT),
+        ] {
+            let value = self.ctx_load(at);
+            self.set(var, value);
+        }
     }
 
     /// The match limit, and the depth limit when the depth has reached
@@ -448,28 +441,14 @@ impl Emitter<'_, '_> {
                 min,
                 max,
             } => self.rep(i, item, mode, min, max)?,
-            Inst::OuterBra { next } => {
-                let after = self.next(i)?;
-                let at = if next == NONE {
-                    Resume::Fail
-                } else {
-                    Resume::OuterNext(next)
-                };
-                let eptr = self.get(self.v.eptr);
-                let group = self.get(self.v.group);
-                let zero = self.int(0);
-                self.push(at, eptr, zero, group);
-                self.b.ins().jump(after, &[]);
-            }
-            Inst::Alt { ket, .. } => {
-                let ket = *self.blocks.get(ket as usize)?;
-                self.b.ins().jump(ket, &[]);
-            }
-            Inst::Ket { .. } => {
-                let next = self.next(i)?;
-                self.b.ins().jump(next, &[]);
-            }
-            _ => return None,
+            inst @ (Inst::OuterBra { .. }
+            | Inst::Bra { .. }
+            | Inst::Group { .. }
+            | Inst::Alt { .. }
+            | Inst::Ket { .. }
+            | Inst::BraZero { .. }
+            | Inst::BraMinZero { .. }
+            | Inst::SkipZero { .. }) => self.group_inst(i, inst)?,
         }
         Some(())
     }
@@ -587,24 +566,8 @@ impl Emitter<'_, '_> {
             Resume::Fail => {
                 self.b.ins().jump(self.back, &[]);
             }
-            // The next branch of the whole pattern, `GROUPLOOP` at depth 0.
-            Resume::OuterNext(alt) => {
-                let Inst::Alt { next, .. } = *self.prog.insts().get(alt as usize)? else {
-                    return None;
-                };
-                let after = self.next(alt as usize)?;
-                let eptr = self.get(self.v.rec_eptr);
-                let group = self.get(self.v.rec_group);
-                let then = if next == NONE {
-                    Resume::Fail
-                } else {
-                    Resume::OuterNext(next)
-                };
-                let zero = self.int(0);
-                self.push(then, eptr, zero, group);
-                self.set(self.v.eptr, eptr);
-                self.set(self.v.group, group);
-                self.b.ins().jump(after, &[]);
+            Resume::OuterNext(_) | Resume::BraNext(_) | Resume::GroupNext(_) | Resume::Goto(_) => {
+                self.group_resumption(at)?
             }
             Resume::RepMin(_) | Resume::RepMax(_) | Resume::RepClass(_) => {
                 self.rep_resumption(at)?;

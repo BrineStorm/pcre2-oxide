@@ -129,8 +129,9 @@ pub trait FrameStack {
     fn grow_depth(&self) -> usize;
 
     /// Makes the room for `words` words at `top`, and grows the buffer
-    /// when a point at `depth` reaches `grow_depth()`. The words in use are
-    /// the first `top` ones. Fails with the error of the heap limit or of
+    /// when a point at `depth` reaches `grow_depth()`. A depth of 0 is the
+    /// record of a capture, which is no point. The words in use are the
+    /// first `top` ones. Fails with the error of the heap limit or of
     /// memory.
     fn room(&mut self, depth: usize, top: usize, words: usize) -> Result<(), i32>;
 }
@@ -155,7 +156,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> FrameStack for MatcherFrames<'_, '_, U
     }
 
     fn room(&mut self, depth: usize, top: usize, words: usize) -> Result<(), i32> {
-        if depth >= self.grow_depth() {
+        if depth > 0 && depth >= self.grow_depth() {
             let n = depth.saturating_mul(self.matcher.frame_words);
             self.matcher.grow_with(self.frames, n, top)?;
         }

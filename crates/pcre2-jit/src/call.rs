@@ -31,9 +31,9 @@ pub(crate) const F_EMPTY_FAILS: u64 = 8;
 /// A match ends at the end of the subject, `PCRE2_ENDANCHORED`.
 pub(crate) const F_END_ANCHORED: u64 = 16;
 
-/// The callback that makes room for a point at `top`, at a depth of
-/// points: `room(ctx, depth, top)`. Returns 0, or the error that ends the
-/// match.
+/// The callback that makes room for a record at `top`, at a depth of
+/// points, or 0 for the record of a capture: `room(ctx, depth, top)`.
+/// Returns 0, or the error that ends the match.
 pub(crate) type Room = extern "C" fn(*mut Ctx, usize, usize) -> i32;
 
 /// What a try passes to the native code. Every field is a word, so the

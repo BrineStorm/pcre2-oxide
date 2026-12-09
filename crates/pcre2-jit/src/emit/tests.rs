@@ -13,43 +13,58 @@ use crate::JitExt;
 const NEWLINES: std::ops::RangeInclusive<u32> = 1..=6;
 
 fn code(pattern: &[u8], options: u32, newline: u32) -> Code {
+    let code = try_code(pattern, options, newline);
+    code.unwrap_or_else(|| panic!("{} has no native code", String::from_utf8_lossy(pattern)))
+}
+
+/// The pattern with native code, or `None` when its program has an opcode
+/// that only the interpreter runs.
+fn try_code(pattern: &[u8], options: u32, newline: u32) -> Option<Code> {
     let mut cc = CompileContext::new();
     assert_eq!(cc.set_newline(newline), 0);
     let code = compile(pattern, options, Some(&cc)).unwrap();
-    assert_eq!(code.jit(), Ok(()), "{}", String::from_utf8_lossy(pattern));
-    assert!(code.is_jit());
-    code
+    match code.jit() {
+        Ok(()) => code.is_jit().then_some(code),
+        Err(crate::JitError::Unsupported) => None,
+        Err(e) => panic!("{}: {e}", String::from_utf8_lossy(pattern)),
+    }
 }
 
 /// The return code and the ovector of a match, with the text that the
 /// match looked at, as `allusedtext` of pcre2test shows it.
-fn run(code: &Code, subject: &[u8], offset: usize, options: u32, mc: &MatchContext) -> String {
+fn run(
+    code: &Code,
+    subject: &[u8],
+    offset: usize,
+    options: u32,
+    mc: &MatchContext,
+) -> (i32, String) {
     let mut data = MatchData::from_pattern(code);
     let rc = match_pattern(code, subject, offset, options, &mut data, Some(mc));
     let ov = data.ovector();
     let used = (data.leftchar(), data.rightchar());
-    // A bad option would make every comparison pass.
-    assert!(
-        rc != PCRE2_ERROR_BADOPTION && rc != PCRE2_ERROR_INTERNAL,
-        "{rc}"
-    );
-    if rc > 0 {
+    let text = if rc > 0 {
         format!("{rc} {:?} used {used:?}", &ov[..2 * rc as usize])
     } else {
         format!("{rc}")
-    }
+    };
+    (rc, text)
 }
 
 /// Fails when the native code and the interpreter disagree on a subject.
 fn same(code: &Code, subject: &[u8], offset: usize, options: u32, mc: &MatchContext, what: &str) {
-    let native = run(code, subject, offset, options, mc);
-    let interp = run(code, subject, offset, options | PCRE2_NO_JIT, mc);
-    assert_eq!(
-        native,
-        interp,
+    let (rc, native) = run(code, subject, offset, options, mc);
+    let (_, interp) = run(code, subject, offset, options | PCRE2_NO_JIT, mc);
+    let case = format!(
         "{what} on {:?} at {offset} with {options:#x}",
         String::from_utf8_lossy(subject)
     );
+    // A bad option would make every comparison pass.
+    assert!(
+        rc != PCRE2_ERROR_BADOPTION && rc != PCRE2_ERROR_INTERNAL,
+        "{rc} for {case}"
+    );
+    assert_eq!(native, interp, "{case}");
 }
 
 const SUBJECTS: &[&[u8]] = &[
@@ -118,6 +133,28 @@ const PATTERNS: &[&str] = &[
     "[a-c]{1,}+",
     "[^b]{2,}?b|c*",
     "(?i)[^a]*a",
+    "(a)",
+    "(a|b)c",
+    "(?:ab|a)c",
+    "(a)|(b)",
+    "(a*)b",
+    "(a|ab)(c|bcd)",
+    "(?:a|b)*c",
+    "(a|b)+?c",
+    "(ab)?c",
+    "(?:ab)??c",
+    "(a){0}b",
+    "((a)|b)+",
+    "(a?)*b",
+    "(?:x|)*y",
+    r"(\w+)\s(\w+)",
+    "(?i)(ab)+",
+    "^(a|b)*$",
+    r"(a)(?:b|c)\b",
+    "(?:)+",
+    "(a|)+?b",
+    "((a)|(b))*?c",
+    "(?:(a)|b){2,3}",
 ];
 
 #[test]
@@ -173,6 +210,11 @@ fn the_limits_stop_the_native_code_where_they_stop_the_interpreter() {
             ".*c",
             "x*a{2,5}?b",
             "[^c]*?c",
+            "(a|b)*c",
+            "(?:a|ab)+c",
+            "(a)(b)?c",
+            "(a*)+?c",
+            "((a)|x)*b",
         ] {
             let options = PCRE2_NO_START_OPTIMIZE | PCRE2_NO_AUTO_POSSESS;
             let code = code(pattern.as_bytes(), options, 2);
@@ -184,6 +226,35 @@ fn the_limits_stop_the_native_code_where_they_stop_the_interpreter() {
                 mc.set_depth_limit(limit);
                 same(&code, subject, 0, 0, &mc, pattern);
             }
+        }
+    }
+}
+
+#[test]
+fn long_subjects_grow_the_buffer_as_in_the_interpreter() {
+    // Each step of these patterns leaves points and the old values of
+    // captures, so the buffer grows on both and the heap limit stops it.
+    let mut subject = b"ab".repeat(2000);
+    subject.extend_from_slice(b"x");
+    for pattern in [
+        "(a)*x",
+        "(?:(a)|b)*x",
+        "((a)(b))*x",
+        "(?:(a)(b)?)+?x",
+        "(a|b)*+y",
+    ] {
+        let Some(code) = try_code(pattern.as_bytes(), 0, 2) else {
+            continue;
+        };
+        for heap in [0, 1, 2, 5, 20, 100, 1000, u32::MAX] {
+            let mut mc = MatchContext::new();
+            mc.set_heap_limit(heap);
+            same(&code, &subject, 0, 0, &mc, pattern);
+        }
+        for depth in [1, 10, 1000, 3000, 5000] {
+            let mut mc = MatchContext::new();
+            mc.set_depth_limit(depth);
+            same(&code, &subject, 0, 0, &mc, pattern);
         }
     }
 }
@@ -215,22 +286,40 @@ fn random_patterns_match_as_in_the_interpreter() {
         "*", "+", "?", "*?", "+?", "??", "*+", "++", "{2}", "{1,3}", "{2,}?", "{0,2}+",
     ];
     const UNITS: &[u8] = b"abAB1 _\n\r\x85-";
-    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
-    let mc = MatchContext::new();
-    for _ in 0..1000 {
+    /// A sequence of atoms, branches and groups, nested up to `depth`.
+    fn sequence(rng: &mut Rng, depth: u32) -> String {
         let mut pattern = String::new();
-        for k in 0..1 + rng.next() % 6 {
-            if k > 0 && rng.next().is_multiple_of(4) {
+        for k in 0..1 + rng.next() % 4 {
+            if k > 0 && rng.next().is_multiple_of(5) {
                 pattern.push('|');
             }
-            let atom = rng.pick(ATOMS);
-            pattern.push_str(atom);
+            let atom = if depth > 0 && rng.next().is_multiple_of(3) {
+                let open = *rng.pick(&["(", "(?:"]);
+                let mut group = format!("{open}{}", sequence(rng, depth - 1));
+                if rng.next().is_multiple_of(3) {
+                    group.push('|');
+                    group.push_str(&sequence(rng, depth - 1));
+                }
+                group.push(')');
+                group
+            } else {
+                rng.pick(ATOMS).to_string()
+            };
             // A quantifier after an assertion is an error.
-            let assertion = ["^", "$", r"\b", r"\B", r"\A", r"\z", r"\Z", r"\G"].contains(atom);
+            let assertion = ["^", "$", r"\b", r"\B", r"\A", r"\z", r"\Z", r"\G"].contains(&&*atom);
+            pattern.push_str(&atom);
             if !assertion && rng.next().is_multiple_of(2) {
                 pattern.push_str(rng.pick(QUANTIFIERS));
             }
         }
+        pattern
+    }
+
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    let mc = MatchContext::new();
+    let mut jitted = 0;
+    for _ in 0..2000 {
+        let pattern = sequence(&mut rng, 2);
         let newline = 1 + (rng.next() % 6) as u32;
         let options = *rng.pick(&[
             0,
@@ -238,7 +327,10 @@ fn random_patterns_match_as_in_the_interpreter() {
             PCRE2_CASELESS,
             PCRE2_NO_AUTO_POSSESS,
         ]);
-        let code = code(pattern.as_bytes(), options, newline);
+        let Some(code) = try_code(pattern.as_bytes(), options, newline) else {
+            continue;
+        };
+        jitted += 1;
         for _ in 0..20 {
             let subject: Vec<u8> = (0..rng.next() % 10).map(|_| *rng.pick(UNITS)).collect();
             let offset = (rng.next() % (subject.len() as u64 + 1)) as usize;
@@ -247,6 +339,8 @@ fn random_patterns_match_as_in_the_interpreter() {
             same(&code, &subject, offset, moptions, &mc, &what);
         }
     }
+    // Possessive groups stay on the interpreter.
+    assert!(jitted > 1500, "only {jitted} patterns have native code");
 }
 
 /// The bytes of a hex string of the corpus, where `-` is the empty

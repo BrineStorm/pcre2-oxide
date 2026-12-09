@@ -96,7 +96,8 @@ Native code for the common patterns of 8 bits, in the crate `pcre2-oxide-jit` on
    instructions stay on the interpreter.
 4. Done. Code for repeats of a character, a type or a class, lazy, greedy and possessive,
    with their backtracking points.
-5. Code for groups, alternatives and captures.
+5. Done. Code for groups, their branches and captures, repeated groups and `?` before a
+   group. Possessive groups stay on the interpreter.
 6. The test driver runs the test files with native code.
 7. Fuzzing with native code.
 8. Speed against the JIT of the original.
