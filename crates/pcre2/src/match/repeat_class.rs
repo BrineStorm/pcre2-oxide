@@ -10,7 +10,7 @@
 use super::engine::*;
 use super::repeat_char::{REPTYPE_MAX, REPTYPE_MIN, REPTYPE_POS, REP_MAX, REP_MIN, REP_TYP};
 use crate::code_unit::CodeUnit;
-use crate::code_unit::{back_char, get_char_len};
+use crate::code_unit::{back_char_to, get_char_len};
 use crate::internal::*;
 use crate::xclass::class_matches;
 
@@ -246,20 +246,16 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// Moves a maximizing class repeat back by one character after a try
     /// that failed. False after the try at the start position, which was
-    /// the last one. The original steps back once more then, with
-    /// `Feptr-- <= Lstart_eptr` and `while (Feptr >= Lstart_eptr)` in
-    /// pcre2_match.c `OP_CLASS`, `OP_XCLASS` and `OP_ECLASS`. Its frame
-    /// returns from one unit before the start, so the start does not
-    /// count as the last character looked at.
+    /// the last one.
     #[inline(always)]
     fn class_back_step(&self, st: &mut Stack<'_>) -> bool {
         let eptr = st.fr().eptr();
-        if eptr <= st.fr().class_repeat().start_eptr() {
-            st.fm().set_eptr(eptr.saturating_sub(1));
+        let start = st.fr().class_repeat().start_eptr();
+        if eptr <= start {
             return false;
         }
         let back = if self.utf {
-            back_char(self.subject, eptr - 1)
+            back_char_to(self.subject, eptr - 1, start)
         } else {
             eptr - 1
         };

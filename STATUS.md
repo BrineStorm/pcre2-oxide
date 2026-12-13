@@ -17,8 +17,11 @@ syntax characters as escapes and keeps an escaped `^` literal. Serialized data w
 is refused, and the padding of a compiled pattern has the bytes of the original. pcre2grep
 refuses numbers of options that do not fit their settings and shows file offsets past 2 GiB.
 UTF-8 has no 5- and 6-byte forms. pcre2grep finds the exact bytes of Unicode newlines and
-refuses surrogates in output escapes. RunGrepTest passes. testinput2, testinput6,
-testinput10, testinput18, testinput20 and testinput24 pass in full. The results of
+refuses surrogates in output escapes. RunGrepTest passes. Every test file passes in full, apart
+from the ones for a French locale. The shortest DFA match goes on through atomic groups, a
+repeat after `\C` does not go back past its start, and a change of case in a substitution
+copies invalid UTF as it is. `tests/original_dfa.txt` and `tests/regressions.txt` have the
+results of 10.50 for these. The results of
 `tests/original_match.txt` for subjects with first bytes from 0xf8 are those of 10.50.
 The C interface gives back the settings of contexts and the subject of the last match, which
 is null for a null subject, and a kept copy of the subject ends with a zero. The unit tests of

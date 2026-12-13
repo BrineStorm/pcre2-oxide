@@ -524,6 +524,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             re: re.header,
             subject,
             end_subject,
+            check_subject: matcher.mb.check_subject,
             utf,
             partial: partial != 0,
             newline,
@@ -722,6 +723,8 @@ pub(crate) struct StartSubject<'a, U: CodeUnit = u8> {
     pub re: &'a Header,
     pub subject: &'a [U],
     pub end_subject: usize,
+    /// The start of the part of the subject that is valid UTF.
+    pub check_subject: usize,
     pub utf: bool,
     /// The match is a partial one, soft or hard.
     pub partial: bool,
@@ -748,7 +751,9 @@ impl<U: CodeUnit> StartSubject<'_, U> {
     /// Tests for a newline before a position, `WAS_NEWLINE`.
     #[inline(always)]
     fn was_newline(&self, ptr: usize) -> bool {
-        self.newline().before(self.subject, ptr, self.utf).is_some()
+        self.newline()
+            .before(self.subject, ptr, self.check_subject, self.utf)
+            .is_some()
     }
 }
 
@@ -2234,8 +2239,8 @@ mod tests {
 
     #[test]
     fn class_repeats_backed_off_to_the_start_look_at_what_the_original_does() {
-        // The original steps back past the start of a maximizing class
-        // repeat, so its last character is not counted as looked at.
+        // The last try of a maximizing class repeat is at its start, which
+        // counts as looked at.
         let pattern = |class: &str| format!("(b)(?=(aa{class}+(*scs:(1)(*FAIL))|\\w))a");
         for (class, options) in [
             ("[ab]", 0),
@@ -2248,7 +2253,7 @@ mod tests {
             let found = found_as(pattern(class).as_bytes(), options, b"bbcbaaacbba", 0);
             assert_eq!(
                 found,
-                (3, vec![3, 5, 3, 4, 4, 5], (3, 6)),
+                (3, vec![3, 5, 3, 4, 4, 5], (3, 7)),
                 "{class} {options:#x}"
             );
         }
@@ -2256,34 +2261,55 @@ mod tests {
 
     #[test]
     fn groups_that_end_before_they_start_do_not_break_the_match() {
-        // \C in UTF mode lets [^a]+ back off into the middle of U+2028, so
+        // After \C in UTF mode \X+ backs off to the start of U+2028, so
         // group 1 ends before it starts, as in the original.
         let separator = b"\xe2\x80\xa8";
-        let found = found_as(b"\\C([^a]+)(?=\\x{2028})", PCRE2_UTF, separator, 0);
+        let found = found_as(b"\\C(\\X+)(?=\\x{2028})", PCRE2_UTF, separator, 0);
         assert_eq!((found.0, &found.1[2..]), (2, &[1, 0][..]));
 
-        // A reference to such a group matches nothing. A maximizing repeat
-        // of it moves forward until the limit on the count of frames, as in
-        // the original. Past the end of the subject the original reads
-        // outside it and may find a match there.
+        // A reference to such a group matches nothing, or as empty without
+        // case. A repeat of it has nothing to give back.
         let reference = |pattern: &[u8], subject: &[u8]| found_as(pattern, PCRE2_UTF, subject, 0).0;
-        assert_eq!(reference(b"\\C([^a]+)(?=\\x{2028})\\1", separator), -1);
+        assert_eq!(reference(b"\\C(\\X+)(?=\\x{2028})\\1", separator), -1);
+        let subject = b"a\xe2\x80\xa8";
+        assert_eq!(reference(b"a\\C(\\X+)(?=\\x{2028})\\1*\\1", subject), -1);
+        assert_eq!(reference(b"a\\C(\\X+)(?=\\x{2028})\\1*(?=a)", subject), -1);
+        let caseless = PCRE2_UTF | PCRE2_CASELESS;
         assert_eq!(
-            reference(b"a\\C([^a]+)(?=\\x{2028})\\1*\\1", b"a\xe2\x80\xa8"),
-            PCRE2_ERROR_MATCHLIMIT
-        );
-        assert_eq!(
-            reference(b"a\\C([^a]+)(?=\\x{2028})\\1*(?=a)", b"a\xe2\x80\xa8"),
-            PCRE2_ERROR_MATCHLIMIT
-        );
-        let caseless = b"a\\C([^a]+)(?=\\x{2028})\\1*";
-        assert_eq!(
-            found_as(caseless, PCRE2_UTF | PCRE2_CASELESS, b"a\xe2\x80\xa8", 0).0,
+            found_as(b"a\\C(\\X+)(?=\\x{2028})\\1*", caseless, subject, 0).0,
             2
+        );
+        assert_eq!(
+            found_as(b"a\\C(\\X+)(?=\\x{2028})\\1*(?=a)", caseless, subject, 0).0,
+            -1
         );
 
         // A script run over such a part checks nothing, as in the original.
-        assert_eq!(reference(b"\\C(*sr:[^a]+)(?=\\x{2028})", separator), 1);
+        assert_eq!(reference(b"\\C(*sr:\\X+)(?=\\x{2028})", separator), 1);
+    }
+
+    #[test]
+    fn repeats_after_a_split_character_do_not_back_off_past_their_start() {
+        for repeat in [
+            "[^a]+",
+            "(?i:[^a]+)",
+            "[^\\x{100}]+",
+            "[\\P{L}^\\p{N}]+",
+            "\\P{L}+",
+            "\\D+",
+            ".+",
+            "\\x{80}*.*",
+        ] {
+            let pattern = format!("\\C({repeat})(?=\\x{{2028}})");
+            let found = found_as(pattern.as_bytes(), PCRE2_UTF, b"\xe2\x80\xa8", 0);
+            assert_eq!(found.0, -1, "{repeat}");
+        }
+        // \C itself gives back and takes one code unit at a time.
+        for repeat in ["\\C+", "\\C+?", "\\C{1,3}"] {
+            let pattern = format!("\\A({repeat})\\C\\z");
+            let found = found_as(pattern.as_bytes(), PCRE2_UTF, b"\xe2\x80\xa8", 0);
+            assert_eq!(found.1, [0, 3, 0, 2], "{repeat}");
+        }
     }
 
     #[test]
@@ -2543,7 +2569,7 @@ mod tests {
         );
         assert_eq!(
             found_as(b"(\\C{2,})\\C", PCRE2_UTF, b"\xc3\xa9\xc3\xa8", 0),
-            (2, vec![0, 3, 0, 2], (0, 4))
+            (2, vec![0, 4, 0, 3], (0, 4))
         );
         assert_eq!(
             found_as(b"\\C*+a", PCRE2_UTF, b"\xc3\xa9", 0),

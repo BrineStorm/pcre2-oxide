@@ -209,7 +209,8 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
             OP_EXTUNI => {
                 if at_character {
                     let subject = &self.subject[..self.end_subject];
-                    let (nptr, ncount) = extuni(c, subject, ptr + f.clen, 0, self.utf);
+                    let (nptr, ncount) =
+                        extuni(c, subject, ptr + f.clen, self.check_subject, self.utf);
                     if limit && nptr >= self.end_subject && self.moptions & PCRE2_PARTIAL_HARD != 0
                     {
                         f.reset_could_continue = true;

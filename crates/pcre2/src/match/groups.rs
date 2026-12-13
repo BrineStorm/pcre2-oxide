@@ -64,17 +64,20 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     }
 
     /// `OP_CLOSE` before an (*ACCEPT) closes a capture group that is open.
-    /// Its start is in the frame before the one that started the group.
-    /// Captures are not passed out of a recursion.
+    /// Its start is in the frame before the one that started the group. In
+    /// a call only the groups opened since its start are closed. The called
+    /// group and the groups of the caller stay open.
     pub(super) fn close(&mut self, st: &mut Stack<'_>) -> Flow {
         let frame = st.fr();
-        if frame.current_recurse() == RECURSE_UNSET {
-            let number = self.imm2(frame.ecode() + 1);
-            let p = self
-                .open_group(st, frame.last_group_offset(), |kind| {
-                    kind == GF_CAPTURE | number
-                })?
-                .ok_or(PCRE2_ERROR_INTERNAL)?;
+        let number = self.imm2(frame.ecode() + 1);
+        let kind = std::cell::Cell::new(0);
+        let p = self
+            .open_group(st, frame.last_group_offset(), |frame_type| {
+                kind.set(frame_type);
+                frame_type == GF_CAPTURE | number || frame_type & GF_IDMASK == GF_RECURSE
+            })?
+            .ok_or(PCRE2_ERROR_INTERNAL)?;
+        if kind.get() == GF_CAPTURE | number {
             self.capture(st, number, st.frame(p).eptr())?;
         }
         st.fm().add_ecode(U::OP_LENGTHS[usize::from(OP_CLOSE)]);

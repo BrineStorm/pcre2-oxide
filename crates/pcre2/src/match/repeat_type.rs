@@ -10,7 +10,7 @@ use super::engine::*;
 use super::hot::{has_ctype, type_bit};
 use super::repeat_char::{REPTYPE_MIN, REPTYPE_POS};
 use crate::code_unit::CodeUnit;
-use crate::code_unit::{back_char, get_char_len};
+use crate::code_unit::{back_char_to, get_char_len};
 use crate::consts::*;
 use crate::internal::*;
 use crate::newline::NLTYPE_FIXED;
@@ -257,7 +257,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     }
 
     /// `RM33` and `RM218`, after a try of a minimizing type repeat. In UTF
-    /// mode it reads a whole character for every type, also for `\C`.
+    /// mode it reads a whole character for every type but `\C`.
     pub(super) fn type_min_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> Flow {
         if rrc != MATCH_NOMATCH {
             return Err(Stop::Return(rrc));
@@ -299,6 +299,10 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             return Ok(false);
         }
         let ctype = st.fr().type_repeat().ctype() as u8;
+        if ctype == OP_ANYBYTE {
+            st.fm().set_eptr(eptr + 1);
+            return Ok(true);
+        }
         if ctype == OP_ANY && self.is_newline(eptr) {
             return Ok(false);
         }
@@ -318,7 +322,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 }
                 true
             }
-            OP_ALLANY | OP_ANYBYTE => true,
+            OP_ALLANY => true,
             OP_ANYNL => {
                 if fc == 0x0d && after < end && self.subject[after].to_u32() == 0x0a {
                     st.fm().set_eptr(after + 1);
@@ -437,8 +441,8 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// The backing off of a maximizing repeat of a type or of a property.
     /// The last try goes on in this frame. After `\C` in UTF mode the start
-    /// of the run may be inside a character, so a position before it ends
-    /// the run too.
+    /// of the run may be inside a character, and a repeat of `\X` can step
+    /// back to before it, which ends the run too.
     pub(super) fn type_back(&mut self, st: &mut Stack<'_>) -> Flow {
         if st.fr().eptr() <= st.fr().type_repeat().start_eptr() {
             return Ok(());
@@ -483,15 +487,17 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     }
 
     /// Gives one character of a maximizing repeat back. `\\R` backs off
-    /// over a CRLF as a whole.
+    /// over a CRLF as a whole, and `\\C` gives back one code unit.
     #[inline(always)]
     fn type_back_off(&mut self, st: &mut Stack<'_>) {
         let mut eptr = st.fr().eptr() - 1;
-        if self.utf {
-            eptr = back_char(self.subject, eptr);
+        let repeat = st.fr().type_repeat();
+        let (ctype, start) = (repeat.ctype() as u8, repeat.start_eptr());
+        if self.utf && ctype != OP_ANYBYTE {
+            eptr = back_char_to(self.subject, eptr, start);
         }
-        if st.fr().type_repeat().ctype() as u8 == OP_ANYNL
-            && eptr > st.fr().type_repeat().start_eptr()
+        if ctype == OP_ANYNL
+            && eptr > start
             && self.subject[eptr].to_u32() == 0x0a
             && self.subject[eptr - 1].to_u32() == 0x0d
         {
