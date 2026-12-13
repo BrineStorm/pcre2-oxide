@@ -761,7 +761,7 @@ impl<U: CodeUnit> Session<'_, U> {
             // The test program of the original asks for the lengths too.
             let got = substring_list_get(&self.match_data, subject).and_then(|list| {
                 let bytes = substring_list_bytes(list.iter().map(Vec::as_slice), true);
-                let block = self.substring_block(bytes);
+                let block = bytes.and_then(|bytes| self.substring_block(bytes));
                 Ok((list, block.ok_or(PCRE2_ERROR_NOMEMORY)?))
             });
             match got {

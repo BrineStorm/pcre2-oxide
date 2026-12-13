@@ -2,7 +2,7 @@
 //! pcre2_compile_cgroup.c and the definitions in pcre2_compile.h and
 //! pcre2_intmodedep.h.
 
-use super::errors::{ERR15, ERR21, ERR53};
+use super::errors::{ERR15, ERR20, ERR21, ERR53};
 use super::generate::{Branch, Generator};
 use super::meta::{
     meta_code, meta_data, META_CAPTURE_NAME, META_CAPTURE_NUMBER, META_OFFSET, SIZEOFFSET,
@@ -307,7 +307,7 @@ impl<U: CodeUnit, M: Memory> Generator<'_, '_, U, M> {
     ///
     /// The groups of the list so far have a bit each in a block of the
     /// caller, which goes back when the list ends. Without memory for it
-    /// the error is at the offset of the list.
+    /// the error is at the offset zero.
     pub(super) fn parse_scan_substr_args(
         &mut self,
         mut pptr: usize,
@@ -317,7 +317,7 @@ impl<U: CodeUnit, M: Memory> Generator<'_, '_, U, M> {
         // The highest group in the list can be the highest group.
         let size = (self.cb.bracount as usize + 8) >> 3;
         let Some(mut block) = self.memory.block::<u8>(size) else {
-            self.cb.erroroffset = self.offset_after(pptr);
+            self.cb.erroroffset = 0;
             return Err(ERR21);
         };
         let captures = block.extend(size);
@@ -374,7 +374,8 @@ impl<U: CodeUnit, M: Memory> Generator<'_, '_, U, M> {
     /// of `data`, in ascending order and each once. The block has the size
     /// of the one of the original, which is `recurse_arguments` and two
     /// bytes for each group of the list as it stands in the pattern.
-    /// Without memory for it the error is at the offset of the call.
+    /// Without memory for it the error is at the offset zero, and so is the
+    /// one of a size that overflows.
     pub(super) fn parse_recurse_args(
         &mut self,
         pptr_start: usize,
@@ -390,8 +391,8 @@ impl<U: CodeUnit, M: Memory> Generator<'_, '_, U, M> {
             .checked_mul(size_of::<u16>())
             .and_then(|bytes| bytes.checked_add(RECURSE_ARGUMENTS_SIZE));
         if !bytes.is_some_and(|bytes| data.push(bytes)) {
-            self.cb.erroroffset = offset;
-            return Err(ERR21);
+            self.cb.erroroffset = 0;
+            return Err(if bytes.is_some() { ERR21 } else { ERR20 });
         }
         let values = data.last();
         let mut filled = 0;

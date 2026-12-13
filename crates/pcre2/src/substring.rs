@@ -225,19 +225,20 @@ pub fn substring_list_get<U: CodeUnit, D: Results<U> + ?Sized>(
 /// The size in bytes of the block of `pcre2_substring_list_get()` for
 /// these strings after the memory functions at its start. It has the pointers to the strings with a null after
 /// them, their lengths when the caller asks for them, and the strings,
-/// each with a zero, pcre2_substring.c 395-404.
+/// each with a zero, pcre2_substring.c 478-503. The strings of nested groups
+/// overlap, so the size can overflow, which gives nothing.
 pub fn substring_list_bytes<'a, U: CodeUnit + 'a>(
     strings: impl Iterator<Item = &'a [U]> + Clone,
     lengths: bool,
-) -> usize {
-    let count = strings.clone().count();
-    let units: usize = strings.map(|string| string.len() + 1).sum();
-    let lengths = if lengths {
-        count * size_of::<usize>()
-    } else {
-        0
-    };
-    (count + 1) * size_of::<usize>() + lengths + units * size_of::<U>()
+) -> Option<usize> {
+    let header = if lengths { 2 } else { 1 } * size_of::<usize>();
+    let mut size = size_of::<usize>();
+    for string in strings {
+        let units = string.len().checked_add(1)?;
+        let bytes = units.checked_mul(size_of::<U>())?.checked_add(header)?;
+        size = size.checked_add(bytes)?;
+    }
+    Some(size)
 }
 
 /// The strings of `substring_list_get()` as parts of the subject, which

@@ -1126,7 +1126,15 @@ impl<'a, 'b, U: CodeUnit, M: Memory> Generator<'a, 'b, U, M> {
                 // twice, which is more than the code needs.
                 META_CALLOUT_STRING => {
                     if self.lengthrun {
-                        *lengthptr += self.at(b.pptr + 3) as usize + 1 + 4 * U::LINK_SIZE;
+                        // A string can be longer than the length can tell.
+                        let length = *lengthptr as u64
+                            + u64::from(self.at(b.pptr + 3))
+                            + (1 + 4 * U::LINK_SIZE) as u64;
+                        if length > OFLOW_MAX as u64 {
+                            self.cb.erroroffset = 0;
+                            return Err(ERR20);
+                        }
+                        *lengthptr = length as usize;
                         b.pptr += 3 + SIZEOFFSET;
                     } else {
                         self.callout_string(b);

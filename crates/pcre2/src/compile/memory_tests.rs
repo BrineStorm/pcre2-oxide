@@ -426,26 +426,25 @@ fn blocks_of_the_code_generator_go_back_after_an_error() {
             assert_eq!(found, expected, "{pattern}, {budget}");
         }
     };
-    // Without memory for the block of a scan of a substring or of a list
-    // of groups the error is at the list, and for a class at the start.
+    // Without memory for a block the error is at the start.
     failed(
         "(a)(?<n>b)(*scs:(1,<n>)c)",
         0,
-        &[("+1!", "E121@17"), ("+1 -1 +197!", "E121@0")],
+        &[("+1!", "E121@0"), ("+1 -1 +197!", "E121@0")],
     );
     failed(
         "xx(a)(b)(?1(2,1))(?R)",
         0,
-        &[("+28!", "E121@11"), ("+28 +195! -28", "E121@0")],
+        &[("+28!", "E121@0"), ("+28 +195! -28", "E121@0")],
     );
     failed(
         "[a-c](a)(?1(1))[\\x{100}-\\x{200}x-z\\x{400}](*scs:(1)b)",
         PCRE2_UTF,
         &[
             ("+52!", "E121@0"),
-            ("+52 +26! -52", "E121@11"),
+            ("+52 +26! -52", "E121@0"),
             ("+52 +26 +68! -52 -26", "E121@0"),
-            ("+52 +26 +68 +1! -52 -26 -68", "E121@49"),
+            ("+52 +26 +68 +1! -52 -26 -68", "E121@0"),
             ("+52 +26 +68 +1 -1 +264! -52 -26 -68", "E121@0"),
             ("+52 +26 +68 +1 -1 +264 -52 -26 -68", "ok"),
         ],

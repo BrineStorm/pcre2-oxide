@@ -160,11 +160,11 @@ fn terminal_gets_prompts_and_no_echo() {
     assert_eq!(
         String::from_utf8(streams.stdout).unwrap(),
         concat!(
-            "  re>Failed: error 114 at offset 2: missing closing parenthesis\n",
+            "  re> Failed: error 114 at offset 2: missing closing parenthesis\n",
             "        here: a( |<--|\n",
-            "  re>** Invalid pattern delimiter ' ' (x20).\n",
-            "  re>    > data> 0: b\\x0ac\n",
-            "data>\n",
+            "  re> ** Invalid pattern delimiter ' ' (x20).\n",
+            "  re>     >  data>  0: b\\x0ac\n",
+            "data> \n",
         )
     );
 }
