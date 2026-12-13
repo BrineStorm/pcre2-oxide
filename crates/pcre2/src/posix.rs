@@ -283,8 +283,8 @@ pub fn regexec(
         _ => 0,
     };
 
-    // The start moves the string rather than being a starting offset. The
-    // original trusts the offsets, the port refuses ones outside the string.
+    // The start moves the string rather than being a starting offset.
+    // Offsets outside the string are refused.
     let (start, end) = if eflags & REG_STARTEND != 0 {
         let Some(first) = pmatch.as_deref().and_then(<[RegMatch]>::first) else {
             return REG_INVARG;

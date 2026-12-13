@@ -99,23 +99,22 @@ pub unsafe fn copy<U: CodeUnit>(
     unsafe {
         with_match(match_data, |data, code| {
             let subject = data.subject();
-            let room = if buffer.is_null() { 0 } else { *sizeptr };
-            let buffer: &mut [U] = if room == 0 {
-                &mut []
-            } else {
-                std::slice::from_raw_parts_mut(buffer, room)
+            let string = match number {
+                Some(number) => substring_ref_bynumber(data, code, subject, number),
+                None => substring_ref_byname(data, code, subject, name(string_name)),
             };
-            let length = match number {
-                Some(number) => substring_copy_bynumber(data, code, subject, number, buffer),
-                None => substring_copy_byname(data, code, subject, name(string_name), buffer),
-            };
-            length.map_or_else(
-                |error| error,
-                |length| {
-                    put_size(sizeptr, length);
+            // The room is read after the search for the group, whose
+            // errors need no buffer.
+            match string {
+                Ok(string) if buffer.is_null() || string.len() >= *sizeptr => PCRE2_ERROR_NOMEMORY,
+                Ok(string) => {
+                    ptr::copy_nonoverlapping(string.as_ptr(), buffer, string.len());
+                    buffer.add(string.len()).write(U::from_u32(0));
+                    put_size(sizeptr, string.len());
                     0
-                },
-            )
+                }
+                Err(error) => error,
+            }
         })
     }
 }

@@ -130,8 +130,8 @@ CASES = [
              b"    a\\=offset=4294967295\n    a\\=offset=-2\n"
              b"    a\\=callout_data=2147483647\n    a\\=callout_data=-2147483647\n"
              b"    a\\=callout_data=99999999999\n    a\\=copy=-2147483648\n"
-             b"    \\[a]{2147483647}\\=ovector=1,offset=3\n    \\[a]{-3}\n"),
-    (["-q"], b"/a/parens_nest_limit=-5\n    a\n\n/a\\[b]{4294967295}/expand\n\n"
+             b"    \\[a]{2147483648}\\=ovector=1,offset=3\n    \\[a]{-3}\n"),
+    (["-q"], b"/a/parens_nest_limit=-5\n    a\n\n/a\\[b]{4294967296}/expand\n\n"
              b"/a\\[b]{-4294967290}/expand,info\n"),
     (["-q", "-error", "2147483647,-2147483648"], b""),
     # Colour, in the output and in the standard error stream.
@@ -155,7 +155,7 @@ CASES = [
     (["-q", "-t", "4294967294"], b"/abc/\n    abc\\=replace=X\n"),
     (["-q", "-t", ""], SIMPLE),
     (["-S", ""], b""),
-    # Input in text mode, and an output file.
+    # Input in binary mode, and an output file.
     (["-q"], b"/a/\r\n    a\r\n    \x1a    a\n"),
     (["-q", "-", "@OUT"], SIMPLE),
     (["-q", "testinput1", "@OUT"], b""),
@@ -165,15 +165,9 @@ CASES = [
     (["-q", "-32", "-malloc"], MEMORY),
     (["-q", "-malloc"], MEMORY),
     (["-q", "testinputheap"], b""),
-    # The helpers of RunGrepTest.bat, in the Windows build alone.
-    (["-printf", r"a\\b\n%s\r\n\0\200\x", "arg"], b""),
-    (["-printf", r"\400"], b""),
-    (["-printf"], b""),
-    (["-tr", "a", r"\101"], b"banana\r\n"),
-    (["-tr", "ab", "c"], b"x"),
-    (["-tr", "a"], b"x"),
-    (["-fixcrlf"], b"a\r\r\nb\r\nc\r\r\rd\r\r"),
-    (["-fixcrlf", "x"], b""),
+    # The arguments as they are, for RunGrepTest.py.
+    (["-echo", "a b", "", "-C"], b""),
+    (["-echo"], b""),
 ]
 
 

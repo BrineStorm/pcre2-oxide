@@ -19,10 +19,6 @@ struct Recorded {
 }
 
 impl Streams for Recorded {
-    fn read_stdin(&mut self) -> std::io::Result<Vec<u8>> {
-        Ok(std::mem::take(&mut self.stdin))
-    }
-
     fn stdout(&mut self, bytes: &[u8]) {
         self.stdout.extend_from_slice(bytes);
     }
@@ -140,6 +136,71 @@ fn command_line_gives_the_answers_of_the_original() {
     }
     assert!(cases > 40, "only {cases} cases");
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// The standard output of the driver with some arguments and input.
+fn output_of(args: &[&str], stdin: &[u8]) -> Vec<u8> {
+    let mut streams = Recorded {
+        stdin: stdin.to_vec(),
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+        testdata: PathBuf::new(),
+        terminal: None,
+    };
+    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    assert_eq!(cli::main_with(&args, &mut streams), 0);
+    streams.stdout
+}
+
+#[test]
+fn echo_writes_the_arguments_after_it() {
+    assert_eq!(
+        output_of(&["-q", "-echo", "a  b", "", "-C"], b""),
+        b"a  b  -C\n"
+    );
+    assert_eq!(output_of(&["-echo"], b""), b"\n");
+}
+
+/// The input is binary on every system. A carriage return stays in the copy
+/// of a line, and Ctrl-Z is a character like others.
+#[test]
+fn input_is_read_in_binary_mode() {
+    assert_eq!(
+        output_of(&["-q"], b"/a/\r\n    a\r\n    \x1a    a\n"),
+        b"/a/\r\n    a\r\n 0: a\n    \x1a    a\n 0: a\n"
+    );
+}
+
+/// `#load` of a file that ends before its size does, of one that claims more
+/// than a GiB and of one shorter than its size.
+#[test]
+fn load_of_a_damaged_file_ends_the_run() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    for (name, file, message) in [
+        (
+            "load_short",
+            &b"\x01\x00"[..],
+            "Unexpected end of file in #load",
+        ),
+        (
+            "load_large",
+            b"\xff\xff\xff\x7f",
+            "Serialized data is too large for #load",
+        ),
+        (
+            "load_cut",
+            b"\x08\x00\x00\x00abc",
+            "Wrong return from fread()",
+        ),
+    ] {
+        std::fs::write(dir.join(name), file).unwrap();
+        let run = pcre2test::run_in(format!("#load {name}\n/a/\n").as_bytes(), dir);
+        assert_eq!(
+            String::from_utf8(run.output).unwrap(),
+            format!("#load {name}\n** {message}\n** pcre2test run abandoned\n")
+        );
+        assert_eq!(run.exit_code, 1);
+    }
 }
 
 #[test]

@@ -1,5 +1,5 @@
 //! The plan of a replacement. A global substitution scans its replacement
-//! for each match, pcre2_substitute.c 1101-1270. For a replacement of
+//! for each match, `pcre2_substitute()`. For a replacement of
 //! plain text and references to groups by number the scan finds the same
 //! items each time, so the first scan is kept as a short list of them and
 //! the later matches run the list.
@@ -80,7 +80,7 @@ impl Plan {
     /// pattern.
     ///
     /// The items are literal text, `$$`, `$n`, `${n}` and `$&`, read as
-    /// the scan reads them, pcre2_substitute.c 1101-1270. Everything else
+    /// the scan reads them, `pcre2_substitute()`. Everything else
     /// after a dollar sign, and a number above the highest group, which
     /// the scan treats by the options, gives no plan.
     pub(super) fn of<U: CodeUnit>(replacement: ByteView<'_, U>, top_bracket: u32) -> Option<Plan> {

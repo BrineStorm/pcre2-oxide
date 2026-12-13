@@ -466,7 +466,7 @@ pub fn c_write_stdout(bytes: &[u8]) -> bool {
 
 /// `feof(stdin)` of the C library, or nothing when the C library is not at
 /// hand. pcre2grep of the original reads its standard input with the stream
-/// functions below, in text mode on Windows.
+/// functions below, in binary mode.
 pub fn c_stdin_eof() -> Option<bool> {
     terminal::stdin_eof()
 }
@@ -574,11 +574,13 @@ mod terminal {
                 function(c"fseek")?,
                 function(c"setbuf")?,
             );
-            // SAFETY: the functions have these types. The standard output
-            // goes into binary mode once, as in main() of the original.
+            // SAFETY: the functions have these types. The standard input
+            // and output go into binary mode once, as in main() of the
+            // programs of the original.
             unsafe {
                 let setmode = std::mem::transmute::<*mut c_void, Setmode>(setmode);
                 const O_BINARY: c_int = 0x8000;
+                setmode(0, O_BINARY);
                 setmode(1, O_BINARY);
                 Some(Crt {
                     isatty: std::mem::transmute::<*mut c_void, Isatty>(isatty),

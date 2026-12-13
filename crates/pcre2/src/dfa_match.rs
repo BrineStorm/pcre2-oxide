@@ -262,7 +262,7 @@ fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory, D: Results<U> 
     }
 
     let units = StartUnits::of(re, utf, ucp);
-    // pcre2_dfa_match.c 3709-3722.
+    // `pcre2_dfa_match()`.
     match_data.release_subject();
     match_data.start_dfa(re.id(), original_options);
 
@@ -322,7 +322,7 @@ fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory, D: Results<U> 
     };
     let rc = run_dfa(&mut mb, &search, &mut run, &mut caller, Space::new(memory));
 
-    // pcre2_dfa_match.c 4084-4105 and NOMATCH_EXIT. Any other error leaves
+    // `pcre2_dfa_match()` and NOMATCH_EXIT. Any other error leaves
     // the block as the start of the match set it.
     let mut outcome = Outcome {
         rc,

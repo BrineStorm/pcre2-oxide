@@ -19,7 +19,7 @@ use pcre2_oxide::raw::{
 use crate::compile::CodeBlock;
 use crate::exports::bits8;
 use crate::match_data::MatchDataBlock;
-use crate::strings::units;
+use crate::strings::{room, units};
 
 /// `regex_t`. The pattern and the block for its matches are those of the
 /// 8-bit library, which the caller only passes on.
@@ -170,9 +170,9 @@ pub unsafe fn exec(
         nmatch
     };
 
-    // The start moves the string rather than being a starting offset. The
-    // original trusts the offsets, the port refuses ones that are no part
-    // of a string.
+    // The start moves the string rather than being a starting offset.
+    // Negative offsets and an end before the start are refused, as in the
+    // original.
     let (start, end) = if eflags & REG_STARTEND != 0 {
         if pmatch.is_null() {
             return REG_INVARG;
@@ -248,12 +248,8 @@ pub unsafe fn error(
     let erroffset = unsafe { preg.as_ref() }
         .map(|preg| preg.re_erroffset)
         .filter(|&offset| offset != usize::MAX);
-    let errbuf: &mut [u8] = if errbuf.is_null() || errbuf_size == 0 {
-        &mut []
-    } else {
-        // SAFETY: the caller promises the room.
-        unsafe { std::slice::from_raw_parts_mut(errbuf.cast(), errbuf_size) }
-    };
+    // SAFETY: the caller promises the room.
+    let errbuf = unsafe { room(errbuf.cast::<u8>(), errbuf_size) };
     regerror(errcode, erroffset, errbuf)
 }
 

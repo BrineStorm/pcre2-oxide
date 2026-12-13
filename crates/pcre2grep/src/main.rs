@@ -7,12 +7,11 @@
 
 #![forbid(unsafe_code)]
 
-/// `eprintln!` through the standard error stream in the text mode of the
-/// C library, as the original writes its messages.
+/// `eprintln!` that ignores a failed write, as the original does.
 macro_rules! errorln {
     ($($arg:tt)*) => {{
         use std::io::Write as _;
-        let _ = writeln!($crate::output::err_text(), $($arg)*);
+        let _ = writeln!(std::io::stderr().lock(), $($arg)*);
     }};
 }
 
@@ -247,7 +246,7 @@ impl Default for Grep {
             om_separator: None,
             stdin_name: b"(standard input)".to_vec(),
             output_text: None,
-            printname_nl: Some(grep::STDOUT_NL),
+            printname_nl: Some(grep::stdout_nl()),
             printname_colon: b':',
             printname_hyphen: b'-',
             after_context: 0,
@@ -378,6 +377,10 @@ impl Grep {
                 exit(0);
             }
             Id::LineBuffered => self.line_buffered = true,
+            Id::Lf => {
+                grep::use_lf();
+                self.printname_nl = Some(grep::stdout_nl());
+            }
             Id::LineOffsets => {
                 self.line_offsets = true;
                 self.number = true;
@@ -429,7 +432,7 @@ impl Grep {
                         pcre2_oxide::raw::PCRE2_MINOR,
                         pcre2_oxide::raw::PCRE2_DATE
                     );
-                    let _ = out().write_all(grep::STDOUT_NL);
+                    let _ = out().write_all(grep::stdout_nl());
                     exit(0);
                 }
                 b'w' => self.extra_options |= PCRE2_EXTRA_MATCH_WORD,
@@ -487,10 +490,11 @@ impl Grep {
                     b"without-match" => BinaryFiles::NoMatch,
                     b"text" => BinaryFiles::Text,
                     _ => {
-                        errorln!(
-                            "pcre2grep: unknown value \"{}\" for binary-files",
-                            String::from_utf8_lossy(data)
-                        );
+                        grep::error_line(&[
+                            b"pcre2grep: unknown value \"",
+                            data,
+                            b"\" for binary-files",
+                        ]);
                         exit(usage(2));
                     }
                 }
@@ -555,7 +559,7 @@ impl Grep {
                     break;
                 }
                 let Some((found, found_data, equals)) = find_long(&arg[2..]) else {
-                    errorln!("pcre2grep: Unknown option {}", String::from_utf8_lossy(arg));
+                    grep::error_line(&[b"pcre2grep: Unknown option ", arg]);
                     exit(usage(2));
                 };
                 (op, data, longop, longopwasequals) = (found, found_data, true, equals);
@@ -565,11 +569,13 @@ impl Grep {
                 let mut s = 1;
                 let found = loop {
                     let Some(found) = find_letter(arg[s]) else {
-                        errorln!(
-                            "pcre2grep: Unknown option letter '{}' in \"{}\"",
-                            char::from(arg[s]),
-                            String::from_utf8_lossy(arg)
-                        );
+                        grep::error_line(&[
+                            b"pcre2grep: Unknown option letter '",
+                            &arg[s..=s],
+                            b"' in \"",
+                            arg,
+                            b"\"",
+                        ]);
                         exit(usage(2));
                     };
                     if s + 1 == arg.len() {
@@ -609,10 +615,7 @@ impl Grep {
             }
             if data.is_none_or(<[u8]>::is_empty) {
                 if i + 1 >= args.len() || longopwasequals {
-                    errorln!(
-                        "pcre2grep: Data missing after {}",
-                        String::from_utf8_lossy(arg)
-                    );
+                    grep::error_line(&[b"pcre2grep: Data missing after ", arg]);
                     exit(usage(2));
                 }
                 i += 1;
@@ -691,10 +694,11 @@ fn compile_pattern(
             let n = get_error_message(error.code, &mut buffer).max(0) as usize;
             let message = String::from_utf8_lossy(&buffer[..n]);
             match from {
-                Source::File(file, line) => errorln!(
-                    "pcre2grep: Error in regex in line {line} of {} at offset {offset}: {message}",
-                    String::from_utf8_lossy(file)
-                ),
+                Source::File(file, line) => grep::error_line(&[
+                    format!("pcre2grep: Error in regex in line {line} of ").as_bytes(),
+                    file,
+                    format!(" at offset {offset}: {message}").as_bytes(),
+                ]),
                 Source::CommandLine(what, 0) => {
                     errorln!("pcre2grep: Error in {what} regex at offset {offset}: {message}")
                 }
@@ -725,11 +729,7 @@ impl Grep {
         let content = match files::read_whole(name, true) {
             Ok(content) => content,
             Err(error) => {
-                errorln!(
-                    "pcre2grep: Failed to open {}: {}",
-                    String::from_utf8_lossy(name),
-                    files::strerror(&error)
-                );
+                files::open_error(name, &files::strerror(&error));
                 return false;
             }
         };
@@ -860,10 +860,11 @@ impl Grep {
         };
         if let Some(locale) = locale {
             let Some(tables) = pcre2_oxide_sys::tables_for_locale(&locale) else {
-                errorln!(
-                    "pcre2grep: Failed to set locale {} (obtained from {from})",
-                    String::from_utf8_lossy(&locale)
-                );
+                grep::error_line(&[
+                    b"pcre2grep: Failed to set locale ",
+                    &locale,
+                    format!(" (obtained from {from})").as_bytes(),
+                ]);
                 return 2;
             };
             self.compile_context
@@ -879,10 +880,7 @@ impl Grep {
                 b"always" => self.do_colour = true,
                 b"auto" => self.do_colour = pcre2_oxide_sys::c_isatty(1),
                 _ => {
-                    errorln!(
-                        "pcre2grep: Unknown colour setting \"{}\"",
-                        String::from_utf8_lossy(&option)
-                    );
+                    grep::error_line(&[b"pcre2grep: Unknown colour setting \"", &option, b"\""]);
                     return 2;
                 }
             }
@@ -940,10 +938,7 @@ impl Grep {
                     self.compile_context.set_newline(self.endlinetype);
                 }
                 None => {
-                    errorln!(
-                        "pcre2grep: Invalid newline specifier \"{}\"",
-                        String::from_utf8_lossy(arg)
-                    );
+                    grep::error_line(&[b"pcre2grep: Invalid newline specifier \"", arg, b"\""]);
                     return 2;
                 }
             }
@@ -957,10 +952,7 @@ impl Grep {
                 b"recurse" => Directories::Recurse,
                 b"skip" => Directories::Skip,
                 _ => {
-                    errorln!(
-                        "pcre2grep: Invalid value \"{}\" for -d",
-                        String::from_utf8_lossy(option)
-                    );
+                    grep::error_line(&[b"pcre2grep: Invalid value \"", option, b"\" for -d"]);
                     return 2;
                 }
             };
@@ -970,10 +962,7 @@ impl Grep {
                 b"read" => false,
                 b"skip" => true,
                 _ => {
-                    errorln!(
-                        "pcre2grep: Invalid value \"{}\" for -D",
-                        String::from_utf8_lossy(option)
-                    );
+                    grep::error_line(&[b"pcre2grep: Invalid value \"", option, b"\" for -D"]);
                     return 2;
                 }
             };
@@ -1082,11 +1071,7 @@ impl Grep {
                 _ => match files::read_whole(&list, false) {
                     Ok(content) => Some(content),
                     Err(error) => {
-                        errorln!(
-                            "pcre2grep: Failed to open {}: {}",
-                            String::from_utf8_lossy(&list),
-                            files::strerror(&error)
-                        );
+                        files::open_error(&list, &files::strerror(&error));
                         return 2;
                     }
                 },
@@ -1134,7 +1119,7 @@ impl Grep {
                 grep::put(b"TOTAL:");
             }
             grep::put(format!("{}", self.total_count).as_bytes());
-            grep::put(grep::STDOUT_NL);
+            grep::put(grep::stdout_nl());
         }
     }
 }

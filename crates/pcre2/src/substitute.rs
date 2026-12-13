@@ -572,8 +572,7 @@ struct Substitution<'a, U: CodeUnit> {
     partial: bool,
     utf: bool,
     out: Output<'a, U>,
-    /// `\Q` was seen and no `\E` after it. As in the original, this stays
-    /// from the replacement of one match to that of the next.
+    /// `\Q` was seen and no `\E` after it in the replacement of one match.
     escaped_literal: bool,
     case_callout: Option<CaseCallout<'a, U>>,
     /// The case that `\U`, `\L`, `\u` and `\l` force on what follows in
@@ -586,8 +585,8 @@ struct Substitution<'a, U: CodeUnit> {
     casestart_extra_needed: usize,
     /// Where the scan goes on after each nested text, and where that text
     /// of the replacement ends, `ptrstack`. It is cleared once for the
-    /// call, as the original leaves it without a value, pcre2_substitute.c
-    /// 973.
+    /// call, as the original leaves it without a value,
+    /// `pcre2_substitute()`.
     stack: [(usize, usize); MAX_NESTED_TEXTS],
     /// The items of the replacement, once `planning` says that they are
     /// there.
@@ -602,8 +601,8 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
 
     /// Appends a text of the result. Without a forced case, and for a case
     /// callout, which changes the text later, this is the copy alone, as
-    /// `CHECKMEMCPY` stands in the code of the original, pcre2_substitute.c
-    /// 638-660.
+    /// `CHECKMEMCPY` stands in the code of the original,
+    /// `pcre2_substitute()`.
     #[inline(always)]
     fn put(&mut self, from: &[U]) -> Result<(), Failure> {
         if self.forcecase.to_case == CASE_NONE || self.case_callout.is_some() {
@@ -1193,14 +1192,11 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
         let checked = options & PCRE2_NO_UTF_CHECK == 0;
         if self.utf && checked {
             if let Err(error) = U::valid_utf(self.replacement) {
-                match_data.set_startchar(error.offset);
-                match_data.set_leftchar(0);
                 return Err(error.code.into());
             }
         }
         self.planning = Planning::of(self.suboptions, !self.utf || checked);
         if start_offset > subject.len() {
-            match_data.set_leftchar(0);
             return Err(PCRE2_ERROR_BADOFFSET.into());
         }
         if !replacement_only {
@@ -1559,7 +1555,7 @@ impl<'a, U: CodeUnit, S: LiveContext<U>> Contexts<'a, U, S> {
 enum Target<'d, D, B> {
     /// The block of the caller, which gets the result of the last match.
     External(&'d mut D),
-    /// A block of the substitution, pcre2_substitute.c 887-915.
+    /// A block of the substitution, `pcre2_substitute()`.
     Internal(B),
 }
 
@@ -2056,8 +2052,10 @@ mod tests {
             );
             (rc, length)
         };
+        // The error leaves the last match in the match data.
+        assert_eq!(match_pattern(&code, b"xxa", 0, 0, &mut data, None), 1);
         assert_eq!(run(0, &mut data), (PCRE2_ERROR_UTF8_ERR21, PCRE2_UNSET));
-        assert_eq!(data.startchar(), 1);
+        assert_eq!((data.rc(), data.startchar()), (1, 2));
         assert_eq!(run(PCRE2_NO_UTF_CHECK, &mut data), (1, 2));
     }
 
@@ -2682,7 +2680,7 @@ mod tests {
     fn a_heap_limit_below_one_frame_is_an_error_after_those_of_the_arguments() {
         // The errors are those of the original, which finds the one of the
         // heap limit after it has checked the options, the start offset,
-        // the offset limit and the subject, pcre2_match.c 7039-7498.
+        // the offset limit and the subject, `pcre2_match()`.
         let tight = limited(MatchContext::set_heap_limit, 0);
         let deep: &[u8] = b"a|(?:b)+c";
         let run = |compile_options, subject: &[u8], start_offset, options| {

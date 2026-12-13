@@ -4,6 +4,7 @@
 
 use crate::colour::Clr;
 use crate::TestCode;
+use pcre2_oxide::raw::match_data::Results;
 use pcre2_oxide::raw::{
     dfa_match_in, match_pattern, next_match, substring_copy_byname, substring_copy_bynumber,
     substring_get_byname, substring_get_bynumber, substring_length_byname,
@@ -480,6 +481,7 @@ impl<U: CodeUnit> Session<'_, U> {
         if self.dat_datctl.shared.control2 & CTL2_NULL_SUBJECT != 0
             && (control & CTL_ZERO_TERMINATE != 0 || !subject.is_empty())
         {
+            Results::set_rc(&mut self.match_data, PCRE2_ERROR_NULL);
             return PCRE2_ERROR_NULL;
         }
         let null_context = control & CTL_NULLCONTEXT != 0;

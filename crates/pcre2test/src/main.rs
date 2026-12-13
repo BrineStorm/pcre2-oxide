@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -16,12 +16,6 @@ use pcre2test::cli::{self, Streams};
 struct System;
 
 impl Streams for System {
-    fn read_stdin(&mut self) -> std::io::Result<Vec<u8>> {
-        let mut input = Vec::new();
-        std::io::stdin().read_to_end(&mut input)?;
-        Ok(input)
-    }
-
     fn stdout(&mut self, bytes: &[u8]) {
         // Each piece goes out at once, as the original flushes its output
         // after each line and writes its prompts to a terminal. A failed

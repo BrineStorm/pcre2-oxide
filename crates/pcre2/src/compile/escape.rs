@@ -1464,7 +1464,6 @@ mod tests {
         );
     }
 
-    /// Reads a source file of the original.
     /// The text without `//` comments, which the original has since its
     /// sources were formatted with clang-format.
     fn without_line_comments(text: &str) -> String {
@@ -1474,6 +1473,7 @@ mod tests {
             .join("\n")
     }
 
+    /// Reads a source file of the original.
     fn original(root: &std::path::Path, path: &str) -> String {
         let bytes = std::fs::read(root.join(path))
             .unwrap_or_else(|_| panic!("{path} is missing, clone the original"));

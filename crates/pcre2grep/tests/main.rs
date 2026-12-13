@@ -31,32 +31,100 @@ fn lines_before_a_match_far_after_the_last_one() {
     assert_eq!(output.status.code(), Some(0));
 }
 
-/// `-m` on a file on the standard input. Its lines end as in text mode on
-/// Windows, so `$` matches before CRLF. The file is left after the last
-/// line that was searched, at a place that counts the lines as they were
-/// read, which on Windows falls short by a byte for each CRLF before it, as
-/// in the original.
+/// `-m` on a file on the standard input. It is read in binary mode, so the
+/// lines keep their CRLF, and the file is left right after the last line
+/// that was searched.
 #[test]
 fn a_limit_leaves_the_standard_input_after_the_last_match() {
     use std::io::{Read, Seek};
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
     let path = dir.join("limit_on_stdin.txt");
-    let nl = if cfg!(windows) { "\r\n" } else { "\n" };
-    let text = ["one", "two match", "three", "four match", "five", ""].join(nl);
-    std::fs::write(&path, &text).unwrap();
+    let text = "one\r\ntwo match\r\n\x1athree\r\nfour match\r\nfive\r\n";
+    std::fs::write(&path, text).unwrap();
     let mut file = std::fs::File::open(&path).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_pcre2grep"))
-        .args(["-m1", "match$"])
+        .args(["-m1", "match\\r$"])
         .stdin(file.try_clone().unwrap())
         .output()
         .unwrap();
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "two match\n");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "two match\r\n");
     assert_eq!(output.status.code(), Some(0));
-    let start = text.replace(nl, "\n").find("three").unwrap() as u64;
+    let start = text.find("\x1athree").unwrap() as u64;
     assert_eq!(file.stream_position().unwrap(), start);
     let mut rest = String::new();
     file.read_to_string(&mut rest).unwrap();
     assert_eq!(rest, text[start as usize..]);
+}
+
+/// `--lf` ends the lines that pcre2grep makes with LF, on Windows too,
+/// where they end with CRLF without it. The last of `--lf` and `-Z` wins
+/// for the lines of file names.
+#[test]
+fn lf_ends_the_made_lines_with_lf() {
+    let output = |args: &[&str]| {
+        let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+        std::fs::write(dir.join("lf.txt"), "a\nb\nc\na\n").unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_pcre2grep"))
+            .args(args)
+            .arg("lf.txt")
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let nl = if cfg!(windows) { "\r\n" } else { "\n" };
+    assert_eq!(output(&["-c", "a"]), format!("2{nl}"));
+    assert_eq!(output(&["--lf", "-c", "a"]), "2\n");
+    assert_eq!(output(&["--lf", "-A1", "a"]), "a\nb\n--\na\n");
+    assert_eq!(output(&["--lf", "-l", "a"]), "lf.txt\n");
+    assert_eq!(output(&["-Z", "--lf", "-l", "a"]), "lf.txt\n");
+    assert_eq!(output(&["--lf", "-Z", "-l", "a"]), "lf.txt\0");
+    assert_eq!(output(&["--lf", "--output=$0$n", "c"]), "c\n\n");
+    let help = output(&["--lf", "--help"]);
+    assert!(
+        help.contains("\n      --lf ") && !help.contains('\r'),
+        "{help}"
+    );
+}
+
+/// A recursive search skips links without a target and links that lead
+/// back to the directory or above it. `-D skip` still reports a file that
+/// is not there, and the message has the bytes of its name.
+#[cfg(unix)]
+#[test]
+fn links_that_lead_nowhere_or_back_are_skipped() {
+    use std::os::unix::ffi::OsStrExt;
+    let top = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("links");
+    let dir = top.join("dir");
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("sub/a"), "x\n").unwrap();
+    for (target, name) in [
+        (std::path::Path::new("nowhere"), "broken"),
+        (&dir, "self"),
+        (&top, "above"),
+    ] {
+        let link = dir.join(name);
+        if std::fs::symlink_metadata(&link).is_err() {
+            std::os::unix::fs::symlink(target, link).unwrap();
+        }
+    }
+    let dir = std::fs::canonicalize(&dir).unwrap();
+    let name = dir.to_str().unwrap();
+    let (stderr, stdout, code) = run(&["-r", "x", name], b"");
+    assert_eq!(stderr, "");
+    assert_eq!(stdout, format!("{name}/sub/a:x\n"));
+    assert_eq!(code, Some(0));
+
+    let output = Command::new(env!("CARGO_BIN_EXE_pcre2grep"))
+        .args(["-D", "skip", "x"])
+        .arg(std::ffi::OsStr::from_bytes(b"none\xff"))
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.stderr,
+        b"pcre2grep: Failed to open none\xff: No such file or directory\n"
+    );
+    assert_eq!(output.status.code(), Some(2));
 }
 
 /// A second `-` searches the rest of a file on the standard input that the

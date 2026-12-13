@@ -20,9 +20,11 @@ UTF-8 has no 5- and 6-byte forms. pcre2grep finds the exact bytes of Unicode new
 refuses surrogates in output escapes. RunGrepTest passes. Every test file passes in full, apart
 from the ones for a French locale. The shortest DFA match goes on through atomic groups, a
 repeat after `\C` does not go back past its start, and a change of case in a substitution
-copies invalid UTF as it is. `tests/original_dfa.txt` and `tests/regressions.txt` have the
-results of 10.50 for these. The results of
-`tests/original_match.txt` for subjects with first bytes from 0xf8 are those of 10.50.
+copies invalid UTF as it is. A substitution leaves the match data of its caller as the last
+match left it. The files `tests/original_*.txt` are written by a live 10.50 without JIT, with
+the sizes of match contexts in `tests/original_memory.txt` and the Windows answers in
+`tests/original_driver.txt` corrected by hand. pcre2grep has `--lf`, and pcre2test has `-echo`
+and reads every input in binary mode.
 The C interface gives back the settings of contexts and the subject of the last match, which
 is null for a null subject, and a kept copy of the subject ends with a zero. The unit tests of
 `-unittest` are those of 10.50 without the ones for JIT.
@@ -41,7 +43,7 @@ is null for a null subject, and a kept copy of the subject ends with a zero. The
   functions of the caller for the same blocks as the original, which
   `tests/original_memory.txt` records.
 - `pcre2grep`, with its own decoders for `.gz` and `.bz2` files. Every part of
-  RunGrepTest.bat passes.
+  RunGrepTest.py passes.
 - The interface of the `pcre2` crate 0.2.11 in `crates/pcre2-compat` over `Regex` of the
   core, and `crates/pcre2-patch` for a `[patch.crates-io]` entry. The tests of ripgrep with
   PCRE2 pass over the patch.
@@ -93,9 +95,9 @@ is null for a null subject, and a kept copy of the subject ends with a zero. The
 - The tests of the C interface pass under Miri with both borrow models, with
   `cargo +nightly miri test -p pcre2-oxide-sys -p pcre2-oxide-sys-cdylib` and `MIRIFLAGS=-Zmiri-tree-borrows`.
 - `maint/driver_check.sh` runs every test file through the test program of the original and
-  through the driver in the three widths and compares the outputs. `maint/run_test_bat.sh`
-  runs RunTest.bat with the driver. Every test passes but test 3, which fails for the test
-  program of the original built with MinGW in the same way.
+  through the driver in the three widths and compares the outputs. `maint/run_test_py.sh`
+  and `maint/grep_test_py.sh` run RunTest.py and RunGrepTest.py with the driver and with
+  `pcre2grep`. Every test passes in the three widths.
 
 ## Next
 

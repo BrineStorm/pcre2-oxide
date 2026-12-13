@@ -104,7 +104,7 @@ pub trait Frames {
 
     /// Gives the buffer back, or calls the function that frees memory
     /// with null when there is none, and asks for one of `bytes` bytes,
-    /// pcre2_match.c 7504-7517. False when the request fails, which
+    /// `pcre2_match()`. False when the request fails, which
     /// leaves the block without a buffer.
     fn renew(&mut self, bytes: usize) -> bool {
         self.clear();
@@ -124,8 +124,8 @@ pub trait Frames {
     fn put(&mut self, buffer: Self::Buffer, bytes: usize);
 
     /// Asks for a buffer of `bytes` bytes, copies the first `used` words
-    /// of `buffer` into it and gives the old one back, pcre2_match.c
-    /// 782-793. False when the request fails, which leaves `buffer` as it
+    /// of `buffer` into it and gives the old one back,
+    /// `match()`. False when the request fails, which leaves `buffer` as it
     /// is.
     fn grow(&self, buffer: &mut Self::Buffer, bytes: usize, used: usize) -> bool {
         let Some(mut larger) = self.request(bytes) else {

@@ -110,10 +110,20 @@ pub fn stdin_fgets(size: usize) -> Option<Vec<u8>> {
     (!line.is_empty()).then_some(line)
 }
 
+/// Reports a file that cannot be opened, with the reason.
+pub fn open_error(name: &[u8], reason: &str) {
+    crate::grep::error_line(&[
+        b"pcre2grep: Failed to open ",
+        name,
+        b": ",
+        reason.as_bytes(),
+    ]);
+}
+
 /// The whole of a file, or of the standard input for `-`.
 ///
-/// On Windows the original reads the standard input in text mode, and a
-/// file too when `text` is set, as for the files of patterns.
+/// On Windows the original reads a file in text mode when `text` is set, as
+/// for the files of patterns. The standard input is binary.
 pub fn read_whole(name: &[u8], text: bool) -> std::io::Result<Vec<u8>> {
     if name == b"-" {
         let mut content = Vec::new();
@@ -122,90 +132,34 @@ pub fn read_whole(name: &[u8], text: bool) -> std::io::Result<Vec<u8>> {
         if pcre2_oxide_sys::c_stdin_eof().is_some() {
             CrtStdin { ended: false }.read_to_end(&mut content)?;
         } else {
-            TextMode::new(std::io::stdin().lock()).read_to_end(&mut content)?;
+            std::io::stdin().lock().read_to_end(&mut content)?;
             STDIN_ENDED.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         return Ok(content);
     }
     let content = std::fs::read(path_of(name))?;
     if text && cfg!(windows) {
-        let mut converted = Vec::new();
-        TextMode::new(&content[..]).read_to_end(&mut converted)?;
-        return Ok(converted);
+        return Ok(text_mode(&content));
     }
     Ok(content)
 }
 
-/// A reader in the text mode of the C library of Windows: a carriage return
-/// before a line feed goes, and Ctrl-Z ends the input. Elsewhere it passes
-/// everything.
-pub struct TextMode<R> {
-    inner: R,
-    /// Converted bytes that wait to be read.
-    ready: Vec<u8>,
-    at: usize,
-    /// A carriage return at the end of the last chunk, which the next byte
-    /// decides on.
-    pending_cr: bool,
-    ended: bool,
-}
-
-impl<R: Read> TextMode<R> {
-    pub fn new(inner: R) -> Self {
-        TextMode {
-            inner,
-            ready: Vec::new(),
-            at: 0,
-            pending_cr: false,
-            ended: false,
+/// The content of a file as the C library of Windows reads it in text
+/// mode. A carriage return before a line feed goes, and Ctrl-Z ends the
+/// file.
+fn text_mode(content: &[u8]) -> Vec<u8> {
+    let end = content
+        .iter()
+        .position(|&c| c == 0x1a)
+        .unwrap_or(content.len());
+    let content = &content[..end];
+    let mut text = Vec::with_capacity(content.len());
+    for (i, &c) in content.iter().enumerate() {
+        if c != b'\r' || content.get(i + 1) != Some(&b'\n') {
+            text.push(c);
         }
     }
-
-    /// Converts the next chunk of the input.
-    fn fill(&mut self) -> std::io::Result<()> {
-        self.ready.clear();
-        self.at = 0;
-        while self.ready.is_empty() && !self.ended {
-            let mut raw = [0u8; 8192];
-            let count = self.inner.read(&mut raw)?;
-            if count == 0 {
-                self.ended = true;
-            }
-            for &c in &raw[..count] {
-                if c == 0x1a {
-                    self.ended = true;
-                    break;
-                }
-                if std::mem::take(&mut self.pending_cr) && c != b'\n' {
-                    self.ready.push(b'\r');
-                }
-                if c == b'\r' {
-                    self.pending_cr = true;
-                } else {
-                    self.ready.push(c);
-                }
-            }
-            if self.ended && std::mem::take(&mut self.pending_cr) {
-                self.ready.push(b'\r');
-            }
-        }
-        Ok(())
-    }
-}
-
-impl<R: Read> Read for TextMode<R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if !cfg!(windows) {
-            return self.inner.read(buf);
-        }
-        if self.at == self.ready.len() {
-            self.fill()?;
-        }
-        let count = buf.len().min(self.ready.len() - self.at);
-        buf[..count].copy_from_slice(&self.ready[self.at..self.at + count]);
-        self.at += count;
-        Ok(count)
-    }
+    text
 }
 
 /// The patterns of a file, as `read_pattern()` gives them one after the
@@ -240,6 +194,21 @@ pub fn pattern_lines(content: &[u8], room: usize, posix: bool) -> Vec<&[u8]> {
         }
     }
     patterns
+}
+
+/// Whether the search of a directory goes on to a child of it. A name
+/// without a real path is skipped, and a link to the directory or to one
+/// above it would search without an end. The original compares with the
+/// name of the directory as it was given. After the part of
+/// `grep_or_recurse()` in pcre2grep.c for systems with `realpath()`.
+fn leads_down(pathname: &[u8], child: &[u8]) -> bool {
+    let Ok(resolved) = std::fs::canonicalize(path_of(child)) else {
+        return false;
+    };
+    let resolved = resolved.as_os_str().as_encoded_bytes();
+    pathname
+        .strip_prefix(resolved)
+        .is_none_or(|rest| !rest.is_empty() && rest[0] != b'/')
 }
 
 /// `test_incexc()`. A path is out when an exclude pattern matches it, and
@@ -313,9 +282,9 @@ impl Grep {
         let line_buffered = self.line_buffered || tty;
         let limited = self.count_limit >= 0;
         // Where the C library is at hand, the standard input is read with
-        // its stream functions, in text mode on Windows, as the original
-        // reads it. With -m it has no buffer, and a file on it is left
-        // after the lines that were searched.
+        // its stream functions, as the original reads it. With -m it has
+        // no buffer, and a file on it is left after the lines that were
+        // searched.
         if let Some(eof) = pcre2_oxide_sys::c_stdin_eof() {
             if limited {
                 pcre2_oxide_sys::c_stdin_unbuffer();
@@ -340,17 +309,12 @@ impl Grep {
         let mut input = match unbuffered.and_then(|file| Some((file.try_clone().ok()?, file))) {
             Some((reader, mut file)) => {
                 use std::io::Seek;
-                // A file is read as it is, so that the place to seek back
-                // to counts its bytes.
                 let start = file.stream_position().ok();
-                let mut input = match start {
-                    Some(_) => Input::new(Box::new(reader), line_buffered),
-                    None => Input::new(Box::new(TextMode::new(reader)), line_buffered),
-                };
+                let mut input = Input::new(Box::new(reader), line_buffered);
                 input.seek_back = start.map(|start| (file, start));
                 input
             }
-            None => Input::new(Box::new(TextMode::new(stdin.lock())), line_buffered),
+            None => Input::new(Box::new(stdin.lock()), line_buffered),
         };
         let name = self.stdin_name.clone();
         let rc = self.grep_file(&mut input, &name, printname);
@@ -367,10 +331,7 @@ impl Grep {
             let reason = pcre2_oxide_sys::fopen_error(path, false)
                 .or_else(|| error.map(strerror))
                 .unwrap_or_default();
-            errorln!(
-                "pcre2grep: Failed to open {}: {reason}",
-                String::from_utf8_lossy(pathname)
-            );
+            open_error(pathname, &reason);
         }
         2
     }
@@ -406,11 +367,12 @@ impl Grep {
                     Ok(entries) => entries,
                     Err(error) => {
                         if !self.silent {
-                            errorln!(
-                                "pcre2grep: Failed to open directory {}: {}",
-                                String::from_utf8_lossy(pathname),
-                                strerror(&error)
-                            );
+                            crate::grep::error_line(&[
+                                b"pcre2grep: Failed to open directory ",
+                                pathname,
+                                b": ",
+                                strerror(&error).as_bytes(),
+                            ]);
                         }
                         return 2;
                     }
@@ -426,6 +388,9 @@ impl Grep {
                         errorln!("pcre2grep: recursive filename is too long");
                         rc = 2;
                         break;
+                    }
+                    if cfg!(unix) && !leads_down(pathname, &child) {
+                        continue;
                     }
                     let frc = self.grep_or_recurse(&child, false);
                     if frc > 1 {
@@ -479,12 +444,9 @@ impl Grep {
         }
 
         // On Windows anything that is no directory counts as a regular
-        // file, as the original cannot tell them apart there.
-        let regular = if cfg!(windows) {
-            true
-        } else {
-            metadata.as_ref().is_ok_and(|m| m.is_file())
-        };
+        // file, as the original cannot tell them apart there. Elsewhere a
+        // file that is not there counts as one, and the open fails.
+        let regular = cfg!(windows) || metadata.as_ref().map_or(true, |m| m.is_file());
         if (!regular && self.devices_skip)
             || !test_incexc(lastcomp, &self.include_patterns, &self.exclude_patterns)
         {
@@ -496,7 +458,6 @@ impl Grep {
             Err(error) => return self.open_failed(pathname, &path, Some(&error)),
         };
         let printname = self.printname(pathname, only_one_at_top);
-        let name = String::from_utf8_lossy(pathname);
 
         // A name that ends with .gz is read with zlib, which reads a file
         // without a gzip header as it is.
@@ -516,7 +477,14 @@ impl Grep {
                     },
                     _ => String::new(),
                 };
-                errorln!("pcre2grep: Failed to read {name} using zlib: {name}: {message}");
+                crate::grep::error_line(&[
+                    b"pcre2grep: Failed to read ",
+                    pathname,
+                    b" using zlib: ",
+                    pathname,
+                    b": ",
+                    message.as_bytes(),
+                ]);
             }
             return 2;
         }
@@ -534,7 +502,12 @@ impl Grep {
                 error => {
                     if !self.silent {
                         let text = error.map_or("", BzError::name);
-                        errorln!("pcre2grep: Failed to read {name} using bzlib: {text}");
+                        crate::grep::error_line(&[
+                            b"pcre2grep: Failed to read ",
+                            pathname,
+                            b" using bzlib: ",
+                            text.as_bytes(),
+                        ]);
                     }
                     return 2;
                 }
@@ -557,25 +530,10 @@ impl Grep {
 mod tests {
     use super::*;
 
-    #[cfg(windows)]
     #[test]
     fn text_mode_drops_the_return_of_a_line_end_and_stops_at_ctrl_z() {
-        let read = |input: &[u8], chunk: usize| {
-            let mut reader = TextMode::new(input);
-            let mut out = Vec::new();
-            let mut buf = vec![0; chunk];
-            loop {
-                let n = reader.read(&mut buf).unwrap();
-                if n == 0 {
-                    return out;
-                }
-                out.extend_from_slice(&buf[..n]);
-            }
-        };
-        for chunk in [1, 2, 3, 64] {
-            assert_eq!(read(b"a\r\nb\rc\r\r\nd\r", chunk), b"a\nb\rc\r\nd\r");
-            assert_eq!(read(b"ab\x1acd\r\n", chunk), b"ab");
-        }
+        assert_eq!(text_mode(b"a\r\nb\rc\r\r\nd\r"), b"a\nb\rc\r\nd\r");
+        assert_eq!(text_mode(b"ab\x1acd\r\n"), b"ab");
     }
 
     #[test]

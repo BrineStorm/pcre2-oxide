@@ -40,6 +40,7 @@ pub enum Id {
     Include,
     IncludeDir,
     Label,
+    Lf,
     Locale,
     Null,
     LineOffsets,
@@ -254,6 +255,16 @@ pub static OPTIONS: &[Item] = &[
         Id::LineBuffered,
         "line-buffered",
         "use line buffering",
+    ),
+    item(
+        NoData,
+        Id::Lf,
+        "lf",
+        if cfg!(windows) {
+            "use LF line endings in output"
+        } else {
+            "ignored: this pcre2grep always use LF line endings"
+        },
     ),
     item(
         NoData,
@@ -511,12 +522,12 @@ pub fn help() -> String {
          With no FILEs, read standard input. If fewer than two FILEs given, assume -h.\n\
          Exit status is 0 if any matches, 1 if no matches, and 2 if trouble.\n"
     ));
-    // On Windows the standard output is binary and the lines of the help
-    // end with CRLF, `STDOUT_NL`, and the example quotes with `QUOT`.
+    // The example quotes with `QUOT`, and the lines end with `stdout_nl`.
     if cfg!(windows) {
-        text = text
-            .replace("'hello.*world'", "\"hello.*world\"")
-            .replace('\n', "\r\n");
+        text = text.replace("'hello.*world'", "\"hello.*world\"");
+    }
+    if crate::grep::stdout_nl() == b"\r\n" {
+        text = text.replace('\n', "\r\n");
     }
     text
 }
@@ -565,19 +576,15 @@ pub fn decode_number(data: &[u8], op: &Item, longop: bool) -> u64 {
         } else {
             "Out-of-range"
         };
-        let text = String::from_utf8_lossy(data);
-        match op.id {
-            Id::Letter(c) if !longop => {
-                errorln!(
-                    "pcre2grep: {problem} number \"{text}\" after -{}",
-                    char::from(c)
-                );
-            }
-            _ => {
-                let name = op.long_name.split('=').next().unwrap_or_default();
-                errorln!("pcre2grep: {problem} number \"{text}\" after --{name}");
-            }
-        }
+        let option = match op.id {
+            Id::Letter(c) if !longop => format!("-{}", char::from(c)),
+            _ => format!("--{}", op.long_name.split('=').next().unwrap_or_default()),
+        };
+        crate::grep::error_line(&[
+            format!("pcre2grep: {problem} number \"").as_bytes(),
+            data,
+            format!("\" after {option}").as_bytes(),
+        ]);
         exit(usage(2));
     }
     n

@@ -1353,16 +1353,36 @@ fn measure_code<U: CodeUnit, M: Memory>(
     let names = cb.named_groups.len() * usize::from(cb.name_entry_size);
     let mut before_code = names * unit_bytes;
     if lists_size != 0 {
-        before_code = before_code.next_multiple_of(4) + lists_size;
+        before_code = before_code.next_multiple_of(4);
     }
-    if before_code + length * unit_bytes > ccontext.max_pattern_compiled_length() {
+    let sizes = blocksize(before_code, lists_size, length, unit_bytes);
+    let (before_code, size, with_header) = sizes.ok_or(CompileError::new(ERR20, 0))?;
+    if size > ccontext.max_pattern_compiled_length() {
         return Err(CompileError::new(ERR101, 0));
+    }
+    if with_header.is_none() {
+        return Err(CompileError::new(ERR20, 0));
     }
     Ok(Sizes {
         length,
         names,
         before_code,
     })
+}
+
+/// The sizes in bytes of what stands before the code and of that with the
+/// code, and the size with `pcre2_real_code` as well when it fits in a
+/// `usize`. Nothing comes back when the others do not fit, which 32 bits
+/// allow in the wider libraries.
+fn blocksize(
+    names: usize,
+    lists: usize,
+    length: usize,
+    unit_bytes: usize,
+) -> Option<(usize, usize, Option<usize>)> {
+    let before_code = names.checked_add(lists)?;
+    let size = before_code.checked_add(length.checked_mul(unit_bytes)?)?;
+    Some((before_code, size, size.checked_add(REAL_CODE_SIZE)))
 }
 
 /// The part of `pcre2_compile()` that fills the block of the pattern. The

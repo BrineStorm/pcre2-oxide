@@ -795,3 +795,38 @@ fn dfa_limits_are_found_like_in_the_original() {
         ]
     );
 }
+
+#[test]
+fn copy_and_get_after_a_substitution_read_the_match_before_it() {
+    // The answers are those of the test program of the original. A copy of
+    // the subject is older than the subject of the substitution, and a
+    // subject that is missing fails the match before the substitution too.
+    let run = |line: &str| results("/a(b)c/", &[&format!("xabc\\=replace=z,{line}")]);
+    assert_eq!(
+        run("substitute_matched,copy_matched_subject,substitute_subject=xabd,getall,copy=1"),
+        [
+            "Failed: error -72: substitute subject differs from prior match call",
+            " 1C b (1)",
+            " 0L abc",
+            " 1L b"
+        ]
+    );
+    assert_eq!(
+        run("substitute_matched,substitute_subject=xaqd,getall"),
+        [" 1: xz", " 0L aqd", " 1L q"]
+    );
+    assert_eq!(
+        run("substitute_matched,null_subject,getall"),
+        [
+            "Failed: error -51: NULL argument passed",
+            "get substring list failed (-51): NULL argument passed"
+        ]
+    );
+    assert_eq!(
+        run("dfa,substitute_matched,heapframes_size"),
+        [
+            "** Ignored for DFA matching: heapframes_size",
+            "Failed: error -41: function is not supported for DFA matching"
+        ]
+    );
+}

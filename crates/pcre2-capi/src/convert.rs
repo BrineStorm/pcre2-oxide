@@ -9,7 +9,7 @@ use pcre2_oxide::raw::{
 
 use crate::context::ConvertContext;
 use crate::memctl::{self, Memctl};
-use crate::strings::units;
+use crate::strings::{room, units};
 
 /// `pcre2_pattern_convert()`. Without `buffptr` it gives the length of the
 /// result. With a null in `*buffptr` the result comes in new memory of the
@@ -46,8 +46,8 @@ pub unsafe fn convert<U: CodeUnit>(
     let result = match buffer {
         Some(buffer) if !buffer.is_null() => {
             // SAFETY: the caller promises the room of the buffer.
-            let room = unsafe { std::slice::from_raw_parts_mut(*buffer, *bufflen) };
-            pattern_convert_into(pattern, options, room, inner)
+            let buffer = unsafe { room(*buffer, *bufflen) };
+            pattern_convert_into(pattern, options, buffer, inner)
         }
         _ => pattern_convert(pattern, options, inner).map(|converted| {
             let length = converted.len();

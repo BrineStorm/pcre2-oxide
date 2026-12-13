@@ -1137,3 +1137,271 @@ fn regcomp_with_reg_pend_ends_the_pattern_at_re_endp() {
     assert_eq!(exec(&regex, b"xyz\0", None), Ok([(0, 0), UNSET, UNSET]));
     free(regex);
 }
+
+/// The offset limit of the context and the options that a DFA match
+/// refuses are looked at before the magic number and the width of the
+/// pattern, pcre2_match() and pcre2_dfa_match().
+#[test]
+fn the_offset_limit_and_the_dfa_options_come_before_the_pattern() {
+    let zeros = [0u64; 64];
+    let mut workspace = [0 as c_int; 30];
+    // SAFETY: the patterns, the subject, the block and the workspace live
+    // through the calls, and the zeros are larger than the header of a
+    // pattern.
+    unsafe {
+        let wide = other_width();
+        let other = wide.cast_const().cast::<CodeBlock<u8>>();
+        let no_pattern = zeros.as_ptr().cast::<CodeBlock<u8>>();
+        let data = bits8::match_data_create(1, ptr::null());
+        let context = bits8::match_context_create(ptr::null());
+        let text = b"xab".as_ptr();
+        for (limit, of_other, of_zeros) in [
+            (
+                10,
+                PCRE2_ERROR_BADOFFSETLIMITVALUE,
+                PCRE2_ERROR_BADOFFSETLIMITVALUE,
+            ),
+            (3, PCRE2_ERROR_BADMODE, PCRE2_ERROR_BADMAGIC),
+        ] {
+            bits8::set_offset_limit(context, limit);
+            for (pattern, error) in [(other, of_other), (no_pattern, of_zeros)] {
+                assert_eq!(bits8::match_(pattern, text, 3, 0, 0, data, context), error);
+                assert_eq!((*data).rc, error);
+                let room = workspace.as_mut_ptr();
+                assert_eq!(
+                    bits8::dfa_match(pattern, text, 3, 0, 0, data, context, room, 30),
+                    error
+                );
+                assert_eq!((*data).rc, error);
+            }
+        }
+        for pattern in [other, no_pattern] {
+            let options = PCRE2_PARTIAL_SOFT | PCRE2_ENDANCHORED;
+            let room = workspace.as_mut_ptr();
+            assert_eq!(
+                bits8::dfa_match(pattern, text, 3, 0, options, data, ptr::null(), room, 30),
+                PCRE2_ERROR_BADOPTION
+            );
+        }
+        bits8::match_context_free(context);
+        bits8::match_data_free(data);
+        bits16::code_free(wide);
+    }
+}
+
+/// `pcre2_jit_compile()` looks at the magic number and the width of the
+/// pattern, also without JIT, and leaves such a block as it is.
+#[test]
+fn jit_compile_refuses_a_block_that_is_no_pattern_of_its_width() {
+    let mut zeros = [0u64; 64];
+    // SAFETY: the pattern and the zeros live through the calls, and the
+    // zeros are larger than the header of a pattern.
+    unsafe {
+        let wide = other_width();
+        for options in [PCRE2_JIT_COMPLETE, PCRE2_JIT_INVALID_UTF, 0x8] {
+            assert_eq!(
+                bits8::jit_compile(wide.cast(), options),
+                PCRE2_ERROR_BADMODE
+            );
+            assert_eq!(
+                bits8::jit_compile(zeros.as_mut_ptr().cast(), options),
+                PCRE2_ERROR_BADMAGIC
+            );
+        }
+        let mut options = 1u32;
+        assert_eq!(
+            bits16::pattern_info(wide, PCRE2_INFO_ALLOPTIONS, (&raw mut options).cast()),
+            0
+        );
+        assert_eq!(options, 0);
+        bits16::code_free(wide);
+    }
+    assert_eq!(zeros, [0; 64]);
+}
+
+/// Null tables are not given to the functions of the caller,
+/// pcre2_maketables_free().
+#[test]
+fn freeing_null_tables_calls_nothing() {
+    use super::traced;
+    let trace = traced::Trace::new();
+    // SAFETY: the trace lives through the calls.
+    unsafe {
+        let general =
+            bits8::general_context_create(Some(traced::malloc), Some(traced::free), trace.data());
+        trace.take();
+        bits8::maketables_free(general, ptr::null());
+        bits8::maketables_free(ptr::null(), ptr::null());
+        assert_eq!(trace.take(), "");
+        bits8::general_context_free(general);
+    }
+}
+
+/// A substitute callout gets the addresses of the subject and of the
+/// buffer as the caller gave them, null and empty ones too.
+#[test]
+fn a_substitute_callout_gets_the_strings_of_the_caller() {
+    use crate::substitute::SubstituteCalloutBlockC;
+    unsafe extern "C" fn note<U>(
+        block: *mut SubstituteCalloutBlockC<U>,
+        seen: *mut c_void,
+    ) -> c_int {
+        // SAFETY: the data is the list of the test.
+        unsafe {
+            let block = &*block;
+            (*seen.cast::<Vec<(usize, usize)>>()).push((block.input.addr(), block.output.addr()));
+        }
+        0
+    }
+    macro_rules! check {
+        ($bits:ident, $unit:ty) => {{
+            let pattern = [<$unit>::from(b'a'), <$unit>::from(b'*')];
+            let subject = [<$unit>::from(b'b')];
+            let mut buffer = [0 as $unit; 8];
+            let text = subject.as_ptr();
+            let into = buffer.as_mut_ptr();
+            let mut seen: Vec<(usize, usize)> = Vec::new();
+            // SAFETY: the strings, the blocks and the list live through
+            // the calls.
+            unsafe {
+                let code = $bits::compile(pattern.as_ptr(), 2, 0, &mut 0, &mut 0, ptr::null());
+                assert!(!code.is_null());
+                let context = $bits::match_context_create(ptr::null());
+                let data = (&raw mut seen).cast();
+                $bits::set_substitute_callout(context, Some(note::<$unit>), data);
+                let only = PCRE2_SUBSTITUTE_REPLACEMENT_ONLY;
+                let sized = PCRE2_SUBSTITUTE_OVERFLOW_LENGTH | only;
+                // The subject, the buffer, its size and the options.
+                let cases = [
+                    (text, 1, into, 8, 0),
+                    (ptr::null(), 0, into, 8, 0),
+                    (text, 0, into, 8, 0),
+                    (text, 1, ptr::null_mut(), 0, sized),
+                    (text, 1, into, 0, sized),
+                ];
+                for (i, (subject, length, buffer, size, options)) in cases.into_iter().enumerate() {
+                    let mut size = size;
+                    (*(&raw mut seen)).clear();
+                    $bits::substitute(
+                        code,
+                        subject,
+                        length,
+                        0,
+                        options,
+                        ptr::null_mut(),
+                        context,
+                        ptr::null(),
+                        0,
+                        buffer,
+                        &mut size,
+                    );
+                    assert_eq!(
+                        *(&raw const seen),
+                        [(subject.addr(), buffer.addr())],
+                        "case {i}"
+                    );
+                }
+                $bits::match_context_free(context);
+                $bits::code_free(code);
+            }
+        }};
+    }
+    check!(bits8, u8);
+    check!(bits16, u16);
+    check!(bits32, u32);
+}
+
+/// The size of a buffer may say more than any object has, for a caller who
+/// knows that the result is short. An error of the search for a group needs
+/// no size, pcre2_substring_copy_bynumber().
+#[test]
+fn a_size_without_a_limit_and_a_missing_size_are_accepted() {
+    // SAFETY: the pattern, the strings and the block live through the
+    // calls, and the buffer has room for what they write.
+    unsafe {
+        let code = compiled(b"(a)(?<n>b)?", ptr::null());
+        let data = bits8::match_data_create(3, ptr::null());
+        let text = b"xa".as_ptr();
+        assert_eq!(bits8::match_(code, text, 2, 0, 0, data, ptr::null()), 2);
+        let mut buffer = [0xffu8; 200];
+        let into = buffer.as_mut_ptr();
+        let mut size = usize::MAX;
+        assert_eq!(bits8::substring_copy_bynumber(data, 1, into, &mut size), 0);
+        assert_eq!((size, *into, *into.add(1)), (1, b'a', 0));
+        let none = ptr::null_mut();
+        assert_eq!(
+            bits8::substring_copy_bynumber(data, 7, ptr::null_mut(), none),
+            PCRE2_ERROR_NOSUBSTRING
+        );
+        assert_eq!(
+            bits8::substring_copy_bynumber(data, 2, ptr::null_mut(), none),
+            PCRE2_ERROR_UNSET
+        );
+        assert_eq!(
+            bits8::substring_copy_byname(data, c"n".as_ptr().cast(), ptr::null_mut(), none),
+            PCRE2_ERROR_UNSET
+        );
+        let mut size = usize::MAX - 1;
+        let rc = bits8::substitute(
+            code,
+            text,
+            2,
+            0,
+            0,
+            ptr::null_mut(),
+            ptr::null(),
+            b"yz".as_ptr(),
+            2,
+            into,
+            &mut size,
+        );
+        assert_eq!((rc, size), (1, 3));
+        assert_eq!(std::slice::from_raw_parts(into, 4), b"xyz\0");
+        let length = bits8::get_error_message(PCRE2_ERROR_NOMATCH, into, usize::MAX);
+        let message = std::slice::from_raw_parts(into, length as usize);
+        assert_eq!(message, b"no match");
+        bits8::match_data_free(data);
+        bits8::code_free(code);
+    }
+}
+
+/// The limit of the size of a pattern counts the lists of characters of its
+/// classes in code units, pcre2_compile_class.c. The lists of this class
+/// are longer than 65535 bytes.
+#[test]
+fn a_class_with_lists_over_64k_bytes_compiles_in_16_bits() {
+    let mut pattern = vec![u16::from(b'[')];
+    for i in 0..16500 {
+        let c = char::from_u32(0x10000 + 3 * i).unwrap();
+        pattern.extend(c.encode_utf16(&mut [0; 2]).iter());
+    }
+    pattern.push(u16::from(b']'));
+    let (mut error, mut offset) = (0, 0);
+    // SAFETY: the pattern, the subjects and the block live through the
+    // calls.
+    unsafe {
+        let code = bits16::compile(
+            pattern.as_ptr(),
+            pattern.len(),
+            PCRE2_UTF,
+            &mut error,
+            &mut offset,
+            ptr::null(),
+        );
+        assert!(!code.is_null(), "error {error} at {offset}");
+        let data = bits16::match_data_create(1, ptr::null());
+        for (c, rc) in [
+            (0x10000 + 3 * 16499, 1),
+            (0x10000 + 3 * 16499 - 1, PCRE2_ERROR_NOMATCH),
+        ] {
+            let mut units = [0; 2];
+            char::from_u32(c).unwrap().encode_utf16(&mut units);
+            assert_eq!(
+                bits16::match_(code, units.as_ptr(), 2, 0, 0, data, ptr::null()),
+                rc
+            );
+        }
+        bits16::match_data_free(data);
+        bits16::code_free(code);
+    }
+}

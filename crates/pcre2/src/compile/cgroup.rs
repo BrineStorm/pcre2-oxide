@@ -241,14 +241,16 @@ impl<U: CodeUnit, M: Memory> Generator<'_, '_, U, M> {
         mut pptr: usize,
         mut offset: usize,
     ) -> Result<usize, i32> {
-        let mut size = 0;
+        let mut size = 0usize;
         loop {
             pptr += 1;
             let item = self.at(pptr);
+            let mut count = 1;
             match meta_code(item) {
                 META_OFFSET => {
                     offset = self.offset_after(pptr);
                     pptr += SIZEOFFSET;
+                    continue;
                 }
                 META_CAPTURE_NAME => {
                     offset = offset.wrapping_add(meta_data(item) as usize);
@@ -268,18 +270,16 @@ impl<U: CodeUnit, M: Memory> Generator<'_, '_, U, M> {
                     if ng.hash_dup & NAMED_GROUP_IS_DUPNAME == 0 {
                         self.set_parsed(pptr - 1, META_CAPTURE_NUMBER);
                         self.set_parsed(pptr, ng.number);
-                        size += 1;
-                        continue;
+                    } else {
+                        // The later entries of a name have the offset of
+                        // the first one.
+                        count += groups[index + 1..]
+                            .iter()
+                            .filter(|later| later.name == ng.name)
+                            .count();
+                        self.set_parsed(pptr - 1, META_CAPTURE_NAME);
+                        self.set_parsed(pptr, index as u32);
                     }
-                    // The later entries of a name have the offset of the
-                    // first one.
-                    let duplicates = groups[index + 1..]
-                        .iter()
-                        .filter(|later| later.name == ng.name)
-                        .count();
-                    self.set_parsed(pptr - 1, META_CAPTURE_NAME);
-                    self.set_parsed(pptr, index as u32);
-                    size += 1 + duplicates;
                 }
                 META_CAPTURE_NUMBER => {
                     offset = offset.wrapping_add(meta_data(item) as usize);
@@ -290,10 +290,16 @@ impl<U: CodeUnit, M: Memory> Generator<'_, '_, U, M> {
                         return Err(ERR15);
                     }
                     self.cb.top_backref = self.cb.top_backref.max(number);
-                    size += 1;
                 }
                 _ => return Ok(size),
             }
+            // A short list of a name with many groups can count more than
+            // 32 bits have room for.
+            let Some(sum) = size.checked_add(count) else {
+                self.cb.erroroffset = 0;
+                return Err(ERR20);
+            };
+            size = sum;
         }
     }
 

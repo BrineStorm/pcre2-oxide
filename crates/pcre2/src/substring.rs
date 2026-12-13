@@ -225,7 +225,7 @@ pub fn substring_list_get<U: CodeUnit, D: Results<U> + ?Sized>(
 /// The size in bytes of the block of `pcre2_substring_list_get()` for
 /// these strings after the memory functions at its start. It has the pointers to the strings with a null after
 /// them, their lengths when the caller asks for them, and the strings,
-/// each with a zero, pcre2_substring.c 478-503. The strings of nested groups
+/// each with a zero, `pcre2_substring_list_get()`. The strings of nested groups
 /// overlap, so the size can overflow, which gives nothing.
 pub fn substring_list_bytes<'a, U: CodeUnit + 'a>(
     strings: impl Iterator<Item = &'a [U]> + Clone,

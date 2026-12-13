@@ -302,17 +302,6 @@ impl Memory for TestMemory {
         })
     }
 
-    /// A block of `malloc()` has an address that `my_free()` does not
-    /// remember.
-    fn adopt<T: Copy + Default>(&self, mut block: TestBlock<T>) -> TestBlock<T> {
-        if block.id.is_none() {
-            let bytes = block.block.capacity() * size_of::<T>();
-            block.id = self.with(|state| state.address(bytes));
-        }
-        block.memory = self.clone();
-        block
-    }
-
     fn chain<T: Copy + Default>(&self) -> TestChain<T> {
         TestChain {
             chain: Heap.chain(),
