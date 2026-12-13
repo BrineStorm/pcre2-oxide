@@ -82,10 +82,19 @@ impl Newline {
     }
 
     /// Tests for a newline that ends before a position. Returns its length
-    /// in code units. `WAS_NEWLINE` of the original.
-    pub(crate) fn before<U: CodeUnit>(&self, text: &[U], ptr: usize, utf: bool) -> Option<usize> {
+    /// in code units. `WAS_NEWLINE` of the original. A newline that is not
+    /// fixed may be a character of several code units, so nothing before
+    /// `check_subject`, the start of the part that is valid UTF, counts
+    /// for it.
+    pub(crate) fn before<U: CodeUnit>(
+        &self,
+        text: &[U],
+        ptr: usize,
+        check_subject: usize,
+        utf: bool,
+    ) -> Option<usize> {
         if self.nltype != NLTYPE_FIXED {
-            return was_newline(text, ptr, self.nltype, utf);
+            return was_newline(text, ptr, self.nltype, check_subject, utf);
         }
         let is = |at: usize, unit: u8| text[at].to_u32() == u32::from(unit);
         let found = ptr >= self.nllen
@@ -144,15 +153,16 @@ pub(crate) fn is_newline<U: CodeUnit>(
 }
 
 /// Tests for a newline of the types `NLTYPE_ANY` and `NLTYPE_ANYCRLF` that
-/// ends before a position. Returns its length in code units.
-/// `PRIV(was_newline)`.
+/// ends before a position. Returns its length in code units. Nothing before
+/// `check_subject` is read. `PRIV(was_newline)`.
 pub(crate) fn was_newline<U: CodeUnit>(
     text: &[U],
     ptr: usize,
     nltype: u32,
+    check_subject: usize,
     utf: bool,
 ) -> Option<usize> {
-    if ptr == 0 {
+    if ptr <= check_subject {
         return None;
     }
     let mut start = ptr - 1;
@@ -161,7 +171,7 @@ pub(crate) fn was_newline<U: CodeUnit>(
     }
     let mut after = start;
     let c = U::get_char_inc(text, &mut after, utf);
-    let crlf = if start > 0 && text[start - 1].to_u32() == 0x0d {
+    let crlf = if start > check_subject && text[start - 1].to_u32() == 0x0d {
         2
     } else {
         1
@@ -191,15 +201,28 @@ mod tests {
 
     #[test]
     fn newline_before_a_position_has_its_length() {
-        assert_eq!(was_newline(b"a\r\nb", 3, NLTYPE_ANYCRLF, false), Some(2));
-        assert_eq!(was_newline(b"a\r\nb", 2, NLTYPE_ANYCRLF, false), Some(1));
-        assert_eq!(was_newline(b"\nb", 1, NLTYPE_ANY, false), Some(1));
-        assert_eq!(was_newline(b"a\x0cb", 2, NLTYPE_ANYCRLF, false), None);
-        assert_eq!(was_newline(b"a\x0cb", 2, NLTYPE_ANY, false), Some(1));
-        assert_eq!(was_newline(b"a\xe2\x80\xa8", 4, NLTYPE_ANY, true), Some(3));
-        assert_eq!(was_newline(b"a\xc2\x85", 3, NLTYPE_ANY, true), Some(2));
-        assert_eq!(was_newline(b"a\x85", 2, NLTYPE_ANY, false), Some(1));
-        assert_eq!(was_newline(b"ab", 0, NLTYPE_ANY, false), None);
+        assert_eq!(was_newline(b"a\r\nb", 3, NLTYPE_ANYCRLF, 0, false), Some(2));
+        assert_eq!(was_newline(b"a\r\nb", 2, NLTYPE_ANYCRLF, 0, false), Some(1));
+        assert_eq!(was_newline(b"\nb", 1, NLTYPE_ANY, 0, false), Some(1));
+        assert_eq!(was_newline(b"a\x0cb", 2, NLTYPE_ANYCRLF, 0, false), None);
+        assert_eq!(was_newline(b"a\x0cb", 2, NLTYPE_ANY, 0, false), Some(1));
+        assert_eq!(
+            was_newline(b"a\xe2\x80\xa8", 4, NLTYPE_ANY, 0, true),
+            Some(3)
+        );
+        assert_eq!(was_newline(b"a\xc2\x85", 3, NLTYPE_ANY, 0, true), Some(2));
+        assert_eq!(was_newline(b"a\x85", 2, NLTYPE_ANY, 0, false), Some(1));
+        assert_eq!(was_newline(b"ab", 0, NLTYPE_ANY, 0, false), None);
+    }
+
+    #[test]
+    fn newline_before_the_checked_part_does_not_count() {
+        assert_eq!(was_newline(b"a\r\nb", 3, NLTYPE_ANY, 3, true), None);
+        assert_eq!(was_newline(b"a\r\nb", 3, NLTYPE_ANY, 2, true), Some(1));
+        assert_eq!(was_newline(b"\x80\nb", 1, NLTYPE_ANY, 1, true), None);
+        // A fixed newline is looked for from the start.
+        let newline = Newline::from_convention(PCRE2_NEWLINE_CRLF).unwrap();
+        assert_eq!(newline.before(b"a\r\nb", 3, 3, true), Some(2));
     }
 
     #[test]

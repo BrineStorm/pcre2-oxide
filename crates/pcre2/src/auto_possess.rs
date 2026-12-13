@@ -560,7 +560,15 @@ impl<U: CodeUnit> Scan<'_, U> {
             .unwrap_or(0);
         match n {
             1 => lisprop && risprop,
-            2 => (left == right) != same,
+            // Two different values are apart only as \p. What is outside of
+            // the one and what is outside of the other overlap.
+            2 => {
+                if same {
+                    lisprop && left != right
+                } else {
+                    left == right
+                }
+            }
             3 => !same,
 
             // A general category against a particular category.

@@ -113,41 +113,22 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         previous.set_eptr(eptr);
         previous.set_mark(mark);
         previous.set_start_match(start_match);
-        previous.add_ecode(1 + U::LINK_SIZE);
-        let after = st.frame(p).ecode();
+        let after = previous.ecode() + 1 + U::LINK_SIZE;
+        previous.set_ecode(after);
         if self.op(after) == OP_CREF {
-            self.accept_returns_groups(st, p, after);
+            // The captures are put together in this frame, as at the end of
+            // a call, and go to the frame of the call with the code position
+            // after the list.
+            st.fm().set_ecode(after);
+            self.recurse_update_offsets(st, p);
+            let (ecode, offset_top) = (st.fr().ecode(), st.fr().offset_top());
+            st.give_offsets(p, 0..offset_top.min(self.ovec_len));
+            let mut previous = st.frame_mut(p);
+            previous.set_ecode(ecode);
+            previous.set_offset_top(offset_top);
         }
         self.jump_to = p;
         Err(Stop::Jump)
-    }
-
-    /// Gives the groups in the list after `OP_RECURSE` from the frame of an
-    /// (*ACCEPT) in the call to the frame `p` of the call, and moves its
-    /// code after the list, pcre2_match.c, `OP_ACCEPT` in a recursion. The
-    /// list goes up, so the groups from the first one after the highest
-    /// capture of the call on are not set in it and keep their values.
-    fn accept_returns_groups(&mut self, st: &mut Stack<'_>, p: usize, mut ecode: usize) {
-        let offset_top = st.fr().offset_top();
-        let mut max_offset = st.frame(p).offset_top();
-        while self.op(ecode) == OP_CREF {
-            let at = (2 * self.imm2(ecode + 1) as usize).wrapping_sub(2);
-            ecode += 1 + U::IMM2_SIZE;
-            if at > offset_top {
-                continue;
-            }
-            st.give_pair_back(p, at);
-            let set = st
-                .offsets()
-                .get(at)
-                .is_some_and(|w| w.whole() != PCRE2_UNSET);
-            if set && at >= max_offset {
-                max_offset = at + 2;
-            }
-        }
-        let mut previous = st.frame_mut(p);
-        previous.set_ecode(ecode);
-        previous.set_offset_top(max_offset);
     }
 
     /// The end of a call at the closing of its group, `OP_KET` of the

@@ -385,32 +385,39 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                 allow_zero,
             } => {
                 // The group is tried again after each match that is not
-                // empty.
+                // empty. An empty one counts too, and ends the repeat.
                 if rc < 0 {
                     if rc != DFA_NOMATCH {
                         return Err(rc);
                     }
-                } else if offset(1) != offset(0) {
-                    local_ptr += offset(1).saturating_sub(offset(0));
-                    local_ptr = local_ptr.min(self.end_subject);
+                } else {
                     matched_count += 1;
-                    f.pending = Pending::BraPos {
-                        code,
-                        local_ptr,
-                        matched_count,
-                        allow_zero,
-                    };
-                    return self.call(f, code, local_ptr, RWS_OVEC_OSIZE);
+                    if offset(1) != offset(0) {
+                        local_ptr += offset(1).saturating_sub(offset(0));
+                        local_ptr = local_ptr.min(self.end_subject);
+                        f.pending = Pending::BraPos {
+                            code,
+                            local_ptr,
+                            matched_count,
+                            allow_zero,
+                        };
+                        return self.call(f, code, local_ptr, RWS_OVEC_OSIZE);
+                    }
                 }
                 self.release(f);
 
                 if matched_count > 0 || allow_zero {
                     let end_subpattern = self.end_of_group(code)?;
                     let next_state_offset = (end_subpattern + U::LINK_SIZE + 1) as i32;
+                    // After an empty match the next state is at the same
+                    // character, where the check for a state that is
+                    // there already ends a loop over the empty string.
                     // With no other state left, the subject is skipped
                     // right here. Otherwise the next state waits for the
                     // end of the matched part.
-                    if f.i + 1 >= f.active_count && f.new_count == 0 {
+                    if local_ptr == f.ptr {
+                        f.add_active(ws, next_state_offset, 0)?;
+                    } else if f.i + 1 >= f.active_count && f.new_count == 0 {
                         f.ptr = local_ptr;
                         f.clen = 0;
                         f.add_new(ws, next_state_offset, 0)?;

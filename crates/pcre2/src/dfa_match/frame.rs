@@ -111,6 +111,14 @@ impl Offsets<'_> {
         }
     }
 
+    /// The offset at an index.
+    pub(super) fn get(&self, index: usize) -> usize {
+        match self {
+            Offsets::Caller(offsets) => offsets.get(index).map_or(PCRE2_UNSET, Cell::get),
+            Offsets::Nested(ints) => nested_offset(ints, index),
+        }
+    }
+
     /// Sets the offset at an index.
     pub(super) fn set(&mut self, index: usize, value: usize) {
         match self {

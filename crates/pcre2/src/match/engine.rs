@@ -411,7 +411,10 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     pub fn was_newline(&mut self, ptr: usize) -> bool {
         let nl = self.mb.newline;
         if nl.nltype != NLTYPE_FIXED {
-            return match crate::newline::was_newline(self.subject, ptr, nl.nltype, self.utf) {
+            let check_subject = self.mb.check_subject;
+            let found =
+                crate::newline::was_newline(self.subject, ptr, nl.nltype, check_subject, self.utf);
+            return match found {
                 Some(length) => {
                     self.mb.newline.nllen = length;
                     true
@@ -539,8 +542,7 @@ macro_rules! execute {
             OP_ALT => go!($core.alt(&mut $st)),
             OP_RECURSE => go!($core.recursion(&mut $st)),
             // The list of groups after a call is read at the end of the
-            // call. (*ACCEPT) in the call goes on at the list instead, for
-            // which the original has no case.
+            // call, and the match goes on after it.
             OP_CREF => Stop::Exit(PCRE2_ERROR_INTERNAL),
             OP_ASSERT | OP_ASSERTBACK | OP_ASSERT_NA | OP_ASSERTBACK_NA => {
                 go!($core.assert(&mut $st))

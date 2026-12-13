@@ -61,6 +61,9 @@ pub(crate) struct MatchBlock<'a, U: CodeUnit = u8> {
     /// The subject. Its start is the start of the processed string.
     subject: &'a [U],
     end_subject: usize,
+    /// The start of the part of the subject that is valid UTF. Nothing is
+    /// decoded before it.
+    check_subject: usize,
     /// The offset at which the search started.
     start_offset: usize,
     moptions: u32,
@@ -238,8 +241,9 @@ fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory, D: Results<U> 
 
     // A UTF subject is checked from the start offset, less the longest
     // lookbehind, to its end.
+    let mut check_subject = 0;
     if utf && options & PCRE2_NO_UTF_CHECK == 0 {
-        let mut check_subject = start_match;
+        check_subject = start_match;
         if start_offset > 0 {
             if start_match < end_subject && U::not_first_cu(subject[start_match]) {
                 return PCRE2_ERROR_BADUTFOFFSET;
@@ -267,6 +271,7 @@ fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory, D: Results<U> 
         code: re.code,
         subject,
         end_subject,
+        check_subject,
         start_offset,
         moptions: options,
         poptions: re.overall_options,
@@ -293,6 +298,7 @@ fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory, D: Results<U> 
             re: re.header,
             subject,
             end_subject,
+            check_subject,
             utf,
             partial,
             newline,

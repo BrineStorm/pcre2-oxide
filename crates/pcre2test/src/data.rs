@@ -5,7 +5,7 @@
 
 use crate::colour::Clr;
 use pcre2_oxide::raw::internal::MAX_UTF_CODE_POINT;
-use pcre2_oxide::raw::CodeUnit;
+use pcre2_oxide::raw::*;
 
 use crate::display::{ord_to_utf8, utf8_to_ord};
 use crate::input::is_space;
@@ -16,9 +16,19 @@ use crate::modifiers::{
     CTL2_SUBSTITUTE_MATCHED, CTL2_SUBSTITUTE_OVERFLOW_LENGTH, CTL2_SUBSTITUTE_REPLACEMENT_ONLY,
     CTL2_SUBSTITUTE_UNKNOWN_UNSET, CTL2_SUBSTITUTE_UNSET_EMPTY, CTL_AFTERTEXT, CTL_ALLAFTERTEXT,
     CTL_ALLCAPTURES, CTL_ALLUSEDTEXT, CTL_ALTGLOBAL, CTL_DFA, CTL_FINDLIMITS,
-    CTL_FINDLIMITS_NOHEAP, CTL_GLOBAL, CTL_MARK, CTL_NULLCONTEXT, CTL_STARTCHAR, CTL_UTF8_INPUT,
+    CTL_FINDLIMITS_NOHEAP, CTL_GLOBAL, CTL_JITFAST, CTL_MARK, CTL_NULLCONTEXT, CTL_STARTCHAR,
+    CTL_UTF8_INPUT,
 };
 use crate::{Outcome, Session};
+
+/// The options that the fast path of JIT takes.
+const PUBLIC_JIT_MATCH_OPTIONS: u32 = PCRE2_NO_UTF_CHECK
+    | PCRE2_NOTBOL
+    | PCRE2_NOTEOL
+    | PCRE2_NOTEMPTY
+    | PCRE2_NOTEMPTY_ATSTART
+    | PCRE2_PARTIAL_SOFT
+    | PCRE2_PARTIAL_HARD;
 
 /// The controls that can be set for a pattern and for a subject line. The
 /// ones of the pattern are the defaults of its subject lines.
@@ -572,6 +582,7 @@ impl<U: CodeUnit> Session<'_, U> {
         }
         let control = shared.control;
         let control2 = shared.control2;
+        let options = shared.options;
         let has_replacement = shared.replacement.is_some();
         let has_substitute_subject = self.dat_datctl.substitute_subject.is_some();
 
@@ -618,6 +629,20 @@ impl<U: CodeUnit> Session<'_, U> {
             self.cprint(
                 Clr::TestError,
                 "** substitute_subject requires replacement text.\n",
+            );
+            return false;
+        }
+
+        // The fast path of JIT supports only some of the options of a match.
+        // With no_jit the ordinary match runs instead.
+        if self.pat_patctl.shared.control & CTL_JITFAST != 0
+            && control & CTL_DFA == 0
+            && options & PCRE2_NO_JIT == 0
+            && options & !PUBLIC_JIT_MATCH_OPTIONS != 0
+        {
+            self.cprint(
+                Clr::TestError,
+                "** Option not supported by pcre2_jit_match() with jitfast\n",
             );
             return false;
         }

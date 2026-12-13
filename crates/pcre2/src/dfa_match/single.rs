@@ -131,7 +131,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                         c < 256 && ctypes[c as usize] & CTYPE_WORD != 0
                     }
                 };
-                let left_word = ptr > 0 && {
+                let left_word = ptr > self.check_subject && {
                     let mut temp = ptr - 1;
                     self.start_used_ptr = self.start_used_ptr.min(temp);
                     if self.utf {
@@ -205,7 +205,8 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
             OP_EXTUNI => {
                 if clen > 0 {
                     let subject = &self.subject[..end_subject];
-                    let (nptr, ncount) = extuni(c, subject, ptr + clen, 0, self.utf);
+                    let (nptr, ncount) =
+                        extuni(c, subject, ptr + clen, self.check_subject, self.utf);
                     if nptr >= end_subject && self.moptions & PCRE2_PARTIAL_HARD != 0 {
                         f.reset_could_continue = true;
                     }

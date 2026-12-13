@@ -67,9 +67,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let mut p = ovector[offset].whole();
         let end_ref = ovector[offset + 1].whole();
         let end = self.mb.end_subject;
-        // After \C in UTF mode a repeat can back off to before its start,
-        // and a group can end before it starts. Its length wraps in the
-        // original. A caseless match in UTF or UCP mode then compares
+        // After \C in UTF mode a repeat of \X can back off to before its
+        // start, and a group can end before it starts. Its length wraps in
+        // the original. A caseless match in UTF or UCP mode then compares
         // nothing, and a match unit by unit has no end. Where the original
         // reads past the subject, the reference matches nothing here.
         let inverted = end_ref < p;
@@ -321,22 +321,12 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let repeat = st.fr().ref_repeat();
         let (start, length) = (repeat.start(), repeat.length());
         let eptr = st.fr().eptr();
-        if length <= eptr - start {
-            st.fm().set_eptr(eptr - length);
-        } else if length <= isize::MAX as usize {
+        // A group that ends before it starts, with a wrapped length, matches
+        // nothing or as empty, so the position is at the start then.
+        if eptr == start {
             return FAIL;
-        } else {
-            // The wrapped length of a group that ends before it starts moves
-            // the position forward, past the end of the subject in the end.
-            // The original then tries the rest at each position until the
-            // count of frames reaches its limit. Past the end it reads
-            // outside the subject, so here the limit is reached at once.
-            let next = eptr + length.wrapping_neg();
-            if next > self.mb.end_subject {
-                return Err(Stop::Exit(PCRE2_ERROR_MATCHLIMIT));
-            }
-            st.fm().set_eptr(next);
         }
+        st.fm().set_eptr(eptr.saturating_sub(length));
         self.try_rest(st, RM21)
     }
 

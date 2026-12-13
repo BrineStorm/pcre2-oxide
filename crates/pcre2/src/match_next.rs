@@ -131,10 +131,10 @@ mod tests {
 
     #[test]
     fn a_match_that_ends_before_its_start_has_no_next_one() {
-        // After `\C` the second search starts inside "é", and the lookahead
-        // steps back to the start of the character.
+        // The search starts inside "é", and the repeat of a cluster backs
+        // off to the start of the character.
         let code = compile(
-            br"\C?(?!x)",
+            br"\X?(?!x)",
             PCRE2_UTF,
             Some(&{
                 let mut context = crate::context::CompileContext::new();

@@ -123,10 +123,32 @@ const NO_CASE: CaseState = CaseState {
     single_char: false,
 };
 
+/// A character in the wanted case, for the built-in change of case.
+fn change_case(tables: &[u8], ch: u32, to_upper: bool, unicode: bool) -> u32 {
+    if unicode && ch >= 128 {
+        // The other case of a letter that is not in the wanted case. This
+        // knows no special casing and no titles of Unicode.
+        let chartype = ucd_chartype(ch);
+        let wanted = if to_upper { UCP_LU } else { UCP_LL };
+        if UCP_GENTYPE[usize::from(chartype)] == UCP_L && chartype != wanted {
+            return ucd_othercase(ch);
+        }
+    } else if ch <= 255 {
+        let class = if to_upper { CBIT_UPPER } else { CBIT_LOWER };
+        let c = ch as usize;
+        if tables[CBITS_OFFSET + class + c / 8] & (1 << (c % 8)) == 0 {
+            return u32::from(tables[FCC_OFFSET + c]);
+        }
+    }
+    ch
+}
+
 /// The built-in change of case, `default_substitute_case_callout()`. It
 /// writes the text into the output as far as there is room and gives the
 /// length of the whole result. The state moves on, as a title has its
-/// upper case in the first character alone.
+/// upper case in the first character alone. Text from the subject may be
+/// invalid UTF, of which each invalid sequence is copied as it is and
+/// counts as one character without case.
 fn default_case_copy<U: CodeUnit>(
     input: &[U],
     output: &mut [U],
@@ -162,35 +184,25 @@ fn default_case_copy<U: CodeUnit>(
     let mut overflow = false;
     let mut ptr = 0;
     while ptr < input.len() {
-        let mut ch = get_char_inc(input, &mut ptr, utf);
-        if (utf || ucp) && ch >= 128 {
-            // The other case of a letter that is not in the wanted case.
-            // This knows no special casing and no titles of Unicode.
-            let chartype = ucd_chartype(ch);
-            let wanted = if next_to_upper { UCP_LU } else { UCP_LL };
-            if UCP_GENTYPE[usize::from(chartype)] == UCP_L && chartype != wanted {
-                ch = ucd_othercase(ch);
-            }
-        } else if ch <= 255 {
-            let class = if next_to_upper {
-                CBIT_UPPER
-            } else {
-                CBIT_LOWER
-            };
-            let c = ch as usize;
-            if re.tables[CBITS_OFFSET + class + c / 8] & (1 << (c % 8)) == 0 {
-                ch = u32::from(re.tables[FCC_OFFSET + c]);
-            }
-        }
-
+        let start = ptr;
+        let ch = if utf {
+            U::get_char_inc_invalid(input, &mut ptr)
+        } else {
+            Some(get_char_inc(input, &mut ptr, false))
+        };
         // Without UTF the other case of a character can be beyond a code
         // unit, of which the low bits are written, as in the original.
         let mut temp = [U::default(); 6];
-        let chlen = if utf {
-            ord2utf(ch, &mut temp)
-        } else {
-            temp[0] = U::from_u32(ch);
-            1
+        let chlen = match ch.map(|ch| change_case(re.tables, ch, next_to_upper, utf || ucp)) {
+            Some(ch) if utf => ord2utf(ch, &mut temp),
+            Some(ch) => {
+                temp[0] = U::from_u32(ch);
+                1
+            }
+            None => {
+                temp[..ptr - start].copy_from_slice(&input[start..ptr]);
+                ptr - start
+            }
         };
         if !overflow && chlen <= output.len() - filled {
             output[filled..filled + chlen].copy_from_slice(&temp[..chlen]);
@@ -254,7 +266,11 @@ fn do_case_copy<U: CodeUnit>(
 
     // The first character is a copy, as the callout may overwrite it.
     let mut ch1_len = 0;
-    get_char_inc(&buffer[..input_len], &mut ch1_len, utf);
+    if utf {
+        U::get_char_inc_invalid(&buffer[..input_len], &mut ch1_len);
+    } else {
+        ch1_len = 1;
+    }
     let mut ch1 = [U::default(); 6];
     ch1[..ch1_len].copy_from_slice(&buffer[..ch1_len]);
     let mut rest_start = ch1_len;
@@ -2012,14 +2028,12 @@ mod tests {
     }
 
     #[test]
-    fn a_case_change_reads_the_units_of_the_group_alone() {
-        // `\C` takes half of "é". The original reads the rest of the
-        // character past the group, here 0xa9 of the subject, and gives "É"
-        // and "©". The port reads the group alone.
+    fn a_case_change_copies_invalid_text_as_it_is() {
+        // `\C` takes half of "é".
         let half =
             |replacement: &[u8]| sub(br"(*UTF)\C", "é".as_bytes(), GLOBAL | EXTENDED, replacement);
-        assert_eq!(half(br"\U$0"), done(2, b"\xc3\x80\xc2\xa9"));
-        assert_eq!(half(br"\l$0"), done(2, b"\xc3\xa0\xc2\xa9"));
+        assert_eq!(half(br"\U$0"), done(2, "é".as_bytes()));
+        assert_eq!(half(br"\l$0"), done(2, "é".as_bytes()));
     }
 
     #[test]

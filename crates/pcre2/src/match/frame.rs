@@ -656,18 +656,15 @@ impl<'b> Stack<'b> {
         }
     }
 
-    /// Copies the pair of offsets at `at` of the current frame to the same
-    /// place in the vector of an earlier one, when the vectors have it.
-    pub(crate) fn give_pair_back(&mut self, to: usize, at: usize) {
-        let Some(from) = self.ovec.get(at..).and_then(<[Word]>::first_chunk::<2>) else {
-            return;
-        };
-        let vector = self.below.get_mut(to.saturating_add(HEADER_WORDS)..);
-        if let Some(pair) = vector
-            .and_then(|vector| vector.get_mut(at..))
-            .and_then(<[Word]>::first_chunk_mut::<2>)
-        {
-            *pair = *from;
+    /// Copies the offsets in `range` of the current frame to the same places
+    /// in the vector of an earlier one, when both vectors have them.
+    pub(crate) fn give_offsets(&mut self, to: usize, range: Range<usize>) {
+        let vector = self
+            .below
+            .get_mut(to.saturating_add(HEADER_WORDS)..)
+            .unwrap_or_default();
+        if let (Some(to), Some(from)) = (vector.get_mut(range.clone()), self.ovec.get(range)) {
+            to.copy_from_slice(from);
         }
     }
 

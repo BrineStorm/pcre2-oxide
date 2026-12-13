@@ -66,6 +66,12 @@ pub trait CodeUnit:
     /// Reads the character at a position and moves the position after it,
     /// `GETCHARINC`. Without UTF a character is one code unit.
     fn get_char_inc(text: &[Self], ptr: &mut usize, utf: bool) -> u32;
+    /// Reads the character at a position of text that may be invalid UTF
+    /// and moves the position after it, `GETCHARINC_INVALID`. Gives nothing
+    /// for an invalid sequence and moves after that. In UTF-8 it is the
+    /// longest start of a valid character, or one byte without one. In the
+    /// other widths it is one code unit.
+    fn get_char_inc_invalid(text: &[Self], ptr: &mut usize) -> Option<u32>;
     /// The number of code units after the first one of a character,
     /// `GET_EXTRALEN`, zero for a character of one code unit.
     fn extra_units(first: Self) -> usize;
@@ -134,6 +140,13 @@ pub(crate) fn back_char<U: CodeUnit>(text: &[U], ptr: usize) -> usize {
     U::back_char(text, ptr)
 }
 
+/// Moves a position in UTF mode back to the start of its character, but
+/// not past `start`, which may be inside the character after `\C`.
+/// `BACKCHAR_TO`.
+pub(crate) fn back_char_to<U: CodeUnit>(text: &[U], ptr: usize, start: usize) -> usize {
+    back_char(text, ptr).max(start)
+}
+
 /// Moves a position in UTF mode to the start of the next character,
 /// `FORWARDCHARTEST` up to the end of the text.
 pub(crate) fn forward_char<U: CodeUnit>(text: &[U], mut ptr: usize, utf: bool) -> usize {
@@ -180,6 +193,34 @@ impl CodeUnit for u8 {
     #[inline]
     fn get_char_inc(text: &[Self], ptr: &mut usize, utf: bool) -> u32 {
         utf::get_char_inc(text, ptr, utf)
+    }
+
+    fn get_char_inc_invalid(text: &[Self], ptr: &mut usize) -> Option<u32> {
+        let first = text[*ptr];
+        *ptr += 1;
+        if first < 0x80 {
+            return Some(u32::from(first));
+        }
+        // The second byte has a smaller range after some of the first ones,
+        // which leaves out overlong forms, surrogates and values above
+        // U+10FFFF.
+        let mut range = match first {
+            0xe0 => 0xa0..=0xbf,
+            0xed => 0x80..=0x9f,
+            0xf0 => 0x90..=0xbf,
+            0xf4 => 0x80..=0x8f,
+            0xc2..=0xf3 => 0x80..=0xbf,
+            _ => return None,
+        };
+        let extra = utf::extra_units(first);
+        let mut c = u32::from(first & (0x3f >> extra));
+        for _ in 0..extra {
+            let next = *text.get(*ptr).filter(|&next| range.contains(next))?;
+            *ptr += 1;
+            c = (c << 6) | u32::from(next & 0x3f);
+            range = 0x80..=0xbf;
+        }
+        Some(c)
     }
 
     fn extra_units(first: Self) -> usize {
@@ -303,6 +344,20 @@ impl CodeUnit for u16 {
         (((c & 0x3ff) << 10) | (low & 0x3ff)) + 0x10000
     }
 
+    fn get_char_inc_invalid(text: &[Self], ptr: &mut usize) -> Option<u32> {
+        let c = u32::from(text[*ptr]);
+        *ptr += 1;
+        if is_low_surrogate(c) {
+            return None;
+        }
+        if !is_high_surrogate(c) {
+            return Some(c);
+        }
+        let low = *text.get(*ptr).filter(|&&low| Self::not_first_cu(low))?;
+        *ptr += 1;
+        Some((((c & 0x3ff) << 10) | (u32::from(low) & 0x3ff)) + 0x10000)
+    }
+
     fn extra_units(first: Self) -> usize {
         usize::from(is_high_surrogate(u32::from(first)))
     }
@@ -403,6 +458,12 @@ impl CodeUnit for u32 {
         let c = text[*ptr];
         *ptr += 1;
         c
+    }
+
+    fn get_char_inc_invalid(text: &[Self], ptr: &mut usize) -> Option<u32> {
+        let c = text[*ptr];
+        *ptr += 1;
+        char::from_u32(c).map(u32::from)
     }
 
     fn extra_units(_first: Self) -> usize {
@@ -540,6 +601,65 @@ mod tests {
         check::<u8>();
         check::<u16>();
         check::<u32>();
+    }
+
+    #[test]
+    fn invalid_sequences_are_read_as_their_longest_valid_start() {
+        /// The length of each item that is read, negative for an invalid one.
+        fn lengths<U: CodeUnit>(text: &[U]) -> Vec<isize> {
+            let (mut ptr, mut found) = (0, Vec::new());
+            while ptr < text.len() {
+                let start = ptr;
+                let sign = U::get_char_inc_invalid(text, &mut ptr).map_or(-1, |_| 1);
+                found.push(sign * (ptr - start) as isize);
+            }
+            found
+        }
+        // Every start of one to four bytes against the decoder of std, which
+        // splits invalid text in the same way.
+        let some = [
+            0x00, 0x41, 0x7f, 0x80, 0x8f, 0x90, 0x9f, 0xa0, 0xbf, 0xc0, 0xc1, 0xc2, 0xdf, 0xe0,
+            0xe1, 0xec, 0xed, 0xee, 0xef, 0xf0, 0xf1, 0xf3, 0xf4, 0xf5, 0xf8, 0xfc, 0xff,
+        ];
+        for number in 0..some.len().pow(4) {
+            let text: [u8; 4] =
+                std::array::from_fn(|i| some[number / some.len().pow(i as u32) % some.len()]);
+            for length in 1..=4 {
+                let text = &text[..length];
+                let mut expected = Vec::new();
+                for chunk in text.utf8_chunks() {
+                    expected.extend(chunk.valid().chars().map(|c| c.len_utf8() as isize));
+                    if !chunk.invalid().is_empty() {
+                        expected.push(-(chunk.invalid().len() as isize));
+                    }
+                }
+                assert_eq!(lengths(text), expected, "{text:x?}");
+            }
+        }
+        for c in [
+            '\u{7ff}',
+            '\u{800}',
+            '\u{d7ff}',
+            '\u{ffff}',
+            '\u{10000}',
+            '\u{10ffff}',
+        ] {
+            let text = c.to_string();
+            assert_eq!(
+                u8::get_char_inc_invalid(text.as_bytes(), &mut 0),
+                Some(c.into())
+            );
+            let text: Vec<u16> = text.encode_utf16().collect();
+            assert_eq!(u16::get_char_inc_invalid(&text, &mut 0), Some(c.into()));
+        }
+        assert_eq!(
+            lengths(&[0xd800u16, 0xd800, 0xdc00, 0xdc00, 0x41, 0xdbff]),
+            [-1, 2, -1, 1, -1]
+        );
+        assert_eq!(
+            lengths(&[0xd7ffu32, 0xd800, 0xdfff, 0xe000, 0x10ffff, 0x110000]),
+            [1, -1, -1, 1, 1, -1]
+        );
     }
 
     #[test]

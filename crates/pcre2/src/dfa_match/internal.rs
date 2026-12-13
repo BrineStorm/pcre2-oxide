@@ -237,15 +237,35 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
             f.between = true;
         }
 
-        // With PCRE2_ENDANCHORED a match must end at the end of the
-        // subject.
-        if f.match_count >= 0
-            && (self.moptions | self.poptions) & PCRE2_ENDANCHORED != 0
-            && f.ptr < self.end_subject
-        {
+        // With PCRE2_ENDANCHORED the longest match must end at the end of
+        // the subject. The scan may have gone past the end of the match.
+        if f.match_count >= 0 && self.end_anchored(f) && ov.get(1) != self.end_subject {
             f.match_count = DFA_NOMATCH;
         }
         Ok(Some(f.match_count))
+    }
+
+    /// Tells whether PCRE2_ENDANCHORED applies to a call. It is an option
+    /// of the whole pattern and leaves the nested calls alone.
+    fn end_anchored(&self, f: &Frame) -> bool {
+        f.rlevel == 1 && (self.moptions | self.poptions) & PCRE2_ENDANCHORED != 0
+    }
+
+    /// Tells whether the options allow the match of a call that ends here,
+    /// at the closing bracket of its group. They apply to the whole pattern
+    /// only. The shortest match is the only one, so it must be at the end
+    /// of the subject for PCRE2_ENDANCHORED. Without PCRE2_DFA_SHORTEST the
+    /// longest match is tested when they are all there.
+    fn match_is_allowed(&self, f: &Frame) -> bool {
+        if f.rlevel != 1 {
+            return true;
+        }
+        let notempty = self.moptions & PCRE2_NOTEMPTY != 0
+            || (self.moptions & PCRE2_NOTEMPTY_ATSTART != 0
+                && f.current_subject <= self.start_offset);
+        let shortest = self.moptions & PCRE2_DFA_SHORTEST != 0;
+        !(notempty && f.ptr <= f.current_subject
+            || shortest && self.end_anchored(f) && f.ptr < self.end_subject)
     }
 
     /// The start of a call: the limits and the first states, one for each
@@ -266,7 +286,8 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
         if op == OP_ASSERTBACK || op == OP_ASSERTBACK_NOT {
             // A lookbehind moves back by the length of its longest branch,
             // or as far as it can, and each branch waits for the
-            // characters that it does not need to pass.
+            // characters that it does not need to pass. In UTF mode it
+            // stays in the part of the subject that is valid.
             let mut max_back = 0;
             let mut end_code = start;
             loop {
@@ -280,7 +301,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
             let gone_back;
             if self.utf {
                 let mut count = 0;
-                while count < max_back && f.current_subject > 0 {
+                while count < max_back && f.current_subject > self.check_subject {
                     f.current_subject -= 1;
                     f.current_subject = back_char(self.subject, f.current_subject);
                     count += 1;
@@ -445,8 +466,8 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
         match op {
             // A closing bracket. Inside the pattern the next opcode goes
             // on, and a repeat adds the start of the group. At the end of
-            // the pattern there is a match, unless it is an empty one that
-            // the options forbid. The matches so far move up, so that the
+            // the pattern there is a match, unless the options forbid
+            // it. The matches so far move up, so that the
             // longest one is first.
             OP_KET | OP_KETRMIN | OP_KETRMAX | OP_KETRPOS => {
                 if code != f.end_code {
@@ -454,11 +475,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                     if op != OP_KET {
                         f.add_active(ws, state_offset - self.link(code + 1) as i32, 0)?;
                     }
-                } else if ptr > f.current_subject
-                    || (self.moptions & PCRE2_NOTEMPTY == 0
-                        && (self.moptions & PCRE2_NOTEMPTY_ATSTART == 0
-                            || f.current_subject > self.start_offset))
-                {
+                } else if self.match_is_allowed(f) {
                     if f.match_count < 0 {
                         f.match_count = i32::from(f.offsetcount >= 2);
                     } else if f.match_count > 0 {
@@ -479,7 +496,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                         ov.set(0, f.current_subject);
                         ov.set(1, ptr);
                     }
-                    if self.moptions & PCRE2_DFA_SHORTEST != 0 {
+                    if f.rlevel == 1 && self.moptions & PCRE2_DFA_SHORTEST != 0 {
                         return Err(f.match_count);
                     }
                 }
@@ -523,7 +540,10 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
             OP_CIRCM => {
                 if (ptr == 0 && self.moptions & PCRE2_NOTBOL == 0)
                     || ((ptr != end_subject || self.poptions & PCRE2_ALT_CIRCUMFLEX != 0)
-                        && self.newline.before(self.subject, ptr, self.utf).is_some())
+                        && self
+                            .newline
+                            .before(self.subject, ptr, self.check_subject, self.utf)
+                            .is_some())
                 {
                     f.add_active(ws, state_offset + 1, 0)?;
                 }

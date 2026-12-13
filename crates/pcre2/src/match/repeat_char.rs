@@ -9,7 +9,7 @@
 
 use super::engine::*;
 use crate::code_unit::CodeUnit;
-use crate::code_unit::{back_char, get_char_inc, get_char_len, ord2utf};
+use crate::code_unit::{back_char_to, get_char_inc, get_char_len, ord2utf};
 use crate::internal::*;
 
 /// The kinds of repeats, `REPTYPE_MIN`, `REPTYPE_MAX` and `REPTYPE_POS`.
@@ -303,7 +303,8 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         if rrc != MATCH_NOMATCH {
             return Err(Stop::Return(rrc));
         }
-        let eptr = back_char(self.subject, st.fr().eptr() - 1);
+        let start = st.fr().char_repeat().start_eptr();
+        let eptr = back_char_to(self.subject, st.fr().eptr() - 1, start);
         st.fm().set_eptr(eptr);
         self.wide_char_back(st)
     }
@@ -578,7 +579,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         }
         let mut eptr = st.fr().eptr() - 1;
         if self.utf {
-            eptr = back_char(self.subject, eptr);
+            eptr = back_char_to(self.subject, eptr, st.fr().charnot_repeat().start_eptr());
         }
         st.fm().set_eptr(eptr);
         let caseless = st.fr().op() >= OP_NOTSTARI;

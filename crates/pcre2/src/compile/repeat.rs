@@ -2,7 +2,7 @@
 //! in pcre2_compile.c that handles repetition.
 
 use super::errors::*;
-use super::escape::REPEAT_UNLIMITED;
+use super::escape::{MAX_REPEAT_COUNT, REPEAT_UNLIMITED};
 use super::generate::{Branch, Generator, OFLOW_MAX, REQ_CASELESS, REQ_NONE, REQ_VARY};
 use super::meta::*;
 use crate::code_unit::CodeUnit;
@@ -508,9 +508,11 @@ impl<U: CodeUnit, M: Memory> Generator<'_, '_, U, M> {
         }
 
         // An assertion can be repeated, as in Perl. Without a maximum it
-        // gets one more than the minimum.
+        // gets one more than the minimum. One more than the greatest count
+        // stands for no maximum, and the code of such repeats would change
+        // the opcode of the assertion into another kind of group.
         if op_previous < OP_ONCE && repeat_max == REPEAT_UNLIMITED {
-            repeat_max = repeat_min + 1;
+            repeat_max = (repeat_min + 1).min(MAX_REPEAT_COUNT);
         }
 
         if repeat_min == 0 {
@@ -613,6 +615,9 @@ impl<U: CodeUnit, M: Memory> Generator<'_, '_, U, M> {
         // Without a maximum the closing of the last copy loops back.
         let ketcode = b.code - 1 - U::LINK_SIZE;
         let bracode = ketcode.saturating_sub(self.get_link(ketcode + 1) as usize);
+        if self.get(bracode) < OP_ONCE {
+            return Err(ERR10);
+        }
 
         // A possessive repeat of an atomic group is the same as one of a
         // plain group.
