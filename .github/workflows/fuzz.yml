@@ -2,7 +2,8 @@ name: Fuzz
 
 # Compares the port with the original on random cases for three hours every
 # six hours. One Linux runner at half of the day leaves the other slots of the
-# account to other projects.
+# account to other projects. Until PCRE2 10.50 is out, the runs compare the
+# branch pcre2-10.50 with the commit of the original that it follows.
 on:
   schedule:
     - cron: "17 3,9,15,21 * * *"
@@ -18,7 +19,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  PCRE2_TAG: pcre2-10.49
+  PORT_REF: pcre2-10.50
+  PCRE2_REF: 8d7c0ff23d702c01a608efa00467b955bea68d38
 
 jobs:
   fuzz:
@@ -26,6 +28,8 @@ jobs:
     timeout-minutes: 200
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.PORT_REF }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Cache of the original
@@ -33,13 +37,15 @@ jobs:
         uses: actions/cache@v4
         with:
           path: original
-          key: original-${{ env.PCRE2_TAG }}-shared-8-16-32
+          key: original-${{ env.PCRE2_REF }}-shared-8-16-32
       # The libraries of the three widths and the POSIX interface, as the
       # package of the original that the fuzzer uses on Windows has them.
       - name: Build the original
         if: steps.original.outputs.cache-hit != 'true'
         run: |
-          git clone --depth 1 --branch "$PCRE2_TAG" -c core.autocrlf=false https://github.com/PCRE2Project/pcre2 source
+          git init -q source
+          git -C source fetch --depth 1 https://github.com/PCRE2Project/pcre2 "$PCRE2_REF"
+          git -C source checkout -q FETCH_HEAD
           cmake -S source -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
             -DPCRE2_BUILD_PCRE2_16=ON -DPCRE2_BUILD_PCRE2_32=ON \
             -DPCRE2_BUILD_PCRE2GREP=OFF -DPCRE2_BUILD_TESTS=OFF
