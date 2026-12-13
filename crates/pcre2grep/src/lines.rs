@@ -79,10 +79,9 @@ pub fn previous_line(
     utf: bool,
 ) -> usize {
     match endlinetype {
-        // The original looks for LF before a line with CR newlines too.
         PCRE2_NEWLINE_CR => {
             p -= 1;
-            while p > start && buffer[p - 1] != b'\n' {
+            while p > start && buffer[p - 1] != b'\r' {
                 p -= 1;
             }
             p
@@ -199,6 +198,9 @@ mod tests {
         let text = b"ab\ncd\nef";
         assert_eq!(previous_line(text, 6, 0, PCRE2_NEWLINE_LF, false), 3);
         assert_eq!(previous_line(text, 3, 0, PCRE2_NEWLINE_LF, false), 0);
+        let cr = b"a\nb\rcd\r";
+        assert_eq!(previous_line(cr, 7, 0, PCRE2_NEWLINE_CR, false), 4);
+        assert_eq!(previous_line(cr, 4, 0, PCRE2_NEWLINE_CR, false), 0);
         let crlf = b"ab\r\ncd\r\n";
         assert_eq!(previous_line(crlf, 8, 0, PCRE2_NEWLINE_CRLF, false), 4);
     }

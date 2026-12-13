@@ -532,6 +532,7 @@ pub fn decode_number(data: &[u8], op: &Item, longop: bool) -> u64 {
         _ => i32::MAX as u64,
     };
     let mut i = data.iter().take_while(|c| is_space(c)).count();
+    let digits = i;
     let mut n: u64 = 0;
     let mut too_large = false;
     while let Some(&c) = data.get(i).filter(|c| c.is_ascii_digit()) {
@@ -543,6 +544,7 @@ pub fn decode_number(data: &[u8], op: &Item, longop: bool) -> u64 {
         }
         i += 1;
     }
+    let no_digit = i == digits;
     let multiplier = match data.get(i).map(u8::to_ascii_uppercase) {
         Some(b'K') => 1024,
         Some(b'M') => 1024 * 1024,
@@ -556,8 +558,9 @@ pub fn decode_number(data: &[u8], op: &Item, longop: bool) -> u64 {
     } else {
         n *= multiplier;
     }
-    if i < data.len() || too_large {
-        let problem = if i < data.len() {
+    let malformed = no_digit || i < data.len();
+    if malformed || too_large {
+        let problem = if malformed {
             "Malformed"
         } else {
             "Out-of-range"

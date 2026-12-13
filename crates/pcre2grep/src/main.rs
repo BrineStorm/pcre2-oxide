@@ -1059,7 +1059,11 @@ impl Grep {
         if self.file_lists.is_empty() && args.is_empty() {
             let name = self.stdin_name.clone();
             let printname = (self.filenames > FileNames::Default).then_some(&name[..]);
-            return self.grep_stdin(printname);
+            let rc = self.grep_stdin(printname);
+            if rc <= 1 {
+                self.show_total();
+            }
+            return rc;
         }
 
         let mut rc = 1;
@@ -1114,7 +1118,15 @@ impl Grep {
             merge(&mut rc, frc);
         }
 
-        if self.show_total_count
+        self.show_total();
+        rc
+    }
+
+    /// Shows the number of matches of all files for `-t`, unless it is the
+    /// count of one file that was shown already.
+    fn show_total(&self) {
+        if !self.quiet
+            && self.show_total_count
             && self.counts_printed != 1
             && self.filenames != FileNames::NoMatchOnly
         {
@@ -1124,7 +1136,6 @@ impl Grep {
             grep::put(format!("{}", self.total_count).as_bytes());
             grep::put(grep::STDOUT_NL);
         }
-        rc
     }
 }
 

@@ -177,7 +177,9 @@ pub unsafe fn list_get<U: CodeUnit>(
                 Err(error) => return error,
             };
             let count = strings.len();
-            let size = substring_list_bytes(strings.clone(), !lengthsptr.is_null());
+            let Some(size) = substring_list_bytes(strings.clone(), !lengthsptr.is_null()) else {
+                return PCRE2_ERROR_NOMEMORY;
+            };
             let pointers = (count + 1) * size_of::<*mut U>();
             let lengths = if lengthsptr.is_null() {
                 0

@@ -1116,8 +1116,10 @@ pub fn compile_parts<U: CodeUnit, M: Memory>(
     let no_memory = CompileError::new(ERR21, 0);
     let real_pattern = upattern.get(start.skipatstart..).unwrap_or(&[]);
     let extra_options = ccontext.compile_extra_options();
+    // A count that overflows makes a pattern that is too large.
+    let too_large = CompileError::new(ERR20, 0);
     let parsed_size = parsed_size_needed(real_pattern, start.utf, start.options, extra_options)
-        .ok_or(no_memory)?;
+        .ok_or(too_large)?;
     let mut rest = |room: &mut [u32]| {
         let parsed = Parsed::new(room, parsed_size);
         compile_parsed(
@@ -1131,7 +1133,7 @@ pub fn compile_parts<U: CodeUnit, M: Memory>(
         )
     };
     if parsed_size > PARSED_PATTERN_DEFAULT_SIZE {
-        let bytes = parsed_size.checked_mul(size_of::<u32>()).ok_or(no_memory)?;
+        let bytes = parsed_size.checked_mul(size_of::<u32>()).ok_or(too_large)?;
         let block = memory.block::<u32>(bytes).ok_or(no_memory)?;
         rest(parsed_block.insert(block).extend(parsed_size))
     } else if parsed_size > SHORT_PARSED_PATTERN_SIZE {

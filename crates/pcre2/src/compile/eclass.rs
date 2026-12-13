@@ -11,8 +11,8 @@
 //! away, so that a class may end up as a plain class, an extended class or
 //! the opcode for any character.
 
-use super::errors::ERR89;
-use super::generate::Generator;
+use super::errors::{ERR20, ERR89};
+use super::generate::{max_pattern_size, Generator};
 use super::meta::*;
 use super::parse_class::CLASS_IS_ECLASS;
 use crate::code_unit::CodeUnit;
@@ -408,7 +408,12 @@ impl<U: CodeUnit, M: Memory> Generator<'_, '_, U, M> {
                         info.bits = self.get_map(code_start + 1);
                         // The room of the map is still needed for a while.
                         if self.lengthrun {
-                            *lengthptr += code - (code_start + 1);
+                            let room = code - (code_start + 1);
+                            if *lengthptr > max_pattern_size::<U>() - room {
+                                self.cb.erroroffset = 0;
+                                return Err(ERR20);
+                            }
+                            *lengthptr += room;
                         }
                         code = code_start + 1;
                         if context.needs_bitmap

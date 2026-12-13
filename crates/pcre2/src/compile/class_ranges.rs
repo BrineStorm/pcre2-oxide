@@ -290,6 +290,11 @@ fn parse_class(class: &Class, buffer: &mut [u32]) -> usize {
     let mut buffer = Ranges { buffer, size: 0 };
 
     loop {
+        // A count that no block has room for ends here, before it can
+        // overflow. One item adds less than ten million to it.
+        if buffer.size > usize::MAX / size_of::<u32>() {
+            return buffer.size;
+        }
         let item = at(ptr);
         match meta_code(item) {
             META_ESCAPE => {

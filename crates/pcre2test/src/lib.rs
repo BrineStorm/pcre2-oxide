@@ -480,7 +480,7 @@ impl<'a, U: CodeUnit> Session<'a, U> {
     /// the exit code after input that the original refuses to read.
     fn read_line(&mut self, start: usize, prompt: &str) -> Result<Option<Vec<u8>>, i32> {
         if let Some(prompt_sink) = self.streamed.as_mut().and_then(|s| s.prompt.as_mut()) {
-            prompt_sink(prompt.as_bytes());
+            prompt_sink(format!("{prompt} ").as_bytes());
         }
         match self.reader.next_line() {
             Ok(line) => {
