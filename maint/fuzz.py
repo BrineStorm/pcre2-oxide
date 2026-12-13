@@ -132,6 +132,8 @@ CONVERT_UNITS = [
 ]
 SEPARATORS = "/\\."
 ESCAPES = ["\\", "`", "!", "%", ""]
+# The answer for a separator or an escape that the library refuses, such as "!".
+BAD_GLOB_SETTING = "E bad glob setting"
 
 
 def random_pattern(rng, utf, depth=0):
@@ -353,8 +355,9 @@ class Wide:
 
     def convert(self, options, pattern, separator, escape):
         context = self.convert_context(None)
-        self.set_separator(context, separator)
-        self.set_escape(context, escape)
+        if self.set_separator(context, separator) != 0 or self.set_escape(context, escape) != 0:
+            self.convert_context_free(context)
+            return BAD_GLOB_SETTING
         units = (self.unit * max(len(pattern), 1))(*pattern)
         buffer, length = ctypes.c_void_p(), ctypes.c_size_t()
         rc = self.pattern_convert(units, len(pattern), options, ctypes.byref(buffer),
@@ -466,8 +469,10 @@ class Library:
     def convert(self, options, pattern, separator, escape):
         lib = self.lib
         context = lib.pcre2_convert_context_create_8(None)
-        lib.pcre2_set_glob_separator_8(context, separator)
-        lib.pcre2_set_glob_escape_8(context, escape)
+        if (lib.pcre2_set_glob_separator_8(context, separator) != 0
+                or lib.pcre2_set_glob_escape_8(context, escape) != 0):
+            lib.pcre2_convert_context_free_8(context)
+            return BAD_GLOB_SETTING
         buffer, length = ctypes.c_void_p(), ctypes.c_size_t()
         rc = lib.pcre2_pattern_convert_8(pattern, len(pattern), options, ctypes.byref(buffer),
                                          ctypes.byref(length), context)
