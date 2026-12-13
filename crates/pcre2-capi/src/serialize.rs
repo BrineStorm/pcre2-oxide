@@ -48,6 +48,16 @@ pub unsafe fn encode<U: CodeUnit>(
     serialized_size: *mut usize,
     gcontext: *const GeneralContext,
 ) -> i32 {
+    // An error leaves no data, even for a caller that ignores the code.
+    // SAFETY: the caller promises valid pointers unless they are null.
+    unsafe {
+        if !serialized_bytes.is_null() {
+            serialized_bytes.write(ptr::null_mut());
+        }
+        if !serialized_size.is_null() {
+            serialized_size.write(0);
+        }
+    }
     if codes.is_null() || serialized_bytes.is_null() || serialized_size.is_null() {
         return PCRE2_ERROR_NULL;
     }

@@ -16,7 +16,7 @@ use std::ptr;
 
 use pcre2_oxide::raw::match_data::{Frames, InternalBlocks, Results, Word, WORD_BYTES};
 use pcre2_oxide::raw::memory::{Block, Memory};
-use pcre2_oxide::raw::{next_match, CodeUnit, Compiled};
+use pcre2_oxide::raw::{next_match, CodeUnit, Compiled, PCRE2_ERROR_FRESHMATCHDATA};
 
 use crate::caller::CallerBlock;
 use crate::compile::{code_ref, CodeBlock, Pattern};
@@ -114,7 +114,7 @@ fn create_in<U: CodeUnit>(oveccount: u32, memctl: Memctl) -> *mut MatchDataBlock
             flags: 0,
             oveccount,
             options: 0,
-            rc: 0,
+            rc: PCRE2_ERROR_FRESHMATCHDATA,
             ready: 0,
         });
         MatchDataBlock::ovector(block).write_bytes(0, offsets);
