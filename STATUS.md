@@ -25,7 +25,7 @@ results of 10.50 for these. The results of
 `tests/original_match.txt` for subjects with first bytes from 0xf8 are those of 10.50.
 The C interface gives back the settings of contexts and the subject of the last match, which
 is null for a null subject, and a kept copy of the subject ends with a zero. The unit tests of
-`-unittest` are still those of 10.49.
+`-unittest` are those of 10.50 without the ones for JIT.
 
 ## Done
 

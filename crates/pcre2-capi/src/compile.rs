@@ -370,9 +370,7 @@ fn info_size(what: u32) -> Option<usize> {
 /// the information.
 pub unsafe fn info<U: CodeUnit>(code: *const CodeBlock<U>, what: u32, field: *mut c_void) -> c_int {
     if field.is_null() {
-        if let Some(size) = info_size(what) {
-            return size as c_int;
-        }
+        return info_size(what).map_or(PCRE2_ERROR_BADOPTION, |size| size as c_int);
     }
     // SAFETY: the caller promises a live pattern.
     let code = match unsafe { code_ref(code) } {
@@ -383,9 +381,6 @@ pub unsafe fn info<U: CodeUnit>(code: *const CodeBlock<U>, what: u32, field: *mu
         Ok(info) => info,
         Err(error) => return error,
     };
-    if field.is_null() {
-        return PCRE2_ERROR_BADOPTION;
-    }
     // SAFETY: the caller promises room for the information.
     unsafe {
         match info {
@@ -433,13 +428,13 @@ pub unsafe fn enumerate<U: CodeUnit>(
     callback: Option<EnumerateFn<U>>,
     data: *mut c_void,
 ) -> c_int {
+    let Some(callback) = callback else {
+        return PCRE2_ERROR_NULL;
+    };
     // SAFETY: the caller promises a live pattern.
     let code = match unsafe { code_ref(code) } {
         Ok(code) => code,
         Err(error) => return error,
-    };
-    let Some(callback) = callback else {
-        return PCRE2_ERROR_NULL;
     };
     let pattern_code = code.real_code().code;
     callout_enumerate(&code, |block| {

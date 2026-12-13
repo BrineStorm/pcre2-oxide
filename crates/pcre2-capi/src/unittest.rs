@@ -9,6 +9,11 @@ use std::ffi::{c_int, c_void};
 use std::ptr;
 use std::sync::atomic::{AtomicI32, Ordering};
 
+use pcre2_oxide::raw::config::{
+    BSR_DEFAULT, HEAP_LIMIT, LINK_SIZE, MATCH_LIMIT, MATCH_LIMIT_DEPTH, NEWLINE_DEFAULT,
+    PARENS_NEST_LIMIT,
+};
+use pcre2_oxide::raw::internal::COMPILE_ERROR_BASE;
 use pcre2_oxide::raw::posix::{REG_ASSERT, REG_INVARG, REG_NOMATCH, REG_STARTEND};
 use pcre2_oxide::raw::*;
 
@@ -111,7 +116,11 @@ fn equals<U: CodeUnit>(buffer: &[U], text: &str) -> bool {
 
 /// The size of the header of serialized data with the character tables,
 /// and the offsets of the size and the magic number of a code block.
-const SERIALIZED_TABLES_END: usize = 16 + 1088;
+const SERIALIZED_HEADER: usize = 16;
+const TABLES_LENGTH: usize = 1088;
+const SERIALIZED_TABLES_END: usize = SERIALIZED_HEADER + TABLES_LENGTH;
+/// The offset of the number of patterns in that header.
+const NUMBER_OF_CODES_OFFSET: usize = 12;
 const BLOCKSIZE_OFFSET: usize = 72;
 const MAGIC_OFFSET: usize = 88;
 
@@ -157,6 +166,16 @@ macro_rules! check {
             return Err($name);
         }
     };
+}
+
+/// Fails the test with the name of the getter unless it gives the value.
+macro_rules! check_get {
+    ($get:path, $context:expr, $expected:expr, $name:expr) => {{
+        let expected = $expected;
+        let mut value = expected ^ 123;
+        let rc = $get($context, &raw mut value);
+        check!(rc == 0 && value == expected, $name);
+    }};
 }
 
 /// The tests of one width. `$api` is the module of its functions, `$other`
@@ -247,10 +266,13 @@ macro_rules! unittest_width {
                 unsafe {
                     config()?;
                     contexts(s)?;
+                    context_values(s)?;
                     compile_and_match_data(s)?;
                     info_and_posix(s)?;
-                    messages_tables_callouts(s)?;
+                    error_messages()?;
+                    tables_and_callouts(s)?;
                     substrings(s)?;
+                    substrings_after_early_failure(s)?;
                     substitute_matched(s)?;
                     serialize_decode_cleanup()
                 }
@@ -277,23 +299,59 @@ macro_rules! unittest_width {
                     let rc = unsafe { api::config(what, null) };
                     check!(rc == 4, "pcre2_config(NULL)");
                 }
-                let rc = unsafe { api::config(PCRE2_CONFIG_UNICODE_VERSION, null) };
-                check!(rc > 4, "pcre2_config(NULL)");
-                let rc = unsafe { api::config(PCRE2_CONFIG_VERSION, null) };
-                check!(rc > 4, "pcre2_config(NULL)");
+                let letter = U::from_u32(u32::from(b'a'));
+                let mut buffer = [letter; 256];
+                let rc = unsafe { api::config(PCRE2_CONFIG_JITTARGET, null) };
+                let rc_buffer =
+                    unsafe { api::config(PCRE2_CONFIG_JITTARGET, buffer.as_mut_ptr().cast()) };
+                check!(
+                    rc == PCRE2_ERROR_BADOPTION
+                        && rc_buffer == PCRE2_ERROR_BADOPTION
+                        && buffer[0] == letter,
+                    "pcre2_config(disabled JIT target)"
+                );
+                for what in [PCRE2_CONFIG_UNICODE_VERSION, PCRE2_CONFIG_VERSION] {
+                    let length = unsafe { api::config(what, null) };
+                    check!(length > 1 && length < 256, "pcre2_config(string size)");
+                    let end = length as usize;
+                    buffer.fill(letter);
+                    let rc = unsafe { api::config(what, buffer.as_mut_ptr().cast()) };
+                    check!(
+                        rc == length
+                            && buffer.iter().position(|&u| u == 0) == Some(end - 1)
+                            && buffer[end] == letter,
+                        "pcre2_config(string contents and terminator)"
+                    );
+                }
 
-                let mut uval = 0u32;
-                let field = (&raw mut uval).cast();
-                let rc = unsafe { api::config(PCRE2_CONFIG_MATCHLIMIT, field) };
-                check!(rc == 0, "pcre2_config(PCRE2_CONFIG_MATCHLIMIT)");
+                for (what, expected) in [
+                    (PCRE2_CONFIG_BSR, BSR_DEFAULT),
+                    (PCRE2_CONFIG_DEPTHLIMIT, MATCH_LIMIT_DEPTH),
+                    (PCRE2_CONFIG_RECURSIONLIMIT, MATCH_LIMIT_DEPTH),
+                    (PCRE2_CONFIG_HEAPLIMIT, HEAP_LIMIT),
+                    (PCRE2_CONFIG_MATCHLIMIT, MATCH_LIMIT),
+                    (PCRE2_CONFIG_NEWLINE, NEWLINE_DEFAULT),
+                    (PCRE2_CONFIG_PARENSLIMIT, PARENS_NEST_LIMIT),
+                    (PCRE2_CONFIG_STACKRECURSE, 0),
+                    (PCRE2_CONFIG_LINKSIZE, LINK_SIZE as u32),
+                    (PCRE2_CONFIG_TABLES_LENGTH, TABLES_LENGTH as u32),
+                ] {
+                    let mut values = [123u32, 99, 456];
+                    let rc = unsafe { api::config(what, values.as_mut_ptr().add(1).cast()) };
+                    check!(
+                        rc == 0 && values == [123, expected, 456],
+                        "pcre2_config(numeric value)"
+                    );
+                }
+
+                let mut uval = 123u32;
                 let rc = unsafe { api::config(999, null) };
                 check!(rc == PCRE2_ERROR_BADOPTION, "pcre2_config(bad option)");
-                let rc = unsafe { api::config(999, field) };
-                check!(rc == PCRE2_ERROR_BADOPTION, "pcre2_config(bad option)");
-                let rc = unsafe { api::config(PCRE2_CONFIG_STACKRECURSE, field) };
-                check!(rc == 0, "pcre2_config(PCRE2_CONFIG_STACKRECURSE)");
-                let rc = unsafe { api::config(PCRE2_CONFIG_LINKSIZE, field) };
-                check!(rc == 0, "pcre2_config(PCRE2_CONFIG_LINKSIZE)");
+                let rc = unsafe { api::config(999, (&raw mut uval).cast()) };
+                check!(
+                    rc == PCRE2_ERROR_BADOPTION && uval == 123,
+                    "pcre2_config(bad option)"
+                );
                 Ok(())
             }
 
@@ -364,6 +422,66 @@ macro_rules! unittest_width {
                     s.con_copy = api::convert_context_copy(s.con);
                     check!(!s.con_copy.is_null(), "pcre2_convert_context_copy()");
 
+                    let copy = api::general_context_copy(ptr::null());
+                    check!(copy.is_null(), "pcre2_general_context_copy(null)");
+                    let copy = api::compile_context_copy(ptr::null());
+                    check!(copy.is_null(), "pcre2_compile_context_copy(null)");
+                    let copy: *mut MatchContext<U> = api::match_context_copy(ptr::null());
+                    check!(copy.is_null(), "pcre2_match_context_copy(null)");
+                    let copy = api::convert_context_copy(ptr::null());
+                    check!(copy.is_null(), "pcre2_convert_context_copy(null)");
+                }
+                Ok(())
+            }
+
+            /// The defaults of the contexts, and each value set and read.
+            unsafe fn context_values(s: &mut State) -> Result<(), &'static str> {
+                let (pat, dat) = (s.pat, s.dat);
+                unsafe {
+                    check_get!(api::get_bsr, pat, BSR_DEFAULT, "pcre2_get_bsr()");
+                    check_get!(
+                        api::get_max_pattern_length,
+                        pat,
+                        PCRE2_UNSET,
+                        "pcre2_get_max_pattern_length()"
+                    );
+                    check_get!(
+                        api::get_newline,
+                        pat,
+                        NEWLINE_DEFAULT,
+                        "pcre2_get_newline()"
+                    );
+                    check_get!(
+                        api::get_parens_nest_limit,
+                        pat,
+                        PARENS_NEST_LIMIT,
+                        "pcre2_get_parens_nest_limit()"
+                    );
+                    check_get!(
+                        api::get_offset_limit,
+                        dat,
+                        PCRE2_UNSET,
+                        "pcre2_get_offset_limit()"
+                    );
+                    check_get!(
+                        api::get_depth_limit,
+                        dat,
+                        MATCH_LIMIT_DEPTH,
+                        "pcre2_get_depth_limit()"
+                    );
+                    check_get!(
+                        api::get_heap_limit,
+                        dat,
+                        HEAP_LIMIT,
+                        "pcre2_get_heap_limit()"
+                    );
+                    check_get!(
+                        api::get_match_limit,
+                        dat,
+                        MATCH_LIMIT,
+                        "pcre2_get_match_limit()"
+                    );
+
                     let rc = api::set_compile_extra_options(s.pat, 0);
                     check!(rc == 0, "pcre2_set_compile_extra_options()");
                     let rc = api::set_max_pattern_length(s.pat, 10);
@@ -372,19 +490,74 @@ macro_rules! unittest_width {
                     check!(rc == 0, "pcre2_set_max_pattern_compiled_length()");
                     let rc = api::set_max_varlookbehind(s.pat, 0);
                     check!(rc == 0, "pcre2_set_max_varlookbehind()");
-                    let rc = api::set_offset_limit(s.dat, 0);
-                    check!(rc == 0, "pcre2_set_offset_limit()");
-                    let rc = api::set_bsr(s.pat, 999);
+
+                    for value in [999, 0, PCRE2_UNSET] {
+                        let rc = api::set_offset_limit(dat, value);
+                        check!(rc == 0, "pcre2_set_offset_limit()");
+                        check_get!(
+                            api::get_offset_limit,
+                            dat,
+                            value,
+                            "pcre2_get_offset_limit()"
+                        );
+                    }
+
+                    let rc = api::set_bsr(pat, 999);
                     check!(rc == PCRE2_ERROR_BADDATA, "pcre2_set_bsr()");
-                    let rc = api::set_newline(s.pat, 999);
+                    for value in [PCRE2_BSR_UNICODE, PCRE2_BSR_ANYCRLF] {
+                        let rc = api::set_bsr(pat, value);
+                        check!(rc == 0, "pcre2_set_bsr()");
+                        check_get!(api::get_bsr, pat, value, "pcre2_get_bsr()");
+                    }
+
+                    let rc = api::set_newline(pat, 999);
                     check!(rc == PCRE2_ERROR_BADDATA, "pcre2_set_newline()");
+                    for value in [PCRE2_NEWLINE_CR, PCRE2_NEWLINE_ANYCRLF] {
+                        let rc = api::set_newline(pat, value);
+                        check!(rc == 0, "pcre2_set_newline()");
+                        check_get!(api::get_newline, pat, value, "pcre2_get_newline()");
+                    }
+                    for value in [100, 250] {
+                        let rc = api::set_parens_nest_limit(pat, value);
+                        check!(rc == 0, "pcre2_set_parens_nest_limit()");
+                        check_get!(
+                            api::get_parens_nest_limit,
+                            pat,
+                            value,
+                            "pcre2_get_parens_nest_limit()"
+                        );
+                    }
+                    for value in [12345, PCRE2_UNSET] {
+                        let rc = api::set_max_pattern_length(pat, value);
+                        check!(rc == 0, "pcre2_set_max_pattern_length()");
+                        check_get!(
+                            api::get_max_pattern_length,
+                            pat,
+                            value,
+                            "pcre2_get_max_pattern_length()"
+                        );
+                    }
+                    for value in [123_456, MATCH_LIMIT] {
+                        let rc = api::set_depth_limit(dat, value);
+                        check!(rc == 0, "pcre2_set_depth_limit()");
+                        check_get!(api::get_depth_limit, dat, value, "pcre2_get_depth_limit()");
+                    }
+                    for value in [123_456, HEAP_LIMIT] {
+                        let rc = api::set_heap_limit(dat, value);
+                        check!(rc == 0, "pcre2_set_heap_limit()");
+                        check_get!(api::get_heap_limit, dat, value, "pcre2_get_heap_limit()");
+                    }
+                    for value in [123_456, MATCH_LIMIT] {
+                        let rc = api::set_match_limit(dat, value);
+                        check!(rc == 0, "pcre2_set_match_limit()");
+                        check_get!(api::get_match_limit, dat, value, "pcre2_get_match_limit()");
+                    }
+
                     let rc = api::set_recursion_limit(s.dat, 10);
                     check!(rc == 0, "pcre2_set_recursion_limit()");
                     let rc =
                         api::set_recursion_memory_management(s.dat, None, None, ptr::null_mut());
                     check!(rc == 0, "pcre2_set_recursion_memory_management()");
-                    let rc = api::set_optimize(ptr::null_mut(), PCRE2_OPTIMIZATION_NONE);
-                    check!(rc == PCRE2_ERROR_NULL, "pcre2_set_optimize(null)");
                     let rc = api::set_optimize(s.pat, PCRE2_AUTO_POSSESS - 1);
                     check!(
                         rc == PCRE2_ERROR_BADOPTION,
@@ -465,7 +638,8 @@ macro_rules! unittest_width {
                         "pcre2_get_ovector_count()"
                     );
                     check!(
-                        api::get_match_data_size(s.match_data) >= 2,
+                        api::get_match_data_size(s.match_data)
+                            == size_of::<MatchDataBlock<U>>() + 20 * size_of::<usize>(),
                         "pcre2_get_match_data_size()"
                     );
 
@@ -476,6 +650,11 @@ macro_rules! unittest_width {
                     check!(
                         api::get_ovector_count(s.match_data) == 1,
                         "pcre2_get_ovector_count()"
+                    );
+                    check!(
+                        api::get_match_data_size(s.match_data)
+                            == size_of::<MatchDataBlock<U>>() + 2 * size_of::<usize>(),
+                        "pcre2_get_match_data_size(minimum)"
                     );
 
                     api::match_data_free(s.match_data);
@@ -510,16 +689,30 @@ macro_rules! unittest_width {
                         "pcre2_match_data_create_from_pattern()"
                     );
 
-                    let rc = api::match_(
-                        s.code,
-                        pattern.as_ptr(),
-                        PCRE2_ZERO_TERMINATED,
-                        0,
-                        PCRE2_COPY_MATCHED_SUBJECT,
-                        s.match_data,
-                        ptr::null(),
-                    );
-                    check!(rc == 1, "pcre2_match()");
+                    for options in [0, PCRE2_COPY_MATCHED_SUBJECT] {
+                        let rc = api::match_(
+                            s.code,
+                            pattern.as_ptr(),
+                            PCRE2_ZERO_TERMINATED,
+                            0,
+                            options,
+                            s.match_data,
+                            ptr::null(),
+                        );
+                        check!(rc == 1, "pcre2_match()");
+                        let subject = api::get_subject(s.match_data, ptr::null_mut());
+                        check!(
+                            (subject == pattern.as_ptr()) == (options == 0),
+                            "pcre2_get_subject()"
+                        );
+                        let mut length = 123;
+                        let subject = api::get_subject(s.match_data, &raw mut length);
+                        check!(
+                            std::slice::from_raw_parts(subject, pattern.len()) == pattern,
+                            "pcre2_get_subject()"
+                        );
+                        check!(length == 3, "pcre2_get_subject() length");
+                    }
                     api::match_data_free(s.match_data);
                     s.match_data = ptr::null_mut();
                 }
@@ -533,6 +726,11 @@ macro_rules! unittest_width {
                 unsafe {
                     let rc = api::pattern_info(ptr::null(), PCRE2_INFO_NEWLINE, field);
                     check!(rc == PCRE2_ERROR_NULL, "pcre2_pattern_info(null)");
+                    let rc = api::pattern_info(ptr::null(), 999, ptr::null_mut());
+                    check!(
+                        rc == PCRE2_ERROR_BADOPTION,
+                        "pcre2_pattern_info(bad option, null code)"
+                    );
                     let rc = api::pattern_info(s.code, 999, ptr::null_mut());
                     check!(
                         rc == PCRE2_ERROR_BADOPTION,
@@ -593,11 +791,8 @@ macro_rules! unittest_width {
                 Ok(())
             }
 
-            unsafe fn messages_tables_callouts(s: &mut State) -> Result<(), &'static str> {
+            unsafe fn error_messages() -> Result<(), &'static str> {
                 let mut buffer = [0 as U; 256];
-                let invalid = s.invalid_code.as_ptr().cast::<CodeBlock<U>>();
-                let mut errorcode: c_int = 0;
-                let mut erroroffset: usize = 0;
                 unsafe {
                     let rc = api::get_error_message(PCRE2_ERROR_BADDATA, ptr::null_mut(), 0);
                     check!(rc == PCRE2_ERROR_NOMEMORY, "pcre2_get_error_message(null)");
@@ -619,12 +814,103 @@ macro_rules! unittest_width {
                         "pcre2_get_error_message(null)"
                     );
 
+                    let a = U::from_u32(u32::from(b'a'));
+                    let b = U::from_u32(u32::from(b'b'));
+                    let rc = api::get_error_message(0, ptr::null_mut(), 0);
+                    check!(
+                        rc == PCRE2_ERROR_NOMEMORY,
+                        "pcre2_get_error_message(0, null)"
+                    );
+                    buffer[..2].copy_from_slice(&[a, b]);
+                    let rc = api::get_error_message(0, buffer.as_mut_ptr(), 0);
+                    check!(
+                        rc == PCRE2_ERROR_NOMEMORY && buffer[..2] == [a, b],
+                        "pcre2_get_error_message(0, zero code units)"
+                    );
+                    let rc = api::get_error_message(0, buffer.as_mut_ptr(), 1);
+                    check!(
+                        rc == PCRE2_ERROR_NOMEMORY && buffer[..2] == [0, b],
+                        "pcre2_get_error_message(0, one code unit)"
+                    );
+                    let rc = api::get_error_message(0, buffer.as_mut_ptr(), 8);
+                    check!(
+                        rc == PCRE2_ERROR_NOMEMORY && equals(&buffer, "no erro"),
+                        "pcre2_get_error_message(0, truncated)"
+                    );
+
+                    let last_compile_error = PCRE2_ERROR_NULL_ERROROFFSET;
+                    let last_match_error = PCRE2_ERROR_FRESHMATCHDATA;
+                    for (code, size, text, name) in [
+                        (0, 9, "no error", "pcre2_get_error_message(0)"),
+                        (
+                            COMPILE_ERROR_BASE,
+                            9,
+                            "no error",
+                            "pcre2_get_error_message(COMPILE_ERROR_BASE)",
+                        ),
+                        (
+                            last_compile_error,
+                            256,
+                            "erroroffset passed as NULL",
+                            "pcre2_get_error_message(last compile error)",
+                        ),
+                        (
+                            PCRE2_ERROR_PARTIALSUBS,
+                            256,
+                            "replacement $' or $_ not supported with partial match",
+                            "pcre2_get_error_message(partial substitution)",
+                        ),
+                        (
+                            last_match_error,
+                            256,
+                            "match data object has not been used by any match function",
+                            "pcre2_get_error_message(last match error)",
+                        ),
+                    ] {
+                        let rc = api::get_error_message(code, buffer.as_mut_ptr(), size);
+                        check!(rc == text.len() as c_int && equals(&buffer, text), name);
+                    }
+
+                    for code in [
+                        c_int::MIN,
+                        c_int::MIN + 1,
+                        c_int::MAX,
+                        1,
+                        COMPILE_ERROR_BASE - 1,
+                        last_compile_error + 1,
+                        last_match_error - 1,
+                    ] {
+                        let rc = api::get_error_message(code, ptr::null_mut(), 0);
+                        check!(
+                            rc == PCRE2_ERROR_BADDATA,
+                            "pcre2_get_error_message(invalid code, null)"
+                        );
+                        for size in [0, 9] {
+                            buffer[..2].copy_from_slice(&[a, b]);
+                            let rc = api::get_error_message(code, buffer.as_mut_ptr(), size);
+                            check!(
+                                rc == PCRE2_ERROR_BADDATA && buffer[..2] == [a, b],
+                                "pcre2_get_error_message(invalid code)"
+                            );
+                        }
+                    }
+                }
+                Ok(())
+            }
+
+            unsafe fn tables_and_callouts(s: &mut State) -> Result<(), &'static str> {
+                let invalid = s.invalid_code.as_ptr().cast::<CodeBlock<U>>();
+                let mut errorcode: c_int = 0;
+                let mut erroroffset: usize = 0;
+                unsafe {
                     let tables = api::maketables(ptr::null());
                     check!(!tables.is_null(), "pcre2_maketables(null)");
                     api::maketables_free(ptr::null(), tables);
                     let tables = api::maketables(s.gen);
                     check!(!tables.is_null(), "pcre2_maketables()");
                     api::maketables_free(s.gen, tables);
+                    api::maketables_free(s.gen, ptr::null());
+                    api::maketables_free(ptr::null(), ptr::null());
                     set_mallocs_until_failure(0);
                     let tables = api::maketables(s.gen);
                     check!(tables.is_null(), "pcre2_maketables()");
@@ -634,6 +920,11 @@ macro_rules! unittest_width {
                     let fail = Some(enumerate_fail::<U> as crate::compile::EnumerateFn<U>);
                     let rc = api::callout_enumerate(ptr::null(), void, ptr::null_mut());
                     check!(rc == PCRE2_ERROR_NULL, "pcre2_callout_enumerate(null)");
+                    let rc = api::callout_enumerate(invalid, None, ptr::null_mut());
+                    check!(
+                        rc == PCRE2_ERROR_NULL,
+                        "pcre2_callout_enumerate(null callback)"
+                    );
                     let rc = api::callout_enumerate(invalid, void, ptr::null_mut());
                     check!(
                         rc == PCRE2_ERROR_BADMAGIC,
@@ -658,6 +949,11 @@ macro_rules! unittest_width {
                         );
                         check!(!s.code.is_null(), "test pattern compilation");
                         if number == -12 {
+                            let rc = api::callout_enumerate(s.code, None, ptr::null_mut());
+                            check!(
+                                rc == PCRE2_ERROR_NULL,
+                                "pcre2_callout_enumerate(null callback, valid code)"
+                            );
                             let rc =
                                 api::callout_enumerate(s.code, void, (&raw mut errorcode).cast());
                             check!(rc == 0, "pcre2_callout_enumerate(void)");
@@ -693,9 +989,33 @@ macro_rules! unittest_width {
                         ptr::null(),
                     );
                     check!(!s.code.is_null(), "test pattern compilation");
+
+                    let (mut first, mut last) = (ptr::null(), ptr::null());
+                    let rc = api::substring_nametable_scan(
+                        s.code,
+                        name.as_ptr(),
+                        &raw mut first,
+                        &raw mut last,
+                    );
+                    check!(
+                        rc > 0 && !first.is_null() && first == last,
+                        "pcre2_substring_nametable_scan(entries)"
+                    );
+                    let null = ptr::null_mut();
+                    let rc = api::substring_nametable_scan(s.code, name.as_ptr(), null, null);
+                    check!(rc == 1, "pcre2_substring_nametable_scan(number)");
+                    last = ptr::null();
+                    let rc =
+                        api::substring_nametable_scan(s.code, name.as_ptr(), null, &raw mut last);
+                    check!(
+                        rc == 1 && last.is_null(),
+                        "pcre2_substring_nametable_scan(ignored lastptr)"
+                    );
+
                     api::match_data_free(s.match_data);
                     s.match_data = api::match_data_create_from_pattern(s.code, s.gen);
                     check!(!s.match_data.is_null(), "pcre2_match_data_create()");
+                    substrings_fresh(s.match_data, &name)?;
                     let rc = api::match_(
                         s.code,
                         subject.as_ptr(),
@@ -709,6 +1029,24 @@ macro_rules! unittest_width {
 
                     let md = s.match_data;
                     let buf = copy_buffer.as_mut_ptr();
+
+                    sizeval = 0;
+                    string = ptr::null_mut();
+                    let rc = api::substring_get_byname(
+                        md,
+                        name.as_ptr(),
+                        &raw mut string,
+                        &raw mut sizeval,
+                    );
+                    check!(
+                        rc == 0
+                            && !string.is_null()
+                            && sizeval == 2
+                            && std::slice::from_raw_parts(string, 3) == units::<U>(b"bc"),
+                        "pcre2_substring_get_byname()"
+                    );
+                    api::substring_free(string);
+
                     for (size, expected) in [(2, PCRE2_ERROR_NOMEMORY), (3, 0), (4, 0)] {
                         sizeval = size;
                         let rc =
@@ -817,6 +1155,83 @@ macro_rules! unittest_width {
                     check!(
                         rc == PCRE2_ERROR_NOMATCH && string.is_null(),
                         "pcre2_substring_get_bynumber(no match)"
+                    );
+                }
+                Ok(())
+            }
+
+            /// The substring functions before any match.
+            unsafe fn substrings_fresh(
+                md: *mut MatchDataBlock<U>,
+                name: &[U],
+            ) -> Result<(), &'static str> {
+                let fresh = PCRE2_ERROR_FRESHMATCHDATA;
+                let name = name.as_ptr();
+                let mut copy_buffer = [0 as U; 64];
+                let buf = copy_buffer.as_mut_ptr();
+                let mut size = 4;
+                let mut string: *mut U = ptr::null_mut();
+                let mut list: *mut *mut U = ptr::null_mut();
+                let mut lengths: *mut usize = ptr::null_mut();
+                unsafe {
+                    let rc = api::substring_copy_byname(md, name, buf, &raw mut size);
+                    check!(rc == fresh, "pcre2_substring_copy_byname(fresh)");
+                    let rc = api::substring_copy_bynumber(md, 1, buf, &raw mut size);
+                    check!(rc == fresh, "pcre2_substring_copy_bynumber(fresh)");
+                    let rc = api::substring_get_byname(md, name, &raw mut string, &raw mut size);
+                    check!(
+                        rc == fresh && string.is_null(),
+                        "pcre2_substring_get_byname(fresh)"
+                    );
+                    let rc = api::substring_get_bynumber(md, 1, &raw mut string, &raw mut size);
+                    check!(
+                        rc == fresh && string.is_null(),
+                        "pcre2_substring_get_bynumber(fresh)"
+                    );
+                    let rc = api::substring_length_byname(md, name, &raw mut size);
+                    check!(rc == fresh, "pcre2_substring_length_byname(fresh)");
+                    let rc = api::substring_length_bynumber(md, 1, &raw mut size);
+                    check!(rc == fresh, "pcre2_substring_length_bynumber(fresh)");
+                    let rc = api::substring_list_get(md, &raw mut list, &raw mut lengths);
+                    check!(
+                        rc == fresh && list.is_null() && lengths.is_null(),
+                        "pcre2_substring_list_get(fresh)"
+                    );
+                }
+                Ok(())
+            }
+
+            /// The functions by name after a match that failed before it
+            /// had a pattern to write down.
+            unsafe fn substrings_after_early_failure(s: &mut State) -> Result<(), &'static str> {
+                let subject = units::<U>(b"abcZ");
+                let name = units::<U>(b"N");
+                let name = name.as_ptr();
+                let mut copy_buffer = [0 as U; 64];
+                let mut size = 4;
+                let mut string: *mut U = ptr::null_mut();
+                unsafe {
+                    api::match_data_free(s.match_data);
+                    s.match_data = api::match_data_create(10, ptr::null());
+                    let md = s.match_data;
+                    check!(!md.is_null(), "pcre2_match_data_create(early failure)");
+                    let rc = api::match_(s.code, subject.as_ptr(), 4, 10, 0, md, ptr::null());
+                    check!(rc == PCRE2_ERROR_BADOFFSET, "pcre2_match(badoffset)");
+                    let buf = copy_buffer.as_mut_ptr();
+                    let rc = api::substring_copy_byname(md, name, buf, &raw mut size);
+                    check!(
+                        rc == PCRE2_ERROR_BADOFFSET,
+                        "pcre2_substring_copy_byname(early failure)"
+                    );
+                    let rc = api::substring_get_byname(md, name, &raw mut string, &raw mut size);
+                    check!(
+                        rc == PCRE2_ERROR_BADOFFSET && string.is_null(),
+                        "pcre2_substring_get_byname(early failure)"
+                    );
+                    let rc = api::substring_length_byname(md, name, &raw mut size);
+                    check!(
+                        rc == PCRE2_ERROR_BADOFFSET,
+                        "pcre2_substring_length_byname(early failure)"
                     );
                 }
                 Ok(())
@@ -938,6 +1353,64 @@ macro_rules! unittest_width {
                         check!(rc == expected, name);
                     }
                 }
+                unsafe { substitute_without_match(s.code, s.match_data) }
+            }
+
+            /// Null arguments, and what a substitution that finds no match
+            /// leaves in the match data.
+            unsafe fn substitute_without_match(
+                code: *const CodeBlock<U>,
+                md: *mut MatchDataBlock<U>,
+            ) -> Result<(), &'static str> {
+                let subject = units::<U>(b"abcZ");
+                let text = subject.as_ptr();
+                let end = PCRE2_ZERO_TERMINATED;
+                let matched = PCRE2_SUBSTITUTE_MATCHED;
+                let mut replace = [0 as U; 64];
+                let out = replace.as_mut_ptr();
+                let mut size = 64usize;
+                let size = &raw mut size;
+                let substitute = |code, text, length, options, size| unsafe {
+                    let (context, replacement) = (ptr::null(), ptr::null());
+                    api::substitute(
+                        code,
+                        text,
+                        length,
+                        0,
+                        options,
+                        md,
+                        context,
+                        replacement,
+                        0,
+                        out,
+                        size,
+                    )
+                };
+                let rc = unsafe { api::match_(code, text, end, 0, 0, md, ptr::null()) };
+                check!(rc == 1, "pcre2_match()");
+                let rc = substitute(ptr::null(), text, end, matched, size);
+                check!(rc == PCRE2_ERROR_NULL, "pcre2_substitute(NULL code)");
+                let rc = substitute(code, text, end, matched, ptr::null_mut());
+                check!(rc == PCRE2_ERROR_NULL, "pcre2_substitute(NULL blength)");
+
+                let at_z = text.wrapping_add(3);
+                unsafe { size.write(64) };
+                let rc = substitute(code, at_z, end, 0, size);
+                check!(rc == 0, "pcre2_substitute(no match)");
+                unsafe { size.write(64) };
+                let rc = substitute(code, at_z, end, matched, size);
+                check!(
+                    rc == 0 && unsafe { size.read() == 1 && out.read() == subject[3] },
+                    "pcre2_substitute(matched, after no match)"
+                );
+
+                // The match data keeps the null subject of the caller.
+                unsafe { size.write(64) };
+                let rc = substitute(code, ptr::null(), 0, 0, size);
+                check!(
+                    rc == 0 && unsafe { api::get_subject(md, ptr::null_mut()) }.is_null(),
+                    "pcre2_substitute(NULL subject)"
+                );
                 Ok(())
             }
 
@@ -990,7 +1463,12 @@ macro_rules! unittest_width {
                 let Some((bytes, size)) = (unsafe { serialized(1) }) else {
                     return Err("serialize setup");
                 };
-                let result = unsafe { decode_one(bytes, size) };
+                let result = unsafe {
+                    encode_errors()
+                        .and_then(|()| decode_unaligned(bytes, size))
+                        .and_then(|()| decode_bad_counts(bytes))
+                        .and_then(|()| decode_one(bytes, size))
+                };
                 unsafe { api::serialize_free(bytes) };
                 result?;
 
@@ -1000,6 +1478,88 @@ macro_rules! unittest_width {
                 let result = unsafe { decode_second_bad(bytes, size) };
                 unsafe { api::serialize_free(bytes) };
                 result
+            }
+
+            /// An error of the encoder gives no data.
+            unsafe fn encode_errors() -> Result<(), &'static str> {
+                let code = unsafe { compile_abc() };
+                check!(!code.is_null(), "serialize setup");
+                let encode = |list, count| {
+                    let mut bytes: *mut u8 = ptr::dangling_mut();
+                    let mut size = 999usize;
+                    let rc = unsafe {
+                        api::serialize_encode(
+                            list,
+                            count,
+                            &raw mut bytes,
+                            &raw mut size,
+                            ptr::null(),
+                        )
+                    };
+                    (rc, bytes.is_null(), size)
+                };
+                let without_codes = encode(ptr::null(), 1);
+                let zero_codes = encode((&raw const code).cast(), 0);
+                unsafe { api::code_free(code) };
+                check!(
+                    without_codes == (PCRE2_ERROR_NULL, true, 0),
+                    "pcre2_serialize_encode(null codes)"
+                );
+                check!(
+                    zero_codes == (PCRE2_ERROR_BADDATA, true, 0),
+                    "pcre2_serialize_encode(zero codes)"
+                );
+                Ok(())
+            }
+
+            /// The data can start at any byte.
+            unsafe fn decode_unaligned(bytes: *const u8, size: usize) -> Result<(), &'static str> {
+                let data = unsafe { std::slice::from_raw_parts(bytes, size) };
+                let mut shifted = vec![0u8; size + SERIALIZED_HEADER];
+                for offset in 0..SERIALIZED_HEADER {
+                    shifted[offset..offset + size].copy_from_slice(data);
+                    let start = shifted[offset..].as_ptr();
+                    let mut decoded: [*mut CodeBlock<U>; 1] = [ptr::null_mut()];
+                    check!(
+                        unsafe { api::serialize_get_number_of_codes(start) } == 1,
+                        "serialized count at arbitrary byte alignment"
+                    );
+                    let rc = unsafe {
+                        api::serialize_decode(decoded.as_mut_ptr(), 1, start, ptr::null())
+                    };
+                    check!(
+                        rc == 1 && !decoded[0].is_null(),
+                        "decode at arbitrary byte alignment"
+                    );
+                    unsafe { api::code_free(decoded[0]) };
+                }
+                Ok(())
+            }
+
+            /// Data without patterns gives an error and leaves the list.
+            unsafe fn decode_bad_counts(bytes: *mut u8) -> Result<(), &'static str> {
+                let marker = ptr::dangling_mut::<CodeBlock<U>>();
+                let mut decoded = [marker];
+                let at = NUMBER_OF_CODES_OFFSET;
+                let saved = unsafe { clear::<4>(bytes, at) };
+                let found = [0, -1, i32::MIN].map(|count: i32| unsafe {
+                    restore(bytes, at, count.to_ne_bytes());
+                    (
+                        api::serialize_get_number_of_codes(bytes),
+                        api::serialize_decode(decoded.as_mut_ptr(), 1, bytes, ptr::null()),
+                    )
+                });
+                unsafe { restore(bytes, at, saved) };
+                let bad = PCRE2_ERROR_BADSERIALIZEDDATA;
+                check!(
+                    found.iter().all(|&(count, _)| count == bad),
+                    "serialized count sanity check"
+                );
+                check!(
+                    found.iter().all(|&(_, rc)| rc == bad) && decoded == [marker],
+                    "decode count error leaves output unchanged"
+                );
+                Ok(())
             }
 
             unsafe fn decode_one(bytes: *mut u8, size: usize) -> Result<(), &'static str> {
