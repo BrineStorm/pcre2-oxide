@@ -8,6 +8,7 @@
 //! filled again. Positions are offsets in the buffer.
 
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use pcre2_oxide::raw::{
     get_error_message, match_pattern, PCRE2_ERROR_DEPTHLIMIT, PCRE2_ERROR_HEAPLIMIT,
@@ -136,10 +137,32 @@ impl<'a> Input<'a> {
     }
 }
 
-/// The line end of the lines that pcre2grep makes itself, `STDOUT_NL`. The
+/// Set by `--lf`.
+static LF: AtomicBool = AtomicBool::new(false);
+
+/// The line end of the lines that pcre2grep makes itself, `stdout_nl`. The
 /// standard output is binary on Windows, where the original ends them with
-/// CRLF.
-pub const STDOUT_NL: &[u8] = if cfg!(windows) { b"\r\n" } else { b"\n" };
+/// CRLF without `--lf`.
+pub fn stdout_nl() -> &'static [u8] {
+    if cfg!(windows) && !LF.load(Ordering::Relaxed) {
+        b"\r\n"
+    } else {
+        b"\n"
+    }
+}
+
+/// Ends the lines of the output with LF on Windows too.
+pub fn use_lf() {
+    LF.store(true, Ordering::Relaxed);
+}
+
+/// Writes a line of parts to the standard error stream. Names and other
+/// arguments go out as the bytes that they are.
+pub fn error_line(parts: &[&[u8]]) {
+    let mut line = parts.concat();
+    line.push(b'\n');
+    let _ = std::io::stderr().lock().write_all(&line);
+}
 
 /// Whether the end of the last match lies before `place`. It may lie below
 /// the buffer after a move of the buffer, where it wraps.
@@ -256,7 +279,7 @@ impl Grep {
         } else {
             (subject.len(), "this text:\n\n")
         };
-        let mut err = crate::output::err_text();
+        let mut err = std::io::stderr().lock();
         let _ = write!(
             err,
             "pcre2grep: pcre2_match() gave error {rc} while matching "
@@ -438,17 +461,19 @@ impl Grep {
                     endptr = bufflength;
                     continue;
                 }
-                let name = if filename.is_empty() {
-                    String::new()
+                let of_file: &[u8] = if filename.is_empty() {
+                    b""
                 } else {
-                    format!(" of file {}", String::from_utf8_lossy(filename))
+                    b" of file "
                 };
-                errorln!(
-                    "pcre2grep: line {linenumber}{name} is too long for the internal buffer\n\
+                let line = format!("pcre2grep: line {linenumber}");
+                let rest = format!(
+                    " is too long for the internal buffer\n\
                      pcre2grep: the maximum buffer size is {}\n\
                      pcre2grep: use the --max-buffer-size option to change it",
                     self.bufthird
                 );
+                error_line(&[line.as_bytes(), of_file, filename, rest.as_bytes()]);
                 return 2;
             }
 
@@ -476,7 +501,7 @@ impl Grep {
                     put(b"Binary file ");
                     put(filename);
                     put(b" matches");
-                    put(STDOUT_NL);
+                    put(stdout_nl());
                     return 0;
                 } else if self.filenames == FileNames::MatchOnly {
                     self.print_name_line(printname.unwrap_or_default());
@@ -490,14 +515,14 @@ impl Grep {
                         let (start, end) = self.match_bounds();
                         if self.line_offsets {
                             put(format!("{},{}", start, end - start).as_bytes());
-                            put(STDOUT_NL);
+                            put(stdout_nl());
                         } else if self.file_offsets {
                             put(format!("{},{}", filepos + start, end - start).as_bytes());
-                            put(STDOUT_NL);
+                            put(stdout_nl());
                         } else if let Some(text) = self.output_text.clone() {
                             let offsets = self.offsets().to_vec();
                             self.display_output_text(&text, false, subject, &offsets, mrc);
-                            put(STDOUT_NL);
+                            put(stdout_nl());
                         } else {
                             let mut printed = false;
                             let offsets = self.offsets().to_vec();
@@ -524,7 +549,7 @@ impl Grep {
                                 }
                             }
                             if printed || printname.is_some() || self.number {
-                                put(STDOUT_NL);
+                                put(stdout_nl());
                             }
                         }
                         if self.line_buffered {
@@ -676,7 +701,7 @@ impl Grep {
                 self.print_name(printname, self.printname_colon);
             }
             put(format!("{count}").as_bytes());
-            put(STDOUT_NL);
+            put(stdout_nl());
             self.counts_printed += 1;
         }
         self.total_count += count;
@@ -732,7 +757,7 @@ impl Grep {
             // A new file after output from an earlier one.
             if let Some(separator) = &self.group_separator {
                 put(separator);
-                put(STDOUT_NL);
+                put(stdout_nl());
             }
             self.hyphenpending = false;
             hyphenprinted = true;
@@ -752,7 +777,7 @@ impl Grep {
             if *lastmatchnumber > 0 && below(*lastmatchrestart, p) && !hyphenprinted {
                 if let Some(separator) = &self.group_separator {
                     put(separator);
-                    put(STDOUT_NL);
+                    put(stdout_nl());
                 }
             }
             self.hyphenpending = false;
@@ -769,7 +794,7 @@ impl Grep {
         } else if self.hyphenpending {
             if let Some(separator) = &self.group_separator {
                 put(separator);
-                put(STDOUT_NL);
+                put(stdout_nl());
             }
             self.hyphenpending = false;
         }

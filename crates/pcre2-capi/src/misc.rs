@@ -13,9 +13,10 @@ use pcre2_oxide::raw::config::{
 use pcre2_oxide::raw::internal::TABLES_LENGTH;
 use pcre2_oxide::raw::*;
 
-use crate::compile::CodeBlock;
+use crate::compile::{code_ref, CodeBlock};
 use crate::context::{memctl_from, GeneralContext};
 use crate::locale::locale_tables;
+use crate::strings::room;
 
 /// `pcre2_config()`. A string is written in code units of the width, and
 /// its length with the zero is returned.
@@ -77,13 +78,8 @@ pub unsafe fn config<U: CodeUnit>(what: u32, field: *mut c_void) -> c_int {
 ///
 /// `buffer` is null or has room for `size` units.
 pub unsafe fn error_message<U: CodeUnit>(enumber: c_int, buffer: *mut U, size: usize) -> c_int {
-    let buffer: &mut [U] = if buffer.is_null() || size == 0 {
-        &mut []
-    } else {
-        // SAFETY: the caller promises the room.
-        unsafe { std::slice::from_raw_parts_mut(buffer, size) }
-    };
-    get_error_message(enumber, buffer)
+    // SAFETY: the caller promises the room.
+    get_error_message(enumber, unsafe { room(buffer, size) })
 }
 
 /// `pcre2_maketables()`. The tables are those of the current locale of the
@@ -113,6 +109,9 @@ pub unsafe fn make_tables(gcontext: *const GeneralContext) -> *const u8 {
 /// came from `pcre2_maketables()` with the same functions and was not
 /// freed.
 pub unsafe fn free_tables(gcontext: *const GeneralContext, tables: *const u8) {
+    if tables.is_null() {
+        return;
+    }
     // SAFETY: the caller promises the context and the tables.
     unsafe { memctl_from(gcontext).give_back(tables.cast_mut()) }
 }
@@ -136,8 +135,9 @@ pub unsafe fn jit_compile<U: CodeUnit>(code: *mut CodeBlock<U>, options: u32) ->
             PCRE2_ERROR_JIT_BADOPTION
         };
     }
-    if code.is_null() {
-        return PCRE2_ERROR_NULL;
+    // SAFETY: the caller promises a live pattern.
+    if let Err(error) = unsafe { code_ref(code.cast_const()) } {
+        return error;
     }
     if options & !PUBLIC_JIT_COMPILE_OPTIONS != 0 {
         return PCRE2_ERROR_JIT_BADOPTION;

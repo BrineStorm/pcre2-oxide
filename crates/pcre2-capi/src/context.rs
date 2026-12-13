@@ -178,8 +178,9 @@ impl<U: CodeUnit> MatchContext<U> {
     /// functions of the library. The call works with the copy as the
     /// original copies what it needs at the start, so that a callout may
     /// change or free the context. The copy lives on the stack, as the
-    /// original asks the caller for no memory for it.
-    pub fn live(&self) -> impl LiveContext<U> {
+    /// original asks the caller for no memory for it. A substitute callout
+    /// gets the addresses of the subject and of the buffer.
+    pub fn live(&self, subject: *const U, buffer: *const U) -> impl LiveContext<U> {
         let (data, substitute_data, case_data) = (
             self.callout_data,
             self.substitute_callout_data,
@@ -193,7 +194,7 @@ impl<U: CodeUnit> MatchContext<U> {
             callout: self.callout.map(|f| callout_of(f, data)),
             substitute_callout: self
                 .substitute_callout
-                .map(|f| substitute_callout_of(f, substitute_data)),
+                .map(|f| substitute_callout_of(f, substitute_data, subject, buffer)),
             case_callout: self
                 .substitute_case_callout
                 .map(|f| case_callout_of(f, case_data)),

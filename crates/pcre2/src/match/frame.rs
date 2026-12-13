@@ -769,8 +769,8 @@ pub(super) fn first_place(words: &mut [Word], frame_words: usize) -> Option<Fram
     words.get_mut(frame_words..)?.first_chunk_mut().map(View)
 }
 
-/// Unsets the captures of a frame, the `memset()` of pcre2_match.c
-/// 7522-7523 for the first frame. They are pairs of offsets. A pattern
+/// Unsets the captures of a frame, the `memset()` of
+/// `pcre2_match()` for the first frame. They are pairs of offsets. A pattern
 /// with up to three groups has its pairs written here, which takes less
 /// than the call.
 #[inline(always)]

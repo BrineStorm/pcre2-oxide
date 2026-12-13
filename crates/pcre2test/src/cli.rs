@@ -19,8 +19,6 @@ use crate::{
 
 /// Where the input comes from and where the output goes.
 pub trait Streams {
-    /// Reads the whole standard input as bytes.
-    fn read_stdin(&mut self) -> std::io::Result<Vec<u8>>;
     /// Writes to the standard output.
     fn stdout(&mut self, bytes: &[u8]);
     /// Writes to the standard error stream.
@@ -103,6 +101,7 @@ Options:
   -d            set default pattern modifier 'debug'
   -dfa          set default subject modifier 'dfa'
   -E            preprocess input only (#if ... #endif)
+  -echo <args>  write the arguments separated by spaces, then exit
   -error <n,m,..>  show messages for error numbers, then exit
   -help         show usage information
   -i            set default pattern modifier 'info'
@@ -140,17 +139,6 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
     // system. The file names are opened by their names as given.
     let texts: Vec<Vec<u8>> = args.iter().map(|arg| streams.arg_text(arg)).collect();
 
-    // The helpers of the grep test script for Windows come first.
-    if cfg!(windows) {
-        let first = texts.first().map(Vec::as_slice);
-        match first {
-            Some(b"-printf") if texts.len() > 1 => return helper_printf(&texts[1..], streams),
-            Some(b"-tr") if texts.len() > 1 => return helper_tr(&texts[1..], streams),
-            Some(b"-fixcrlf") if args.len() == 1 => return helper_fixcrlf(streams),
-            _ => {}
-        }
-    }
-
     let mut settings = Settings::default();
     let mut error_list: Option<Vec<u8>> = None;
     // NO_COLOR turns colour off unless an option turns it on.
@@ -178,6 +166,14 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
             b"-LP" | b"-LS" => {
                 let text = crate::lists::properties_text(bytes == b"-LS");
                 streams.stdout(text.as_bytes());
+                return 0;
+            }
+            b"-echo" => {
+                // The arguments after this one as they are, for the grep
+                // test script.
+                let mut line = texts[op + 1..].join(&b' ');
+                line.push(b'\n');
+                streams.stdout(&line);
                 return 0;
             }
             b"-unittest" => {
@@ -392,7 +388,7 @@ pub fn main_with(args: &[OsString], streams: &mut dyn Streams) -> u8 {
     };
 
     let input = match streams.read_file(Path::new(name)) {
-        Ok(input) => read_mode(input),
+        Ok(input) => input,
         Err(error) => {
             test_error(
                 streams,
@@ -457,28 +453,16 @@ fn streamed(
     u8::from(exit_code != 0)
 }
 
-/// The lines of an input, read as the C library of Windows reads them in
-/// text mode: a carriage return before a line feed is dropped, and Ctrl-Z
-/// ends the input. Elsewhere the lines are as they come.
+/// The lines of an input as they come, as the original reads its input in
+/// binary mode on Windows too.
 pub fn lines_of(mut input: impl std::io::BufRead + 'static) -> LineSource<'static> {
-    let mut ended = false;
     Box::new(move || {
-        if ended {
-            return None;
-        }
         let mut line = Vec::new();
         match input.read_until(b'\n', &mut line) {
             Ok(0) | Err(_) => return None,
             Ok(_) => {}
         }
-        if cfg!(windows) {
-            if let Some(stop) = line.iter().position(|&c| c == 0x1a) {
-                line.truncate(stop);
-                ended = true;
-            }
-            line = text_mode(&line);
-        }
-        (!line.is_empty()).then_some(line)
+        Some(line)
     })
 }
 
@@ -499,30 +483,6 @@ fn failed_to_open(name: &[u8], error: &str) -> Vec<u8> {
     message
 }
 
-/// The input as the C library reads a file for the original. On Windows it
-/// reads in text mode (`INPUT_MODE` in pcre2test.c), which drops a carriage
-/// return before a line feed and ends the file at Ctrl-Z.
-pub fn read_mode(input: Vec<u8>) -> Vec<u8> {
-    if cfg!(windows) {
-        text_mode(&input)
-    } else {
-        input
-    }
-}
-
-fn text_mode(input: &[u8]) -> Vec<u8> {
-    let end = input.iter().position(|&c| c == 0x1a).unwrap_or(input.len());
-    let input = &input[..end];
-    let mut text = Vec::with_capacity(input.len());
-    for (i, &c) in input.iter().enumerate() {
-        if c == b'\r' && input.get(i + 1) == Some(&b'\n') {
-            continue;
-        }
-        text.push(c);
-    }
-    text
-}
-
 /// What the standard error stream gets for some bytes. The original leaves
 /// it in text mode, which on Windows writes a line feed as a carriage
 /// return and a line feed.
@@ -538,148 +498,4 @@ pub fn error_mode(bytes: &[u8]) -> Vec<u8> {
         text.push(c);
     }
     text
-}
-
-/// A byte given as itself or as a backslash with up to three octal
-/// digits, `helper_byte()`.
-fn helper_byte(text: &[u8]) -> Option<u8> {
-    if text.first() == Some(&b'\\') && text.get(1).is_some_and(|c| (b'0'..=b'7').contains(c)) {
-        let digits = text[1..]
-            .iter()
-            .take(3)
-            .take_while(|c| (b'0'..=b'7').contains(c))
-            .count();
-        let value = text[1..=digits]
-            .iter()
-            .fold(0u32, |value, &c| value * 8 + u32::from(c - b'0'));
-        return if text.len() == digits + 1 {
-            u8::try_from(value).ok()
-        } else {
-            None
-        };
-    }
-    match text {
-        [byte] => Some(*byte),
-        _ => None,
-    }
-}
-
-/// `-printf`, which the grep test script for Windows uses: the format with
-/// `\n`, `\r`, `\\`, octal escapes and `%s` for the second argument.
-fn helper_printf(args: &[Vec<u8>], streams: &mut dyn Streams) -> u8 {
-    let format = &args[0][..];
-    let argument = args.get(1).map_or(&b""[..], Vec::as_slice);
-    let at = |i: usize| format.get(i).copied().unwrap_or(0);
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < format.len() && format[i] != 0 {
-        let c = format[i];
-        if c == b'%' && at(i + 1) == b's' {
-            let end = argument
-                .iter()
-                .position(|&c| c == 0)
-                .unwrap_or(argument.len());
-            out.extend_from_slice(&argument[..end]);
-            i += 1;
-        } else if c == b'\\' && (b'0'..=b'7').contains(&at(i + 1)) {
-            let mut value = 0u32;
-            let mut n = 0;
-            while n < 3 && (b'0'..=b'7').contains(&at(i + 1)) {
-                i += 1;
-                value = value * 8 + u32::from(format[i] - b'0');
-                n += 1;
-            }
-            let Ok(byte) = u8::try_from(value) else {
-                streams.stdout(&out);
-                streams.stderr(b"pcre2test: -printf octal escape is greater than \\377\n");
-                return 1;
-            };
-            out.push(byte);
-        } else if c == b'\\' && matches!(at(i + 1), b'n' | b'r' | b'\\') {
-            i += 1;
-            out.push(match format[i] {
-                b'n' => b'\n',
-                b'r' => b'\r',
-                _ => b'\\',
-            });
-        } else {
-            out.push(c);
-        }
-        i += 1;
-    }
-    streams.stdout(&out);
-    0
-}
-
-/// `-tr`, which copies the standard input and changes one byte into
-/// another.
-fn helper_tr(args: &[Vec<u8>], streams: &mut dyn Streams) -> u8 {
-    if args.len() < 2 {
-        streams.stderr(b"pcre2test: -tr needs two arguments\n");
-        return 1;
-    }
-    let (Some(from), Some(to)) = (helper_byte(&args[0]), helper_byte(&args[1])) else {
-        streams.stderr(b"pcre2test: -tr arguments must each be a single byte\n");
-        return 1;
-    };
-    let Ok(input) = streams.read_stdin() else {
-        streams.stderr(b"pcre2test: -tr copy failed\n");
-        return 1;
-    };
-    let output: Vec<u8> = input
-        .iter()
-        .map(|&c| if c == from { to } else { c })
-        .collect();
-    streams.stdout(&output);
-    0
-}
-
-/// `-fixcrlf`, which copies the standard input and drops one carriage
-/// return of a run of them that ends a line.
-fn helper_fixcrlf(streams: &mut dyn Streams) -> u8 {
-    let Ok(input) = streams.read_stdin() else {
-        streams.stderr(b"pcre2test: -fixcrlf copy failed\n");
-        return 1;
-    };
-    let mut output = Vec::with_capacity(input.len());
-    let mut returns = 0usize;
-    for &c in &input {
-        if c == b'\r' {
-            returns += 1;
-            continue;
-        }
-        if c == b'\n' && returns >= 2 {
-            returns -= 1;
-        }
-        output.extend(std::iter::repeat_n(b'\r', returns));
-        returns = 0;
-        output.push(c);
-    }
-    output.extend(std::iter::repeat_n(b'\r', returns));
-    streams.stdout(&output);
-    0
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{helper_byte, text_mode};
-
-    #[test]
-    fn text_mode_drops_the_return_of_a_line_end_and_stops_at_ctrl_z() {
-        assert_eq!(text_mode(b"a\r\nb\rc\r\r\nd"), b"a\nb\rc\r\nd");
-        assert_eq!(text_mode(b"ab\x1acd\r\n"), b"ab");
-        assert_eq!(text_mode(b"\r"), b"\r");
-    }
-
-    #[test]
-    fn helper_byte_is_a_byte_or_an_octal_escape() {
-        assert_eq!(helper_byte(b"x"), Some(b'x'));
-        assert_eq!(helper_byte(b"\\0"), Some(0));
-        assert_eq!(helper_byte(b"\\377"), Some(255));
-        assert_eq!(helper_byte(b"\\400"), None);
-        assert_eq!(helper_byte(b"\\1234"), None);
-        assert_eq!(helper_byte(b"xy"), None);
-        assert_eq!(helper_byte(b""), None);
-        assert_eq!(helper_byte(b"\\"), Some(b'\\'));
-    }
 }

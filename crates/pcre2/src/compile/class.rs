@@ -361,11 +361,15 @@ impl<U: CodeUnit, M: Memory> Generator<'_, '_, U, M> {
         if self.lengthrun {
             let size = size.next_multiple_of(4);
             *lengthptr += if U::WIDTH == 8 { 2 } else { 1 } + U::LINK_SIZE;
+            // The limit counts in code units, the lists in bytes.
             let most = max_pattern_size::<U>();
-            if size > most || self.cb.char_lists_size > most - size {
-                return Err(ERR20);
-            }
-            self.cb.char_lists_size += size;
+            let unit = U::WIDTH as usize / 8;
+            self.cb.char_lists_size = self
+                .cb
+                .char_lists_size
+                .checked_add(size)
+                .filter(|total| total / unit <= most)
+                .ok_or(ERR20)?;
             return Ok(code);
         }
 

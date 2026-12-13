@@ -226,10 +226,19 @@ impl<U: CodeUnit> Session<'_, U> {
             Ok(file) => file,
             Err(error) => return self.file_error(&name, &error),
         };
-        let length = file.get(..4).map_or(0, |length| {
-            u32::from_le_bytes(length.try_into().expect("four bytes"))
-        });
-        let Some(data) = file.get(4..4 + length as usize) else {
+        let Some((length, data)) = file.split_first_chunk() else {
+            self.cprint(Clr::TestError, "** Unexpected end of file in #load\n");
+            return Outcome::Abend;
+        };
+        let length = u32::from_le_bytes(*length);
+        if length > 1024 * 1024 * 1024 {
+            self.cprint(
+                Clr::TestError,
+                "** Serialized data is too large for #load\n",
+            );
+            return Outcome::Abend;
+        }
+        let Some(data) = data.get(..length as usize) else {
             self.cprint(Clr::TestError, "** Wrong return from fread()\n");
             return Outcome::Abend;
         };

@@ -13,7 +13,7 @@ use pcre2_oxide::raw::{
 use crate::compile::{code_ref, CodeBlock};
 use crate::context::{set, Data, MatchContext};
 use crate::match_data::{Internal, MatchDataBlock, View};
-use crate::strings::units;
+use crate::strings::{self, units};
 
 /// `pcre2_substitute()`. `blength` has the room of the buffer and gets the
 /// length of the result, or an offset or a length that an error needs.
@@ -63,7 +63,7 @@ pub unsafe fn substitute_<U: CodeUnit>(
         return PCRE2_ERROR_NULL;
     }
     // The block of the substitution comes from the memory functions of the
-    // context, or else of the pattern, pcre2_substitute.c 887-909.
+    // context, or else of the pattern, `pcre2_substitute()`.
     // SAFETY: the caller promises live blocks or null.
     let memctl = unsafe {
         match mcontext.as_ref() {
@@ -76,18 +76,19 @@ pub unsafe fn substitute_<U: CodeUnit>(
         pattern: code,
     };
     let null_subject = subject.is_null();
+    let given = subject;
     // SAFETY: the caller promises the strings, the blocks and the room.
     unsafe {
         let subject = units(subject, length);
         let replacement = units(replacement, rlength);
-        let buffer: &mut [U] = if room == 0 {
-            &mut []
-        } else {
-            std::slice::from_raw_parts_mut(buffer, room)
-        };
+        let space = strings::room(buffer, room);
         // The context of the caller is read for each match and before each
         // substitute callout, as a callout may change it.
-        let context = || mcontext.as_ref().map(MatchContext::live);
+        let context = || {
+            mcontext
+                .as_ref()
+                .map(|context| context.live(given, buffer.cast_const()))
+        };
         let mut view = (!match_data.is_null())
             .then(|| View::new(match_data, code).with_null_subject(null_subject));
         substitute_live(
@@ -98,7 +99,7 @@ pub unsafe fn substitute_<U: CodeUnit>(
             view.as_mut(),
             &context,
             replacement,
-            buffer,
+            space,
             blength,
             &blocks,
         )
@@ -149,18 +150,32 @@ pub unsafe fn set_substitute_callout<U: CodeUnit>(
 }
 
 /// The substitute callout of the library that calls a function of the
-/// caller with its data.
+/// caller with its data. An empty subject or buffer has no address of its
+/// own in the library, so the function gets what the caller passed.
 pub fn substitute_callout_of<U: CodeUnit>(
     callout: SubstituteCalloutFnC<U>,
     data: *mut c_void,
+    subject: *const U,
+    buffer: *const U,
 ) -> impl Fn(&SubstituteCalloutBlock<U>) -> i32 + Send + Sync {
     let data = Data(data);
+    let strings = (
+        Data(subject.cast_mut().cast()),
+        Data(buffer.cast_mut().cast()),
+    );
     move |block: &SubstituteCalloutBlock<U>| {
-        let data = data;
+        let (data, strings) = (data, strings);
+        let address = |part: &[U], given: Data| {
+            if part.is_empty() {
+                given.0.cast_const().cast()
+            } else {
+                part.as_ptr()
+            }
+        };
         let mut block = SubstituteCalloutBlockC {
             version: block.version,
-            input: block.input.as_ptr(),
-            output: block.output.as_ptr(),
+            input: address(block.input, strings.0),
+            output: address(block.output, strings.1),
             output_offsets: block.output_offsets,
             ovector: block.ovector.as_ptr().cast_mut(),
             oveccount: block.oveccount,

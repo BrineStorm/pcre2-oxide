@@ -229,7 +229,7 @@ pub struct View<'p, U: CodeUnit> {
     pattern: Pattern<'p, U>,
     /// Whether the subject of the caller is null. The library sees it as
     /// an empty one, and the block notes it as null, as the original
-    /// notes the pointer of its caller, pcre2_match.c 9044.
+    /// notes the pointer of its caller, `pcre2_match()`.
     null_subject: bool,
 }
 
@@ -364,7 +364,7 @@ impl<U: CodeUnit> Frames for View<'_, U> {
     }
 
     fn grown(&self, bytes: usize) {
-        // A callout sees the new size, pcre2_match.c 782-793.
+        // A callout sees the new size, `match()`.
         // SAFETY: the creator of the view promises the block, and no
         // reference to the field is alive.
         unsafe { (*self.block).heapframes_size = bytes };
@@ -446,13 +446,14 @@ impl<U: CodeUnit> Results<U> for View<'_, U> {
             fields.flags &= !COPIED_SUBJECT;
         }
         fields.subject = ptr::null();
+        fields.subject_length = 0;
     }
 
     fn keep_subject(&mut self, subject: &[U]) -> bool {
         let fields = self.fields_mut();
         // The copy has a zero after the subject, which callers of
         // pcre2_get_subject() may want, and is made for an empty subject
-        // too, pcre2_match.c 9025-9040.
+        // too, `pcre2_match()`.
         fields.subject = ptr::null();
         let Some(mut copy) = fields
             .memctl
@@ -512,17 +513,13 @@ impl<U: CodeUnit> Results<U> for View<'_, U> {
         self.fields_mut().startchar = offset;
     }
 
-    fn set_leftchar(&mut self, offset: usize) {
-        self.fields_mut().leftchar = offset;
-    }
-
     fn set_rc(&mut self, rc: i32) {
         self.fields_mut().rc = rc;
     }
 }
 
 /// The memory functions and the pattern of a substitution, which make the
-/// blocks that it works in, pcre2_substitute.c 887-917.
+/// blocks that it works in, `pcre2_substitute()`.
 pub struct Internal<'p, U: CodeUnit> {
     /// The functions of the match context, or of the pattern without one.
     pub memctl: Memctl,
@@ -553,11 +550,11 @@ impl<'p, U: CodeUnit> InternalBlocks<U, View<'p, U>> for Internal<'p, U> {
         let copy = self.block(u32::from(oveccount))?;
         let offsets = 2 * pairs.min(usize::from(oveccount));
         // SAFETY: both blocks are alive and apart, with room for the
-        // offsets. The copy of the fields has the functions of `from`,
-        // which give the block back, as the `memcpy()` of the original
-        // does, and neither its frames nor its copy of the subject.
+        // offsets. The copy keeps its own functions, which give it back,
+        // and has neither the frames nor the copy of the subject of `from`.
         unsafe {
             copy.0.block.write(MatchDataBlock {
+                memctl: self.memctl,
                 heapframes: ptr::null_mut(),
                 heapframes_size: 0,
                 flags: from.fields().flags & !COPIED_SUBJECT,

@@ -266,7 +266,7 @@ impl<U: CodeUnit> Session<'_, U> {
             control2 & CTL2_SUBSTITUTE_MATCHED != 0,
             PCRE2_SUBSTITUTE_MATCHED,
         );
-        if emoption != 0 && !missing {
+        if emoption != 0 {
             self.callouts().reset();
             // A match of the DFA algorithm is refused by the substitution.
             if control & CTL_DFA != 0 {
@@ -486,11 +486,14 @@ impl<U: CodeUnit> Session<'_, U> {
             } else {
                 usize::try_from(rc).unwrap_or(0)
             };
-            if !self.copy_and_get(code, &buffer[..slen], utf, count) {
+            // A copy of the subject is older than a substitute_subject.
+            let copied = self.match_data.copied_subject().map(<[U]>::to_vec);
+            let subject = copied.as_deref().unwrap_or(&buffer);
+            if !self.copy_and_get(code, subject, utf, count) {
                 return Outcome::Abend;
             }
         }
-        if control2 & CTL2_HEAPFRAMES_SIZE != 0 {
+        if control2 & CTL2_HEAPFRAMES_SIZE != 0 && control & CTL_DFA == 0 {
             let size = self.match_data.heapframes_size();
             self.cprint(
                 Clr::Profiling,

@@ -7,15 +7,16 @@ use std::ptr;
 
 use pcre2_oxide::raw::internal::{PUBLIC_DFA_MATCH_OPTIONS, PUBLIC_MATCH_OPTIONS};
 use pcre2_oxide::raw::{
-    dfa_match_in, match_in, CalloutBlock, CodeUnit, LiveContext, MatchSettings,
-    PCRE2_ERROR_BADOFFSET, PCRE2_ERROR_BADOPTION, PCRE2_ERROR_DFA_WSSIZE,
-    PCRE2_ERROR_JIT_BADOPTION, PCRE2_ERROR_NULL,
+    dfa_match_in, match_in, CalloutBlock, CodeUnit, LiveContext, MatchSettings, PCRE2_ENDANCHORED,
+    PCRE2_ERROR_BADOFFSET, PCRE2_ERROR_BADOFFSETLIMITVALUE, PCRE2_ERROR_BADOPTION,
+    PCRE2_ERROR_DFA_UINVALID_UTF, PCRE2_ERROR_DFA_WSSIZE, PCRE2_ERROR_JIT_BADOPTION,
+    PCRE2_ERROR_NULL, PCRE2_MATCH_INVALID_UTF, PCRE2_PARTIAL_HARD, PCRE2_PARTIAL_SOFT, PCRE2_UNSET,
 };
 
 use crate::compile::{code_ref, CodeBlock, Pattern};
 use crate::context::{set, Data, MatchContext};
 use crate::match_data::{MatchDataBlock, View};
-use crate::strings::{units, within};
+use crate::strings::{room, units, within};
 
 /// The pattern and the subject of a match.
 type Arguments<'a, U> = (Pattern<'a, U>, &'a [U]);
@@ -26,13 +27,26 @@ struct Checks {
     options: u32,
     /// The options that the function accepts.
     public_options: u32,
+    /// The offset limit of the context, or `PCRE2_UNSET`.
+    offset_limit: usize,
     /// The size of the workspace of a DFA match.
     wscount: Option<usize>,
 }
 
+/// The offset limit of the context of the caller.
+///
+/// # Safety
+///
+/// `mcontext` is null or a live context.
+unsafe fn offset_limit<U: CodeUnit>(mcontext: *const MatchContext<U>) -> usize {
+    // SAFETY: the caller promises a live context or null.
+    unsafe { mcontext.as_ref() }.map_or(PCRE2_UNSET, |context| context.offset_limit)
+}
+
 /// The arguments of a match after the checks of the original, which keeps
-/// an error in them as the result of the match. The options and the offset
-/// come before the magic number and the width of the pattern.
+/// an error in them as the result of the match. The options, the offsets
+/// and the limits of a DFA match come before the magic number and the width
+/// of the pattern.
 ///
 /// # Safety
 ///
@@ -62,6 +76,21 @@ unsafe fn arguments<'a, U: CodeUnit>(
         if checks.start_offset > subject.len() {
             return Err(PCRE2_ERROR_BADOFFSET);
         }
+        if checks.offset_limit != PCRE2_UNSET && checks.offset_limit > subject.len() {
+            return Err(PCRE2_ERROR_BADOFFSETLIMITVALUE);
+        }
+        if checks.wscount.is_some() {
+            // SAFETY: the options lie at the same place in a pattern of
+            // every width. A block that is no pattern may lie anywhere.
+            let overall = unsafe { (&raw const (*code).header.overall_options).read_unaligned() };
+            let partial = checks.options & (PCRE2_PARTIAL_HARD | PCRE2_PARTIAL_SOFT) != 0;
+            if partial && (overall | checks.options) & PCRE2_ENDANCHORED != 0 {
+                return Err(PCRE2_ERROR_BADOPTION);
+            }
+            if overall & PCRE2_MATCH_INVALID_UTF != 0 {
+                return Err(PCRE2_ERROR_DFA_UINVALID_UTF);
+            }
+        }
         // SAFETY: the caller promises a live pattern.
         Ok((unsafe { code_ref(code) }?, subject))
     })();
@@ -86,7 +115,7 @@ unsafe fn run_match<'p, U: CodeUnit>(
     // The match works with a copy of the context, as the original copies
     // what it needs at the start. A callout may change or free the context.
     // SAFETY: the caller promises a live context or null.
-    let live = unsafe { mcontext.as_ref() }.map(MatchContext::live);
+    let live = unsafe { mcontext.as_ref() }.map(|context| context.live(ptr::null(), ptr::null()));
     let settings = live
         .as_ref()
         .map_or_else(MatchSettings::default, LiveContext::settings);
@@ -114,6 +143,8 @@ pub unsafe fn match_<U: CodeUnit>(
         start_offset,
         options,
         public_options: PUBLIC_MATCH_OPTIONS,
+        // SAFETY: the caller promises a live context or null.
+        offset_limit: unsafe { offset_limit(mcontext) },
         wscount: None,
     };
     let null_subject = subject.is_null();
@@ -161,6 +192,8 @@ pub unsafe fn dfa_match_<U: CodeUnit>(
         start_offset,
         options,
         public_options: PUBLIC_DFA_MATCH_OPTIONS,
+        // SAFETY: the caller promises a live context or null.
+        offset_limit: unsafe { offset_limit(mcontext) },
         wscount: Some(wscount),
     };
     let null_subject = subject.is_null();
@@ -173,7 +206,7 @@ pub unsafe fn dfa_match_<U: CodeUnit>(
     // context, or of the pattern without one.
     // SAFETY: as above, and the caller promises the workspace.
     unsafe {
-        let workspace = std::slice::from_raw_parts_mut(workspace, wscount);
+        let workspace = room(workspace, wscount);
         let memctl = match mcontext.as_ref() {
             Some(context) => context.memctl,
             None => (*code.block()).memctl,

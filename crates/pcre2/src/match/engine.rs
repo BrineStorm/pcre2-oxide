@@ -619,7 +619,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         // it leaves the ones that look rare out of line.
         let frame_words = self.frame_words;
         // The frame of a branch starts as a copy of the first frame, whose
-        // captures are never set in the original, pcre2_match.c 7522. Here
+        // captures are never set in the original, `pcre2_match()`. Here
         // the first frame runs the one branch of the pattern itself, so an
         // earlier try may have set them.
         if self.first_in_place {
@@ -901,7 +901,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// Makes the room for a new frame at the offset `n`, and for the ones
     /// after it as far as the buffer goes. The buffer grows when the frame
-    /// does not fit into it, pcre2_match.c 753, and its words up to the
+    /// does not fit into it, `match()`, and its words up to the
     /// end of the frame are made ready. Afterwards a new frame below
     /// `frames_ready` needs no check.
     #[cold]
@@ -932,7 +932,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     }
 
     /// Gets a buffer of twice the size for the frames, within the heap
-    /// limit, which is in KiB, pcre2_match.c 755-793. The words before the
+    /// limit, which is in KiB, `match()`. The words before the
     /// offset `n` are in use and move to the new buffer.
     fn grow(&mut self, frames: &mut D::Buffer, n: usize) -> Result<(), i32> {
         let size = self.heapframes_size;

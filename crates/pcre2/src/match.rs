@@ -221,16 +221,16 @@ impl UtfScan {
 pub(crate) struct Prepared<'a, U: CodeUnit = u8> {
     re: &'a RealCode<'a, U>,
     /// The form of the newline, or nothing for a pattern with a newline
-    /// convention that is not one, which is an error of the match, C
-    /// 7420-7455.
+    /// convention that is not one, which is an error of the match,
+    /// `pcre2_match()`.
     newline: Option<Newline>,
     /// The look that a try can have before its first frame is made.
     first_look: FirstLook,
     /// The pattern has one branch, which the first frame of a try can run
     /// itself.
     one_branch: bool,
-    /// What the optimizations of the start know from the pattern, C
-    /// 7534-7572.
+    /// What the optimizations of the start know from the pattern,
+    /// `pcre2_match()`.
     units: StartUnits<'a>,
 }
 
@@ -596,7 +596,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
                     rc = MATCH_NOMATCH;
                     break;
                 }
-                // These codes never leave the matcher, pcre2_match.c 8830.
+                // These codes never leave the matcher, `pcre2_match()`.
                 MATCH_ACCEPT | MATCH_KETRPOS => {
                     rc = PCRE2_ERROR_INTERNAL;
                     break;
@@ -630,7 +630,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         }
 
         // A fragment before invalid UTF that gave no match passes the search on
-        // to the next fragment that is not empty, C 8086-8139.
+        // to the next fragment that is not empty, `pcre2_match()`.
         if utf
             && end_subject != true_end_subject
             && (rc == MATCH_NOMATCH || rc == PCRE2_ERROR_PARTIAL)
@@ -837,8 +837,8 @@ impl<'a> StartUnits<'a> {
         text.iter().position(|&c| Self::in_bits(bits, c.to_u32()))
     }
 
-    /// Moves the start of a match to a place where a match can begin, C
-    /// 7604-7820. Gives nothing when no match can begin. With
+    /// Moves the start of a match to a place where a match can begin,
+    /// `pcre2_match()`. Gives nothing when no match can begin. With
     /// PCRE2_FIRSTLINE the search stops at the end of the first line.
     #[inline(always)]
     pub(crate) fn skip<U: CodeUnit>(
@@ -912,7 +912,7 @@ impl<'a> StartUnits<'a> {
     }
 
     /// Tells whether a match from a start can have the least length and the
-    /// required code unit, C 7824-7920. The search for the code unit is
+    /// required code unit, `pcre2_match()`. The search for the code unit is
     /// remembered, and a long subject is not searched. It is not used for
     /// partial matching.
     #[inline(always)]
@@ -1930,8 +1930,7 @@ mod tests {
         );
 
         // After (*ACCEPT) in the call too. The groups after the highest
-        // capture of the call keep their values, where the original
-        // runs into the list.
+        // capture of the call keep their values.
         let pattern: &[u8] = b"^(?:(?&r(2,3))x|aa)(?(DEFINE)(?<r>(.)(.)(*ACCEPT)(.)))";
         assert_eq!(
             found(pattern, b"abx"),
@@ -3014,7 +3013,7 @@ mod tests {
         // A pattern whose newline convention is none of the known ones is
         // an internal error after the errors of the options, of the start
         // offset and of the subject, and before the one of the heap limit,
-        // pcre2_match.c 7039-7498.
+        // `pcre2_match()`.
         let code = compile(b"a", PCRE2_UTF, None).unwrap();
         let re = code.real_code();
         let prepared = Prepared {

@@ -543,7 +543,7 @@ fn callouts_see_the_match_and_can_end_it() {
 
 #[test]
 fn a_match_keeps_a_copy_of_its_subject_and_the_next_one_drops_it() {
-    // pcre2_dfa_match.c 3709-3722 and 4091-4105.
+    // `pcre2_dfa_match()`.
     let code = compile(b"b+", 0, None).unwrap();
     let mut data = MatchData::new(2);
     let ws = &mut [0; 100];

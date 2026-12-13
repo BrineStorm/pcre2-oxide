@@ -905,9 +905,9 @@ unsafe fn blocksize(code: *const crate::compile::CodeBlock<u8>) -> usize {
 }
 
 /// A substitution that starts from a match of the caller works in a block
-/// of its own. The functions of the match context give the block, and
-/// those of the match data give it its frames and take both back,
-/// pcre2_substitute.c 898-917 and 1767.
+/// of its own. The functions of the match context give the block and its
+/// frames and take both back, and those of the match data are not called,
+/// pcre2_substitute().
 #[test]
 fn a_substitution_from_a_match_works_in_a_block_of_its_own() {
     let (of_context, of_data) = (traced::Trace::new(), traced::Trace::new());
@@ -950,10 +950,10 @@ fn a_substitution_from_a_match_works_in_a_block_of_its_own() {
         assert_eq!((rc, &buffer[..length]), (2, &b"x<a>.<ab>"[..]));
         // The block has the size of the match data, 120 bytes and 16 for
         // each of its 4 pairs. The match data stays as it was.
-        assert_eq!((size, of_context.take().as_str()), (184, "+184"));
-        let events = of_data.take();
+        assert_eq!((size, of_data.take().as_str()), (184, ""));
+        let events = of_context.take();
         let frames = events
-            .strip_prefix("-null +")
+            .strip_prefix("+184 -null +")
             .and_then(|rest| rest.strip_suffix(" -184"))
             .and_then(|rest| rest.split_once(" -"));
         assert!(
@@ -1595,7 +1595,7 @@ fn compiling_and_freeing_take_no_memory_of_rust() {
     let Some(patterns) = corpus_patterns() else {
         return;
     };
-    assert_eq!(patterns.len(), 4249);
+    assert_eq!(patterns.len(), 4423);
     let (mut error, mut offset) = (0, 0);
     for (options, pattern) in &patterns {
         let wide: Vec<u16> = pattern.iter().map(|&unit| u16::from(unit)).collect();
@@ -2025,7 +2025,7 @@ fn contexts_give_back_their_settings_in_each_width() {
 
 /// `pcre2_get_subject()` gives the subject of the caller, the copy of it
 /// with a zero after it, or null for a subject that was null, also after a
-/// substitution, pcre2_match.c 9025-9045.
+/// substitution, `pcre2_match()`.
 #[test]
 fn match_data_gives_back_the_subject_of_the_last_match() {
     let (mut error, mut offset) = (0, 0);

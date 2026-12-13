@@ -441,8 +441,8 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// The backing off of a maximizing repeat of a type or of a property.
     /// The last try goes on in this frame. After `\C` in UTF mode the start
-    /// of the run may be inside a character, and a repeat of `\X` can step
-    /// back to before it, which ends the run too.
+    /// of the run may be inside a character, and a step back can go before
+    /// it, which ends the run too.
     pub(super) fn type_back(&mut self, st: &mut Stack<'_>) -> Flow {
         if st.fr().eptr() <= st.fr().type_repeat().start_eptr() {
             return Ok(());

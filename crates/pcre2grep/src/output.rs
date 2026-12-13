@@ -10,32 +10,6 @@ use pcre2_oxide::raw::{Callout, CalloutBlock};
 use crate::grep::put;
 use crate::out;
 
-/// The standard error stream in the text mode of the C library, which
-/// writes each newline as `STDOUT_NL`.
-pub struct ErrText(std::io::StderrLock<'static>);
-
-pub fn err_text() -> ErrText {
-    ErrText(std::io::stderr().lock())
-}
-
-impl Write for ErrText {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let mut lines = buf.split(|&b| b == b'\n');
-        if let Some(first) = lines.next() {
-            self.0.write_all(first)?;
-        }
-        for line in lines {
-            self.0.write_all(crate::grep::STDOUT_NL)?;
-            self.0.write_all(line)?;
-        }
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.0.flush()
-    }
-}
-
 /// What `$n` stands for, a newline of the output. It is no character.
 const STDOUT_NL_CODE: u32 = 0x7fff_ffff;
 
@@ -313,7 +287,7 @@ pub fn display_output_text(
             i = last;
             match rc {
                 Dollar::Char(STDOUT_NL_CODE) => {
-                    put(crate::grep::STDOUT_NL);
+                    put(crate::grep::stdout_nl());
                     printed = false;
                     i += 1;
                     continue;
@@ -408,7 +382,7 @@ fn program_arguments(
                         }
                     }
                     Dollar::Char(STDOUT_NL_CODE) => {
-                        current.extend_from_slice(crate::grep::STDOUT_NL);
+                        current.extend_from_slice(crate::grep::stdout_nl());
                     }
                     Dollar::Char(value) if style.utf && value > 127 => {
                         current.extend(utf8_of(value))

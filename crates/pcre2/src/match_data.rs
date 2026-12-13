@@ -30,7 +30,7 @@ pub use frames::{Frames, Word, WORD_BYTES};
 const HEADER_SIZE: usize = 120;
 
 /// What a match writes to the block of its results at its end,
-/// pcre2_match.c 8143-8220.
+/// `pcre2_match()`.
 #[derive(Debug, Clone, Copy)]
 pub struct Outcome<'a, U: CodeUnit = u8> {
     /// The return code.
@@ -59,15 +59,16 @@ pub struct Outcome<'a, U: CodeUnit = u8> {
 impl<U: CodeUnit> Outcome<'_, U> {
     /// The original writes the length of the subject and the start offset
     /// for a match, also when its copy of the subject fails, for a partial
-    /// match and for a failure to match. An error keeps those of the last
-    /// match, pcre2_match.c 8155-8218, pcre2_dfa_match.c 4082-4145.
+    /// match and for a failure to match. An error keeps the start offset of
+    /// the last match, and the length is zero from the start of the match,
+    /// pcre2_match.c, pcre2_dfa_match.c.
     fn writes_lengths(&self) -> bool {
         self.used.is_some() || self.rc == PCRE2_ERROR_NOMATCH
     }
 
     /// The original points the block to the subject of a match, of a
     /// partial match and of a failure to match. An error points it to
-    /// nothing, pcre2_match.c 7116 and 8165-8218, pcre2_dfa_match.c 3719.
+    /// nothing, `pcre2_match()`, `pcre2_dfa_match()`.
     fn notes_subject(&self) -> bool {
         self.rc >= 0 || matches!(self.rc, PCRE2_ERROR_NOMATCH | PCRE2_ERROR_PARTIAL)
     }
@@ -118,17 +119,18 @@ pub trait Results<U: CodeUnit> {
     /// Where the name of the last mark starts in the code of the pattern.
     fn mark_at(&self) -> Option<usize>;
 
-    /// Whether a subject is the one of the last match. It is when it has
-    /// the address of that subject, or the text of the copy that the match
-    /// kept, and its length. pcre2_substitute.c 859-864.
+    /// Whether a subject is the one of the last match, as
+    /// `pcre2_substitute()` asks. It is when it has the address of that
+    /// subject, or the text of the copy that the match kept, and its length.
     fn is_subject(&self, subject: &[U]) -> bool;
 
     /// Gives back the copy of the subject that an earlier match kept and
-    /// forgets the subject, pcre2_match.c 7110-7116.
+    /// forgets the subject and its length, `pcre2_match()` before its UTF
+    /// check.
     fn release_subject(&mut self);
 
     /// Keeps a copy of the subject of a match with a zero after it,
-    /// pcre2_match.c 9025-9040.
+    /// `pcre2_match()`.
     /// False when there is no memory for it.
     fn keep_subject(&mut self, subject: &[U]) -> bool;
 
@@ -159,23 +161,19 @@ pub trait Results<U: CodeUnit> {
     /// character in the subject.
     fn set_startchar(&mut self, offset: usize);
 
-    /// Notes the leftmost code unit that a substitution looked at, which
-    /// is the start of the subject for an error before its first match.
-    fn set_leftchar(&mut self, offset: usize);
-
     /// Notes the return code of a match or of a substitution.
     fn set_rc(&mut self, rc: i32);
 
     /// Notes the start of a match of the DFA interpreter, which has no
-    /// mark and points to no subject until it ends, pcre2_dfa_match.c
-    /// 3718-3722.
+    /// mark and points to no subject until it ends,
+    /// `pcre2_dfa_match()`.
     fn start_dfa(&mut self, code_id: usize, options: u32) {
         self.set_pattern(code_id, None, options, true);
         self.set_subject(None);
     }
 
-    /// Notes the result of a match at its end, pcre2_match.c 8143-8220
-    /// and pcre2_dfa_match.c 4082-4145. The rules of the original are here
+    /// Notes the result of a match at its end, `pcre2_match()`
+    /// and `pcre2_dfa_match()`. The rules of the original are here
     /// for every block.
     #[inline(always)]
     fn set(&mut self, outcome: &Outcome<'_, U>) {
@@ -187,7 +185,7 @@ pub trait Results<U: CodeUnit> {
         }
         if outcome.writes_lengths() {
             // A match whose copy of the subject failed leaves no length,
-            // pcre2_match.c 9029-9033, pcre2_dfa_match.c 4549-4554.
+            // `pcre2_match()`, `pcre2_dfa_match()`.
             let length = match outcome.rc {
                 crate::consts::PCRE2_ERROR_NOMEMORY => 0,
                 _ => outcome.subject.len(),
@@ -204,7 +202,7 @@ pub trait Results<U: CodeUnit> {
 /// The blocks that a substitution makes for its own work, of the kind of
 /// the match data of its caller, so that one engine serves both. They come
 /// from the memory functions of the match context, or of the pattern
-/// without one, pcre2_substitute.c 887-915.
+/// without one, `pcre2_substitute()`.
 #[doc(hidden)]
 pub trait InternalBlocks<U: CodeUnit, D> {
     /// A block that goes back to its memory functions when it is dropped,
@@ -212,14 +210,13 @@ pub trait InternalBlocks<U: CodeUnit, D> {
     type Block: BorrowMut<D>;
 
     /// A block for a substitution without match data, with room for
-    /// `pairs` pairs of offsets, pcre2_substitute.c 887-896.
+    /// `pairs` pairs of offsets, `pcre2_substitute()`.
     fn create(&self, pairs: u32) -> Option<Self::Block>;
 
     /// A block for a substitution that starts from a match of its caller,
-    /// pcre2_substitute.c 898-917. It has the size of `from`, the results
+    /// `pcre2_substitute()`. It has the size of `from`, the results
     /// of its match with the first `pairs` pairs of its offsets, and no
-    /// frames and no copy of the subject. The functions of `from` give it
-    /// back, as the original copies them with the results.
+    /// frames and no copy of the subject.
     fn copy(&self, from: &D, pairs: usize) -> Option<Self::Block>;
 }
 
@@ -235,8 +232,7 @@ impl<U: CodeUnit, M: Memory> InternalBlocks<U, MatchData<U, M>> for M {
     fn copy(&self, from: &MatchData<U, M>, pairs: usize) -> Option<Self::Block> {
         let offsets = from.ovector();
         let mut copy = MatchData::new_in(u32::from(from.oveccount), self.clone())?;
-        copy.block = from.memory.adopt(copy.block);
-        copy.memory = from.memory.clone();
+
         let count = (2 * pairs).min(offsets.len());
         copy.block.ready_mut()[..count].copy_from_slice(&offsets[..count]);
         copy.rc = from.rc;
@@ -564,10 +560,11 @@ impl<U: CodeUnit, M: Memory> Results<U> for MatchData<U, M> {
             Kept::Copy(copy) => drop(copy),
         }
         self.subject_id = None;
+        self.subject_length = 0;
     }
 
     /// The copy has a zero after the subject and is made for an empty
-    /// subject too, pcre2_match.c 9025-9040.
+    /// subject too, `pcre2_match()`.
     fn keep_subject(&mut self, subject: &[U]) -> bool {
         let Some(mut copy) = self
             .memory
@@ -612,10 +609,6 @@ impl<U: CodeUnit, M: Memory> Results<U> for MatchData<U, M> {
 
     fn set_startchar(&mut self, offset: usize) {
         self.startchar = offset;
-    }
-
-    fn set_leftchar(&mut self, offset: usize) {
-        self.leftchar = offset;
     }
 
     fn set_rc(&mut self, rc: i32) {
@@ -684,7 +677,7 @@ mod tests {
         memory.take();
 
         // A block without a buffer frees a null pointer before the
-        // request, pcre2_match.c 7506.
+        // request, `pcre2_match()`.
         assert!(data.renew(20480));
         assert_eq!(
             (memory.take().as_str(), data.size()),
@@ -770,10 +763,11 @@ mod tests {
     }
 
     #[test]
-    fn an_error_keeps_the_subject_length_and_start_offset_of_the_last_match() {
+    fn an_error_keeps_the_start_offset_of_the_last_match_and_no_length() {
         use crate::compile::compile;
         use crate::consts::{
-            PCRE2_COPY_MATCHED_SUBJECT, PCRE2_ERROR_MATCHLIMIT, PCRE2_ERROR_NOMEMORY,
+            PCRE2_COPY_MATCHED_SUBJECT, PCRE2_ERROR_DFA_WSSIZE, PCRE2_ERROR_MATCHLIMIT,
+            PCRE2_ERROR_NOMEMORY,
         };
         use crate::context::MatchContext;
         use crate::dfa_match::dfa_match;
@@ -791,8 +785,15 @@ mod tests {
         );
         assert_eq!(lengths(&data), (4, 1));
         let rc = match_pattern(&code, b"aaaaaaaaab", 0, 0, &mut data, Some(&limit));
-        assert_eq!((rc, lengths(&data)), (PCRE2_ERROR_MATCHLIMIT, (4, 1)));
+        assert_eq!((rc, lengths(&data)), (PCRE2_ERROR_MATCHLIMIT, (0, 1)));
         let mut workspace = [0; 100];
+        // The DFA matcher keeps the length of an error before its start.
+        let rc = dfa_match(&code, b"xaaa", 1, 0, &mut data, None, &mut workspace);
+        assert_eq!((rc, lengths(&data)), (PCRE2_ERROR_NOMATCH, (4, 1)));
+        let rc = dfa_match(&code, b"aa", 0, 0, &mut data, None, &mut [0; 10]);
+        assert_eq!((rc, lengths(&data)), (PCRE2_ERROR_DFA_WSSIZE, (4, 1)));
+        let rc = dfa_match(&code, b"aaaaaa", 0, 0, &mut data, None, &mut [0; 20]);
+        assert_eq!((rc, lengths(&data)), (PCRE2_ERROR_DFA_WSSIZE, (0, 1)));
         let rc = dfa_match(&code, b"aaaaaa", 0, 0, &mut data, None, &mut workspace);
         assert_eq!((rc, lengths(&data)), (1, (6, 0)));
 
@@ -823,7 +824,7 @@ mod tests {
         memory.take();
 
         // The block comes from other functions than those of the match
-        // data, which give it back.
+        // data and goes back to them.
         let other = Recorder::default();
         let copy = other.copy(&data, 1).unwrap();
         assert_eq!(
@@ -835,6 +836,9 @@ mod tests {
             (5, &[1, 2][..], 0)
         );
         drop(copy);
-        assert_eq!(memory.take(), "-136");
+        assert_eq!(
+            (memory.take(), other.take().as_str()),
+            (String::new(), "-136")
+        );
     }
 }
