@@ -113,9 +113,6 @@ check the fixes.
 - In an expanded pattern on the last line of a file without a newline, which ends with `]{`
   or a repeat count, the original scans on into what a longer line before left in its
   buffer. The driver stops at the end of the line.
-- A change of case in a replacement reads the code units of its group alone. After `\C`
-  in UTF a group can end inside a character, and the original reads the rest of the
-  character past the group, past the subject too when the group ends there.
 - A match after `\C` in UTF can end before the offset where its search started. The
   original asserts that this never happens. The global search of the port ends there,
   where it would go back.
@@ -123,8 +120,6 @@ check the fixes.
   original, whose documentation leaves `\C` in UTF undefined.
 - The bytes of padding between the names and the lists of characters are zero. The
   original leaves them as the memory had them.
-- `regexec()` with `REG_STARTEND` and a negative or reversed range returns `REG_INVARG`.
-  The original reads outside the string.
 - With `PCRE2_NO_UTF_CHECK` on a subject that is not valid UTF, a character that runs past
   the end of the subject stops there. The original reads on past it.
 - `pcre2_get_ovector_count()`, `pcre2_get_ovector_pointer()`, `pcre2_get_startchar()`,
