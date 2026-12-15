@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.3
+
+- The port follows PCRE2 10.50 and passes its test files in the 8-, 16- and 32-bit libraries
+- An offset limit beyond the end of the subject is an error
+- Callouts can return error codes of their own from -1000 downwards
+- `(*ACCEPT)` in an assertion that is called as a subroutine ends only the call
+- A substitution leaves the match data of the caller as the last match left it
+- A `\Q` without `\E` in a replacement ends with that replacement
+- Large classes compile in the 16- and 32-bit libraries up to the size that the original allows
+- The C interface gives back the settings of contexts and the subject of the last match
+- The POSIX functions refuse unknown flags and null arguments
+- Caseless UTF searches take about 30% less time on efficiency cores
+- Refactoring, optimizations and security improvements
+
 ## 0.1.2
 
 - `RegexBuilder::callout` calls a function of the caller at each callout of the pattern
