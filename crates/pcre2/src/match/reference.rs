@@ -67,11 +67,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let mut p = ovector[offset].whole();
         let end_ref = ovector[offset + 1].whole();
         let end = self.mb.end_subject;
-        // After \C in UTF mode a repeat of \X can back off to before its
-        // start, and a group can end before it starts. Its length wraps in
-        // the original. A caseless match in UTF or UCP mode then compares
-        // nothing, and a match unit by unit has no end. Where the original
-        // reads past the subject, the reference matches nothing here.
+        // After \C in UTF mode a group can end before it starts. A caseless
+        // reference to it in UTF or UCP mode compares nothing, and any other
+        // never matches.
         let inverted = end_ref < p;
 
         if caseless {

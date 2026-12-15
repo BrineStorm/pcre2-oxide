@@ -163,11 +163,8 @@ def random_pattern(rng, utf, depth=0):
 def without_c_walk(pattern, utf, width=8):
     r"""The pattern with . for \C when \C and a back reference meet in UTF-8 or UTF-16.
 
-    There \C can leave a group that ends before it starts. A repeated back
-    reference to it walks past the end of the subject, and the original reads
-    the memory after it until its match limit, or crashes, or hangs on a
-    caseless reference. The port stops at the end, as STATUS.md lists among
-    its deliberate differences. In UTF-32 \C matches a whole character.
+    The port and the original can differ there, as STATUS.md lists among the
+    deliberate differences. In UTF-32 \C matches a whole character.
     """
     if utf and width != 32 and re.search(r"\\[1-9]", pattern):
         return pattern.replace("\\C", ".")

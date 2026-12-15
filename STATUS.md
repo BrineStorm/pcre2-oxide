@@ -106,8 +106,6 @@ check the fixes.
   substitution, the listing of code, the information and the list of callouts. No reader
   panics or hangs in any width.
 
-- A DFA restart with a count of states that ends past the workspace is refused as a bad
-  restart. The original accepts the count and reads past the workspace.
 - The passes of the compiler over nested groups and the nested calls of a DFA match keep
   their levels in lists. The first levels are on the stack, and deeper ones take blocks of
   the memory functions, where the original takes more of its stack. The check of a
@@ -121,10 +119,8 @@ check the fixes.
 - A match after `\C` in UTF can end before the offset where its search started. The
   original asserts that this never happens. The global search of the port ends there,
   where it would go back.
-- After `\C` in UTF-8 or UTF-16 a group can end before it starts. A repeated back reference
-  to it moves the position past the end of the subject, and the port stops there with the
-  error of the match limit. The original reads on past the subject until its limit and can
-  match there.
+- `\C` in UTF-8 or UTF-16 together with a back reference can give another result than in the
+  original, whose documentation leaves `\C` in UTF undefined.
 - The bytes of padding between the names and the lists of characters are zero. The
   original leaves them as the memory had them.
 - `regexec()` with `REG_STARTEND` and a negative or reversed range returns `REG_INVARG`.
