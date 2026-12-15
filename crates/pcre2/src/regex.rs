@@ -487,7 +487,7 @@ pub fn escape(text: &str) -> String {
 }
 
 /// The major and minor version of PCRE2 that the port follows, such as
-/// `(10, 49)`.
+/// `(10, 50)`.
 pub fn version() -> (u32, u32) {
     (crate::raw::PCRE2_MAJOR, crate::raw::PCRE2_MINOR)
 }

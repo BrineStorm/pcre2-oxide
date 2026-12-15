@@ -1,6 +1,6 @@
 # Architecture
 
-How the port maps onto PCRE2 10.49. The modules follow the files of the original, so a fix
+How the port maps onto PCRE2 10.50. The modules follow the files of the original, so a fix
 from a new version of PCRE2 goes into the module with the same name.
 
 ## Main differences

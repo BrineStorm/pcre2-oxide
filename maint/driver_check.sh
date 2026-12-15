@@ -37,14 +37,14 @@ compare() {
     fi
 }
 
-for name in testinput1 testinput2 testinput3 wintestinput3 testinput4 testinput5 \
+for name in testinput1 testinput2 testinput3 testinput4 testinput5 \
     testinput6 testinput7 testinput8 testinput9 testinput10 testinput14 testinput15 \
     testinput18 testinput19 testinput20 testinput21 testinput22 testinput24 testinput25 \
     testinput26 testinput27; do
     compare 8 "$name" "$@"
 done
 for width in 16 32; do
-    for name in testinput1 testinput2 testinput3 wintestinput3 testinput4 testinput5 \
+    for name in testinput1 testinput2 testinput3 testinput4 testinput5 \
         testinput6 testinput7 testinput8 testinput11 testinput12 testinput13 testinput14 \
         testinput15 testinput20 testinput21 testinput22 testinput24 testinput25 testinput26 \
         testinput27; do

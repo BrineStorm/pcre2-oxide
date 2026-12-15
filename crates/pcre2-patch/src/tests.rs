@@ -140,5 +140,5 @@ fn a_search_through_the_package() {
     let caps = re.captures("Σίσυφος 42".as_bytes()).unwrap().unwrap();
     assert_eq!(&caps["word"], "Σίσυφος".as_bytes());
     assert_eq!(&caps[2], b"42");
-    assert_eq!(version(), (10, 49));
+    assert_eq!(version(), (10, 50));
 }

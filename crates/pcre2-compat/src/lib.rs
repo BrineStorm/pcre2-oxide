@@ -50,7 +50,7 @@ pub fn is_jit_available() -> bool {
 }
 
 /// Returns the major and minor version of PCRE2 that the port follows, such
-/// as `(10, 49)`.
+/// as `(10, 50)`.
 pub fn version() -> (u32, u32) {
     (pcre2_oxide::raw::PCRE2_MAJOR, pcre2_oxide::raw::PCRE2_MINOR)
 }
@@ -106,7 +106,7 @@ mod tests {
 
     #[test]
     fn version_and_jit() {
-        assert_eq!(version(), (10, 49));
+        assert_eq!(version(), (10, 50));
         assert!(!is_jit_available());
     }
 }

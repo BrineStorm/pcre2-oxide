@@ -375,5 +375,10 @@ fn utf8_tables_match_the_original() {
     assert_eq!(numbers(&source, "utf8_table1"), wide(&port::UTF8_TABLE1));
     assert_eq!(numbers(&source, "utf8_table2"), wide(&port::UTF8_TABLE2));
     assert_eq!(numbers(&source, "utf8_table3"), wide(&port::UTF8_TABLE3));
-    assert_eq!(numbers(&source, "utf8_table4"), wide(&port::UTF8_TABLE4));
+    // The original pads the table for first bytes that are not valid, and
+    // no reader uses the padding.
+    let theirs = numbers(&source, "utf8_table4");
+    let (valid, padding) = theirs.split_at(port::UTF8_TABLE4.len());
+    assert_eq!(valid, wide(&port::UTF8_TABLE4));
+    assert_eq!(padding, [0; 8]);
 }

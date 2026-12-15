@@ -283,7 +283,7 @@ fn stack_size_is_set_or_too_big() {
     }
 }
 
-/// `-S` above the hard limit of the stack names that limit in MiB or KiB.
+/// `-S` above the hard limit of the stack raises the stack to that limit.
 #[cfg(all(
     target_os = "linux",
     target_pointer_width = "64",
@@ -292,16 +292,17 @@ fn stack_size_is_set_or_too_big() {
 ))]
 #[test]
 fn stack_size_above_the_hard_limit() {
-    for (kib, text) in [("4096", "4MiB"), ("4097", "4097KiB")] {
+    for (soft, hard) in [("1024", "4096"), ("4097", "4097")] {
         let output = std::process::Command::new("sh")
-            .args(["-c", "ulimit -s $1 && exec \"$0\" -S 5 -q"])
+            .args([
+                "-c",
+                "ulimit -Ss $1 && ulimit -Hs $2 && exec \"$0\" -S 5 -q /dev/null",
+            ])
             .arg(env!("CARGO_BIN_EXE_pcre2test"))
-            .arg(kib)
+            .args([soft, hard])
             .output()
             .unwrap();
-        let expected =
-            format!("pcre2test: requested stack size 5MiB is greater than hard limit {text}\n");
-        assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
-        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+        assert_eq!(output.status.code(), Some(0));
     }
 }

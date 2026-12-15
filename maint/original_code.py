@@ -33,7 +33,7 @@ INPUTS = ["testinput1", "testinput2", "testinput4", "testinput5"]
 
 PCRE2_CONFIG_LINKSIZE = 3
 PCRE2_CONFIG_VERSION = 11
-VERSION = "10.49"
+VERSION = "10.50"
 
 # The header of a compiled pattern, pcre2_real_code of pcre2_intmodedep.h,
 # without the padding at its end.

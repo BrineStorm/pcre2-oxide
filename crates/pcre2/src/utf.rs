@@ -182,7 +182,7 @@ fn get_char_rest(text: &[u8], ptr: &mut usize, first: u8) -> u32 {
 /// The number of code units after the first code unit of a character,
 /// `GET_EXTRALEN` where `HAS_EXTRALEN` holds, and zero for a character of
 /// one code unit. A first byte above 0xf7 is read like one of four bytes,
-/// where the original reads past its table.
+/// where the original reads the padding of its table.
 pub(crate) fn extra_units(first: u8) -> usize {
     if first >= 0xc0 {
         UTF8_TABLE4

@@ -1,33 +1,13 @@
 # Status
 
-Upstream: PCRE2 10.49, tag `pcre2-10.49`, in the default configuration. The link size is 2,
+Upstream: PCRE2 10.50, tag `pcre2-10.50`, in the default configuration. The link size is 2,
 the newline is LF, `\R` matches all Unicode newlines, the limits are 250 for nested
 parentheses, 20000000 KiB of heap, 10000000 matches and depth 10000000, and there is no
 EBCDIC.
 
-This branch follows the development of PCRE2 10.50, the `main` branch of the original, in
-`upstream/`. The tests of the original that pass are recorded anew against it. The new error
-codes and messages, the check of the offset limit and the result of a fresh match data are
-ported, and so are the results and the block of a callout and the changes to recursion
-and assertions in `pcre2_match`, the check of a DFA restart and the changes to substitution.
-The test program takes the limits of 32-bit numbers as values and knows the new outputs of the
-locale test. The POSIX functions refuse unknown flags and null arguments, give the new codes
-for errors of a match and leave unset a group that ends past `INT_MAX`. Glob conversion refuses glob
-syntax characters as escapes and keeps an escaped `^` literal. Serialized data with no patterns
-is refused, and the padding of a compiled pattern has the bytes of the original. pcre2grep
-refuses numbers of options that do not fit their settings and shows file offsets past 2 GiB.
-UTF-8 has no 5- and 6-byte forms. pcre2grep finds the exact bytes of Unicode newlines and
-refuses surrogates in output escapes. RunGrepTest passes. Every test file passes in full, apart
-from the ones for a French locale. The shortest DFA match goes on through atomic groups, a
-repeat after `\C` does not go back past its start, and a change of case in a substitution
-copies invalid UTF as it is. A substitution leaves the match data of its caller as the last
-match left it. The files `tests/original_*.txt` are written by a live 10.50 without JIT, with
-the sizes of match contexts in `tests/original_memory.txt` and the Windows answers in
-`tests/original_driver.txt` corrected by hand. pcre2grep has `--lf`, and pcre2test has `-echo`
-and reads every input in binary mode.
-The C interface gives back the settings of contexts and the subject of the last match, which
-is null for a null subject, and a kept copy of the subject ends with a zero. The unit tests of
-`-unittest` are those of 10.50 without the ones for JIT.
+The files `tests/original_*.txt` are written by a live 10.50 without JIT on Linux. The answers
+in `tests/original_driver.txt` and the conversions of globs in `tests/original_memory.txt` are
+those of a build for Windows, and the sizes of match contexts there are those of a build with JIT.
 
 ## Done
 
@@ -86,8 +66,7 @@ is null for a null subject, and a kept copy of the subject ends with a zero. The
   `maint/original_driver.py`, checks the other options against the test program of the
   original.
 - `maint/fuzz.py` compares random cases with the libraries of the original in the three
-  widths, and the workflow `fuzz.yml` does it on Linux for three hours every six hours. Until
-  PCRE2 10.50 is out, it runs the branch `pcre2-10.50`. `tests/regressions.txt`, written by `maint/regressions.py`, collects the cases of
+  widths, and the workflow `fuzz.yml` does it on Linux for three hours every six hours. `tests/regressions.txt`, written by `maint/regressions.py`, collects the cases of
   reviews and fuzzing.
 - `fuzz/` has libFuzzer targets for compilation, both matchers and substitution, and the
   workflow `cflite.yml` runs them each night through ClusterFuzzLite.
@@ -104,7 +83,8 @@ is null for a null subject, and a kept copy of the subject ends with a zero. The
 
 Version 0.1.2 of `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and
 `pcre2-oxide-sys-cdylib` is on crates.io, with the tag `v0.1.2` and a release archive of
-`pcre2.dll` and `pcre2grep.exe` on GitHub. The queue is empty.
+`pcre2.dll` and `pcre2grep.exe` on GitHub. It follows PCRE2 10.49, and the next version
+follows 10.50. The queue is empty.
 
 Every step ends with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
 `cargo test` and `maint/original_memory.py --check` on the release build of `pcre2.dll`, and
@@ -161,9 +141,9 @@ check the fixes.
 - `testinput3`, the test of a French locale, passes 26 of its 28 tests on Windows. The
   universal C runtime counts the superscript digits as alphanumeric, unlike the systems of
   the expected outputs. The test program of the original, built with MinGW, gives the same
-  output as the driver on Windows for this file and for `wintestinput3`. On Linux with the
-  `fr_FR` locale the driver passes `testinput3` in all three widths and gives the output of
-  the original built there for both files, which `maint/test3_linux.sh` checks.
+  output as the driver on Windows. On Linux with the `fr_FR` locale the driver passes the
+  file in all three widths and gives the output of the original built there, which
+  `maint/test3_linux.sh` checks.
 
 ## Known gaps
 

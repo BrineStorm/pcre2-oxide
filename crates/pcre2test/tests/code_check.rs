@@ -225,7 +225,7 @@ fn all_patterns() -> Vec<(u32, Vec<u8>)> {
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("");
-        if name.starts_with("testinput") || name.starts_with("wintestinput") {
+        if name.starts_with("testinput") {
             patterns_of(&std::fs::read(&path).expect("a test file"), &mut patterns);
         }
     }

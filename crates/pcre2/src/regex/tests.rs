@@ -173,7 +173,7 @@ fn pattern_and_helpers() {
     assert_eq!(escape("a.b*c#d-e"), r"\Qa.b*c#d-e\E");
     let literal = Regex::new(&escape("1+1=(2)")).unwrap();
     assert_eq!(find(&literal, b"x1+1=(2)"), Some((1, 8)));
-    assert_eq!(version(), (10, 49));
+    assert_eq!(version(), (10, 50));
 }
 
 fn groups(caps: &Captures<'_>) -> Vec<Option<(usize, usize)>> {

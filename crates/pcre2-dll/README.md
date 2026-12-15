@@ -1,6 +1,6 @@
 # pcre2-oxide-sys-cdylib
 
-A dynamic library with the C interface of PCRE2 10.49, built from
+A dynamic library with the C interface of PCRE2 10.50, built from
 [`pcre2-oxide`](https://crates.io/crates/pcre2-oxide), a port of PCRE2 to pure Rust.
 
 `cargo build --release` in the folder of the crate gives `pcre2.dll` on Windows,

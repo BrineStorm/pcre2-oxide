@@ -6,7 +6,7 @@ The tests read the test files of the original release, cloned into `upstream/`. 
 must stay as they are in the repository, so the clone turns off their conversion.
 
 ```sh
-git clone --depth 1 --branch pcre2-10.49 -c core.autocrlf=false https://github.com/PCRE2Project/pcre2 upstream
+git clone --depth 1 --branch pcre2-10.50 -c core.autocrlf=false https://github.com/PCRE2Project/pcre2 upstream
 cargo test
 ```
 
@@ -36,7 +36,7 @@ it with the test program of the original built there.
 
 ## The libraries of the original
 
-The scripts in `maint/` compare the port with the libraries of the original 10.49 through
+The scripts in `maint/` compare the port with the libraries of the original 10.50 through
 `ctypes` and write the corpora in `tests/original_*.txt`. They need Python 3 and the
 64-bit libraries of the original with a link size of 2, such as the ones in the MSYS2
 package `mingw-w64-ucrt-x86_64-pcre2`. `maint/abi_check.py` and `maint/original_memory.py`

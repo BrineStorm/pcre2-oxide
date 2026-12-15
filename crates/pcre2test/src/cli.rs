@@ -115,7 +115,7 @@ Options:
   -q            quiet: do not output PCRE2 version number at start
   -pattern <s>  set default pattern modifier fields
   -subject <s>  set default subject modifier fields
-  -S <n>        set stack size to <n> mebibytes
+  -S <n>        raise stack limit to <n> mebibytes or hard limit if lower
   -t [<n>]      time compilation and execution, repeating <n> times
   -tm [<n>]     time execution (matching) only, repeating <n> times
   -T            same as -t, but show total times at the end

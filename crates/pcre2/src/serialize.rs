@@ -389,7 +389,7 @@ mod tests {
     fn data_has_the_layout_of_the_original() {
         let data = serialize_encode(&[&pattern(b"abc")]).expect("data");
         assert_eq!(data[..4], 0x5052_3253u32.to_le_bytes());
-        assert_eq!(data[4..8], (10u32 | (49 << 16)).to_le_bytes());
+        assert_eq!(data[4..8], (10u32 | (50 << 16)).to_le_bytes());
         assert_eq!(data[8..12], 0x0008_0801u32.to_le_bytes());
         assert_eq!(data[12..16], 1u32.to_le_bytes());
         assert_eq!(data[16..16 + TABLES_LENGTH], crate::tables::DEFAULT_TABLES);

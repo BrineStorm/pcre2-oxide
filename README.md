@@ -7,7 +7,7 @@
 [![crates.io](https://img.shields.io/crates/v/pcre2-oxide.svg?logo=rust)](https://crates.io/crates/pcre2-oxide)
 [![docs.rs](https://img.shields.io/docsrs/pcre2-oxide?logo=docsdotrs)](https://docs.rs/pcre2-oxide)
 [![CI](https://github.com/BrineStorm/pcre2-oxide/actions/workflows/ci.yml/badge.svg)](https://github.com/BrineStorm/pcre2-oxide/actions/workflows/ci.yml)
-[![PCRE2 10.49](https://img.shields.io/badge/PCRE2-10.49-informational)](https://github.com/PCRE2Project/pcre2/releases/tag/pcre2-10.49)
+[![PCRE2 10.50](https://img.shields.io/badge/PCRE2-10.50-informational)](https://github.com/PCRE2Project/pcre2/releases/tag/pcre2-10.50)
 [![Rust 1.97+](https://img.shields.io/badge/rust-1.97%2B-orange?logo=rust)](https://blog.rust-lang.org/)
 [![Licence](https://img.shields.io/badge/licence-BSD--3--Clause%20WITH%20PCRE2--exception-blue)](LICENCE.md)
 
@@ -21,7 +21,7 @@ Every test file of PCRE2 passes · Same bytecode as the C library · 0.91× the 
 
 </div>
 
-The port follows PCRE2 10.49. It compiles a pattern into the same code as the original,
+The port follows PCRE2 10.50. It compiles a pattern into the same code as the original,
 gives the same matches and reports the same error numbers and offsets. It builds with Cargo
 alone, without a C compiler, so cross-compilation and static builds need nothing more.
 
@@ -70,7 +70,7 @@ dependencies outside the standard library.
 
 ## How the port is checked
 
-- The test files of the original 10.49 pass byte for byte through `pcre2test` in all three
+- The test files of the original 10.50 pass byte for byte through `pcre2test` in all three
   widths, as `RunTest` and `RunGrepTest` run them without JIT. `tests/PASSING.txt` records
   every passing test.
 - The compiled code of over 4000 patterns from the tests is the same as the code of the
@@ -87,7 +87,7 @@ dependencies outside the standard library.
 
 CI tests the library on 64-bit Linux and Windows, on 32-bit x86 Linux
 (`i686-unknown-linux-musl`) and on WebAssembly (`wasm32-wasip1` under Node). The test files of
-PCRE2 10.49 pass on each of them for code units of 8, 16 and 32 bits. The test of a French
+PCRE2 10.50 pass on each of them for code units of 8, 16 and 32 bits. The test of a French
 locale runs on 64-bit targets alone. The crate also builds for `wasm32-unknown-unknown`, which
 shares that code and has no test run of its own.
 

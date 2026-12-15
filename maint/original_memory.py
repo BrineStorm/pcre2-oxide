@@ -563,7 +563,7 @@ def main(args):
     oracle = pathlib.Path(args[0]) if args else ROOT / "oracle-dll"
     output = pathlib.Path(args[1]) if len(args) > 1 else ROOT / "tests" / "original_memory.txt"
     lines = [
-        "# The requests of PCRE2 10.49 to the memory functions of the caller, written by",
+        "# The requests of PCRE2 10.50 to the memory functions of the caller, written by",
         "# maint/original_memory.py: width, kind, case, events and result.",
     ]
     for width in (8, 16, 32):

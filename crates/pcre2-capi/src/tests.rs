@@ -93,7 +93,7 @@ fn config_gives_strings_in_code_units() {
         .iter()
         .map(|&u| char::from(u as u8))
         .collect();
-    assert!(text.starts_with("10.49 "));
+    assert!(text.starts_with("10.50 "));
     // SAFETY: no field is written.
     assert_eq!(
         unsafe { bits8::config(PCRE2_CONFIG_JITTARGET, ptr::null_mut()) },
@@ -1595,7 +1595,7 @@ fn compiling_and_freeing_take_no_memory_of_rust() {
     let Some(patterns) = corpus_patterns() else {
         return;
     };
-    assert_eq!(patterns.len(), 4423);
+    assert_eq!(patterns.len(), 4426);
     let (mut error, mut offset) = (0, 0);
     for (options, pattern) in &patterns {
         let wide: Vec<u16> = pattern.iter().map(|&unit| u16::from(unit)).collect();

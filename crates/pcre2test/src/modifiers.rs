@@ -1635,7 +1635,7 @@ mod tests {
             b"regerror_buffsize=2147483648",
             b"regerror_buffsize=-2147483649",
             b"regerror_buffsize=x",
-            b"max_pattern_length=18446744073709551615",
+            b"max_pattern_length=18446744073709551616",
             b"max_pattern_length=x",
         ] {
             let name = String::from_utf8_lossy(list).into_owned();

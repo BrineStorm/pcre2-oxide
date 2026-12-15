@@ -1,6 +1,6 @@
 //! A port of the PCRE2 regular expression library to pure Rust.
 //!
-//! The port follows PCRE2 10.49. It compiles a pattern into the same code as
+//! The port follows PCRE2 10.50. It compiles a pattern into the same code as
 //! the original, gives the same matches and reports the same error numbers
 //! and offsets. The test files of the original pass in full.
 //!

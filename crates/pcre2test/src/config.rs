@@ -120,7 +120,7 @@ mod tests {
     #[test]
     fn listing_has_every_setting() {
         let listing = c_option(None, Mode::Bits8).output;
-        assert!(listing.starts_with("PCRE2 version 10.49 "));
+        assert!(listing.starts_with("PCRE2 version 10.50 "));
         assert!(listing.contains("  Default newline sequence is LF\n"));
         assert!(listing.ends_with("nor libedit support\n"));
     }

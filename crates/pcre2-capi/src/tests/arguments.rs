@@ -566,7 +566,7 @@ fn serialization_checks_its_arguments_like_the_original() {
         // code unit, of a pointer and of PCRE2_SIZE, and the count.
         assert_eq!(
             std::slice::from_raw_parts(bytes, 16),
-            [0x53u8, 0x32, 0x52, 0x50, 10, 0, 49, 0, 1, 8, 8, 0, 2, 0, 0, 0]
+            [0x53u8, 0x32, 0x52, 0x50, 10, 0, 50, 0, 1, 8, 8, 0, 2, 0, 0, 0]
         );
         assert_eq!(size, 1426);
 

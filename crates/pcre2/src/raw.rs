@@ -108,10 +108,10 @@ pub use crate::substitute::{substitute_live, LiveContext};
 pub const PCRE2_MAJOR: u32 = 10;
 
 /// Minor version of the PCRE2 release that the port follows.
-pub const PCRE2_MINOR: u32 = 49;
+pub const PCRE2_MINOR: u32 = 50;
 
 /// The date of the PCRE2 release that the port follows.
-pub const PCRE2_DATE: &str = "2026-09-28";
+pub const PCRE2_DATE: &str = "2026-12-14";
 
 /// The build-time settings of the library, which `pcre2_config()` reports.
 pub mod config {

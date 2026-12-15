@@ -1,4 +1,4 @@
-# The requests of PCRE2 10.49 to the memory functions of the caller, written by
+# The requests of PCRE2 10.50 to the memory functions of the caller, written by
 # maint/original_memory.py: width, kind, case, events and result.
 8	context	general context	+24	ok
 8	context	general context copy	+24	ok
@@ -167,8 +167,8 @@
 8	serialize	decode 3, bad magic in the second	+1096 +186 +174 -174 -1096 -186	rc -62
 8	serialize	decode 3, bad magic in the second, memory for 2 blocks	+1096 +186 +174! -1096 -186	rc -48
 8	serialize	free the data of 3	-1653	ok
-8	convert	glob	+44	rc 0
-8	convert	free	-44	ok
+8	convert	glob	+45	rc 0
+8	convert	free	-45	ok
 8	convert	glob without a context	-	rc 0
 8	convert	length only	-	rc 0
 8	tables	make	+1088	ok
@@ -3334,135 +3334,135 @@
 8	pattern	3149	+170 / -170	ok
 8	pattern	3150	+183 / -183	ok
 8	pattern	3151	+196 / -196	ok
-8	pattern	3152	+167 / -167	ok
-8	pattern	3153	+43870 / -43870	ok
-8	pattern	3154	+194 / -194	ok
-8	pattern	3155	+194 / -194	ok
-8	pattern	3156	+184 / -184	ok
-8	pattern	3157	+192 / -192	ok
-8	pattern	3158	+1 -1 +197 / -197	ok
-8	pattern	3159	+205 / -205	ok
-8	pattern	3160	+205 / -205	ok
-8	pattern	3161	+214 / -214	ok
-8	pattern	3162	+214 / -214	ok
+8	pattern	3152	+201 / -201	ok
+8	pattern	3153	+221 / -221	ok
+8	pattern	3154	+205 / -205	ok
+8	pattern	3155	+167 / -167	ok
+8	pattern	3156	+43870 / -43870	ok
+8	pattern	3157	+194 / -194	ok
+8	pattern	3158	+194 / -194	ok
+8	pattern	3159	+184 / -184	ok
+8	pattern	3160	+192 / -192	ok
+8	pattern	3161	+1 -1 +197 / -197	ok
+8	pattern	3162	+205 / -205	ok
 8	pattern	3163	+205 / -205	ok
 8	pattern	3164	+214 / -214	ok
-8	pattern	3165	+182 / -182	ok
-8	pattern	3166	+164 / -164	ok
-8	pattern	3167	+175 / -175	ok
-8	pattern	3168	+180 / -180	ok
-8	pattern	3169	+180 / -180	ok
-8	pattern	3170	+180 / -180	ok
+8	pattern	3165	+214 / -214	ok
+8	pattern	3166	+205 / -205	ok
+8	pattern	3167	+214 / -214	ok
+8	pattern	3168	+182 / -182	ok
+8	pattern	3169	+164 / -164	ok
+8	pattern	3170	+175 / -175	ok
 8	pattern	3171	+180 / -180	ok
-8	pattern	3172	+179 / -179	ok
-8	pattern	3173	+179 / -179	ok
+8	pattern	3172	+180 / -180	ok
+8	pattern	3173	+180 / -180	ok
 8	pattern	3174	+180 / -180	ok
-8	pattern	3175	+180 / -180	ok
-8	pattern	3176	+180 / -180	ok
+8	pattern	3175	+179 / -179	ok
+8	pattern	3176	+179 / -179	ok
 8	pattern	3177	+180 / -180	ok
-8	pattern	3178	+177 / -177	ok
-8	pattern	3179	+177 / -177	ok
-8	pattern	3180	+179 / -179	ok
-8	pattern	3181	+179 / -179	ok
-8	pattern	3182	+60 +193 -60 / -193	ok
-8	pattern	3183	+178 / -178	ok
+8	pattern	3178	+180 / -180	ok
+8	pattern	3179	+180 / -180	ok
+8	pattern	3180	+180 / -180	ok
+8	pattern	3181	+177 / -177	ok
+8	pattern	3182	+177 / -177	ok
+8	pattern	3183	+179 / -179	ok
 8	pattern	3184	+179 / -179	ok
-8	pattern	3185	+181 / -181	ok
-8	pattern	3186	+188 / -188	ok
-8	pattern	3187	+162 / -162	ok
-8	pattern	3188	+179 / -179	ok
-8	pattern	3189	+161 / -161	ok
-8	pattern	3190	+164 / -164	ok
-8	pattern	3191	+166 / -166	ok
-8	pattern	3192	+166 / -166	ok
-8	pattern	3193	+161 / -161	ok
-8	pattern	3194	+164 / -164	ok
+8	pattern	3185	+60 +193 -60 / -193	ok
+8	pattern	3186	+178 / -178	ok
+8	pattern	3187	+179 / -179	ok
+8	pattern	3188	+181 / -181	ok
+8	pattern	3189	+188 / -188	ok
+8	pattern	3190	+162 / -162	ok
+8	pattern	3191	+179 / -179	ok
+8	pattern	3192	+161 / -161	ok
+8	pattern	3193	+164 / -164	ok
+8	pattern	3194	+166 / -166	ok
 8	pattern	3195	+166 / -166	ok
-8	pattern	3196	+166 / -166	ok
-8	pattern	3197	+162 / -162	ok
-8	pattern	3198	+162 / -162	ok
-8	pattern	3199	+164 / -164	ok
+8	pattern	3196	+161 / -161	ok
+8	pattern	3197	+164 / -164	ok
+8	pattern	3198	+166 / -166	ok
+8	pattern	3199	+166 / -166	ok
 8	pattern	3200	+162 / -162	ok
 8	pattern	3201	+162 / -162	ok
-8	pattern	3202	+167 / -167	ok
+8	pattern	3202	+164 / -164	ok
 8	pattern	3203	+162 / -162	ok
-8	pattern	3204	+164 / -164	ok
-8	pattern	3205	+169 / -169	ok
-8	pattern	3206	+167 / -167	ok
-8	pattern	3207	+179 / -179	ok
-8	pattern	3208	+161 / -161	ok
-8	pattern	3209	+160 / -160	ok
-8	pattern	3210	+162 / -162	ok
-8	pattern	3211	+160 / -160	ok
+8	pattern	3204	+162 / -162	ok
+8	pattern	3205	+167 / -167	ok
+8	pattern	3206	+162 / -162	ok
+8	pattern	3207	+164 / -164	ok
+8	pattern	3208	+169 / -169	ok
+8	pattern	3209	+167 / -167	ok
+8	pattern	3210	+179 / -179	ok
+8	pattern	3211	+161 / -161	ok
 8	pattern	3212	+160 / -160	ok
-8	pattern	3213	+161 / -161	ok
-8	pattern	3214	+165 / -165	ok
-8	pattern	3215	+165 / -165	ok
+8	pattern	3213	+162 / -162	ok
+8	pattern	3214	+160 / -160	ok
+8	pattern	3215	+160 / -160	ok
 8	pattern	3216	+161 / -161	ok
 8	pattern	3217	+165 / -165	ok
 8	pattern	3218	+165 / -165	ok
 8	pattern	3219	+161 / -161	ok
 8	pattern	3220	+165 / -165	ok
 8	pattern	3221	+165 / -165	ok
-8	pattern	3222	+165 / -165	ok
-8	pattern	3223	+169 / -169	ok
-8	pattern	3224	+169 / -169	ok
-8	pattern	3225	+161 / -161	ok
-8	pattern	3226	+165 / -165	ok
-8	pattern	3227	+165 / -165	ok
+8	pattern	3222	+161 / -161	ok
+8	pattern	3223	+165 / -165	ok
+8	pattern	3224	+165 / -165	ok
+8	pattern	3225	+165 / -165	ok
+8	pattern	3226	+169 / -169	ok
+8	pattern	3227	+169 / -169	ok
 8	pattern	3228	+161 / -161	ok
 8	pattern	3229	+165 / -165	ok
 8	pattern	3230	+165 / -165	ok
-8	pattern	3231	+162 / -162	ok
-8	pattern	3232	+60 +199 -60 / -199	ok
-8	pattern	3233	+60 +170 -60 / -170	ok
-8	pattern	3234	+52 +169 -52 / -169	ok
-8	pattern	3235	+52 +201 -52 / -201	ok
-8	pattern	3236	+68 +202 -68 / -202	ok
-8	pattern	3237	+60 +201 -60 / -201	ok
-8	pattern	3238	+60 +201 -60 / -201	ok
-8	pattern	3239	+60 +175 -60 / -175	ok
-8	pattern	3240	+60 +175 -60 / -175	ok
-8	pattern	3241	+68 +207 -68 / -207	ok
-8	pattern	3242	+68 +207 -68 / -207	ok
-8	pattern	3243	+60 +181 -60 / -181	ok
-8	pattern	3244	+68 +213 -68 / -213	ok
-8	pattern	3245	+60 +186 -60 / -186	ok
-8	pattern	3246	+60 +172 -60 / -172	ok
-8	pattern	3247	+68 +204 -68 / -204	ok
-8	pattern	3248	+52 +171 -52 / -171	ok
-8	pattern	3249	+108 +215 -108 / -215	ok
-8	pattern	3250	+161 / -161	ok
-8	pattern	3251	+162 / -162	ok
-8	pattern	3252	+161 / -161	ok
-8	pattern	3253	+162 / -162	ok
-8	pattern	3254	+60 +196 -60 / -196	ok
-8	pattern	3255	+68 +203 -68 / -203	ok
-8	pattern	3256	+164 / -164	ok
-8	pattern	3257	+164 / -164	ok
-8	pattern	3258	+164 / -164	ok
-8	pattern	3259	+172 / -172	ok
+8	pattern	3231	+161 / -161	ok
+8	pattern	3232	+165 / -165	ok
+8	pattern	3233	+165 / -165	ok
+8	pattern	3234	+162 / -162	ok
+8	pattern	3235	+60 +199 -60 / -199	ok
+8	pattern	3236	+60 +170 -60 / -170	ok
+8	pattern	3237	+52 +169 -52 / -169	ok
+8	pattern	3238	+52 +201 -52 / -201	ok
+8	pattern	3239	+68 +202 -68 / -202	ok
+8	pattern	3240	+60 +201 -60 / -201	ok
+8	pattern	3241	+60 +201 -60 / -201	ok
+8	pattern	3242	+60 +175 -60 / -175	ok
+8	pattern	3243	+60 +175 -60 / -175	ok
+8	pattern	3244	+68 +207 -68 / -207	ok
+8	pattern	3245	+68 +207 -68 / -207	ok
+8	pattern	3246	+60 +181 -60 / -181	ok
+8	pattern	3247	+68 +213 -68 / -213	ok
+8	pattern	3248	+60 +186 -60 / -186	ok
+8	pattern	3249	+60 +172 -60 / -172	ok
+8	pattern	3250	+68 +204 -68 / -204	ok
+8	pattern	3251	+52 +171 -52 / -171	ok
+8	pattern	3252	+108 +215 -108 / -215	ok
+8	pattern	3253	+161 / -161	ok
+8	pattern	3254	+162 / -162	ok
+8	pattern	3255	+161 / -161	ok
+8	pattern	3256	+162 / -162	ok
+8	pattern	3257	+60 +196 -60 / -196	ok
+8	pattern	3258	+68 +203 -68 / -203	ok
+8	pattern	3259	+164 / -164	ok
 8	pattern	3260	+164 / -164	ok
 8	pattern	3261	+164 / -164	ok
-8	pattern	3262	+164 / -164	ok
-8	pattern	3263	+172 / -172	ok
-8	pattern	3264	+165 / -165	ok
-8	pattern	3265	+161 / -161	ok
-8	pattern	3266	+163 / -163	ok
-8	pattern	3267	+161 / -161	ok
-8	pattern	3268	+163 / -163	ok
-8	pattern	3269	+160 / -160	ok
-8	pattern	3270	+52 +192 -52 / -192	ok
-8	pattern	3271	+52 +192 -52 / -192	ok
+8	pattern	3262	+172 / -172	ok
+8	pattern	3263	+164 / -164	ok
+8	pattern	3264	+164 / -164	ok
+8	pattern	3265	+164 / -164	ok
+8	pattern	3266	+172 / -172	ok
+8	pattern	3267	+165 / -165	ok
+8	pattern	3268	+161 / -161	ok
+8	pattern	3269	+163 / -163	ok
+8	pattern	3270	+161 / -161	ok
+8	pattern	3271	+163 / -163	ok
 8	pattern	3272	+160 / -160	ok
 8	pattern	3273	+52 +192 -52 / -192	ok
-8	pattern	3274	+52 +161 -52 / -161	ok
-8	pattern	3275	+60 +192 -60 / -192	ok
-8	pattern	3276	+52 +194 -52 / -194	ok
-8	pattern	3277	+60 +194 -60 / -194	ok
-8	pattern	3278	+52 +192 -52 / -192	ok
-8	pattern	3279	+52 +192 -52 / -192	ok
-8	pattern	3280	+52 +192 -52 / -192	ok
+8	pattern	3274	+52 +192 -52 / -192	ok
+8	pattern	3275	+160 / -160	ok
+8	pattern	3276	+52 +192 -52 / -192	ok
+8	pattern	3277	+52 +161 -52 / -161	ok
+8	pattern	3278	+60 +192 -60 / -192	ok
+8	pattern	3279	+52 +194 -52 / -194	ok
+8	pattern	3280	+60 +194 -60 / -194	ok
 8	pattern	3281	+52 +192 -52 / -192	ok
 8	pattern	3282	+52 +192 -52 / -192	ok
 8	pattern	3283	+52 +192 -52 / -192	ok
@@ -3474,34 +3474,34 @@
 8	pattern	3289	+52 +192 -52 / -192	ok
 8	pattern	3290	+52 +192 -52 / -192	ok
 8	pattern	3291	+52 +192 -52 / -192	ok
-8	pattern	3292	+15744 +13276 +495 -13276 -15744 / -495	ok
-8	pattern	3293	+163 / -163	ok
-8	pattern	3294	+163 / -163	ok
-8	pattern	3295	+163 / -163	ok
+8	pattern	3292	+52 +192 -52 / -192	ok
+8	pattern	3293	+52 +192 -52 / -192	ok
+8	pattern	3294	+52 +192 -52 / -192	ok
+8	pattern	3295	+15744 +13276 +495 -13276 -15744 / -495	ok
 8	pattern	3296	+163 / -163	ok
-8	pattern	3297	+92 +108 +228 -92 -108 / -228	ok
-8	pattern	3298	+60 +195 -60 / -195	ok
-8	pattern	3299	+60 +206 -60 / -206	ok
-8	pattern	3300	+60 +206 -60 / -206	ok
-8	pattern	3301	+60 +207 -60 / -207	ok
-8	pattern	3302	+161 / -161	ok
-8	pattern	3303	+177 / -177	ok
-8	pattern	3304	+176 / -176	ok
-8	pattern	3305	+174 / -174	ok
-8	pattern	3306	+168 / -168	ok
-8	pattern	3307	+160 / -160	ok
-8	pattern	3308	+166 / -166	ok
-8	pattern	3309	+166 / -166	ok
-8	pattern	3310	+166 / -166	ok
-8	pattern	3311	+167 / -167	ok
-8	pattern	3312	+167 / -167	ok
-8	pattern	3313	+60 +202 -60 / -202	ok
-8	pattern	3314	+165 / -165	ok
-8	pattern	3315	+180 / -180	ok
-8	pattern	3316	+183 / -183	ok
-8	pattern	3317	+163 / -163	ok
-8	pattern	3318	+163 / -163	ok
-8	pattern	3319	+163 / -163	ok
+8	pattern	3297	+163 / -163	ok
+8	pattern	3298	+163 / -163	ok
+8	pattern	3299	+163 / -163	ok
+8	pattern	3300	+92 +108 +228 -92 -108 / -228	ok
+8	pattern	3301	+60 +195 -60 / -195	ok
+8	pattern	3302	+60 +206 -60 / -206	ok
+8	pattern	3303	+60 +206 -60 / -206	ok
+8	pattern	3304	+60 +207 -60 / -207	ok
+8	pattern	3305	+161 / -161	ok
+8	pattern	3306	+177 / -177	ok
+8	pattern	3307	+176 / -176	ok
+8	pattern	3308	+174 / -174	ok
+8	pattern	3309	+168 / -168	ok
+8	pattern	3310	+160 / -160	ok
+8	pattern	3311	+166 / -166	ok
+8	pattern	3312	+166 / -166	ok
+8	pattern	3313	+166 / -166	ok
+8	pattern	3314	+167 / -167	ok
+8	pattern	3315	+167 / -167	ok
+8	pattern	3316	+60 +202 -60 / -202	ok
+8	pattern	3317	+165 / -165	ok
+8	pattern	3318	+180 / -180	ok
+8	pattern	3319	+183 / -183	ok
 8	pattern	3320	+163 / -163	ok
 8	pattern	3321	+163 / -163	ok
 8	pattern	3322	+163 / -163	ok
@@ -3518,10 +3518,10 @@
 8	pattern	3333	+163 / -163	ok
 8	pattern	3334	+163 / -163	ok
 8	pattern	3335	+163 / -163	ok
-8	pattern	3336	+164 / -164	ok
+8	pattern	3336	+163 / -163	ok
 8	pattern	3337	+163 / -163	ok
 8	pattern	3338	+163 / -163	ok
-8	pattern	3339	+163 / -163	ok
+8	pattern	3339	+164 / -164	ok
 8	pattern	3340	+163 / -163	ok
 8	pattern	3341	+163 / -163	ok
 8	pattern	3342	+163 / -163	ok
@@ -3529,150 +3529,150 @@
 8	pattern	3344	+163 / -163	ok
 8	pattern	3345	+163 / -163	ok
 8	pattern	3346	+163 / -163	ok
-8	pattern	3347	+164 / -164	ok
+8	pattern	3347	+163 / -163	ok
 8	pattern	3348	+163 / -163	ok
 8	pattern	3349	+163 / -163	ok
-8	pattern	3350	+163 / -163	ok
-8	pattern	3351	+173 / -173	ok
-8	pattern	3352	+173 / -173	ok
-8	pattern	3353	+179 / -179	ok
-8	pattern	3354	+179 / -179	ok
+8	pattern	3350	+164 / -164	ok
+8	pattern	3351	+163 / -163	ok
+8	pattern	3352	+163 / -163	ok
+8	pattern	3353	+163 / -163	ok
+8	pattern	3354	+173 / -173	ok
 8	pattern	3355	+173 / -173	ok
-8	pattern	3356	+173 / -173	ok
-8	pattern	3357	+175 / -175	ok
-8	pattern	3358	+179 / -179	ok
-8	pattern	3359	+179 / -179	ok
-8	pattern	3360	+173 / -173	ok
-8	pattern	3361	+173 / -173	ok
-8	pattern	3362	+173 / -173	ok
-8	pattern	3363	+174 / -174	ok
-8	pattern	3364	+175 / -175	ok
-8	pattern	3365	+179 / -179	ok
-8	pattern	3366	+179 / -179	ok
-8	pattern	3367	+177 / -177	ok
-8	pattern	3368	+32 +168 -32 / -168	ok
-8	pattern	3369	+163 / -163	ok
-8	pattern	3370	+52 +193 -52 / -193	ok
-8	pattern	3371	+52 +193 -52 / -193	ok
-8	pattern	3372	+162 / -162	ok
-8	pattern	3373	+162 / -162	ok
-8	pattern	3374	+162 / -162	ok
+8	pattern	3356	+179 / -179	ok
+8	pattern	3357	+179 / -179	ok
+8	pattern	3358	+173 / -173	ok
+8	pattern	3359	+173 / -173	ok
+8	pattern	3360	+175 / -175	ok
+8	pattern	3361	+179 / -179	ok
+8	pattern	3362	+179 / -179	ok
+8	pattern	3363	+173 / -173	ok
+8	pattern	3364	+173 / -173	ok
+8	pattern	3365	+173 / -173	ok
+8	pattern	3366	+174 / -174	ok
+8	pattern	3367	+175 / -175	ok
+8	pattern	3368	+179 / -179	ok
+8	pattern	3369	+179 / -179	ok
+8	pattern	3370	+177 / -177	ok
+8	pattern	3371	+32 +168 -32 / -168	ok
+8	pattern	3372	+163 / -163	ok
+8	pattern	3373	+52 +193 -52 / -193	ok
+8	pattern	3374	+52 +193 -52 / -193	ok
 8	pattern	3375	+162 / -162	ok
-8	pattern	3376	+177 / -177	ok
-8	pattern	3377	+177 / -177	ok
+8	pattern	3376	+162 / -162	ok
+8	pattern	3377	+162 / -162	ok
 8	pattern	3378	+162 / -162	ok
-8	pattern	3379	+178 / -178	ok
-8	pattern	3380	+178 / -178	ok
-8	pattern	3381	+76 +178 -76 / -178	ok
-8	pattern	3382	+172 / -172	ok
-8	pattern	3383	+172 / -172	ok
-8	pattern	3384	+179 / -179	ok
-8	pattern	3385	+179 / -179	ok
-8	pattern	3386	+170 / -170	ok
-8	pattern	3387	+175 / -175	ok
-8	pattern	3388	+175 / -175	ok
-8	pattern	3389	+166 / -166	ok
-8	pattern	3390	+161 / -161	ok
-8	pattern	3391	+164 / -164	ok
-8	pattern	3392	+32 +168 -32 / -168	ok
-8	pattern	3393	+164 / -164	ok
-8	pattern	3394	+32 +168 -32 / -168	ok
-8	pattern	3395	+163 / -163	ok
-8	pattern	3396	+195 / -195	ok
-8	pattern	3397	+164 / -164	ok
-8	pattern	3398	+196 / -196	ok
-8	pattern	3399	+164 / -164	ok
-8	pattern	3400	+196 / -196	ok
-8	pattern	3401	+164 / -164	ok
-8	pattern	3402	+196 / -196	ok
-8	pattern	3403	+52 +163 -52 / -163	ok
-8	pattern	3404	+32 +195 -32 / -195	ok
-8	pattern	3405	+52 +164 -52 / -164	ok
-8	pattern	3406	+32 +196 -32 / -196	ok
-8	pattern	3407	+52 +164 -52 / -164	ok
-8	pattern	3408	+32 +196 -32 / -196	ok
-8	pattern	3409	+52 +164 -52 / -164	ok
-8	pattern	3410	+32 +196 -32 / -196	ok
-8	pattern	3411	+168 / -168	ok
-8	pattern	3412	+168 / -168	ok
-8	pattern	3413	+198 / -198	ok
-8	pattern	3414	+165 / -165	ok
-8	pattern	3415	+32 +170 -32 / -170	ok
-8	pattern	3416	+166 / -166	ok
-8	pattern	3417	+32 +171 -32 / -171	ok
-8	pattern	3418	+166 / -166	ok
-8	pattern	3419	+32 +171 -32 / -171	ok
-8	pattern	3420	+165 / -165	ok
-8	pattern	3421	+32 +170 -32 / -170	ok
-8	pattern	3422	+185 / -185	ok
-8	pattern	3423	+185 / -185	ok
-8	pattern	3424	+194 / -194	ok
-8	pattern	3425	+175 / -175	ok
-8	pattern	3426	+165 / -165	ok
-8	pattern	3427	+165 / -165	ok
-8	pattern	3428	+162 / -162	ok
-8	pattern	3429	+164 / -164	ok
-8	pattern	3430	+202 / -202	ok
-8	pattern	3431	+163 / -163	ok
-8	pattern	3432	+163 / -163	ok
-8	pattern	3433	+163 / -163	ok
+8	pattern	3379	+177 / -177	ok
+8	pattern	3380	+177 / -177	ok
+8	pattern	3381	+162 / -162	ok
+8	pattern	3382	+178 / -178	ok
+8	pattern	3383	+178 / -178	ok
+8	pattern	3384	+76 +178 -76 / -178	ok
+8	pattern	3385	+172 / -172	ok
+8	pattern	3386	+172 / -172	ok
+8	pattern	3387	+179 / -179	ok
+8	pattern	3388	+179 / -179	ok
+8	pattern	3389	+170 / -170	ok
+8	pattern	3390	+175 / -175	ok
+8	pattern	3391	+175 / -175	ok
+8	pattern	3392	+166 / -166	ok
+8	pattern	3393	+161 / -161	ok
+8	pattern	3394	+164 / -164	ok
+8	pattern	3395	+32 +168 -32 / -168	ok
+8	pattern	3396	+164 / -164	ok
+8	pattern	3397	+32 +168 -32 / -168	ok
+8	pattern	3398	+163 / -163	ok
+8	pattern	3399	+195 / -195	ok
+8	pattern	3400	+164 / -164	ok
+8	pattern	3401	+196 / -196	ok
+8	pattern	3402	+164 / -164	ok
+8	pattern	3403	+196 / -196	ok
+8	pattern	3404	+164 / -164	ok
+8	pattern	3405	+196 / -196	ok
+8	pattern	3406	+52 +163 -52 / -163	ok
+8	pattern	3407	+32 +195 -32 / -195	ok
+8	pattern	3408	+52 +164 -52 / -164	ok
+8	pattern	3409	+32 +196 -32 / -196	ok
+8	pattern	3410	+52 +164 -52 / -164	ok
+8	pattern	3411	+32 +196 -32 / -196	ok
+8	pattern	3412	+52 +164 -52 / -164	ok
+8	pattern	3413	+32 +196 -32 / -196	ok
+8	pattern	3414	+168 / -168	ok
+8	pattern	3415	+168 / -168	ok
+8	pattern	3416	+198 / -198	ok
+8	pattern	3417	+165 / -165	ok
+8	pattern	3418	+32 +170 -32 / -170	ok
+8	pattern	3419	+166 / -166	ok
+8	pattern	3420	+32 +171 -32 / -171	ok
+8	pattern	3421	+166 / -166	ok
+8	pattern	3422	+32 +171 -32 / -171	ok
+8	pattern	3423	+165 / -165	ok
+8	pattern	3424	+32 +170 -32 / -170	ok
+8	pattern	3425	+185 / -185	ok
+8	pattern	3426	+185 / -185	ok
+8	pattern	3427	+194 / -194	ok
+8	pattern	3428	+175 / -175	ok
+8	pattern	3429	+165 / -165	ok
+8	pattern	3430	+165 / -165	ok
+8	pattern	3431	+162 / -162	ok
+8	pattern	3432	+164 / -164	ok
+8	pattern	3433	+202 / -202	ok
 8	pattern	3434	+163 / -163	ok
 8	pattern	3435	+163 / -163	ok
 8	pattern	3436	+163 / -163	ok
-8	pattern	3437	+162 / -162	ok
-8	pattern	3438	+162 / -162	ok
-8	pattern	3439	+162 / -162	ok
+8	pattern	3437	+163 / -163	ok
+8	pattern	3438	+163 / -163	ok
+8	pattern	3439	+163 / -163	ok
 8	pattern	3440	+162 / -162	ok
 8	pattern	3441	+162 / -162	ok
-8	pattern	3442	+169 / -169	ok
-8	pattern	3443	+169 / -169	ok
-8	pattern	3444	+192 / -192	ok
-8	pattern	3445	+167 / -167	ok
-8	pattern	3446	+167 / -167	ok
-8	pattern	3447	+173 / -173	ok
-8	pattern	3448	+174 / -174	ok
-8	pattern	3449	+173 / -173	ok
-8	pattern	3450	+200 / -200	ok
-8	pattern	3451	+204 / -204	ok
-8	pattern	3452	+164 / -164	ok
-8	pattern	3453	+32 +169 -32 / -169	ok
-8	pattern	3454	+164 / -164	ok
-8	pattern	3455	+32 +169 -32 / -169	ok
-8	pattern	3456	+166 / -166	ok
-8	pattern	3457	+166 / -166	ok
-8	pattern	3458	+32 +171 -32 / -171	ok
-8	pattern	3459	+116 +219 -116 / -219	ok
-8	pattern	3460	+32 +169 -32 / -169	ok
-8	pattern	3461	+32 +169 -32 / -169	ok
-8	pattern	3462	+32 +169 -32 / -169	ok
+8	pattern	3442	+162 / -162	ok
+8	pattern	3443	+162 / -162	ok
+8	pattern	3444	+162 / -162	ok
+8	pattern	3445	+169 / -169	ok
+8	pattern	3446	+169 / -169	ok
+8	pattern	3447	+192 / -192	ok
+8	pattern	3448	+167 / -167	ok
+8	pattern	3449	+167 / -167	ok
+8	pattern	3450	+173 / -173	ok
+8	pattern	3451	+174 / -174	ok
+8	pattern	3452	+173 / -173	ok
+8	pattern	3453	+200 / -200	ok
+8	pattern	3454	+204 / -204	ok
+8	pattern	3455	+164 / -164	ok
+8	pattern	3456	+32 +169 -32 / -169	ok
+8	pattern	3457	+164 / -164	ok
+8	pattern	3458	+32 +169 -32 / -169	ok
+8	pattern	3459	+166 / -166	ok
+8	pattern	3460	+166 / -166	ok
+8	pattern	3461	+32 +171 -32 / -171	ok
+8	pattern	3462	+116 +219 -116 / -219	ok
 8	pattern	3463	+32 +169 -32 / -169	ok
 8	pattern	3464	+32 +169 -32 / -169	ok
 8	pattern	3465	+32 +169 -32 / -169	ok
-8	pattern	3466	+164 / -164	ok
-8	pattern	3467	+164 / -164	ok
-8	pattern	3468	+163 / -163	ok
-8	pattern	3469	+163 / -163	ok
-8	pattern	3470	+162 / -162	ok
-8	pattern	3471	+162 / -162	ok
-8	pattern	3472	+172 / -172	ok
-8	pattern	3473	+170 / -170	ok
-8	pattern	3474	+170 / -170	ok
-8	pattern	3475	+163 / -163	ok
-8	pattern	3476	+76 +201 -76 / -201	ok
-8	pattern	3477	+162 / -162	ok
-8	pattern	3478	+76 +201 -76 / -201	ok
-8	pattern	3479	+163 / -163	ok
-8	pattern	3480	+76 +205 -76 / -205	ok
-8	pattern	3481	+181 / -181	ok
-8	pattern	3482	+84 +203 -84 / -203	ok
-8	pattern	3483	+84 +203 -84 / -203	ok
-8	pattern	3484	+84 +203 -84 / -203	ok
-8	pattern	3485	+84 +201 -84 / -201	ok
-8	pattern	3486	+84 +201 -84 / -201	ok
-8	pattern	3487	+84 +201 -84 / -201	ok
-8	pattern	3488	+68 +202 -68 / -202	ok
-8	pattern	3489	+68 +202 -68 / -202	ok
-8	pattern	3490	+76 +202 -76 / -202	ok
+8	pattern	3466	+32 +169 -32 / -169	ok
+8	pattern	3467	+32 +169 -32 / -169	ok
+8	pattern	3468	+32 +169 -32 / -169	ok
+8	pattern	3469	+164 / -164	ok
+8	pattern	3470	+164 / -164	ok
+8	pattern	3471	+163 / -163	ok
+8	pattern	3472	+163 / -163	ok
+8	pattern	3473	+162 / -162	ok
+8	pattern	3474	+162 / -162	ok
+8	pattern	3475	+172 / -172	ok
+8	pattern	3476	+170 / -170	ok
+8	pattern	3477	+170 / -170	ok
+8	pattern	3478	+163 / -163	ok
+8	pattern	3479	+76 +201 -76 / -201	ok
+8	pattern	3480	+162 / -162	ok
+8	pattern	3481	+76 +201 -76 / -201	ok
+8	pattern	3482	+163 / -163	ok
+8	pattern	3483	+76 +205 -76 / -205	ok
+8	pattern	3484	+181 / -181	ok
+8	pattern	3485	+84 +203 -84 / -203	ok
+8	pattern	3486	+84 +203 -84 / -203	ok
+8	pattern	3487	+84 +203 -84 / -203	ok
+8	pattern	3488	+84 +201 -84 / -201	ok
+8	pattern	3489	+84 +201 -84 / -201	ok
+8	pattern	3490	+84 +201 -84 / -201	ok
 8	pattern	3491	+68 +202 -68 / -202	ok
 8	pattern	3492	+68 +202 -68 / -202	ok
 8	pattern	3493	+76 +202 -76 / -202	ok
@@ -3682,56 +3682,56 @@
 8	pattern	3497	+68 +202 -68 / -202	ok
 8	pattern	3498	+68 +202 -68 / -202	ok
 8	pattern	3499	+76 +202 -76 / -202	ok
-8	pattern	3500	+92 +210 -92 / -210	ok
-8	pattern	3501	+92 +210 -92 / -210	ok
-8	pattern	3502	+92 +210 -92 / -210	ok
+8	pattern	3500	+68 +202 -68 / -202	ok
+8	pattern	3501	+68 +202 -68 / -202	ok
+8	pattern	3502	+76 +202 -76 / -202	ok
 8	pattern	3503	+92 +210 -92 / -210	ok
-8	pattern	3504	+84 +206 -84 / -206	ok
-8	pattern	3505	+84 +206 -84 / -206	ok
-8	pattern	3506	+84 +206 -84 / -206	ok
+8	pattern	3504	+92 +210 -92 / -210	ok
+8	pattern	3505	+92 +210 -92 / -210	ok
+8	pattern	3506	+92 +210 -92 / -210	ok
 8	pattern	3507	+84 +206 -84 / -206	ok
 8	pattern	3508	+84 +206 -84 / -206	ok
 8	pattern	3509	+84 +206 -84 / -206	ok
-8	pattern	3510	+92 +209 -92 / -209	ok
-8	pattern	3511	+92 +209 -92 / -209	ok
-8	pattern	3512	+92 +209 -92 / -209	ok
+8	pattern	3510	+84 +206 -84 / -206	ok
+8	pattern	3511	+84 +206 -84 / -206	ok
+8	pattern	3512	+84 +206 -84 / -206	ok
 8	pattern	3513	+92 +209 -92 / -209	ok
-8	pattern	3514	+84 +206 -84 / -206	ok
-8	pattern	3515	+84 +206 -84 / -206	ok
-8	pattern	3516	+84 +206 -84 / -206	ok
+8	pattern	3514	+92 +209 -92 / -209	ok
+8	pattern	3515	+92 +209 -92 / -209	ok
+8	pattern	3516	+92 +209 -92 / -209	ok
 8	pattern	3517	+84 +206 -84 / -206	ok
 8	pattern	3518	+84 +206 -84 / -206	ok
 8	pattern	3519	+84 +206 -84 / -206	ok
 8	pattern	3520	+84 +206 -84 / -206	ok
 8	pattern	3521	+84 +206 -84 / -206	ok
 8	pattern	3522	+84 +206 -84 / -206	ok
-8	pattern	3523	+84 +205 -84 / -205	ok
-8	pattern	3524	+76 +205 -76 / -205	ok
-8	pattern	3525	+76 +205 -76 / -205	ok
-8	pattern	3526	+84 +206 -84 / -206	ok
-8	pattern	3527	+84 +206 -84 / -206	ok
-8	pattern	3528	+84 +206 -84 / -206	ok
-8	pattern	3529	+84 +207 -84 / -207	ok
-8	pattern	3530	+84 +207 -84 / -207	ok
-8	pattern	3531	+84 +207 -84 / -207	ok
-8	pattern	3532	+76 +208 -76 / -208	ok
-8	pattern	3533	+76 +208 -76 / -208	ok
-8	pattern	3534	+84 +208 -84 / -208	ok
-8	pattern	3535	+84 +201 -84 / -201	ok
-8	pattern	3536	+84 +201 -84 / -201	ok
-8	pattern	3537	+84 +201 -84 / -201	ok
-8	pattern	3538	+84 +200 -84 / -200	ok
-8	pattern	3539	+84 +200 -84 / -200	ok
-8	pattern	3540	+84 +200 -84 / -200	ok
-8	pattern	3541	+60 +52 +246 -60 -52 / -246	ok
-8	pattern	3542	+60 +52 +246 -60 -52 / -246	ok
-8	pattern	3543	+68 +220 -68 / -220	ok
-8	pattern	3544	+188 / -188	ok
-8	pattern	3545	+188 / -188	ok
-8	pattern	3546	+189 / -189	ok
-8	pattern	3547	+163 / -163	ok
-8	pattern	3548	+163 / -163	ok
-8	pattern	3549	+163 / -163	ok
+8	pattern	3523	+84 +206 -84 / -206	ok
+8	pattern	3524	+84 +206 -84 / -206	ok
+8	pattern	3525	+84 +206 -84 / -206	ok
+8	pattern	3526	+84 +205 -84 / -205	ok
+8	pattern	3527	+76 +205 -76 / -205	ok
+8	pattern	3528	+76 +205 -76 / -205	ok
+8	pattern	3529	+84 +206 -84 / -206	ok
+8	pattern	3530	+84 +206 -84 / -206	ok
+8	pattern	3531	+84 +206 -84 / -206	ok
+8	pattern	3532	+84 +207 -84 / -207	ok
+8	pattern	3533	+84 +207 -84 / -207	ok
+8	pattern	3534	+84 +207 -84 / -207	ok
+8	pattern	3535	+76 +208 -76 / -208	ok
+8	pattern	3536	+76 +208 -76 / -208	ok
+8	pattern	3537	+84 +208 -84 / -208	ok
+8	pattern	3538	+84 +201 -84 / -201	ok
+8	pattern	3539	+84 +201 -84 / -201	ok
+8	pattern	3540	+84 +201 -84 / -201	ok
+8	pattern	3541	+84 +200 -84 / -200	ok
+8	pattern	3542	+84 +200 -84 / -200	ok
+8	pattern	3543	+84 +200 -84 / -200	ok
+8	pattern	3544	+60 +52 +246 -60 -52 / -246	ok
+8	pattern	3545	+60 +52 +246 -60 -52 / -246	ok
+8	pattern	3546	+68 +220 -68 / -220	ok
+8	pattern	3547	+188 / -188	ok
+8	pattern	3548	+188 / -188	ok
+8	pattern	3549	+189 / -189	ok
 8	pattern	3550	+163 / -163	ok
 8	pattern	3551	+163 / -163	ok
 8	pattern	3552	+163 / -163	ok
@@ -3789,85 +3789,85 @@
 8	pattern	3604	+163 / -163	ok
 8	pattern	3605	+163 / -163	ok
 8	pattern	3606	+163 / -163	ok
-8	pattern	3607	+166 / -166	ok
-8	pattern	3608	+166 / -166	ok
-8	pattern	3609	+168 / -168	ok
-8	pattern	3610	+32 +173 -32 / -173	ok
-8	pattern	3611	+32 +170 -32 / -170	ok
-8	pattern	3612	+32 +170 -32 / -170	ok
-8	pattern	3613	+32 +170 -32 / -170	ok
+8	pattern	3607	+163 / -163	ok
+8	pattern	3608	+163 / -163	ok
+8	pattern	3609	+163 / -163	ok
+8	pattern	3610	+166 / -166	ok
+8	pattern	3611	+166 / -166	ok
+8	pattern	3612	+168 / -168	ok
+8	pattern	3613	+32 +173 -32 / -173	ok
 8	pattern	3614	+32 +170 -32 / -170	ok
 8	pattern	3615	+32 +170 -32 / -170	ok
 8	pattern	3616	+32 +170 -32 / -170	ok
-8	pattern	3617	+100 +200 -100 / -200	ok
-8	pattern	3618	+84 +200 -84 / -200	ok
-8	pattern	3619	+100 +200 -100 / -200	ok
-8	pattern	3620	+166 / -166	ok
-8	pattern	3621	+185 / -185	ok
-8	pattern	3622	+186 / -186	ok
-8	pattern	3623	+187 / -187	ok
-8	pattern	3624	+188 / -188	ok
-8	pattern	3625	+68 +203 -68 / -203	ok
-8	pattern	3626	+164 +160 -164 / -160	ok
-8	pattern	3627	+52 +195 -52 / -195	ok
-8	pattern	3628	+32 +167 -32 / -167	ok
-8	pattern	3629	+52 +192 -52 / -192	ok
-8	pattern	3630	+52 +192 -52 / -192	ok
-8	pattern	3631	+52 +192 -52 / -192	ok
-8	pattern	3632	+32 +199 -32 / -199	ok
+8	pattern	3617	+32 +170 -32 / -170	ok
+8	pattern	3618	+32 +170 -32 / -170	ok
+8	pattern	3619	+32 +170 -32 / -170	ok
+8	pattern	3620	+100 +200 -100 / -200	ok
+8	pattern	3621	+84 +200 -84 / -200	ok
+8	pattern	3622	+100 +200 -100 / -200	ok
+8	pattern	3623	+166 / -166	ok
+8	pattern	3624	+185 / -185	ok
+8	pattern	3625	+186 / -186	ok
+8	pattern	3626	+187 / -187	ok
+8	pattern	3627	+188 / -188	ok
+8	pattern	3628	+68 +203 -68 / -203	ok
+8	pattern	3629	+164 +160 -164 / -160	ok
+8	pattern	3630	+52 +195 -52 / -195	ok
+8	pattern	3631	+32 +167 -32 / -167	ok
+8	pattern	3632	+52 +192 -52 / -192	ok
 8	pattern	3633	+52 +192 -52 / -192	ok
-8	pattern	3634	+172 / -172	ok
-8	pattern	3635	+195 / -195	ok
-8	pattern	3636	+163 / -163	ok
-8	pattern	3637	+163 / -163	ok
-8	pattern	3638	+176 / -176	ok
+8	pattern	3634	+52 +192 -52 / -192	ok
+8	pattern	3635	+32 +199 -32 / -199	ok
+8	pattern	3636	+52 +192 -52 / -192	ok
+8	pattern	3637	+172 / -172	ok
+8	pattern	3638	+195 / -195	ok
 8	pattern	3639	+163 / -163	ok
-8	pattern	3640	+167 / -167	ok
-8	pattern	3641	+52 +52 +204 -52 -52 / -204	ok
-8	pattern	3642	+76 +52 +236 -76 -52 / -236	ok
-8	pattern	3643	+124 +100 +257 -124 -100 / -257	ok
-8	pattern	3644	+170 / -170	ok
-8	pattern	3645	+175 / -175	ok
-8	pattern	3646	+181 / -181	ok
-8	pattern	3647	+174 / -174	ok
-8	pattern	3648	+174 / -174	ok
-8	pattern	3649	+168 / -168	ok
-8	pattern	3650	+170 / -170	ok
+8	pattern	3640	+163 / -163	ok
+8	pattern	3641	+176 / -176	ok
+8	pattern	3642	+163 / -163	ok
+8	pattern	3643	+167 / -167	ok
+8	pattern	3644	+52 +52 +204 -52 -52 / -204	ok
+8	pattern	3645	+76 +52 +236 -76 -52 / -236	ok
+8	pattern	3646	+124 +100 +257 -124 -100 / -257	ok
+8	pattern	3647	+170 / -170	ok
+8	pattern	3648	+175 / -175	ok
+8	pattern	3649	+181 / -181	ok
+8	pattern	3650	+174 / -174	ok
 8	pattern	3651	+174 / -174	ok
-8	pattern	3652	+176 / -176	ok
-8	pattern	3653	+196 / -196	ok
-8	pattern	3654	+168 / -168	ok
-8	pattern	3655	+171 / -171	ok
-8	pattern	3656	+180 / -180	ok
-8	pattern	3657	+207 / -207	ok
-8	pattern	3658	+215 / -215	ok
-8	pattern	3659	+178 / -178	ok
-8	pattern	3660	+173 / -173	ok
-8	pattern	3661	+181 / -181	ok
-8	pattern	3662	+179 / -179	ok
-8	pattern	3663	+179 / -179	ok
-8	pattern	3664	+180 / -180	ok
-8	pattern	3665	+180 / -180	ok
-8	pattern	3666	+185 / -185	ok
-8	pattern	3667	+182 / -182	ok
-8	pattern	3668	+161 / -161	ok
-8	pattern	3669	+162 / -162	ok
-8	pattern	3670	+168 / -168	ok
-8	pattern	3671	+162 / -162	ok
-8	pattern	3672	+163 / -163	ok
-8	pattern	3673	+163 / -163	ok
-8	pattern	3674	+163 / -163	ok
-8	pattern	3675	+32 +167 -32 / -167	ok
-8	pattern	3676	+32 +168 -32 / -168	ok
-8	pattern	3677	+32 +168 -32 / -168	ok
-8	pattern	3678	+32 +168 -32 / -168	ok
-8	pattern	3679	+60 +200 -60 / -200	ok
-8	pattern	3680	+163 / -163	ok
-8	pattern	3681	+163 / -163	ok
-8	pattern	3682	+162 / -162	ok
+8	pattern	3652	+168 / -168	ok
+8	pattern	3653	+170 / -170	ok
+8	pattern	3654	+174 / -174	ok
+8	pattern	3655	+176 / -176	ok
+8	pattern	3656	+196 / -196	ok
+8	pattern	3657	+168 / -168	ok
+8	pattern	3658	+171 / -171	ok
+8	pattern	3659	+180 / -180	ok
+8	pattern	3660	+207 / -207	ok
+8	pattern	3661	+215 / -215	ok
+8	pattern	3662	+178 / -178	ok
+8	pattern	3663	+173 / -173	ok
+8	pattern	3664	+181 / -181	ok
+8	pattern	3665	+179 / -179	ok
+8	pattern	3666	+179 / -179	ok
+8	pattern	3667	+180 / -180	ok
+8	pattern	3668	+180 / -180	ok
+8	pattern	3669	+185 / -185	ok
+8	pattern	3670	+182 / -182	ok
+8	pattern	3671	+161 / -161	ok
+8	pattern	3672	+162 / -162	ok
+8	pattern	3673	+168 / -168	ok
+8	pattern	3674	+162 / -162	ok
+8	pattern	3675	+163 / -163	ok
+8	pattern	3676	+163 / -163	ok
+8	pattern	3677	+163 / -163	ok
+8	pattern	3678	+32 +167 -32 / -167	ok
+8	pattern	3679	+32 +168 -32 / -168	ok
+8	pattern	3680	+32 +168 -32 / -168	ok
+8	pattern	3681	+32 +168 -32 / -168	ok
+8	pattern	3682	+60 +200 -60 / -200	ok
 8	pattern	3683	+163 / -163	ok
 8	pattern	3684	+163 / -163	ok
-8	pattern	3685	+163 / -163	ok
+8	pattern	3685	+162 / -162	ok
 8	pattern	3686	+163 / -163	ok
 8	pattern	3687	+163 / -163	ok
 8	pattern	3688	+163 / -163	ok
@@ -3878,18 +3878,18 @@
 8	pattern	3693	+163 / -163	ok
 8	pattern	3694	+163 / -163	ok
 8	pattern	3695	+163 / -163	ok
-8	pattern	3696	+170 / -170	ok
+8	pattern	3696	+163 / -163	ok
 8	pattern	3697	+163 / -163	ok
 8	pattern	3698	+163 / -163	ok
-8	pattern	3699	+165 / -165	ok
+8	pattern	3699	+170 / -170	ok
 8	pattern	3700	+163 / -163	ok
-8	pattern	3701	+171 / -171	ok
-8	pattern	3702	+167 / -167	ok
-8	pattern	3703	+32 +171 -32 / -171	ok
-8	pattern	3704	+32 +168 -32 / -168	ok
-8	pattern	3705	+165 / -165	ok
-8	pattern	3706	+165 / -165	ok
-8	pattern	3707	+165 / -165	ok
+8	pattern	3701	+163 / -163	ok
+8	pattern	3702	+165 / -165	ok
+8	pattern	3703	+163 / -163	ok
+8	pattern	3704	+171 / -171	ok
+8	pattern	3705	+167 / -167	ok
+8	pattern	3706	+32 +171 -32 / -171	ok
+8	pattern	3707	+32 +168 -32 / -168	ok
 8	pattern	3708	+165 / -165	ok
 8	pattern	3709	+165 / -165	ok
 8	pattern	3710	+165 / -165	ok
@@ -3927,406 +3927,406 @@
 8	pattern	3742	+165 / -165	ok
 8	pattern	3743	+165 / -165	ok
 8	pattern	3744	+165 / -165	ok
-8	pattern	3745	+172 / -172	ok
+8	pattern	3745	+165 / -165	ok
 8	pattern	3746	+165 / -165	ok
 8	pattern	3747	+165 / -165	ok
-8	pattern	3748	+165 / -165	ok
+8	pattern	3748	+172 / -172	ok
 8	pattern	3749	+165 / -165	ok
 8	pattern	3750	+165 / -165	ok
 8	pattern	3751	+165 / -165	ok
-8	pattern	3752	+180 / -180	ok
-8	pattern	3753	+194 / -194	ok
-8	pattern	3754	+194 / -194	ok
-8	pattern	3755	+190 / -190	ok
-8	pattern	3756	+190 / -190	ok
-8	pattern	3757	+201 / -201	ok
-8	pattern	3758	+201 / -201	ok
-8	pattern	3759	+191 / -191	ok
-8	pattern	3760	+192 / -192	ok
-8	pattern	3761	+213 / -213	ok
-8	pattern	3762	+188 / -188	ok
-8	pattern	3763	+191 / -191	ok
-8	pattern	3764	+163 / -163	ok
-8	pattern	3765	+162 / -162	ok
-8	pattern	3766	+163 / -163	ok
-8	pattern	3767	+162 / -162	ok
-8	pattern	3768	+163 / -163	ok
-8	pattern	3769	+32 +168 -32 / -168	ok
-8	pattern	3770	+32 +168 -32 / -168	ok
-8	pattern	3771	+32 +168 -32 / -168	ok
-8	pattern	3772	+163 / -163	ok
-8	pattern	3773	+169 / -169	ok
-8	pattern	3774	+171 / -171	ok
-8	pattern	3775	+171 / -171	ok
-8	pattern	3776	+52 +52 +52 +52 +319 -52 -52 -52 -52 / -319	ok
-8	pattern	3777	+52 +60 +186 -52 -60 / -186	ok
-8	pattern	3778	+164 / -164	ok
-8	pattern	3779	+162 / -162	ok
-8	pattern	3780	+52 +199 -52 / -199	ok
-8	pattern	3781	+52 +199 -52 / -199	ok
-8	pattern	3782	+52 +199 -52 / -199	ok
+8	pattern	3752	+165 / -165	ok
+8	pattern	3753	+165 / -165	ok
+8	pattern	3754	+165 / -165	ok
+8	pattern	3755	+180 / -180	ok
+8	pattern	3756	+194 / -194	ok
+8	pattern	3757	+194 / -194	ok
+8	pattern	3758	+190 / -190	ok
+8	pattern	3759	+190 / -190	ok
+8	pattern	3760	+201 / -201	ok
+8	pattern	3761	+201 / -201	ok
+8	pattern	3762	+191 / -191	ok
+8	pattern	3763	+192 / -192	ok
+8	pattern	3764	+213 / -213	ok
+8	pattern	3765	+188 / -188	ok
+8	pattern	3766	+191 / -191	ok
+8	pattern	3767	+163 / -163	ok
+8	pattern	3768	+162 / -162	ok
+8	pattern	3769	+163 / -163	ok
+8	pattern	3770	+162 / -162	ok
+8	pattern	3771	+163 / -163	ok
+8	pattern	3772	+32 +168 -32 / -168	ok
+8	pattern	3773	+32 +168 -32 / -168	ok
+8	pattern	3774	+32 +168 -32 / -168	ok
+8	pattern	3775	+163 / -163	ok
+8	pattern	3776	+169 / -169	ok
+8	pattern	3777	+171 / -171	ok
+8	pattern	3778	+171 / -171	ok
+8	pattern	3779	+52 +52 +52 +52 +319 -52 -52 -52 -52 / -319	ok
+8	pattern	3780	+52 +60 +186 -52 -60 / -186	ok
+8	pattern	3781	+164 / -164	ok
+8	pattern	3782	+162 / -162	ok
 8	pattern	3783	+52 +199 -52 / -199	ok
-8	pattern	3784	+180 / -180	ok
-8	pattern	3785	+180 / -180	ok
-8	pattern	3786	+212 / -212	ok
+8	pattern	3784	+52 +199 -52 / -199	ok
+8	pattern	3785	+52 +199 -52 / -199	ok
+8	pattern	3786	+52 +199 -52 / -199	ok
 8	pattern	3787	+180 / -180	ok
 8	pattern	3788	+180 / -180	ok
-8	pattern	3789	+199 / -199	ok
-8	pattern	3790	+204 / -204	ok
-8	pattern	3791	+171 / -171	ok
-8	pattern	3792	+180 / -180	ok
-8	pattern	3793	+212 / -212	ok
-8	pattern	3794	+212 / -212	ok
-8	pattern	3795	+212 / -212	ok
-8	pattern	3796	+32 +32 +52 +212 -32 -32 -52 / -212	ok
-8	pattern	3797	+32 +32 +52 +213 -32 -32 -52 / -213	ok
-8	pattern	3798	+52 +32 +32 +212 -52 -32 -32 / -212	ok
-8	pattern	3799	+52 +32 +32 +213 -52 -32 -32 / -213	ok
-8	pattern	3800	/	E134@9
-8	pattern	3801	/	E134@10
-8	pattern	3802	/	E134@11
-8	pattern	3803	/	E134@14
-8	pattern	3804	/	E134@12
-8	pattern	3805	/	E134@14
-8	pattern	3806	/	E173@7
-8	pattern	3807	/	E173@9
-8	pattern	3808	/	E173@7
-8	pattern	3809	/	E173@9
-8	pattern	3810	+163 / -163	ok
-8	pattern	3811	+163 / -163	ok
-8	pattern	3812	+163 / -163	ok
+8	pattern	3789	+212 / -212	ok
+8	pattern	3790	+180 / -180	ok
+8	pattern	3791	+180 / -180	ok
+8	pattern	3792	+199 / -199	ok
+8	pattern	3793	+204 / -204	ok
+8	pattern	3794	+171 / -171	ok
+8	pattern	3795	+180 / -180	ok
+8	pattern	3796	+212 / -212	ok
+8	pattern	3797	+212 / -212	ok
+8	pattern	3798	+212 / -212	ok
+8	pattern	3799	+32 +32 +52 +212 -32 -32 -52 / -212	ok
+8	pattern	3800	+32 +32 +52 +213 -32 -32 -52 / -213	ok
+8	pattern	3801	+52 +32 +32 +212 -52 -32 -32 / -212	ok
+8	pattern	3802	+52 +32 +32 +213 -52 -32 -32 / -213	ok
+8	pattern	3803	/	E134@9
+8	pattern	3804	/	E134@10
+8	pattern	3805	/	E134@11
+8	pattern	3806	/	E134@14
+8	pattern	3807	/	E134@12
+8	pattern	3808	/	E134@14
+8	pattern	3809	/	E173@7
+8	pattern	3810	/	E173@9
+8	pattern	3811	/	E173@7
+8	pattern	3812	/	E173@9
 8	pattern	3813	+163 / -163	ok
-8	pattern	3814	+169 / -169	ok
-8	pattern	3815	+170 / -170	ok
-8	pattern	3816	+169 / -169	ok
-8	pattern	3817	+167 / -167	ok
-8	pattern	3818	+60 +193 -60 / -193	ok
-8	pattern	3819	+182 / -182	ok
-8	pattern	3820	+164 / -164	ok
-8	pattern	3821	+166 / -166	ok
-8	pattern	3822	/	E108@16
-8	pattern	3823	+52 +169 -52 / -169	ok
-8	pattern	3824	+52 +192 -52 / -192	ok
-8	pattern	3825	+52 +192 -52 / -192	ok
-8	pattern	3826	+185 / -185	ok
-8	pattern	3827	+186 / -186	ok
-8	pattern	3828	+219 / -219	ok
-8	pattern	3829	+186 / -186	ok
-8	pattern	3830	+219 / -219	ok
-8	pattern	3831	+175 / -175	ok
-8	pattern	3832	+187 / -187	ok
-8	pattern	3833	+183 / -183	ok
-8	pattern	3834	+176 / -176	ok
-8	pattern	3835	+176 / -176	ok
-8	pattern	3836	+176 / -176	ok
+8	pattern	3814	+163 / -163	ok
+8	pattern	3815	+163 / -163	ok
+8	pattern	3816	+163 / -163	ok
+8	pattern	3817	+169 / -169	ok
+8	pattern	3818	+170 / -170	ok
+8	pattern	3819	+169 / -169	ok
+8	pattern	3820	+167 / -167	ok
+8	pattern	3821	+60 +193 -60 / -193	ok
+8	pattern	3822	+182 / -182	ok
+8	pattern	3823	+164 / -164	ok
+8	pattern	3824	+166 / -166	ok
+8	pattern	3825	/	E108@16
+8	pattern	3826	+52 +169 -52 / -169	ok
+8	pattern	3827	+52 +192 -52 / -192	ok
+8	pattern	3828	+52 +192 -52 / -192	ok
+8	pattern	3829	+185 / -185	ok
+8	pattern	3830	+186 / -186	ok
+8	pattern	3831	+219 / -219	ok
+8	pattern	3832	+186 / -186	ok
+8	pattern	3833	+219 / -219	ok
+8	pattern	3834	+175 / -175	ok
+8	pattern	3835	+187 / -187	ok
+8	pattern	3836	+183 / -183	ok
 8	pattern	3837	+176 / -176	ok
 8	pattern	3838	+176 / -176	ok
 8	pattern	3839	+176 / -176	ok
 8	pattern	3840	+176 / -176	ok
 8	pattern	3841	+176 / -176	ok
 8	pattern	3842	+176 / -176	ok
-8	pattern	3843	+181 / -181	ok
-8	pattern	3844	+181 / -181	ok
-8	pattern	3845	+187 / -187	ok
-8	pattern	3846	+176 / -176	ok
-8	pattern	3847	+176 / -176	ok
-8	pattern	3848	+176 / -176	ok
+8	pattern	3843	+176 / -176	ok
+8	pattern	3844	+176 / -176	ok
+8	pattern	3845	+176 / -176	ok
+8	pattern	3846	+181 / -181	ok
+8	pattern	3847	+181 / -181	ok
+8	pattern	3848	+187 / -187	ok
 8	pattern	3849	+176 / -176	ok
 8	pattern	3850	+176 / -176	ok
-8	pattern	3851	+160 / -160	ok
-8	pattern	3852	+496 / -496	ok
-8	pattern	3853	+52 +170 -52 / -170	ok
-8	pattern	3854	+52 +170 -52 / -170	ok
-8	pattern	3855	+163 / -163	ok
-8	pattern	3856	+171 / -171	ok
-8	pattern	3857	+116 +215 -116 / -215	ok
-8	pattern	3858	+116 +220 -116 / -220	ok
-8	pattern	3859	+68 +203 -68 / -203	ok
-8	pattern	3860	+124 +231 -124 / -231	ok
-8	pattern	3861	+76 +210 -76 / -210	ok
-8	pattern	3862	/	E130@14
-8	pattern	3863	/	E147@25
-8	pattern	3864	+164 / -164	ok
-8	pattern	3865	+165 / -165	ok
-8	pattern	3866	+172 / -172	ok
-8	pattern	3867	+171 / -171	ok
-8	pattern	3868	+171 / -171	ok
-8	pattern	3869	+171 / -171	ok
-8	pattern	3870	+173 / -173	ok
-8	pattern	3871	+173 / -173	ok
-8	pattern	3872	+173 / -173	ok
-8	pattern	3873	+171 / -171	ok
-8	pattern	3874	+171 / -171	ok
-8	pattern	3875	+171 / -171	ok
+8	pattern	3851	+176 / -176	ok
+8	pattern	3852	+176 / -176	ok
+8	pattern	3853	+176 / -176	ok
+8	pattern	3854	+160 / -160	ok
+8	pattern	3855	+496 / -496	ok
+8	pattern	3856	+52 +170 -52 / -170	ok
+8	pattern	3857	+52 +170 -52 / -170	ok
+8	pattern	3858	+163 / -163	ok
+8	pattern	3859	+171 / -171	ok
+8	pattern	3860	+116 +215 -116 / -215	ok
+8	pattern	3861	+116 +220 -116 / -220	ok
+8	pattern	3862	+68 +203 -68 / -203	ok
+8	pattern	3863	+124 +231 -124 / -231	ok
+8	pattern	3864	+76 +210 -76 / -210	ok
+8	pattern	3865	/	E130@14
+8	pattern	3866	/	E147@25
+8	pattern	3867	+164 / -164	ok
+8	pattern	3868	+165 / -165	ok
+8	pattern	3869	+172 / -172	ok
+8	pattern	3870	+171 / -171	ok
+8	pattern	3871	+171 / -171	ok
+8	pattern	3872	+171 / -171	ok
+8	pattern	3873	+173 / -173	ok
+8	pattern	3874	+173 / -173	ok
+8	pattern	3875	+173 / -173	ok
 8	pattern	3876	+171 / -171	ok
 8	pattern	3877	+171 / -171	ok
 8	pattern	3878	+171 / -171	ok
-8	pattern	3879	+68 +201 -68 / -201	ok
-8	pattern	3880	+68 +201 -68 / -201	ok
-8	pattern	3881	+68 +201 -68 / -201	ok
-8	pattern	3882	+76 +208 -76 / -208	ok
-8	pattern	3883	+76 +208 -76 / -208	ok
-8	pattern	3884	+76 +208 -76 / -208	ok
-8	pattern	3885	+171 / -171	ok
-8	pattern	3886	+171 / -171	ok
-8	pattern	3887	+171 / -171	ok
-8	pattern	3888	+181 / -181	ok
-8	pattern	3889	+181 / -181	ok
-8	pattern	3890	+181 / -181	ok
-8	pattern	3891	+182 / -182	ok
-8	pattern	3892	+182 / -182	ok
-8	pattern	3893	+182 / -182	ok
-8	pattern	3894	+175 / -175	ok
-8	pattern	3895	+167 / -167	ok
-8	pattern	3896	+167 / -167	ok
-8	pattern	3897	+167 / -167	ok
-8	pattern	3898	+177 / -177	ok
-8	pattern	3899	+60 +199 -60 / -199	ok
+8	pattern	3879	+171 / -171	ok
+8	pattern	3880	+171 / -171	ok
+8	pattern	3881	+171 / -171	ok
+8	pattern	3882	+68 +201 -68 / -201	ok
+8	pattern	3883	+68 +201 -68 / -201	ok
+8	pattern	3884	+68 +201 -68 / -201	ok
+8	pattern	3885	+76 +208 -76 / -208	ok
+8	pattern	3886	+76 +208 -76 / -208	ok
+8	pattern	3887	+76 +208 -76 / -208	ok
+8	pattern	3888	+171 / -171	ok
+8	pattern	3889	+171 / -171	ok
+8	pattern	3890	+171 / -171	ok
+8	pattern	3891	+181 / -181	ok
+8	pattern	3892	+181 / -181	ok
+8	pattern	3893	+181 / -181	ok
+8	pattern	3894	+182 / -182	ok
+8	pattern	3895	+182 / -182	ok
+8	pattern	3896	+182 / -182	ok
+8	pattern	3897	+175 / -175	ok
+8	pattern	3898	+167 / -167	ok
+8	pattern	3899	+167 / -167	ok
 8	pattern	3900	+167 / -167	ok
-8	pattern	3901	+178 / -178	ok
-8	pattern	3902	+178 / -178	ok
-8	pattern	3903	+163 / -163	ok
-8	pattern	3904	+163 / -163	ok
-8	pattern	3905	+163 / -163	ok
-8	pattern	3906	+165 / -165	ok
+8	pattern	3901	+177 / -177	ok
+8	pattern	3902	+60 +199 -60 / -199	ok
+8	pattern	3903	+167 / -167	ok
+8	pattern	3904	+178 / -178	ok
+8	pattern	3905	+178 / -178	ok
+8	pattern	3906	+163 / -163	ok
 8	pattern	3907	+163 / -163	ok
 8	pattern	3908	+163 / -163	ok
-8	pattern	3909	+163 / -163	ok
+8	pattern	3909	+165 / -165	ok
 8	pattern	3910	+163 / -163	ok
-8	pattern	3911	+167 / -167	ok
-8	pattern	3912	+161 / -161	ok
-8	pattern	3913	+124 +220 -124 / -220	ok
-8	pattern	3914	+161 / -161	ok
-8	pattern	3915	+132 +232 -132 / -232	ok
-8	pattern	3916	+161 / -161	ok
-8	pattern	3917	+76 +208 -76 / -208	ok
-8	pattern	3918	+161 / -161	ok
-8	pattern	3919	+84 +211 -84 / -211	ok
-8	pattern	3920	+172 / -172	ok
-8	pattern	3921	+173 / -173	ok
-8	pattern	3922	+177 / -177	ok
-8	pattern	3923	+178 / -178	ok
-8	pattern	3924	+180 / -180	ok
-8	pattern	3925	+180 / -180	ok
-8	pattern	3926	+180 / -180	ok
-8	pattern	3927	+206 / -206	ok
-8	pattern	3928	+206 / -206	ok
-8	pattern	3929	+181 / -181	ok
-8	pattern	3930	+172 / -172	ok
-8	pattern	3931	+162 / -162	ok
-8	pattern	3932	+52 +169 -52 / -169	ok
-8	pattern	3933	/	E173@6
-8	pattern	3934	+161 / -161	ok
-8	pattern	3935	+60 +60 +52 +52 +52 +52 +333 -60 -60 -52 -52 -52 -52 / -333	ok
-8	pattern	3936	+167 / -167	ok
-8	pattern	3937	+167 / -167	ok
-8	pattern	3938	+167 / -167	ok
+8	pattern	3911	+163 / -163	ok
+8	pattern	3912	+163 / -163	ok
+8	pattern	3913	+163 / -163	ok
+8	pattern	3914	+167 / -167	ok
+8	pattern	3915	+161 / -161	ok
+8	pattern	3916	+124 +220 -124 / -220	ok
+8	pattern	3917	+161 / -161	ok
+8	pattern	3918	+132 +232 -132 / -232	ok
+8	pattern	3919	+161 / -161	ok
+8	pattern	3920	+76 +208 -76 / -208	ok
+8	pattern	3921	+161 / -161	ok
+8	pattern	3922	+84 +211 -84 / -211	ok
+8	pattern	3923	+172 / -172	ok
+8	pattern	3924	+173 / -173	ok
+8	pattern	3925	+177 / -177	ok
+8	pattern	3926	+178 / -178	ok
+8	pattern	3927	+180 / -180	ok
+8	pattern	3928	+180 / -180	ok
+8	pattern	3929	+180 / -180	ok
+8	pattern	3930	+206 / -206	ok
+8	pattern	3931	+206 / -206	ok
+8	pattern	3932	+181 / -181	ok
+8	pattern	3933	+172 / -172	ok
+8	pattern	3934	+162 / -162	ok
+8	pattern	3935	+52 +169 -52 / -169	ok
+8	pattern	3936	/	E173@6
+8	pattern	3937	+161 / -161	ok
+8	pattern	3938	+60 +60 +52 +52 +52 +52 +333 -60 -60 -52 -52 -52 -52 / -333	ok
 8	pattern	3939	+167 / -167	ok
-8	pattern	3940	+76 +202 -76 / -202	ok
-8	pattern	3941	+32 +167 -32 / -167	ok
-8	pattern	3942	+60 +200 -60 / -200	ok
-8	pattern	3943	+535 / -535	ok
-8	pattern	3944	+192 / -192	ok
-8	pattern	3945	+160 / -160	ok
-8	pattern	3946	+192 / -192	ok
-8	pattern	3947	+52 +32 +60 +52 +271 -52 -32 -60 -52 / -271	ok
-8	pattern	3948	+32 +68 +32 +60 +52 +268 -32 -68 -32 -60 -52 / -268	ok
-8	pattern	3949	+173 / -173	ok
-8	pattern	3950	+174 / -174	ok
-8	pattern	3951	+178 / -178	ok
-8	pattern	3952	+178 / -178	ok
-8	pattern	3953	+176 / -176	ok
-8	pattern	3954	+199 / -199	ok
-8	pattern	3955	+205 / -205	ok
-8	pattern	3956	+199 / -199	ok
-8	pattern	3957	+205 / -205	ok
-8	pattern	3958	+174 / -174	ok
-8	pattern	3959	+174 / -174	ok
-8	pattern	3960	+174 / -174	ok
+8	pattern	3940	+167 / -167	ok
+8	pattern	3941	+167 / -167	ok
+8	pattern	3942	+167 / -167	ok
+8	pattern	3943	+76 +202 -76 / -202	ok
+8	pattern	3944	+32 +167 -32 / -167	ok
+8	pattern	3945	+60 +200 -60 / -200	ok
+8	pattern	3946	+535 / -535	ok
+8	pattern	3947	+192 / -192	ok
+8	pattern	3948	+160 / -160	ok
+8	pattern	3949	+192 / -192	ok
+8	pattern	3950	+52 +32 +60 +52 +271 -52 -32 -60 -52 / -271	ok
+8	pattern	3951	+32 +68 +32 +60 +52 +268 -32 -68 -32 -60 -52 / -268	ok
+8	pattern	3952	+173 / -173	ok
+8	pattern	3953	+174 / -174	ok
+8	pattern	3954	+178 / -178	ok
+8	pattern	3955	+178 / -178	ok
+8	pattern	3956	+176 / -176	ok
+8	pattern	3957	+199 / -199	ok
+8	pattern	3958	+205 / -205	ok
+8	pattern	3959	+199 / -199	ok
+8	pattern	3960	+205 / -205	ok
 8	pattern	3961	+174 / -174	ok
 8	pattern	3962	+174 / -174	ok
 8	pattern	3963	+174 / -174	ok
-8	pattern	3964	+176 / -176	ok
-8	pattern	3965	+176 / -176	ok
-8	pattern	3966	+176 / -176	ok
-8	pattern	3967	+169 / -169	ok
-8	pattern	3968	+162 / -162	ok
-8	pattern	3969	+165 / -165	ok
-8	pattern	3970	+165 / -165	ok
-8	pattern	3971	+165 / -165	ok
-8	pattern	3972	+163 / -163	ok
-8	pattern	3973	+164 / -164	ok
-8	pattern	3974	+163 / -163	ok
-8	pattern	3975	+76 +202 -76 / -202	ok
-8	pattern	3976	+174 / -174	ok
-8	pattern	3977	+173 / -173	ok
-8	pattern	3978	+165 / -165	ok
-8	pattern	3979	+68 +202 -68 / -202	ok
-8	pattern	3980	+174 / -174	ok
-8	pattern	3981	+164 / -164	ok
-8	pattern	3982	+164 / -164	ok
-8	pattern	3983	+170 / -170	ok
-8	pattern	3984	+168 / -168	ok
-8	pattern	3985	+163 / -163	ok
-8	pattern	3986	+164 / -164	ok
-8	pattern	3987	+164 / -164	ok
-8	pattern	3988	+164 / -164	ok
-8	pattern	3989	+172 / -172	ok
-8	pattern	3990	+172 / -172	ok
-8	pattern	3991	+32 +168 -32 / -168	ok
-8	pattern	3992	+32 +169 -32 / -169	ok
-8	pattern	3993	+165 / -165	ok
-8	pattern	3994	+166 / -166	ok
-8	pattern	3995	+166 / -166	ok
-8	pattern	3996	+166 / -166	ok
-8	pattern	3997	+174 / -174	ok
-8	pattern	3998	+174 / -174	ok
-8	pattern	3999	+32 +170 -32 / -170	ok
-8	pattern	4000	+32 +171 -32 / -171	ok
-8	pattern	4001	+165 / -165	ok
-8	pattern	4002	+166 / -166	ok
-8	pattern	4003	+166 / -166	ok
-8	pattern	4004	+166 / -166	ok
-8	pattern	4005	+174 / -174	ok
-8	pattern	4006	+174 / -174	ok
-8	pattern	4007	+32 +170 -32 / -170	ok
-8	pattern	4008	+32 +171 -32 / -171	ok
-8	pattern	4009	+163 / -163	ok
-8	pattern	4010	+164 / -164	ok
-8	pattern	4011	+164 / -164	ok
-8	pattern	4012	+164 / -164	ok
-8	pattern	4013	+172 / -172	ok
-8	pattern	4014	+172 / -172	ok
-8	pattern	4015	+32 +168 -32 / -168	ok
-8	pattern	4016	+32 +169 -32 / -169	ok
-8	pattern	4017	+169 / -169	ok
-8	pattern	4018	+32 +169 -32 / -169	ok
+8	pattern	3964	+174 / -174	ok
+8	pattern	3965	+174 / -174	ok
+8	pattern	3966	+174 / -174	ok
+8	pattern	3967	+176 / -176	ok
+8	pattern	3968	+176 / -176	ok
+8	pattern	3969	+176 / -176	ok
+8	pattern	3970	+169 / -169	ok
+8	pattern	3971	+162 / -162	ok
+8	pattern	3972	+165 / -165	ok
+8	pattern	3973	+165 / -165	ok
+8	pattern	3974	+165 / -165	ok
+8	pattern	3975	+163 / -163	ok
+8	pattern	3976	+164 / -164	ok
+8	pattern	3977	+163 / -163	ok
+8	pattern	3978	+76 +202 -76 / -202	ok
+8	pattern	3979	+174 / -174	ok
+8	pattern	3980	+173 / -173	ok
+8	pattern	3981	+165 / -165	ok
+8	pattern	3982	+68 +202 -68 / -202	ok
+8	pattern	3983	+174 / -174	ok
+8	pattern	3984	+164 / -164	ok
+8	pattern	3985	+164 / -164	ok
+8	pattern	3986	+170 / -170	ok
+8	pattern	3987	+168 / -168	ok
+8	pattern	3988	+163 / -163	ok
+8	pattern	3989	+164 / -164	ok
+8	pattern	3990	+164 / -164	ok
+8	pattern	3991	+164 / -164	ok
+8	pattern	3992	+172 / -172	ok
+8	pattern	3993	+172 / -172	ok
+8	pattern	3994	+32 +168 -32 / -168	ok
+8	pattern	3995	+32 +169 -32 / -169	ok
+8	pattern	3996	+165 / -165	ok
+8	pattern	3997	+166 / -166	ok
+8	pattern	3998	+166 / -166	ok
+8	pattern	3999	+166 / -166	ok
+8	pattern	4000	+174 / -174	ok
+8	pattern	4001	+174 / -174	ok
+8	pattern	4002	+32 +170 -32 / -170	ok
+8	pattern	4003	+32 +171 -32 / -171	ok
+8	pattern	4004	+165 / -165	ok
+8	pattern	4005	+166 / -166	ok
+8	pattern	4006	+166 / -166	ok
+8	pattern	4007	+166 / -166	ok
+8	pattern	4008	+174 / -174	ok
+8	pattern	4009	+174 / -174	ok
+8	pattern	4010	+32 +170 -32 / -170	ok
+8	pattern	4011	+32 +171 -32 / -171	ok
+8	pattern	4012	+163 / -163	ok
+8	pattern	4013	+164 / -164	ok
+8	pattern	4014	+164 / -164	ok
+8	pattern	4015	+164 / -164	ok
+8	pattern	4016	+172 / -172	ok
+8	pattern	4017	+172 / -172	ok
+8	pattern	4018	+32 +168 -32 / -168	ok
 8	pattern	4019	+32 +169 -32 / -169	ok
-8	pattern	4020	+32 +167 -32 / -167	ok
-8	pattern	4021	+32 +167 -32 / -167	ok
-8	pattern	4022	+32 +167 -32 / -167	ok
+8	pattern	4020	+169 / -169	ok
+8	pattern	4021	+32 +169 -32 / -169	ok
+8	pattern	4022	+32 +169 -32 / -169	ok
 8	pattern	4023	+32 +167 -32 / -167	ok
 8	pattern	4024	+32 +167 -32 / -167	ok
 8	pattern	4025	+32 +167 -32 / -167	ok
-8	pattern	4026	+162 / -162	ok
-8	pattern	4027	+162 / -162	ok
-8	pattern	4028	+162 / -162	ok
+8	pattern	4026	+32 +167 -32 / -167	ok
+8	pattern	4027	+32 +167 -32 / -167	ok
+8	pattern	4028	+32 +167 -32 / -167	ok
 8	pattern	4029	+162 / -162	ok
 8	pattern	4030	+162 / -162	ok
 8	pattern	4031	+162 / -162	ok
-8	pattern	4032	+167 / -167	ok
-8	pattern	4033	+167 / -167	ok
-8	pattern	4034	+167 / -167	ok
+8	pattern	4032	+162 / -162	ok
+8	pattern	4033	+162 / -162	ok
+8	pattern	4034	+162 / -162	ok
 8	pattern	4035	+167 / -167	ok
-8	pattern	4036	+192 / -192	ok
+8	pattern	4036	+167 / -167	ok
 8	pattern	4037	+167 / -167	ok
 8	pattern	4038	+167 / -167	ok
-8	pattern	4039	+167 / -167	ok
+8	pattern	4039	+192 / -192	ok
 8	pattern	4040	+167 / -167	ok
 8	pattern	4041	+167 / -167	ok
 8	pattern	4042	+167 / -167	ok
 8	pattern	4043	+167 / -167	ok
 8	pattern	4044	+167 / -167	ok
-8	pattern	4045	+164 / -164	ok
-8	pattern	4046	+164 / -164	ok
-8	pattern	4047	+164 / -164	ok
-8	pattern	4048	+32 +171 -32 / -171	ok
-8	pattern	4049	+32 +171 -32 / -171	ok
-8	pattern	4050	+32 +168 -32 / -168	ok
+8	pattern	4045	+167 / -167	ok
+8	pattern	4046	+167 / -167	ok
+8	pattern	4047	+167 / -167	ok
+8	pattern	4048	+164 / -164	ok
+8	pattern	4049	+164 / -164	ok
+8	pattern	4050	+164 / -164	ok
 8	pattern	4051	+32 +171 -32 / -171	ok
-8	pattern	4052	+32 +168 -32 / -168	ok
-8	pattern	4053	+177 / -177	ok
-8	pattern	4054	+177 / -177	ok
-8	pattern	4055	+177 / -177	ok
-8	pattern	4056	+172 / -172	ok
-8	pattern	4057	+171 / -171	ok
-8	pattern	4058	+170 / -170	ok
-8	pattern	4059	+170 / -170	ok
-8	pattern	4060	+170 / -170	ok
-8	pattern	4061	+181 / -181	ok
-8	pattern	4062	+181 / -181	ok
-8	pattern	4063	+181 / -181	ok
-8	pattern	4064	+180 / -180	ok
-8	pattern	4065	+180 / -180	ok
-8	pattern	4066	+179 / -179	ok
-8	pattern	4067	+179 / -179	ok
-8	pattern	4068	+182 / -182	ok
-8	pattern	4069	+181 / -181	ok
-8	pattern	4070	+32 +168 -32 / -168	ok
-8	pattern	4071	+32 +168 -32 / -168	ok
-8	pattern	4072	+32 +168 -32 / -168	ok
-8	pattern	4073	+178 / -178	ok
-8	pattern	4074	+185 / -185	ok
-8	pattern	4075	+169 / -169	ok
-8	pattern	4076	+160 / -160	ok
-8	pattern	4077	+162 / -162	ok
-8	pattern	4078	+163 / -163	ok
-8	pattern	4079	+163 / -163	ok
-8	pattern	4080	+163 / -163	ok
-8	pattern	4081	+165 / -165	ok
-8	pattern	4082	+165 / -165	ok
-8	pattern	4083	+166 / -166	ok
-8	pattern	4084	+164 / -164	ok
-8	pattern	4085	+162 / -162	ok
-8	pattern	4086	+164 / -164	ok
-8	pattern	4087	+166 / -166	ok
+8	pattern	4052	+32 +171 -32 / -171	ok
+8	pattern	4053	+32 +168 -32 / -168	ok
+8	pattern	4054	+32 +171 -32 / -171	ok
+8	pattern	4055	+32 +168 -32 / -168	ok
+8	pattern	4056	+177 / -177	ok
+8	pattern	4057	+177 / -177	ok
+8	pattern	4058	+177 / -177	ok
+8	pattern	4059	+172 / -172	ok
+8	pattern	4060	+171 / -171	ok
+8	pattern	4061	+170 / -170	ok
+8	pattern	4062	+170 / -170	ok
+8	pattern	4063	+170 / -170	ok
+8	pattern	4064	+181 / -181	ok
+8	pattern	4065	+181 / -181	ok
+8	pattern	4066	+181 / -181	ok
+8	pattern	4067	+180 / -180	ok
+8	pattern	4068	+180 / -180	ok
+8	pattern	4069	+179 / -179	ok
+8	pattern	4070	+179 / -179	ok
+8	pattern	4071	+182 / -182	ok
+8	pattern	4072	+181 / -181	ok
+8	pattern	4073	+32 +168 -32 / -168	ok
+8	pattern	4074	+32 +168 -32 / -168	ok
+8	pattern	4075	+32 +168 -32 / -168	ok
+8	pattern	4076	+178 / -178	ok
+8	pattern	4077	+185 / -185	ok
+8	pattern	4078	+169 / -169	ok
+8	pattern	4079	+160 / -160	ok
+8	pattern	4080	+162 / -162	ok
+8	pattern	4081	+163 / -163	ok
+8	pattern	4082	+163 / -163	ok
+8	pattern	4083	+163 / -163	ok
+8	pattern	4084	+165 / -165	ok
+8	pattern	4085	+165 / -165	ok
+8	pattern	4086	+166 / -166	ok
+8	pattern	4087	+164 / -164	ok
 8	pattern	4088	+162 / -162	ok
-8	pattern	4089	+162 / -162	ok
-8	pattern	4090	+163 / -163	ok
-8	pattern	4091	+163 / -163	ok
-8	pattern	4092	+164 / -164	ok
-8	pattern	4093	+165 / -165	ok
-8	pattern	4094	+166 / -166	ok
-8	pattern	4095	+165 / -165	ok
-8	pattern	4096	+171 / -171	ok
-8	pattern	4097	+171 / -171	ok
-8	pattern	4098	+164 / -164	ok
-8	pattern	4099	+164 / -164	ok
-8	pattern	4100	+166 / -166	ok
+8	pattern	4089	+164 / -164	ok
+8	pattern	4090	+166 / -166	ok
+8	pattern	4091	+162 / -162	ok
+8	pattern	4092	+162 / -162	ok
+8	pattern	4093	+163 / -163	ok
+8	pattern	4094	+163 / -163	ok
+8	pattern	4095	+164 / -164	ok
+8	pattern	4096	+165 / -165	ok
+8	pattern	4097	+166 / -166	ok
+8	pattern	4098	+165 / -165	ok
+8	pattern	4099	+171 / -171	ok
+8	pattern	4100	+171 / -171	ok
 8	pattern	4101	+164 / -164	ok
-8	pattern	4102	+166 / -166	ok
-8	pattern	4103	+167 / -167	ok
-8	pattern	4104	+167 / -167	ok
-8	pattern	4105	+167 / -167	ok
-8	pattern	4106	+169 / -169	ok
-8	pattern	4107	+163 / -163	ok
-8	pattern	4108	+164 / -164	ok
-8	pattern	4109	+164 / -164	ok
-8	pattern	4110	+166 / -166	ok
+8	pattern	4102	+164 / -164	ok
+8	pattern	4103	+166 / -166	ok
+8	pattern	4104	+164 / -164	ok
+8	pattern	4105	+166 / -166	ok
+8	pattern	4106	+167 / -167	ok
+8	pattern	4107	+167 / -167	ok
+8	pattern	4108	+167 / -167	ok
+8	pattern	4109	+169 / -169	ok
+8	pattern	4110	+163 / -163	ok
 8	pattern	4111	+164 / -164	ok
-8	pattern	4112	+172 / -172	ok
-8	pattern	4113	+172 / -172	ok
-8	pattern	4114	+32 +168 -32 / -168	ok
-8	pattern	4115	+32 +169 -32 / -169	ok
-8	pattern	4116	+163 / -163	ok
+8	pattern	4112	+164 / -164	ok
+8	pattern	4113	+166 / -166	ok
+8	pattern	4114	+164 / -164	ok
+8	pattern	4115	+172 / -172	ok
+8	pattern	4116	+172 / -172	ok
 8	pattern	4117	+32 +168 -32 / -168	ok
-8	pattern	4118	+164 / -164	ok
-8	pattern	4119	+164 / -164	ok
-8	pattern	4120	+163 / -163	ok
-8	pattern	4121	+163 / -163	ok
-8	pattern	4122	+242 / -242	ok
-8	pattern	4123	+241 / -241	ok
-8	pattern	4124	+241 / -241	ok
-8	pattern	4125	+248 / -248	ok
-8	pattern	4126	+236 / -236	ok
+8	pattern	4118	+32 +169 -32 / -169	ok
+8	pattern	4119	+163 / -163	ok
+8	pattern	4120	+32 +168 -32 / -168	ok
+8	pattern	4121	+164 / -164	ok
+8	pattern	4122	+164 / -164	ok
+8	pattern	4123	+163 / -163	ok
+8	pattern	4124	+163 / -163	ok
+8	pattern	4125	+242 / -242	ok
+8	pattern	4126	+241 / -241	ok
 8	pattern	4127	+241 / -241	ok
-8	pattern	4128	+234 / -234	ok
-8	pattern	4129	+234 / -234	ok
-8	pattern	4130	+234 / -234	ok
-8	pattern	4131	+180 / -180	ok
-8	pattern	4132	+201 / -201	ok
-8	pattern	4133	+208 / -208	ok
-8	pattern	4134	+201 / -201	ok
-8	pattern	4135	+208 / -208	ok
-8	pattern	4136	+201 / -201	ok
+8	pattern	4128	+248 / -248	ok
+8	pattern	4129	+236 / -236	ok
+8	pattern	4130	+241 / -241	ok
+8	pattern	4131	+234 / -234	ok
+8	pattern	4132	+234 / -234	ok
+8	pattern	4133	+234 / -234	ok
+8	pattern	4134	+180 / -180	ok
+8	pattern	4135	+201 / -201	ok
+8	pattern	4136	+208 / -208	ok
 8	pattern	4137	+201 / -201	ok
-8	pattern	4138	+201 / -201	ok
-8	pattern	4139	+187 / -187	ok
-8	pattern	4140	+187 / -187	ok
-8	pattern	4141	+187 / -187	ok
-8	pattern	4142	+166 / -166	ok
-8	pattern	4143	+166 / -166	ok
-8	pattern	4144	+166 / -166	ok
+8	pattern	4138	+208 / -208	ok
+8	pattern	4139	+201 / -201	ok
+8	pattern	4140	+201 / -201	ok
+8	pattern	4141	+201 / -201	ok
+8	pattern	4142	+187 / -187	ok
+8	pattern	4143	+187 / -187	ok
+8	pattern	4144	+187 / -187	ok
 8	pattern	4145	+166 / -166	ok
 8	pattern	4146	+166 / -166	ok
 8	pattern	4147	+166 / -166	ok
@@ -4338,235 +4338,235 @@
 8	pattern	4153	+166 / -166	ok
 8	pattern	4154	+166 / -166	ok
 8	pattern	4155	+166 / -166	ok
-8	pattern	4156	+175 / -175	ok
-8	pattern	4157	+201 / -201	ok
-8	pattern	4158	+162 / -162	ok
-8	pattern	4159	+162 / -162	ok
-8	pattern	4160	+207 / -207	ok
-8	pattern	4161	+191 / -191	ok
-8	pattern	4162	+100 +200 -100 / -200	ok
-8	pattern	4163	+169 / -169	ok
-8	pattern	4164	+4932 +640 -4932 -640 /	E122@1228
-8	pattern	4165	+685 / -685	ok
-8	pattern	4166	/	E162@113
-8	pattern	4167	/	E128@8
-8	pattern	4168	/	E128@8
-8	pattern	4169	+199 / -199	ok
-8	pattern	4170	+179 / -179	ok
-8	pattern	4171	+174 / -174	ok
-8	pattern	4172	+201 / -201	ok
-8	pattern	4173	+52 +201 -52 / -201	ok
-8	pattern	4174	+52 +201 -52 / -201	ok
-8	pattern	4175	+60 +192 -60 / -192	ok
-8	pattern	4176	+173 / -173	ok
-8	pattern	4177	/	E114@39
-8	pattern	4178	+52 +192 -52 / -192	ok
-8	pattern	4179	+52 +192 -52 / -192	ok
-8	pattern	4180	+52 +192 -52 / -192	ok
-8	pattern	4181	/	E125@1
-8	pattern	4182	+179 / -179	ok
-8	pattern	4183	+164 / -164	ok
-8	pattern	4184	+32 +167 -32 / -167	ok
-8	pattern	4185	+177 / -177	ok
-8	pattern	4186	+140 +231 -140 / -231	ok
-8	pattern	4187	+140 +231 -140 / -231	ok
-8	pattern	4188	+159 / -159	ok
-8	pattern	4189	+179 / -179	ok
-8	pattern	4190	+280 / -280	ok
-8	pattern	4191	+170 / -170	ok
-8	pattern	4192	+182 / -182	ok
-8	pattern	4193	+244 / -244	ok
-8	pattern	4194	+178 / -178	ok
-8	pattern	4195	/	E193@6
-8	pattern	4196	/	E178@5
-8	pattern	4197	/	E137@3
-8	pattern	4198	/	E193@7
-8	pattern	4199	/	E193@8
-8	pattern	4200	+163 / -163	ok
-8	pattern	4201	+171 / -171	ok
-8	pattern	4202	+169 / -169	ok
-8	pattern	4203	+170 / -170	ok
+8	pattern	4156	+166 / -166	ok
+8	pattern	4157	+166 / -166	ok
+8	pattern	4158	+166 / -166	ok
+8	pattern	4159	+175 / -175	ok
+8	pattern	4160	+201 / -201	ok
+8	pattern	4161	+162 / -162	ok
+8	pattern	4162	+162 / -162	ok
+8	pattern	4163	+207 / -207	ok
+8	pattern	4164	+191 / -191	ok
+8	pattern	4165	+100 +200 -100 / -200	ok
+8	pattern	4166	+169 / -169	ok
+8	pattern	4167	+4932 +640 -4932 -640 /	E122@1228
+8	pattern	4168	+685 / -685	ok
+8	pattern	4169	/	E162@113
+8	pattern	4170	/	E128@8
+8	pattern	4171	/	E128@8
+8	pattern	4172	+199 / -199	ok
+8	pattern	4173	+179 / -179	ok
+8	pattern	4174	+174 / -174	ok
+8	pattern	4175	+201 / -201	ok
+8	pattern	4176	+52 +201 -52 / -201	ok
+8	pattern	4177	+52 +201 -52 / -201	ok
+8	pattern	4178	+60 +192 -60 / -192	ok
+8	pattern	4179	+173 / -173	ok
+8	pattern	4180	/	E114@39
+8	pattern	4181	+52 +192 -52 / -192	ok
+8	pattern	4182	+52 +192 -52 / -192	ok
+8	pattern	4183	+52 +192 -52 / -192	ok
+8	pattern	4184	/	E125@1
+8	pattern	4185	+179 / -179	ok
+8	pattern	4186	+164 / -164	ok
+8	pattern	4187	+32 +167 -32 / -167	ok
+8	pattern	4188	+177 / -177	ok
+8	pattern	4189	+140 +231 -140 / -231	ok
+8	pattern	4190	+140 +231 -140 / -231	ok
+8	pattern	4191	+159 / -159	ok
+8	pattern	4192	+179 / -179	ok
+8	pattern	4193	+280 / -280	ok
+8	pattern	4194	+170 / -170	ok
+8	pattern	4195	+182 / -182	ok
+8	pattern	4196	+244 / -244	ok
+8	pattern	4197	+178 / -178	ok
+8	pattern	4198	/	E193@6
+8	pattern	4199	/	E178@5
+8	pattern	4200	/	E137@3
+8	pattern	4201	/	E193@7
+8	pattern	4202	/	E193@8
+8	pattern	4203	+163 / -163	ok
 8	pattern	4204	+171 / -171	ok
-8	pattern	4205	+171 / -171	ok
-8	pattern	4206	+180 / -180	ok
-8	pattern	4207	/	E142@5
-8	pattern	4208	/	E162@3
-8	pattern	4209	/	E142@4
-8	pattern	4210	+167 / -167	ok
-8	pattern	4211	+174 / -174	ok
-8	pattern	4212	+173 / -173	ok
-8	pattern	4213	+166 / -166	ok
-8	pattern	4214	+166 / -166	ok
-8	pattern	4215	+162 / -162	ok
-8	pattern	4216	+162 / -162	ok
-8	pattern	4217	+162 / -162	ok
+8	pattern	4205	+169 / -169	ok
+8	pattern	4206	+170 / -170	ok
+8	pattern	4207	+171 / -171	ok
+8	pattern	4208	+171 / -171	ok
+8	pattern	4209	+180 / -180	ok
+8	pattern	4210	/	E142@5
+8	pattern	4211	/	E162@3
+8	pattern	4212	/	E142@4
+8	pattern	4213	+167 / -167	ok
+8	pattern	4214	+174 / -174	ok
+8	pattern	4215	+173 / -173	ok
+8	pattern	4216	+166 / -166	ok
+8	pattern	4217	+166 / -166	ok
 8	pattern	4218	+162 / -162	ok
 8	pattern	4219	+162 / -162	ok
-8	pattern	4220	/	E147@8
-8	pattern	4221	+165 / -165	ok
-8	pattern	4222	+165 / -165	ok
-8	pattern	4223	+165 / -165	ok
-8	pattern	4224	/	E146@10
-8	pattern	4225	+169 / -169	ok
-8	pattern	4226	+169 / -169	ok
-8	pattern	4227	+124 +204 -124 / -204	ok
-8	pattern	4228	+92 +204 -92 / -204	ok
-8	pattern	4229	+163 / -163	ok
-8	pattern	4230	+163 / -163	ok
+8	pattern	4220	+162 / -162	ok
+8	pattern	4221	+162 / -162	ok
+8	pattern	4222	+162 / -162	ok
+8	pattern	4223	/	E147@8
+8	pattern	4224	+165 / -165	ok
+8	pattern	4225	+165 / -165	ok
+8	pattern	4226	+165 / -165	ok
+8	pattern	4227	/	E146@10
+8	pattern	4228	+169 / -169	ok
+8	pattern	4229	+169 / -169	ok
+8	pattern	4230	+124 +204 -124 / -204	ok
 8	pattern	4231	+92 +204 -92 / -204	ok
 8	pattern	4232	+163 / -163	ok
-8	pattern	4233	+92 +200 -92 / -200	ok
-8	pattern	4234	+92 +199 -92 / -199	ok
-8	pattern	4235	+92 +199 -92 / -199	ok
+8	pattern	4233	+163 / -163	ok
+8	pattern	4234	+92 +204 -92 / -204	ok
+8	pattern	4235	+163 / -163	ok
 8	pattern	4236	+92 +200 -92 / -200	ok
-8	pattern	4237	+178 / -178	ok
-8	pattern	4238	+92 +76 +92 +286 -92 -76 -92 / -286	ok
-8	pattern	4239	+180 / -180	ok
-8	pattern	4240	+174 / -174	ok
-8	pattern	4241	+212 / -212	ok
-8	pattern	4242	+213 / -213	ok
-8	pattern	4243	+161 / -161	ok
-8	pattern	4244	+161 / -161	ok
-8	pattern	4245	+162 / -162	ok
-8	pattern	4246	+162 / -162	ok
+8	pattern	4237	+92 +199 -92 / -199	ok
+8	pattern	4238	+92 +199 -92 / -199	ok
+8	pattern	4239	+92 +200 -92 / -200	ok
+8	pattern	4240	+178 / -178	ok
+8	pattern	4241	+92 +76 +92 +286 -92 -76 -92 / -286	ok
+8	pattern	4242	+180 / -180	ok
+8	pattern	4243	+174 / -174	ok
+8	pattern	4244	+212 / -212	ok
+8	pattern	4245	+213 / -213	ok
+8	pattern	4246	+161 / -161	ok
 8	pattern	4247	+161 / -161	ok
-8	pattern	4248	+161 / -161	ok
+8	pattern	4248	+162 / -162	ok
 8	pattern	4249	+162 / -162	ok
-8	pattern	4250	+52 +169 -52 / -169	ok
-8	pattern	4251	+76 +192 -76 / -192	ok
-8	pattern	4252	+68 +199 -68 / -199	ok
-8	pattern	4253	+161 / -161	ok
-8	pattern	4254	+68 +199 -68 / -199	ok
-8	pattern	4255	+174 / -174	ok
-8	pattern	4256	+192 / -192	ok
-8	pattern	4257	+192 / -192	ok
-8	pattern	4258	+192 / -192	ok
-8	pattern	4259	+161 / -161	ok
-8	pattern	4260	+163 / -163	ok
-8	pattern	4261	+32 +193 -32 / -193	ok
-8	pattern	4262	+32 +168 -32 / -168	ok
-8	pattern	4263	+166 / -166	ok
-8	pattern	4264	+166 / -166	ok
-8	pattern	4265	+165 / -165	ok
-8	pattern	4266	+167 / -167	ok
-8	pattern	4267	+32 +197 -32 / -197	ok
-8	pattern	4268	+32 +172 -32 / -172	ok
-8	pattern	4269	+170 / -170	ok
-8	pattern	4270	+170 / -170	ok
-8	pattern	4271	+161 / -161	ok
-8	pattern	4272	+163 / -163	ok
-8	pattern	4273	+32 +193 -32 / -193	ok
-8	pattern	4274	+32 +168 -32 / -168	ok
-8	pattern	4275	+166 / -166	ok
-8	pattern	4276	+166 / -166	ok
-8	pattern	4277	+167 / -167	ok
-8	pattern	4278	+167 / -167	ok
-8	pattern	4279	+32 +170 -32 / -170	ok
-8	pattern	4280	+32 +170 -32 / -170	ok
-8	pattern	4281	+32 +172 -32 / -172	ok
-8	pattern	4282	+32 +193 -32 / -193	ok
-8	pattern	4283	+32 +200 -32 / -200	ok
-8	pattern	4284	+32 +32 +32 +214 -32 -32 -32 / -214	ok
-8	pattern	4285	+185 / -185	ok
-8	pattern	4286	/	E147@10
-8	pattern	4287	+162 / -162	ok
-8	pattern	4288	+68 +178 -68 / -178	ok
-8	pattern	4289	+68 +175 -68 / -175	ok
-8	pattern	4290	+84 +183 -84 / -183	ok
-8	pattern	4291	+324 +248 -324 / -248	ok
-8	pattern	4292	+68 +183 -68 / -183	ok
-8	pattern	4293	+124 +225 -124 / -225	ok
-8	pattern	4294	+76 +214 -76 / -214	ok
-8	pattern	4295	+132 +237 -132 / -237	ok
-8	pattern	4296	+84 +216 -84 / -216	ok
-8	pattern	4297	+196 +190 -196 / -190	ok
-8	pattern	4298	+84 +193 -84 / -193	ok
-8	pattern	4299	+84 +193 -84 / -193	ok
-8	pattern	4300	+60 +161 -60 / -161	ok
-8	pattern	4301	+76 +167 -76 / -167	ok
-8	pattern	4302	+68 +199 -68 / -199	ok
-8	pattern	4303	+52 +197 -52 / -197	ok
-8	pattern	4304	+60 +924 +215 -60 -924 / -215	ok
-8	pattern	4305	+324 +244 +252 -324 -244 -252 /	E115@53
-8	pattern	4306	+116 +203 -116 / -203	ok
-8	pattern	4307	+132 +201 -132 / -201	ok
-8	pattern	4308	+124 +220 -124 / -220	ok
-8	pattern	4309	+116 +220 -116 / -220	ok
-8	pattern	4310	+52 +173 -52 / -173	ok
-8	pattern	4311	+52 +173 -52 / -173	ok
-8	pattern	4312	+60 +176 -60 / -176	ok
-8	pattern	4313	+60 +176 -60 / -176	ok
-8	pattern	4314	+68 +183 -68 / -183	ok
-8	pattern	4315	+68 +183 -68 / -183	ok
-8	pattern	4316	+84 +191 -84 / -191	ok
-8	pattern	4317	+84 +191 -84 / -191	ok
-8	pattern	4318	+180 / -180	ok
-8	pattern	4319	+180 / -180	ok
-8	pattern	4320	+180 / -180	ok
+8	pattern	4250	+161 / -161	ok
+8	pattern	4251	+161 / -161	ok
+8	pattern	4252	+162 / -162	ok
+8	pattern	4253	+52 +169 -52 / -169	ok
+8	pattern	4254	+76 +192 -76 / -192	ok
+8	pattern	4255	+68 +199 -68 / -199	ok
+8	pattern	4256	+161 / -161	ok
+8	pattern	4257	+68 +199 -68 / -199	ok
+8	pattern	4258	+174 / -174	ok
+8	pattern	4259	+192 / -192	ok
+8	pattern	4260	+192 / -192	ok
+8	pattern	4261	+192 / -192	ok
+8	pattern	4262	+161 / -161	ok
+8	pattern	4263	+163 / -163	ok
+8	pattern	4264	+32 +193 -32 / -193	ok
+8	pattern	4265	+32 +168 -32 / -168	ok
+8	pattern	4266	+166 / -166	ok
+8	pattern	4267	+166 / -166	ok
+8	pattern	4268	+165 / -165	ok
+8	pattern	4269	+167 / -167	ok
+8	pattern	4270	+32 +197 -32 / -197	ok
+8	pattern	4271	+32 +172 -32 / -172	ok
+8	pattern	4272	+170 / -170	ok
+8	pattern	4273	+170 / -170	ok
+8	pattern	4274	+161 / -161	ok
+8	pattern	4275	+163 / -163	ok
+8	pattern	4276	+32 +193 -32 / -193	ok
+8	pattern	4277	+32 +168 -32 / -168	ok
+8	pattern	4278	+166 / -166	ok
+8	pattern	4279	+166 / -166	ok
+8	pattern	4280	+167 / -167	ok
+8	pattern	4281	+167 / -167	ok
+8	pattern	4282	+32 +170 -32 / -170	ok
+8	pattern	4283	+32 +170 -32 / -170	ok
+8	pattern	4284	+32 +172 -32 / -172	ok
+8	pattern	4285	+32 +193 -32 / -193	ok
+8	pattern	4286	+32 +200 -32 / -200	ok
+8	pattern	4287	+32 +32 +32 +214 -32 -32 -32 / -214	ok
+8	pattern	4288	+185 / -185	ok
+8	pattern	4289	/	E147@10
+8	pattern	4290	+162 / -162	ok
+8	pattern	4291	+68 +178 -68 / -178	ok
+8	pattern	4292	+68 +175 -68 / -175	ok
+8	pattern	4293	+84 +183 -84 / -183	ok
+8	pattern	4294	+324 +248 -324 / -248	ok
+8	pattern	4295	+68 +183 -68 / -183	ok
+8	pattern	4296	+124 +225 -124 / -225	ok
+8	pattern	4297	+76 +214 -76 / -214	ok
+8	pattern	4298	+132 +237 -132 / -237	ok
+8	pattern	4299	+84 +216 -84 / -216	ok
+8	pattern	4300	+196 +190 -196 / -190	ok
+8	pattern	4301	+84 +193 -84 / -193	ok
+8	pattern	4302	+84 +193 -84 / -193	ok
+8	pattern	4303	+60 +161 -60 / -161	ok
+8	pattern	4304	+76 +167 -76 / -167	ok
+8	pattern	4305	+68 +199 -68 / -199	ok
+8	pattern	4306	+52 +197 -52 / -197	ok
+8	pattern	4307	+60 +924 +215 -60 -924 / -215	ok
+8	pattern	4308	+324 +244 +252 -324 -244 -252 /	E115@53
+8	pattern	4309	+116 +203 -116 / -203	ok
+8	pattern	4310	+132 +201 -132 / -201	ok
+8	pattern	4311	+124 +220 -124 / -220	ok
+8	pattern	4312	+116 +220 -116 / -220	ok
+8	pattern	4313	+52 +173 -52 / -173	ok
+8	pattern	4314	+52 +173 -52 / -173	ok
+8	pattern	4315	+60 +176 -60 / -176	ok
+8	pattern	4316	+60 +176 -60 / -176	ok
+8	pattern	4317	+68 +183 -68 / -183	ok
+8	pattern	4318	+68 +183 -68 / -183	ok
+8	pattern	4319	+84 +191 -84 / -191	ok
+8	pattern	4320	+84 +191 -84 / -191	ok
 8	pattern	4321	+180 / -180	ok
 8	pattern	4322	+180 / -180	ok
 8	pattern	4323	+180 / -180	ok
-8	pattern	4324	+186 / -186	ok
-8	pattern	4325	+186 / -186	ok
-8	pattern	4326	+186 / -186	ok
+8	pattern	4324	+180 / -180	ok
+8	pattern	4325	+180 / -180	ok
+8	pattern	4326	+180 / -180	ok
 8	pattern	4327	+186 / -186	ok
-8	pattern	4328	+204 / -204	ok
-8	pattern	4329	+204 / -204	ok
-8	pattern	4330	+172 / -172	ok
-8	pattern	4331	+172 / -172	ok
+8	pattern	4328	+186 / -186	ok
+8	pattern	4329	+186 / -186	ok
+8	pattern	4330	+186 / -186	ok
+8	pattern	4331	+204 / -204	ok
 8	pattern	4332	+204 / -204	ok
-8	pattern	4333	+204 / -204	ok
-8	pattern	4334	+207 / -207	ok
-8	pattern	4335	+246 / -246	ok
-8	pattern	4336	+246 / -246	ok
-8	pattern	4337	+199 / -199	ok
-8	pattern	4338	+199 / -199	ok
-8	pattern	4339	+199 / -199	ok
+8	pattern	4333	+172 / -172	ok
+8	pattern	4334	+172 / -172	ok
+8	pattern	4335	+204 / -204	ok
+8	pattern	4336	+204 / -204	ok
+8	pattern	4337	+207 / -207	ok
+8	pattern	4338	+246 / -246	ok
+8	pattern	4339	+246 / -246	ok
 8	pattern	4340	+199 / -199	ok
 8	pattern	4341	+199 / -199	ok
 8	pattern	4342	+199 / -199	ok
 8	pattern	4343	+199 / -199	ok
 8	pattern	4344	+199 / -199	ok
-8	pattern	4345	/	E150@8
-8	pattern	4346	/	E150@9
-8	pattern	4347	/	E150@5
-8	pattern	4348	/	E150@6
-8	pattern	4349	+212 / -212	ok
-8	pattern	4350	+212 / -212	ok
-8	pattern	4351	+246 / -246	ok
-8	pattern	4352	+246 / -246	ok
-8	pattern	4353	+210 / -210	ok
-8	pattern	4354	+210 / -210	ok
-8	pattern	4355	+186 / -186	ok
-8	pattern	4356	+213 / -213	ok
-8	pattern	4357	+205 / -205	ok
-8	pattern	4358	+209 / -209	ok
-8	pattern	4359	+209 / -209	ok
-8	pattern	4360	+189 / -189	ok
-8	pattern	4361	+189 / -189	ok
-8	pattern	4362	+189 / -189	ok
-8	pattern	4363	+212 / -212	ok
-8	pattern	4364	+248 / -248	ok
-8	pattern	4365	+252 / -252	ok
-8	pattern	4366	+359 / -359	ok
-8	pattern	4367	+259 / -259	ok
-8	pattern	4368	+189 / -189	ok
-8	pattern	4369	+204 / -204	ok
-8	pattern	4370	+171 / -171	ok
-8	pattern	4371	+180 / -180	ok
-8	pattern	4372	+212 / -212	ok
-8	pattern	4373	+212 / -212	ok
-8	pattern	4374	+212 / -212	ok
-8	pattern	4375	+32 +32 +180 -32 -32 / -180	ok
-8	pattern	4376	+32 +32 +180 -32 -32 / -180	ok
-8	pattern	4377	+32 +32 +180 -32 -32 / -180	ok
-8	pattern	4378	+32 +32 +52 +214 -32 -32 -52 / -214	ok
-8	pattern	4379	+32 +32 +183 -32 -32 / -183	ok
-8	pattern	4380	+32 +32 +183 -32 -32 / -183	ok
-8	pattern	4381	+32 +32 +183 -32 -32 / -183	ok
-8	pattern	4382	+32 +32 +187 -32 -32 / -187	ok
-8	pattern	4383	+32 +32 +187 -32 -32 / -187	ok
-8	pattern	4384	+32 +32 +187 -32 -32 / -187	ok
+8	pattern	4345	+199 / -199	ok
+8	pattern	4346	+199 / -199	ok
+8	pattern	4347	+199 / -199	ok
+8	pattern	4348	/	E150@8
+8	pattern	4349	/	E150@9
+8	pattern	4350	/	E150@5
+8	pattern	4351	/	E150@6
+8	pattern	4352	+212 / -212	ok
+8	pattern	4353	+212 / -212	ok
+8	pattern	4354	+246 / -246	ok
+8	pattern	4355	+246 / -246	ok
+8	pattern	4356	+210 / -210	ok
+8	pattern	4357	+210 / -210	ok
+8	pattern	4358	+186 / -186	ok
+8	pattern	4359	+213 / -213	ok
+8	pattern	4360	+205 / -205	ok
+8	pattern	4361	+209 / -209	ok
+8	pattern	4362	+209 / -209	ok
+8	pattern	4363	+189 / -189	ok
+8	pattern	4364	+189 / -189	ok
+8	pattern	4365	+189 / -189	ok
+8	pattern	4366	+212 / -212	ok
+8	pattern	4367	+248 / -248	ok
+8	pattern	4368	+252 / -252	ok
+8	pattern	4369	+359 / -359	ok
+8	pattern	4370	+259 / -259	ok
+8	pattern	4371	+189 / -189	ok
+8	pattern	4372	+204 / -204	ok
+8	pattern	4373	+171 / -171	ok
+8	pattern	4374	+180 / -180	ok
+8	pattern	4375	+212 / -212	ok
+8	pattern	4376	+212 / -212	ok
+8	pattern	4377	+212 / -212	ok
+8	pattern	4378	+32 +32 +180 -32 -32 / -180	ok
+8	pattern	4379	+32 +32 +180 -32 -32 / -180	ok
+8	pattern	4380	+32 +32 +180 -32 -32 / -180	ok
+8	pattern	4381	+32 +32 +52 +214 -32 -32 -52 / -214	ok
+8	pattern	4382	+32 +32 +183 -32 -32 / -183	ok
+8	pattern	4383	+32 +32 +183 -32 -32 / -183	ok
+8	pattern	4384	+32 +32 +183 -32 -32 / -183	ok
 8	pattern	4385	+32 +32 +187 -32 -32 / -187	ok
 8	pattern	4386	+32 +32 +187 -32 -32 / -187	ok
 8	pattern	4387	+32 +32 +187 -32 -32 / -187	ok
@@ -4577,34 +4577,37 @@
 8	pattern	4392	+32 +32 +187 -32 -32 / -187	ok
 8	pattern	4393	+32 +32 +187 -32 -32 / -187	ok
 8	pattern	4394	+32 +32 +187 -32 -32 / -187	ok
-8	pattern	4395	+32 +171 -32 / -171	ok
-8	pattern	4396	+32 +171 -32 / -171	ok
-8	pattern	4397	+32 +52 +204 -32 -52 / -204	ok
-8	pattern	4398	+32 +52 +188 -32 -52 / -188	ok
-8	pattern	4399	+32 +52 +191 -32 -52 / -191	ok
-8	pattern	4400	+32 +52 +191 -32 -52 / -191	ok
-8	pattern	4401	+32 +52 +191 -32 -52 / -191	ok
-8	pattern	4402	+32 +172 -32 / -172	ok
-8	pattern	4403	+165 / -165	ok
-8	pattern	4404	+165 / -165	ok
-8	pattern	4405	+192 / -192	ok
-8	pattern	4406	+32 +172 -32 / -172	ok
-8	pattern	4407	+32 +172 -32 / -172	ok
-8	pattern	4408	+32 +172 -32 / -172	ok
+8	pattern	4395	+32 +32 +187 -32 -32 / -187	ok
+8	pattern	4396	+32 +32 +187 -32 -32 / -187	ok
+8	pattern	4397	+32 +32 +187 -32 -32 / -187	ok
+8	pattern	4398	+32 +171 -32 / -171	ok
+8	pattern	4399	+32 +171 -32 / -171	ok
+8	pattern	4400	+32 +52 +204 -32 -52 / -204	ok
+8	pattern	4401	+32 +52 +188 -32 -52 / -188	ok
+8	pattern	4402	+32 +52 +191 -32 -52 / -191	ok
+8	pattern	4403	+32 +52 +191 -32 -52 / -191	ok
+8	pattern	4404	+32 +52 +191 -32 -52 / -191	ok
+8	pattern	4405	+32 +172 -32 / -172	ok
+8	pattern	4406	+165 / -165	ok
+8	pattern	4407	+165 / -165	ok
+8	pattern	4408	+192 / -192	ok
 8	pattern	4409	+32 +172 -32 / -172	ok
-8	pattern	4410	+32 +32 +196 -32 -32 / -196	ok
-8	pattern	4411	+21948 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +8684 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -21948 / -8684	ok
-8	pattern	4412	+140 +108 +148 +745 -140 -108 -148 / -745	ok
-8	pattern	4413	/	E150@9
-8	pattern	4414	/	E150@6
-8	pattern	4415	/	E150@8
-8	pattern	4416	/	E150@5
-8	pattern	4417	+76 +192 -76 / -192	ok
-8	pattern	4418	+192 / -192	ok
-8	pattern	4419	+76 +192 -76 / -192	ok
-8	pattern	4420	/	E167@12
-8	pattern	4421	+243 / -243	ok
-8	pattern	4422	+176 / -176	ok
+8	pattern	4410	+32 +172 -32 / -172	ok
+8	pattern	4411	+32 +172 -32 / -172	ok
+8	pattern	4412	+32 +172 -32 / -172	ok
+8	pattern	4413	+32 +32 +196 -32 -32 / -196	ok
+8	pattern	4414	+21948 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +32 +32 +52 +8684 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -32 -32 -52 -21948 / -8684	ok
+8	pattern	4415	+140 +108 +148 +745 -140 -108 -148 / -745	ok
+8	pattern	4416	/	E150@9
+8	pattern	4417	/	E150@6
+8	pattern	4418	/	E150@8
+8	pattern	4419	/	E150@5
+8	pattern	4420	+76 +192 -76 / -192	ok
+8	pattern	4421	+192 / -192	ok
+8	pattern	4422	+76 +192 -76 / -192	ok
+8	pattern	4423	/	E167@12
+8	pattern	4424	+243 / -243	ok
+8	pattern	4425	+176 / -176	ok
 16	context	general context	+24	ok
 16	context	general context copy	+24	ok
 16	context	compile context	+88	ok
@@ -4772,8 +4775,8 @@
 16	serialize	decode 3, bad magic in the second	+1096 +202 +186 -186 -1096 -202	rc -62
 16	serialize	decode 3, bad magic in the second, memory for 2 blocks	+1096 +202 +186! -1096 -202	rc -48
 16	serialize	free the data of 3	-1690	ok
-16	convert	glob	+64	rc 0
-16	convert	free	-64	ok
+16	convert	glob	+66	rc 0
+16	convert	free	-66	ok
 16	convert	glob without a context	-	rc 0
 16	convert	length only	-	rc 0
 16	tables	make	+1088	ok
@@ -5103,42 +5106,42 @@
 16	pattern	3130	+228 / -228	ok
 16	pattern	3140	+188 / -188	ok
 16	pattern	3150	+198 / -198	ok
-16	pattern	3160	+230 / -230	ok
-16	pattern	3170	+192 / -192	ok
+16	pattern	3160	+210 / -210	ok
+16	pattern	3170	+186 / -186	ok
 16	pattern	3180	+192 / -192	ok
-16	pattern	3190	+170 / -170	ok
+16	pattern	3190	+166 / -166	ok
 16	pattern	3200	+166 / -166	ok
-16	pattern	3210	+168 / -168	ok
+16	pattern	3210	+192 / -192	ok
 16	pattern	3220	+172 / -172	ok
 16	pattern	3230	+172 / -172	ok
-16	pattern	3240	+60 +184 -60 / -184	ok
-16	pattern	3250	+166 / -166	ok
-16	pattern	3260	+170 / -170	ok
-16	pattern	3270	+52 +196 -52 / -196	ok
-16	pattern	3280	+52 +196 -52 / -196	ok
+16	pattern	3240	+60 +208 -60 / -208	ok
+16	pattern	3250	+68 +214 -68 / -214	ok
+16	pattern	3260	+172 / -172	ok
+16	pattern	3270	+166 / -166	ok
+16	pattern	3280	+60 +200 -60 / -200	ok
 16	pattern	3290	+52 +196 -52 / -196	ok
-16	pattern	3300	+60 +218 -60 / -218	ok
-16	pattern	3310	+174 / -174	ok
+16	pattern	3300	+92 +108 +234 -92 -108 / -234	ok
+16	pattern	3310	+164 / -164	ok
 16	pattern	3320	+170 / -170	ok
 16	pattern	3330	+170 / -170	ok
 16	pattern	3340	+170 / -170	ok
-16	pattern	3350	+170 / -170	ok
-16	pattern	3360	+184 / -184	ok
-16	pattern	3370	+52 +198 -52 / -198	ok
-16	pattern	3380	+186 / -186	ok
-16	pattern	3390	+166 / -166	ok
-16	pattern	3400	+204 / -204	ok
-16	pattern	3410	+32 +204 -32 / -204	ok
-16	pattern	3420	+174 / -174	ok
-16	pattern	3430	+60 +214 -60 / -214	ok
+16	pattern	3350	+172 / -172	ok
+16	pattern	3360	+186 / -186	ok
+16	pattern	3370	+192 / -192	ok
+16	pattern	3380	+184 / -184	ok
+16	pattern	3390	+186 / -186	ok
+16	pattern	3400	+172 / -172	ok
+16	pattern	3410	+52 +172 -52 / -172	ok
+16	pattern	3420	+32 +184 -32 / -184	ok
+16	pattern	3430	+172 / -172	ok
 16	pattern	3440	+168 / -168	ok
-16	pattern	3450	+52 +210 -52 / -210	ok
-16	pattern	3460	+32 +180 -32 / -180	ok
-16	pattern	3470	+166 / -166	ok
-16	pattern	3480	+76 +212 -76 / -212	ok
-16	pattern	3490	+76 +210 -76 / -210	ok
-16	pattern	3500	+92 +220 -92 / -220	ok
-16	pattern	3510	+92 +220 -92 / -220	ok
+16	pattern	3450	+182 / -182	ok
+16	pattern	3460	+176 / -176	ok
+16	pattern	3470	+172 / -172	ok
+16	pattern	3480	+166 / -166	ok
+16	pattern	3490	+84 +208 -84 / -208	ok
+16	pattern	3500	+68 +210 -68 / -210	ok
+16	pattern	3510	+84 +216 -84 / -216	ok
 16	pattern	3520	+84 +216 -84 / -216	ok
 16	pattern	3530	+84 +216 -84 / -216	ok
 16	pattern	3540	+84 +208 -84 / -208	ok
@@ -5147,15 +5150,15 @@
 16	pattern	3570	+170 / -170	ok
 16	pattern	3580	+170 / -170	ok
 16	pattern	3590	+170 / -170	ok
-16	pattern	3600	+166 / -166	ok
-16	pattern	3610	+32 +188 -32 / -188	ok
-16	pattern	3620	+176 / -176	ok
-16	pattern	3630	+52 +196 -52 / -196	ok
-16	pattern	3640	+174 / -174	ok
-16	pattern	3650	+176 / -176	ok
-16	pattern	3660	+186 / -186	ok
-16	pattern	3670	+174 / -174	ok
-16	pattern	3680	+170 / -170	ok
+16	pattern	3600	+170 / -170	ok
+16	pattern	3610	+174 / -174	ok
+16	pattern	3620	+100 +208 -100 / -208	ok
+16	pattern	3630	+52 +202 -52 / -202	ok
+16	pattern	3640	+166 / -166	ok
+16	pattern	3650	+184 / -184	ok
+16	pattern	3660	+244 / -244	ok
+16	pattern	3670	+196 / -196	ok
+16	pattern	3680	+32 +178 -32 / -178	ok
 16	pattern	3690	+170 / -170	ok
 16	pattern	3700	+170 / -170	ok
 16	pattern	3710	+174 / -174	ok
@@ -5163,73 +5166,73 @@
 16	pattern	3730	+174 / -174	ok
 16	pattern	3740	+174 / -174	ok
 16	pattern	3750	+174 / -174	ok
-16	pattern	3760	+210 / -210	ok
-16	pattern	3770	+32 +178 -32 / -178	ok
-16	pattern	3780	+52 +208 -52 / -208	ok
-16	pattern	3790	+32 +52 +216 -32 -52 / -216	ok
-16	pattern	3800	/	E134@9
-16	pattern	3810	+166 / -166	ok
-16	pattern	3820	+170 / -170	ok
-16	pattern	3830	+246 / -246	ok
+16	pattern	3760	+224 / -224	ok
+16	pattern	3770	+168 / -168	ok
+16	pattern	3780	+52 +60 +202 -52 -60 / -202	ok
+16	pattern	3790	+32 +32 +198 -32 -32 / -198	ok
+16	pattern	3800	+32 +32 +52 +232 -32 -32 -52 / -232	ok
+16	pattern	3810	/	E173@9
+16	pattern	3820	+174 / -174	ok
+16	pattern	3830	+200 / -200	ok
 16	pattern	3840	+188 / -188	ok
 16	pattern	3850	+188 / -188	ok
-16	pattern	3860	+124 +236 -124 / -236	ok
+16	pattern	3860	+116 +220 -116 / -220	ok
 16	pattern	3870	+182 / -182	ok
-16	pattern	3880	+68 +210 -68 / -210	ok
-16	pattern	3890	+194 / -194	ok
-16	pattern	3900	+176 / -176	ok
+16	pattern	3880	+182 / -182	ok
+16	pattern	3890	+182 / -182	ok
+16	pattern	3900	+178 / -178	ok
 16	pattern	3910	+170 / -170	ok
-16	pattern	3920	+180 / -180	ok
-16	pattern	3930	+184 / -184	ok
-16	pattern	3940	+76 +212 -76 / -212	ok
-16	pattern	3950	+186 / -186	ok
-16	pattern	3960	+186 / -186	ok
-16	pattern	3970	+172 / -172	ok
+16	pattern	3920	+76 +214 -76 / -214	ok
+16	pattern	3930	+214 / -214	ok
+16	pattern	3940	+32 +176 -32 / -176	ok
+16	pattern	3950	+52 +32 +60 +52 +290 -52 -32 -60 -52 / -290	ok
+16	pattern	3960	+52 +220 -52 / -220	ok
+16	pattern	3970	+180 / -180	ok
 16	pattern	3980	+182 / -182	ok
-16	pattern	3990	+184 / -184	ok
-16	pattern	4000	+32 +184 -32 / -184	ok
-16	pattern	4010	+172 / -172	ok
-16	pattern	4020	+32 +176 -32 / -176	ok
+16	pattern	3990	+172 / -172	ok
+16	pattern	4000	+188 / -188	ok
+16	pattern	4010	+32 +182 -32 / -182	ok
+16	pattern	4020	+32 +180 -32 / -180	ok
 16	pattern	4030	+168 / -168	ok
 16	pattern	4040	+32 +176 -32 / -176	ok
-16	pattern	4050	+32 +178 -32 / -178	ok
-16	pattern	4060	+184 / -184	ok
-16	pattern	4070	+32 +178 -32 / -178	ok
-16	pattern	4080	+170 / -170	ok
-16	pattern	4090	+170 / -170	ok
-16	pattern	4100	+176 / -176	ok
-16	pattern	4110	+176 / -176	ok
-16	pattern	4120	+170 / -170	ok
-16	pattern	4130	+312 / -312	ok
-16	pattern	4140	+218 / -218	ok
+16	pattern	4050	+172 / -172	ok
+16	pattern	4060	+186 / -186	ok
+16	pattern	4070	+186 / -186	ok
+16	pattern	4080	+168 / -168	ok
+16	pattern	4090	+176 / -176	ok
+16	pattern	4100	+182 / -182	ok
+16	pattern	4110	+170 / -170	ok
+16	pattern	4120	+32 +178 -32 / -178	ok
+16	pattern	4130	+326 / -326	ok
+16	pattern	4140	+246 / -246	ok
 16	pattern	4150	+176 / -176	ok
-16	pattern	4160	+258 / -258	ok
-16	pattern	4170	+198 / -198	ok
-16	pattern	4180	+52 +196 -52 / -196	ok
-16	pattern	4190	+344 / -344	ok
-16	pattern	4200	+170 / -170	ok
-16	pattern	4210	+178 / -178	ok
-16	pattern	4220	/	E147@8
-16	pattern	4230	+170 / -170	ok
-16	pattern	4240	+184 / -184	ok
-16	pattern	4250	+52 +176 -52 / -176	ok
-16	pattern	4260	+170 / -170	ok
-16	pattern	4270	+184 / -184	ok
-16	pattern	4280	+32 +182 -32 / -182	ok
-16	pattern	4290	+84 +192 -84 / -192	ok
-16	pattern	4300	+60 +166 -60 / -166	ok
-16	pattern	4310	+52 +184 -52 / -184	ok
-16	pattern	4320	+32 +32 +198 -32 -32 / -198	ok
-16	pattern	4330	+32 +184 -32 / -184	ok
+16	pattern	4160	+246 / -246	ok
+16	pattern	4170	/	E128@8
+16	pattern	4180	/	E114@39
+16	pattern	4190	+140 +236 -140 / -236	ok
+16	pattern	4200	/	E137@3
+16	pattern	4210	/	E142@5
+16	pattern	4220	+168 / -168	ok
+16	pattern	4230	+124 +212 -124 / -212	ok
+16	pattern	4240	+196 / -196	ok
+16	pattern	4250	+166 / -166	ok
+16	pattern	4260	+300 +218 -300 / -218	ok
+16	pattern	4270	+32 +206 -32 / -206	ok
+16	pattern	4280	+178 / -178	ok
+16	pattern	4290	+166 / -166	ok
+16	pattern	4300	+196 +202 -196 / -202	ok
+16	pattern	4310	+132 +210 -132 / -210	ok
+16	pattern	4320	+84 +204 -84 / -204	ok
+16	pattern	4330	+32 +32 +210 -32 -32 / -210	ok
 16	pattern	4340	+52 +208 -52 / -208	ok
-16	pattern	4350	+52 +52 +230 -52 -52 / -230	ok
-16	pattern	4360	+32 +32 +32 +214 -32 -32 -32 / -214	ok
-16	pattern	4370	+32 +182 -32 / -182	ok
-16	pattern	4380	+32 +32 +204 -32 -32 / -204	ok
+16	pattern	4350	/	E150@5
+16	pattern	4360	+52 +32 +218 -52 -32 / -218	ok
+16	pattern	4370	+52 +32 +52 +280 -52 -32 -52 / -280	ok
+16	pattern	4380	+32 +32 +198 -32 -32 / -198	ok
 16	pattern	4390	+32 +32 +208 -32 -32 / -208	ok
-16	pattern	4400	+32 +52 +208 -32 -52 / -208	ok
-16	pattern	4410	+32 +32 +220 -32 -32 / -220	ok
-16	pattern	4420	/	E167@12
+16	pattern	4400	+32 +52 +216 -32 -52 / -216	ok
+16	pattern	4410	+32 +184 -32 / -184	ok
+16	pattern	4420	+76 +196 -76 / -196	ok
 32	context	general context	+24	ok
 32	context	general context copy	+24	ok
 32	context	compile context	+88	ok
@@ -5397,8 +5400,8 @@
 32	serialize	decode 3, bad magic in the second	+1096 +252 +220 -220 -1096 -252	rc -62
 32	serialize	decode 3, bad magic in the second, memory for 2 blocks	+1096 +252 +220! -1096 -252	rc -48
 32	serialize	free the data of 3	-1796	ok
-32	convert	glob	+104	rc 0
-32	convert	free	-104	ok
+32	convert	glob	+108	rc 0
+32	convert	free	-108	ok
 32	convert	glob without a context	-	rc 0
 32	convert	length only	-	rc 0
 32	tables	make	+1088	ok
@@ -5728,42 +5731,42 @@
 32	pattern	3130	+304 / -304	ok
 32	pattern	3140	+224 / -224	ok
 32	pattern	3150	+244 / -244	ok
-32	pattern	3160	+308 / -308	ok
-32	pattern	3170	+232 / -232	ok
+32	pattern	3160	+268 / -268	ok
+32	pattern	3170	+220 / -220	ok
 32	pattern	3180	+232 / -232	ok
-32	pattern	3190	+188 / -188	ok
+32	pattern	3190	+180 / -180	ok
 32	pattern	3200	+180 / -180	ok
-32	pattern	3210	+184 / -184	ok
+32	pattern	3210	+232 / -232	ok
 32	pattern	3220	+192 / -192	ok
 32	pattern	3230	+192 / -192	ok
-32	pattern	3240	+60 +216 -60 / -216	ok
-32	pattern	3250	+180 / -180	ok
-32	pattern	3260	+188 / -188	ok
-32	pattern	3270	+52 +208 -52 / -208	ok
-32	pattern	3280	+52 +208 -52 / -208	ok
+32	pattern	3240	+60 +232 -60 / -232	ok
+32	pattern	3250	+68 +244 -68 / -244	ok
+32	pattern	3260	+192 / -192	ok
+32	pattern	3270	+180 / -180	ok
+32	pattern	3280	+60 +216 -60 / -216	ok
 32	pattern	3290	+52 +208 -52 / -208	ok
-32	pattern	3300	+60 +252 -60 / -252	ok
-32	pattern	3310	+196 / -196	ok
+32	pattern	3300	+92 +108 +252 -92 -108 / -252	ok
+32	pattern	3310	+176 / -176	ok
 32	pattern	3320	+188 / -188	ok
 32	pattern	3330	+188 / -188	ok
 32	pattern	3340	+188 / -188	ok
-32	pattern	3350	+188 / -188	ok
-32	pattern	3360	+216 / -216	ok
-32	pattern	3370	+52 +212 -52 / -212	ok
-32	pattern	3380	+220 / -220	ok
-32	pattern	3390	+180 / -180	ok
-32	pattern	3400	+224 / -224	ok
-32	pattern	3410	+32 +224 -32 / -224	ok
-32	pattern	3420	+196 / -196	ok
-32	pattern	3430	+60 +244 -60 / -244	ok
+32	pattern	3350	+192 / -192	ok
+32	pattern	3360	+220 / -220	ok
+32	pattern	3370	+232 / -232	ok
+32	pattern	3380	+212 / -212	ok
+32	pattern	3390	+220 / -220	ok
+32	pattern	3400	+192 / -192	ok
+32	pattern	3410	+52 +192 -52 / -192	ok
+32	pattern	3420	+32 +216 -32 / -216	ok
+32	pattern	3430	+192 / -192	ok
 32	pattern	3440	+184 / -184	ok
-32	pattern	3450	+52 +236 -52 / -236	ok
-32	pattern	3460	+32 +208 -32 / -208	ok
-32	pattern	3470	+180 / -180	ok
-32	pattern	3480	+76 +240 -76 / -240	ok
-32	pattern	3490	+76 +236 -76 / -236	ok
-32	pattern	3500	+92 +256 -92 / -256	ok
-32	pattern	3510	+92 +256 -92 / -256	ok
+32	pattern	3450	+212 / -212	ok
+32	pattern	3460	+200 / -200	ok
+32	pattern	3470	+192 / -192	ok
+32	pattern	3480	+180 / -180	ok
+32	pattern	3490	+84 +232 -84 / -232	ok
+32	pattern	3500	+68 +236 -68 / -236	ok
+32	pattern	3510	+84 +248 -84 / -248	ok
 32	pattern	3520	+84 +248 -84 / -248	ok
 32	pattern	3530	+84 +248 -84 / -248	ok
 32	pattern	3540	+84 +232 -84 / -232	ok
@@ -5772,15 +5775,15 @@
 32	pattern	3570	+188 / -188	ok
 32	pattern	3580	+188 / -188	ok
 32	pattern	3590	+188 / -188	ok
-32	pattern	3600	+180 / -180	ok
-32	pattern	3610	+32 +224 -32 / -224	ok
-32	pattern	3620	+200 / -200	ok
-32	pattern	3630	+52 +208 -52 / -208	ok
-32	pattern	3640	+196 / -196	ok
-32	pattern	3650	+200 / -200	ok
-32	pattern	3660	+220 / -220	ok
-32	pattern	3670	+196 / -196	ok
-32	pattern	3680	+188 / -188	ok
+32	pattern	3600	+188 / -188	ok
+32	pattern	3610	+196 / -196	ok
+32	pattern	3620	+100 +232 -100 / -232	ok
+32	pattern	3630	+52 +220 -52 / -220	ok
+32	pattern	3640	+180 / -180	ok
+32	pattern	3650	+216 / -216	ok
+32	pattern	3660	+336 / -336	ok
+32	pattern	3670	+240 / -240	ok
+32	pattern	3680	+32 +204 -32 / -204	ok
 32	pattern	3690	+188 / -188	ok
 32	pattern	3700	+188 / -188	ok
 32	pattern	3710	+196 / -196	ok
@@ -5788,70 +5791,70 @@
 32	pattern	3730	+196 / -196	ok
 32	pattern	3740	+196 / -196	ok
 32	pattern	3750	+196 / -196	ok
-32	pattern	3760	+268 / -268	ok
-32	pattern	3770	+32 +204 -32 / -204	ok
-32	pattern	3780	+52 +232 -52 / -232	ok
-32	pattern	3790	+32 +52 +248 -32 -52 / -248	ok
-32	pattern	3800	/	E134@9
-32	pattern	3810	+180 / -180	ok
-32	pattern	3820	+188 / -188	ok
-32	pattern	3830	+340 / -340	ok
+32	pattern	3760	+296 / -296	ok
+32	pattern	3770	+184 / -184	ok
+32	pattern	3780	+52 +60 +252 -52 -60 / -252	ok
+32	pattern	3790	+32 +32 +244 -32 -32 / -244	ok
+32	pattern	3800	+32 +32 +52 +280 -32 -32 -52 / -280	ok
+32	pattern	3810	/	E173@9
+32	pattern	3820	+196 / -196	ok
+32	pattern	3830	+248 / -248	ok
 32	pattern	3840	+224 / -224	ok
 32	pattern	3850	+224 / -224	ok
-32	pattern	3860	+124 +256 -124 / -256	ok
+32	pattern	3860	+116 +240 -116 / -240	ok
 32	pattern	3870	+212 / -212	ok
-32	pattern	3880	+68 +236 -68 / -236	ok
-32	pattern	3890	+236 / -236	ok
-32	pattern	3900	+200 / -200	ok
+32	pattern	3880	+212 / -212	ok
+32	pattern	3890	+212 / -212	ok
+32	pattern	3900	+204 / -204	ok
 32	pattern	3910	+188 / -188	ok
-32	pattern	3920	+208 / -208	ok
-32	pattern	3930	+216 / -216	ok
-32	pattern	3940	+76 +240 -76 / -240	ok
-32	pattern	3950	+220 / -220	ok
-32	pattern	3960	+220 / -220	ok
-32	pattern	3970	+192 / -192	ok
+32	pattern	3920	+76 +244 -76 / -244	ok
+32	pattern	3930	+260 / -260	ok
+32	pattern	3940	+32 +200 -32 / -200	ok
+32	pattern	3950	+52 +32 +60 +52 +332 -52 -32 -60 -52 / -332	ok
+32	pattern	3960	+52 +256 -52 / -256	ok
+32	pattern	3970	+208 / -208	ok
 32	pattern	3980	+212 / -212	ok
-32	pattern	3990	+216 / -216	ok
-32	pattern	4000	+32 +216 -32 / -216	ok
-32	pattern	4010	+192 / -192	ok
-32	pattern	4020	+32 +200 -32 / -200	ok
+32	pattern	3990	+192 / -192	ok
+32	pattern	4000	+224 / -224	ok
+32	pattern	4010	+32 +212 -32 / -212	ok
+32	pattern	4020	+32 +208 -32 / -208	ok
 32	pattern	4030	+184 / -184	ok
 32	pattern	4040	+32 +200 -32 / -200	ok
-32	pattern	4050	+32 +204 -32 / -204	ok
-32	pattern	4060	+216 / -216	ok
-32	pattern	4070	+32 +204 -32 / -204	ok
-32	pattern	4080	+188 / -188	ok
-32	pattern	4090	+188 / -188	ok
-32	pattern	4100	+200 / -200	ok
-32	pattern	4110	+200 / -200	ok
-32	pattern	4120	+188 / -188	ok
-32	pattern	4130	+472 / -472	ok
-32	pattern	4140	+284 / -284	ok
+32	pattern	4050	+192 / -192	ok
+32	pattern	4060	+220 / -220	ok
+32	pattern	4070	+220 / -220	ok
+32	pattern	4080	+184 / -184	ok
+32	pattern	4090	+200 / -200	ok
+32	pattern	4100	+212 / -212	ok
+32	pattern	4110	+188 / -188	ok
+32	pattern	4120	+32 +204 -32 / -204	ok
+32	pattern	4130	+500 / -500	ok
+32	pattern	4140	+340 / -340	ok
 32	pattern	4150	+200 / -200	ok
-32	pattern	4160	+364 / -364	ok
-32	pattern	4170	+240 / -240	ok
-32	pattern	4180	+52 +208 -52 / -208	ok
-32	pattern	4190	+536 / -536	ok
-32	pattern	4200	+188 / -188	ok
-32	pattern	4210	+204 / -204	ok
-32	pattern	4220	/	E147@8
-32	pattern	4230	+188 / -188	ok
-32	pattern	4240	+216 / -216	ok
-32	pattern	4250	+52 +200 -52 / -200	ok
-32	pattern	4260	+188 / -188	ok
-32	pattern	4270	+216 / -216	ok
-32	pattern	4280	+32 +212 -32 / -212	ok
-32	pattern	4290	+84 +216 -84 / -216	ok
-32	pattern	4300	+60 +180 -60 / -180	ok
-32	pattern	4310	+52 +216 -52 / -216	ok
-32	pattern	4320	+32 +32 +244 -32 -32 / -244	ok
-32	pattern	4330	+32 +216 -32 / -216	ok
+32	pattern	4160	+340 / -340	ok
+32	pattern	4170	/	E128@8
+32	pattern	4180	/	E114@39
+32	pattern	4190	+140 +256 -140 / -256	ok
+32	pattern	4200	/	E137@3
+32	pattern	4210	/	E142@5
+32	pattern	4220	+184 / -184	ok
+32	pattern	4230	+124 +240 -124 / -240	ok
+32	pattern	4240	+240 / -240	ok
+32	pattern	4250	+180 / -180	ok
+32	pattern	4260	+300 +252 -300 / -252	ok
+32	pattern	4270	+32 +228 -32 / -228	ok
+32	pattern	4280	+204 / -204	ok
+32	pattern	4290	+180 / -180	ok
+32	pattern	4300	+196 +232 -196 / -232	ok
+32	pattern	4310	+132 +244 -132 / -244	ok
+32	pattern	4320	+84 +256 -84 / -256	ok
+32	pattern	4330	+32 +32 +268 -32 -32 / -268	ok
 32	pattern	4340	+52 +232 -52 / -232	ok
-32	pattern	4350	+52 +52 +276 -52 -52 / -276	ok
-32	pattern	4360	+32 +32 +32 +276 -32 -32 -32 / -276	ok
-32	pattern	4370	+32 +212 -32 / -212	ok
-32	pattern	4380	+32 +32 +256 -32 -32 / -256	ok
+32	pattern	4350	/	E150@5
+32	pattern	4360	+52 +32 +252 -52 -32 / -252	ok
+32	pattern	4370	+52 +32 +52 +344 -52 -32 -52 / -344	ok
+32	pattern	4380	+32 +32 +244 -32 -32 / -244	ok
 32	pattern	4390	+32 +32 +264 -32 -32 / -264	ok
-32	pattern	4400	+32 +52 +264 -32 -52 / -264	ok
-32	pattern	4410	+32 +32 +284 -32 -32 / -284	ok
-32	pattern	4420	/	E167@12
+32	pattern	4400	+32 +52 +248 -32 -52 / -248	ok
+32	pattern	4410	+32 +216 -32 / -216	ok
+32	pattern	4420	+76 +208 -76 / -208	ok

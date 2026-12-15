@@ -247,6 +247,20 @@ mod stack {
         i64::MAX as u64
     };
 
+    /// The message of the last error of the C library.
+    fn errno_text() -> String {
+        let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        // SAFETY: strerror() gives a string that ends with a zero.
+        unsafe {
+            let text = strerror(errno);
+            if text.is_null() {
+                String::new()
+            } else {
+                CStr::from_ptr(text).to_string_lossy().into_owned()
+            }
+        }
+    }
+
     /// pcre2test.c, main(), the option -S.
     pub fn set_size(mib: u64) -> Result<(), String> {
         if mib > i32::MAX as u64 / (1024 * 1024) {
@@ -256,22 +270,17 @@ mod stack {
             current: 0,
             maximum: 0,
         };
-        // SAFETY: the structure has the layout of `struct rlimit`. The
-        // original ignores a failure, which leaves the zeros.
-        unsafe { getrlimit(RLIMIT_STACK, &mut old) };
-        let new = Rlimit {
+        // SAFETY: the structure has the layout of `struct rlimit`.
+        if unsafe { getrlimit(RLIMIT_STACK, &mut old) } != 0 {
+            return Err(format!("getrlimit failed: {}", errno_text()));
+        }
+        // A size above the hard limit asks for the hard limit.
+        let mut new = Rlimit {
             current: mib * 1024 * 1024,
             maximum: old.maximum,
         };
-        if new.maximum != RLIM_INFINITY && new.current > new.maximum {
-            let hard = match new.maximum {
-                max if max % (1024 * 1024) == 0 => format!("{}MiB", max / (1024 * 1024)),
-                max if max % 1024 == 0 => format!("{}KiB", max / 1024),
-                max => format!("{max} bytes"),
-            };
-            return Err(format!(
-                "requested stack size {mib}MiB is greater than hard limit {hard}"
-            ));
+        if new.maximum != RLIM_INFINITY {
+            new.current = new.current.min(new.maximum);
         }
         if old.current != RLIM_INFINITY
             && old.current <= i32::MAX as u64
@@ -279,17 +288,9 @@ mod stack {
         {
             // SAFETY: as above.
             if unsafe { setrlimit(RLIMIT_STACK, &new) } != 0 {
-                let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-                // SAFETY: strerror() gives a string that ends with a zero.
-                let text = unsafe {
-                    let text = strerror(errno);
-                    if text.is_null() {
-                        String::new()
-                    } else {
-                        CStr::from_ptr(text).to_string_lossy().into_owned()
-                    }
-                };
-                return Err(format!("setting stack size {mib}MiB failed: {text}"));
+                let text = errno_text();
+                let kib = new.current / 1024;
+                return Err(format!("setting stack size to {kib}KiB failed: {text}"));
             }
         }
         Ok(())
