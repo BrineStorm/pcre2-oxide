@@ -96,6 +96,27 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         Ok(kind.get() == GF_RECURSE)
     }
 
+    /// `OP_ASSERT_ACCEPT`, an (*ACCEPT) inside an assertion. Its group may
+    /// be called from outside the assertion. Then the call is the innermost
+    /// of the two and the (*ACCEPT) ends only the call. Out of line, as
+    /// `end` runs in every match.
+    #[cold]
+    #[inline(never)]
+    fn assert_accept(&mut self, st: &mut Stack<'_>) -> Flow {
+        let frame = st.fr();
+        let eptr = frame.eptr();
+        if frame.current_recurse() != RECURSE_UNSET
+            && self.innermost_is_call(st, frame.last_group_offset())?
+        {
+            return self.accept_in_recursion(st);
+        }
+        if eptr > self.mb.last_used_ptr {
+            self.mb.last_used_ptr = eptr;
+        }
+        self.assert_accept_frame = Some(st.f());
+        Err(Stop::Return(MATCH_ACCEPT))
+    }
+
     /// `OP_END`, `OP_ACCEPT` and `OP_ASSERT_ACCEPT`. At the end of the
     /// pattern the match is recorded and `match()` returns at once. It
     /// runs once in a match, so the loop of the engine calls it and stays
@@ -104,22 +125,8 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     pub(super) fn end(&mut self, st: &mut Stack<'_>, op: u8) -> Flow {
         let frame = st.fr();
         let (eptr, start_match) = (frame.eptr(), frame.start_match());
-        // OP_ASSERT_ACCEPT stands for an (*ACCEPT) inside an assertion,
-        // but its group may be called from outside the assertion. Then the
-        // call is the innermost of the two and the (*ACCEPT) ends only the
-        // call, pcre2_match.c, OP_ASSERT_ACCEPT.
-        if op == OP_ASSERT_ACCEPT
-            && frame.current_recurse() != RECURSE_UNSET
-            && self.innermost_is_call(st, frame.last_group_offset())?
-        {
-            return self.accept_in_recursion(st);
-        }
         if op == OP_ASSERT_ACCEPT {
-            if eptr > self.mb.last_used_ptr {
-                self.mb.last_used_ptr = eptr;
-            }
-            self.assert_accept_frame = Some(st.f());
-            return Err(Stop::Return(MATCH_ACCEPT));
+            return self.assert_accept(st);
         }
         // (*ACCEPT) in a call goes on in the frame of the call.
         if op == OP_ACCEPT && frame.current_recurse() != RECURSE_UNSET {

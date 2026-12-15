@@ -180,6 +180,7 @@ impl<U: CodeUnit> MatchContext<U> {
     /// change or free the context. The copy lives on the stack, as the
     /// original asks the caller for no memory for it. A substitute callout
     /// gets the addresses of the subject and of the buffer.
+    #[inline(always)]
     pub fn live(&self, subject: *const U, buffer: *const U) -> impl LiveContext<U> {
         let (data, substitute_data, case_data) = (
             self.callout_data,

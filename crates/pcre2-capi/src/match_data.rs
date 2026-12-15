@@ -435,6 +435,7 @@ impl<U: CodeUnit> Results<U> for View<'_, U> {
                 || (fields.flags & COPIED_SUBJECT != 0 && self.subject() == subject))
     }
 
+    #[inline(always)]
     fn release_subject(&mut self) {
         let fields = self.fields_mut();
         if fields.flags & COPIED_SUBJECT != 0 {
