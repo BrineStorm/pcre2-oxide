@@ -7,8 +7,8 @@ substitution of a literal. It is slower on compiling, on caseless UTF matching, 
 properties and on DFA matching, and on an efficiency core also on nested groups.
 
 The port follows PCRE2 10.50. The original is PCRE2 10.49 as Git for Windows ships it,
-`libpcre2-8-0.dll`, built without JIT. With JIT the original matches much faster. The port
-has no JIT.
+`libpcre2-8-0.dll`. It has JIT, which the benchmarks leave off. With JIT the original
+matches much faster. The port has no JIT.
 
 ## Method
 
