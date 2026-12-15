@@ -22,6 +22,8 @@ use crate::memory::{TestBlock, TestMemory};
 use crate::modifiers::*;
 use crate::{Outcome, Session};
 use pcre2_oxide::raw::memory::Memory;
+use pcre2_oxide_jit::{JitError, JitExt};
+use std::any::Any;
 use std::sync::Arc;
 
 /// The value that an offset keeps when a match does not set it,
@@ -45,6 +47,24 @@ fn part<U>(text: &[U], start: usize, end: usize) -> &[U] {
 }
 
 impl<U: CodeUnit> Session<'_, U> {
+    /// Gives a pattern native code when the code generator covers it. A
+    /// failure of the generator goes to the output, which then differs from
+    /// the expected one.
+    fn give_native_code(&mut self, code: &TestCode<U>) {
+        // Only the 8-bit library has native code.
+        let Some(code) = (code as &dyn Any).downcast_ref::<TestCode<u8>>() else {
+            return;
+        };
+        if code.is_jit() {
+            return;
+        }
+        match code.jit() {
+            Ok(()) if code.is_jit() => self.native_patterns += 1,
+            Ok(()) | Err(JitError::Unsupported) => {}
+            Err(error) => self.cprint(Clr::TestError, &format!("** {error}\n")),
+        }
+    }
+
     /// Matches the pattern against a subject, as often as a global match
     /// asks, and shows the results.
     pub(crate) fn match_subject(&mut self, subject: &[U], utf: bool) -> Outcome {
@@ -60,6 +80,9 @@ impl<U: CodeUnit> Session<'_, U> {
             self.not_implemented("matching");
             return Outcome::Ok;
         };
+        if self.native {
+            self.give_native_code(&code);
+        }
         let control = self.dat_datctl.shared.control;
         let control2 = self.dat_datctl.shared.control2;
 

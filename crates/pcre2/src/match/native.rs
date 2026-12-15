@@ -125,7 +125,7 @@ pub trait FrameStack {
 
     /// The depth of points from which the next one makes the buffer
     /// larger, where the frame after it would pass the end of the buffer
-    /// of the original, pcre2_match.c 753.
+    /// of the original, pcre2_match.c, `match()` at the top of its loop.
     fn grow_depth(&self) -> usize;
 
     /// Makes the room for `words` words at `top`, and grows the buffer

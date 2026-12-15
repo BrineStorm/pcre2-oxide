@@ -1,6 +1,6 @@
 [package]
 name = "pcre2-oxide-jit"
-version = "0.1.2"
+version = "0.1.3"
 description = "Native code for patterns of the pure Rust port of PCRE2, made with Cranelift"
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ publish = false
 
 [dependencies]
 # The crate calls hidden parts of the core, which are outside semver.
-pcre2-oxide = { path = "../pcre2", version = "=0.1.2" }
+pcre2-oxide = { path = "../pcre2", version = "=0.1.3" }
 
 # The targets with native code. The list repeats the one in lib.rs. Every
 # other target builds without Cranelift, and its patterns stay on the

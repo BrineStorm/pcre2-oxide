@@ -9,6 +9,7 @@ use cranelift_codegen::isa::OwnedTargetIsa;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_codegen::Context;
 use pcre2_oxide::raw::internal::{NativeCode, Program};
+use pcre2_oxide::raw::memory::Memory;
 use pcre2_oxide::raw::Code;
 
 use crate::call::JitCode;
@@ -63,7 +64,7 @@ pub(crate) fn assemble(isa: &OwnedTargetIsa, func: Function) -> Result<ExecMemor
 /// Gives `code` the native code of `program`. A program with an
 /// instruction that the emitter does not cover stays on the interpreter.
 #[allow(unsafe_code)]
-pub(crate) fn compile(code: &Code, program: &Program) -> Result<(), JitError> {
+pub(crate) fn compile<M: Memory>(code: &Code<u8, M>, program: &Program) -> Result<(), JitError> {
     let isa = isa().ok_or(JitError::Unsupported)?;
     let convention = u32::from(code.real_code().header.newline_convention);
     let newline = Newline::of_convention(convention).ok_or(JitError::Unsupported)?;

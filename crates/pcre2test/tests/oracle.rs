@@ -10,14 +10,16 @@
 //! grows. A recorded test that fails makes `cargo test` fail, and new passes
 //! are added to the record by the run that finds them. The runs of the wide
 //! libraries are recorded under the name of the input file with the width
-//! after it, such as `testinput1-16`.
+//! after it, such as `testinput1-16`. The 8-bit files run once more with
+//! native code for the patterns that have it, under the name with `-jit`.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use pcre2test::{run_in_mode, Mode, Run};
+use pcre2_oxide::raw::compile;
+use pcre2test::{run_in_mode, run_native, Mode, Run};
 
 /// The input and expected output files for the 8-bit library without JIT,
 /// after the RunTest script of the original.
@@ -113,13 +115,28 @@ fn with_locale(text: &[u8], locale: &str) -> Vec<u8> {
     edited
 }
 
+/// How the driver runs a test file.
+#[derive(Clone, Copy, PartialEq)]
+enum How {
+    /// With the engines of a library.
+    Library(Mode),
+    /// With native code for the 8-bit patterns that the code generator
+    /// covers.
+    Native,
+}
+
+/// The least number of patterns in all files that get native code, on a
+/// target that has it. A change that leaves more patterns on the
+/// interpreter shows here.
+const NATIVE_PATTERNS: usize = 2000;
+
 /// One run of the driver over a test file.
 struct Suite {
     /// The name of the run in the record.
     name: String,
     input: &'static str,
     expected: String,
-    mode: Mode,
+    how: How,
 }
 
 /// The runs of all three libraries, in the order of the record.
@@ -130,7 +147,7 @@ fn suites() -> Vec<Suite> {
             name: input.to_string(),
             input,
             expected: expected.to_string(),
-            mode: Mode::Bits8,
+            how: How::Library(Mode::Bits8),
         })
         .collect();
     for (mode, bits, link) in [(Mode::Bits16, "16", "2"), (Mode::Bits32, "32", "4")] {
@@ -138,9 +155,15 @@ fn suites() -> Vec<Suite> {
             name: format!("{input}-{bits}"),
             input,
             expected: expected.replace("{bits}", bits).replace("{link}", link),
-            mode,
+            how: How::Library(mode),
         }));
     }
+    suites.extend(FILES.iter().map(|&(input, expected)| Suite {
+        name: format!("{input}-jit"),
+        input,
+        expected: expected.to_string(),
+        how: How::Native,
+    }));
     suites
 }
 
@@ -165,6 +188,8 @@ struct FileResult {
     /// The whole output is identical to the expected one.
     full: bool,
     tests: Vec<TestResult>,
+    /// The patterns that got native code.
+    native_patterns: usize,
 }
 
 /// The recorded passes of one test file.
@@ -260,8 +285,11 @@ fn first_difference(actual: &[u8], expected: &[u8]) -> String {
 
 /// Runs the driver over an input and compares its output, followed by
 /// `appended`, with the expected output.
-fn compare(input: &[u8], appended: &[u8], expected: &[u8], mode: Mode) -> FileResult {
-    let mut actual = run_in_mode(input, work_dir(), mode);
+fn compare(input: &[u8], appended: &[u8], expected: &[u8], how: How) -> FileResult {
+    let mut actual = match how {
+        How::Library(mode) => run_in_mode(input, work_dir(), mode),
+        How::Native => run_native(input, work_dir()),
+    };
     // The second run of the RunTest script happens after a clean first one.
     if actual.exit_code == 0 {
         actual.output.extend_from_slice(appended);
@@ -320,6 +348,7 @@ fn compare(input: &[u8], appended: &[u8], expected: &[u8], mode: Mode) -> FileRe
     FileResult {
         full: actual.exit_code == 0 && actual.output == expected,
         tests,
+        native_patterns: actual.native_patterns,
     }
 }
 
@@ -441,6 +470,7 @@ fn original_test_suite() {
 
     let mut current = BTreeMap::new();
     let mut lost = Vec::new();
+    let mut native_patterns = 0;
     for suite in suites() {
         let name = &suite.name;
         let mut input = std::fs::read(testdata.join(suite.input)).unwrap();
@@ -470,7 +500,7 @@ fn original_test_suite() {
         // The expected output that fits best counts.
         let result = outputs
             .iter()
-            .map(|expected| compare(&input, &appended, expected, suite.mode))
+            .map(|expected| compare(&input, &appended, expected, suite.how))
             .max_by_key(|result| {
                 let passing = result.tests.iter().filter(|test| test.passes).count();
                 (result.full, passing)
@@ -483,6 +513,10 @@ fn original_test_suite() {
             result.tests.len(),
             if result.full { ", full" } else { "" }
         );
+        if suite.how == How::Native {
+            println!("{name}: {} native patterns", result.native_patterns);
+            native_patterns += result.native_patterns;
+        }
 
         if let Some(record) = recorded.get(name) {
             lost.extend(regressions(name, record, &result));
@@ -501,6 +535,12 @@ fn original_test_suite() {
         "{} recorded tests are lost, the first ones are:\n{}",
         lost.len(),
         lost[..lost.len().min(10)].join("\n")
+    );
+
+    let has_native = pcre2_oxide_jit::JitExt::jit(&compile(b"a", 0, None).unwrap()).is_ok();
+    assert!(
+        !has_native || native_patterns >= NATIVE_PATTERNS,
+        "only {native_patterns} patterns have native code"
     );
 
     // Nothing is lost, so the current passes cover the record.
@@ -558,7 +598,7 @@ fn comparison_counts_tests_by_their_own_output() {
     // The second test differs, the first and the third are identical.
     let input = b"#bogus\n\n#bogus2\n\n#bogus\n";
     let expected = b"#bogus\n** Unknown command: #bogus\n\n#bogus2\nother\n\n#bogus\n** Unknown command: #bogus\n";
-    let result = compare(input, b"", expected, Mode::Bits8);
+    let result = compare(input, b"", expected, How::Library(Mode::Bits8));
     assert_eq!(
         result.tests,
         [
@@ -579,7 +619,7 @@ fn comparison_counts_tests_by_their_own_output() {
 fn comparison_tells_repeated_lines_apart() {
     let input = b"#bogus\n#bogus\n";
     let expected = b"#bogus\n** Unknown command: #bogus\n#bogus\n";
-    let result = compare(input, b"", expected, Mode::Bits8);
+    let result = compare(input, b"", expected, How::Library(Mode::Bits8));
     assert!(result.tests[0].passes);
     assert_eq!(
         result.tests[1],
@@ -597,7 +637,7 @@ fn comparison_fails_a_test_absent_from_the_expected_output() {
         b"#bogus\n#other\n",
         b"",
         b"#bogus\n** Unknown command: #bogus\n",
-        Mode::Bits8,
+        How::Library(Mode::Bits8),
     );
     assert!(!result.tests[0].passes);
     assert!(!result.tests[1].passes);
@@ -608,10 +648,10 @@ fn appended_output_belongs_to_the_last_test() {
     let input = b"#bogus\n#bogus\n";
     let expected =
         b"#bogus\n** Unknown command: #bogus\n#bogus\n** Unknown command: #bogus\nmore\n";
-    let result = compare(input, b"more\n", expected, Mode::Bits8);
+    let result = compare(input, b"more\n", expected, How::Library(Mode::Bits8));
     assert!(result.full);
     assert!(result.tests.iter().all(|test| test.passes));
-    let result = compare(input, b"", expected, Mode::Bits8);
+    let result = compare(input, b"", expected, How::Library(Mode::Bits8));
     assert!(!result.full);
     assert!(result.tests[0].passes && !result.tests[1].passes);
 }
@@ -622,7 +662,11 @@ fn regressions_cover_failed_lost_and_partial_results() {
         full: true,
         ranges: vec![(3, 7), (12, 12)],
     };
-    let result = |full, tests| FileResult { full, tests };
+    let result = |full, tests| FileResult {
+        full,
+        tests,
+        native_patterns: 0,
+    };
     let passing = || vec![test(3, true), test(5, true), test(7, true), test(12, true)];
 
     assert!(regressions("f", &record, &result(true, passing())).is_empty());

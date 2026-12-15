@@ -98,7 +98,9 @@ Native code for the common patterns of 8 bits, in the crate `pcre2-oxide-jit` on
    with their backtracking points.
 5. Done. Code for groups, their branches and captures, repeated groups and `?` before a
    group. Possessive groups stay on the interpreter.
-6. The test driver runs the test files with native code.
+6. Done. The oracle test runs the 8-bit test files once more with native code for the
+   patterns that have it, about 2100 of them, and the outputs stay the same.
+   `tests/PASSING.txt` records these runs under the names with `-jit`.
 7. Fuzzing with native code.
 8. Speed against the JIT of the original.
 

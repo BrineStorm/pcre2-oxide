@@ -24,6 +24,7 @@
 use std::fmt;
 
 use pcre2_oxide::raw::internal::{Program, PCRE2_NOJIT};
+use pcre2_oxide::raw::memory::Memory;
 use pcre2_oxide::raw::Code;
 use pcre2_oxide::Regex;
 
@@ -100,7 +101,7 @@ pub trait JitExt {
     fn is_jit(&self) -> bool;
 }
 
-impl JitExt for Code {
+impl<M: Memory> JitExt for Code<u8, M> {
     fn jit(&self) -> Result<(), JitError> {
         if self.has_native() || self.real_code().header.flags & PCRE2_NOJIT != 0 {
             return Ok(());
@@ -132,7 +133,7 @@ impl JitExt for Regex {
     ),
     all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos"))
 ))]
-fn native(code: &Code, program: &Program) -> Result<(), JitError> {
+fn native<M: Memory>(code: &Code<u8, M>, program: &Program) -> Result<(), JitError> {
     codegen::compile(code, program)
 }
 
@@ -143,7 +144,7 @@ fn native(code: &Code, program: &Program) -> Result<(), JitError> {
     ),
     all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos"))
 )))]
-fn native(_code: &Code, _program: &Program) -> Result<(), JitError> {
+fn native<M: Memory>(_code: &Code<u8, M>, _program: &Program) -> Result<(), JitError> {
     Err(JitError::Unsupported)
 }
 

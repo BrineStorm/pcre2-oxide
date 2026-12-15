@@ -83,6 +83,9 @@ pub struct Run {
     pub test_starts: Vec<usize>,
     /// The exit code of the original for this input, 0 or 1.
     pub exit_code: i32,
+    /// The patterns that got native code before their subject lines, with
+    /// `run_native()`.
+    pub native_patterns: usize,
 }
 
 /// The room of the stack of patterns, `PATSTACKSIZE` of pcre2test.c.
@@ -120,6 +123,16 @@ pub fn run_in_mode(input: &[u8], files: &Path, mode: Mode) -> Run {
         Mode::Bits16 => run_session::<u16>(input, files),
         Mode::Bits32 => run_session::<u32>(input, files),
     }
+}
+
+/// Processes a whole test file like `run_in()`, with native code for every
+/// pattern that the code generator covers. The output tells nothing of it
+/// and stays that of a library without JIT.
+pub fn run_native(input: &[u8], files: &Path) -> Run {
+    let mut session = Session::<u8>::in_dir(input, files);
+    session.native = true;
+    let exit_code = session.main_loop();
+    session.into_run(exit_code)
 }
 
 /// What the command line of the original sets for a run, apart from the
@@ -255,6 +268,7 @@ fn run_session_with<U: CodeUnit>(input: &[u8], files: &Path, settings: &Settings
             echoes: Vec::new(),
             test_starts: Vec::new(),
             exit_code: 1,
+            native_patterns: 0,
         };
     }
     if !settings.quiet {
@@ -268,25 +282,13 @@ fn run_session_with<U: CodeUnit>(input: &[u8], files: &Path, settings: &Settings
         ));
     }
     let exit_code = session.main_loop();
-    Run {
-        output: std::mem::take(&mut session.out),
-        errors: std::mem::take(&mut session.err),
-        echoes: std::mem::take(&mut session.echoes),
-        test_starts: std::mem::take(&mut session.test_starts),
-        exit_code,
-    }
+    session.into_run(exit_code)
 }
 
 fn run_session<U: CodeUnit>(input: &[u8], files: &Path) -> Run {
     let mut session = Session::<U>::in_dir(input, files);
     let exit_code = session.main_loop();
-    Run {
-        output: std::mem::take(&mut session.out),
-        errors: std::mem::take(&mut session.err),
-        echoes: std::mem::take(&mut session.echoes),
-        test_starts: std::mem::take(&mut session.test_starts),
-        exit_code,
-    }
+    session.into_run(exit_code)
 }
 
 /// What the processing of a line asks the main loop to do next. The values
@@ -318,6 +320,10 @@ struct Session<'a, U: CodeUnit = u8> {
     err: Vec<u8>,
     echoes: Vec<Echo>,
     test_starts: Vec<usize>,
+    /// Patterns get native code before their subject lines, and the number
+    /// of those that got it.
+    native: bool,
+    native_patterns: usize,
     /// The current input line. A pattern that runs over several lines
     /// accumulates here, like in `buffer` of the original.
     buffer: Vec<u8>,
@@ -423,6 +429,8 @@ impl<'a, U: CodeUnit> Session<'a, U> {
             err: Vec::new(),
             echoes: Vec::new(),
             test_starts: Vec::new(),
+            native: false,
+            native_patterns: 0,
             buffer: Vec::new(),
             pattern: Vec::new(),
             active_pattern: false,
@@ -456,6 +464,18 @@ impl<'a, U: CodeUnit> Session<'a, U> {
             dbuffer_size: 1 << 14,
             wide_buffer_size: 0,
             posix: None,
+        }
+    }
+
+    /// What the session wrote, at its end.
+    fn into_run(mut self, exit_code: i32) -> Run {
+        Run {
+            output: std::mem::take(&mut self.out),
+            errors: std::mem::take(&mut self.err),
+            echoes: std::mem::take(&mut self.echoes),
+            test_starts: std::mem::take(&mut self.test_starts),
+            exit_code,
+            native_patterns: self.native_patterns,
         }
     }
 
