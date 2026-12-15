@@ -227,10 +227,11 @@ pub struct View<'p, U: CodeUnit> {
     /// The pattern of the call, which the code of the block points to
     /// after a match.
     pattern: Pattern<'p, U>,
-    /// Whether the subject of the caller is null. The library sees it as
-    /// an empty one, and the block notes it as null, as the original
-    /// notes the pointer of its caller, `pcre2_match()`.
-    null_subject: bool,
+    /// The subject as the caller passed it, for the block to note, as the
+    /// original does, `pcre2_match()`. It can be null, which the library
+    /// sees as an empty one, and it reaches all that the caller may read
+    /// through it, such as the zero at its end.
+    given: Option<*const U>,
 }
 
 impl<'p, U: CodeUnit> View<'p, U> {
@@ -244,25 +245,21 @@ impl<'p, U: CodeUnit> View<'p, U> {
         View {
             block,
             pattern,
-            null_subject: false,
+            given: None,
         }
     }
 
-    /// The view for a call whose subject is null or not.
-    pub fn with_null_subject(self, null_subject: bool) -> Self {
+    /// The view for a call with this subject of the caller.
+    pub fn with_subject(self, given: *const U) -> Self {
         View {
-            null_subject,
+            given: Some(given),
             ..self
         }
     }
 
     /// The pointer that the block notes for a subject of the call.
     fn subject_pointer(&self, subject: &[U]) -> *const U {
-        if self.null_subject {
-            ptr::null()
-        } else {
-            subject.as_ptr()
-        }
+        self.given.unwrap_or(subject.as_ptr())
     }
 
     /// The view of a block with the pattern of its last match, which only
