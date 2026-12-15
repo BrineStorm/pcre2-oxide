@@ -8,7 +8,7 @@ use cranelift_codegen::ir::Function;
 use cranelift_codegen::isa::OwnedTargetIsa;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_codegen::Context;
-use pcre2_oxide::raw::internal::{NativeCode, Program};
+use pcre2_oxide::raw::internal::{FirstUnits, NativeCode, Program};
 use pcre2_oxide::raw::memory::Memory;
 use pcre2_oxide::raw::Code;
 
@@ -70,9 +70,13 @@ pub(crate) fn compile<M: Memory>(code: &Code<u8, M>, program: &Program) -> Resul
     let newline = Newline::of_convention(convention).ok_or(JitError::Unsupported)?;
     let func = emit::function(isa, program, newline).ok_or(JitError::Unsupported)?;
     let mem = assemble(isa, func)?;
-    // SAFETY: the emitter made the code from `program`, whose classes the
-    // native code gets.
-    let native = unsafe { JitCode::new(mem, program.classes().into()) };
+    let mut maps = program.classes().to_vec();
+    if let FirstUnits::Map(map) = program.first() {
+        maps.push(map);
+    }
+    // SAFETY: the emitter made the code from `program`. Its classes and the
+    // map of the first code units after them are the maps of the code.
+    let native = unsafe { JitCode::new(mem, maps.into()) };
     // Another thread may have given the pattern its code first, which is
     // as good as this one.
     code.set_native(NativeCode::new(program, Box::new(native)));

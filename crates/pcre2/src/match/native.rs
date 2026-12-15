@@ -2,9 +2,10 @@
 //!
 //! A crate with a code generator turns the `Program` of a pattern into
 //! native code and gives it to the pattern as a `Native`. `pcre2_match()`
-//! then runs each try at a start position with it, in place of `match()` of
-//! pcre2_match.c. The optimizations of the start, the advance of the start
-//! position and the vector of offsets stay here. A match that the native
+//! then runs the tries with it, in place of `match()` of pcre2_match.c. The
+//! native code goes on by itself from one start position to the next where
+//! only the first code unit can rule a start out. The other optimizations of
+//! the start and the vector of offsets stay here. A match that the native
 //! code does not cover, such as a partial one, runs in the engine of the
 //! frames.
 //!
@@ -31,11 +32,13 @@ pub const NATIVE_NOMATCH: i32 = super::engine::MATCH_NOMATCH;
 /// Native code of a pattern. A pattern stays shareable between threads and
 /// safe across a panic with it, as it is without.
 pub trait Native: Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSafe {
-    /// One try at the start position of `at`. Returns `NATIVE_MATCH` with
-    /// the end of the match in `at.end` and the captures at the start of
-    /// the buffer, `NATIVE_NOMATCH`, or a negative error code. The
+    /// A try at the start position of `at`, and when it fails, at the ones
+    /// after it up to `at.last_start`, or up to an earlier one. Leaves the
+    /// last start that is done with in `at.start`. Returns `NATIVE_MATCH`
+    /// with the end of the match in `at.end` and the captures at the start
+    /// of the buffer, `NATIVE_NOMATCH`, or a negative error code. The
     /// captures are unset at the start of a try, and a try that fails
-    /// leaves them unset.
+    /// leaves them unset. The counters of `at` are those of its last try.
     fn attempt(&self, at: &mut Attempt<'_>) -> i32;
 }
 
@@ -82,6 +85,10 @@ pub struct Attempt<'a> {
     pub true_end: usize,
     /// The start position of the try.
     pub start: usize,
+    /// The last start position that the native code may try by itself,
+    /// before the end of the subject when it is after `start`. Up to it a
+    /// start whose code unit is not one of `Program::first()` fails.
+    pub last_start: usize,
     /// The start offset of the match, where `\G` matches.
     pub start_offset: usize,
     /// The options of the match.
@@ -172,14 +179,18 @@ impl<U: CodeUnit, D: Frames + Results<U>> FrameStack for MatcherFrames<'_, '_, U
 }
 
 impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
-    /// One try at `start` with native code, in place of `run()`. The
-    /// captures in the first `ovec_len` words of the buffer are unset.
+    /// A try at `start_match` with native code, in place of `run()`, and
+    /// tries at the starts after it up to `last_start`. `start_match` gets
+    /// the start of the last one. The captures in the first `ovec_len`
+    /// words of the buffer are unset.
     pub(crate) fn run_native(
         &mut self,
         native: &NativeCode,
         frames: &mut D::Buffer,
-        start: usize,
+        start_match: &mut usize,
+        last_start: usize,
     ) -> i32 {
+        let first_start = *start_match;
         let (re, subject) = (self.re, self.subject);
         let end = self.mb.end_subject;
         let Some(subject) = U::as_bytes(subject).and_then(|s| s.get(..end)) else {
@@ -190,7 +201,8 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let mut at = Attempt {
             subject,
             true_end: mb.true_end_subject,
-            start,
+            start: first_start,
+            last_start,
             start_offset: mb.start_offset,
             moptions: mb.moptions,
             poptions: mb.poptions,
@@ -203,7 +215,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             calls: mb.match_call_count,
             last_used: mb.last_used_ptr,
             start_used: mb.start_used_ptr,
-            end: start,
+            end: first_start,
             otop: 0,
             base: self.ovec_len,
             frames: &mut MatcherFrames {
@@ -214,6 +226,11 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let rc = native.native.attempt(&mut at);
         let (calls, last_used, start_used, eptr, otop) =
             (at.calls, at.last_used, at.start_used, at.end, at.otop);
+        let start = at.start;
+        if start < first_start || start > last_start {
+            return PCRE2_ERROR_INTERNAL;
+        }
+        *start_match = start;
         let mb = &mut self.mb;
         mb.match_call_count = calls;
         mb.last_used_ptr = last_used;

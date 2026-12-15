@@ -5,8 +5,9 @@ use std::cell::RefCell;
 use pcre2_oxide::raw::{
     compile, match_pattern, Code, CompileContext, MatchContext, MatchData, PCRE2_ANCHORED,
     PCRE2_CASELESS, PCRE2_DOLLAR_ENDONLY, PCRE2_ENDANCHORED, PCRE2_ERROR_BADOPTION,
-    PCRE2_ERROR_INTERNAL, PCRE2_NOTBOL, PCRE2_NOTEMPTY, PCRE2_NOTEMPTY_ATSTART, PCRE2_NOTEOL,
-    PCRE2_NO_AUTO_POSSESS, PCRE2_NO_JIT, PCRE2_NO_START_OPTIMIZE,
+    PCRE2_ERROR_INTERNAL, PCRE2_FIRSTLINE, PCRE2_NOTBOL, PCRE2_NOTEMPTY, PCRE2_NOTEMPTY_ATSTART,
+    PCRE2_NOTEOL, PCRE2_NO_AUTO_POSSESS, PCRE2_NO_JIT, PCRE2_NO_START_OPTIMIZE,
+    PCRE2_USE_OFFSET_LIMIT,
 };
 
 use crate::guard::Guard;
@@ -242,6 +243,108 @@ fn the_limits_stop_the_native_code_where_they_stop_the_interpreter() {
                 // With both, the order of the two checks shows.
                 mc.set_match_limit(limit);
                 same(&code, subject, 0, 0, &mc, pattern);
+            }
+        }
+    }
+}
+
+/// Patterns whose tries fail at many starts in the native code, with each
+/// kind of first code units, a minimum length and a required code unit.
+const LATE: &[&str] = &[
+    r"\w+\d",
+    r"[a-c]+\d",
+    r"(a|b)+\d",
+    "a[a-c]*9",
+    "(?i)a[a-c]*9",
+    r"(?:a|bc)+\d|xyz",
+    r"\b[a-c]+\b9",
+    r"\w*?9",
+    "(?s).+?9$",
+    "(a)?(b)?[a-c]9",
+    r"[a-c]{2}\d",
+    r"\w*",
+    r"[a-c]*$",
+    r"\G[a-c]+9",
+    "[^a]*9",
+    r"\s*9",
+];
+
+const LATE_SUBJECTS: &[&[u8]] = &[
+    b"abcabc abcabc9",
+    b"abc\nabc9",
+    b"abc\r\nabc\r\n9",
+    b"\r\n\r\n9 abc9",
+    b"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzabca zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzAbc9",
+    b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    b"9 abcab",
+    b"abca9bca",
+    b"\xff\xffabc\xff9",
+];
+
+#[test]
+fn the_starts_after_a_failed_try_match_as_in_the_interpreter() {
+    let mc = MatchContext::new();
+    for pattern in LATE {
+        for options in [
+            0,
+            PCRE2_NO_START_OPTIMIZE,
+            PCRE2_FIRSTLINE,
+            PCRE2_FIRSTLINE | PCRE2_NO_START_OPTIMIZE,
+            PCRE2_CASELESS,
+            PCRE2_ANCHORED,
+        ] {
+            for newline in NEWLINES {
+                let code = code(pattern.as_bytes(), options, newline);
+                for subject in LATE_SUBJECTS {
+                    for offset in [0, 1, 4, subject.len() - 1, subject.len()] {
+                        for moptions in [
+                            0,
+                            PCRE2_NOTEMPTY,
+                            PCRE2_NOTEMPTY_ATSTART,
+                            PCRE2_ANCHORED,
+                            PCRE2_ENDANCHORED,
+                        ] {
+                            let what = format!("{pattern} nl {newline} opt {options:#x}");
+                            same(&code, subject, offset, moptions, &mc, &what);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_offset_limit_stops_the_starts_of_the_native_code() {
+    for pattern in LATE {
+        for options in [0, PCRE2_NO_START_OPTIMIZE] {
+            let code = code(pattern.as_bytes(), options | PCRE2_USE_OFFSET_LIMIT, 2);
+            for subject in LATE_SUBJECTS {
+                for limit in 0..=subject.len() {
+                    let mut mc = MatchContext::new();
+                    mc.set_offset_limit(limit);
+                    same(&code, subject, 0, 0, &mc, pattern);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn each_start_of_the_native_code_has_the_whole_limits() {
+    // The last tries take the most steps, so a limit stops a late one.
+    for subject in [&b"a b ab c abc abcabcabc"[..], b"a ab abcabc9 abcabcabcabc"] {
+        for pattern in LATE {
+            for options in [0, PCRE2_NO_START_OPTIMIZE | PCRE2_NO_AUTO_POSSESS] {
+                let code = code(pattern.as_bytes(), options, 2);
+                for limit in 0..40 {
+                    let mut mc = MatchContext::new();
+                    mc.set_match_limit(limit);
+                    same(&code, subject, 0, 0, &mc, pattern);
+                    let mut mc = MatchContext::new();
+                    mc.set_depth_limit(limit);
+                    same(&code, subject, 0, 0, &mc, pattern);
+                }
             }
         }
     }

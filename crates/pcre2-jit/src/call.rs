@@ -1,6 +1,6 @@
 //! The call into the native code of a pattern and the call back from it.
 //!
-//! A try passes the native code one `Ctx`, which has what the code reads
+//! A call passes the native code one `Ctx`, which has what the code reads
 //! and the counters it writes back. The code calls back into Rust only to
 //! make room in the buffer of the frames.
 
@@ -36,7 +36,8 @@ pub(crate) const F_END_ANCHORED: u64 = 16;
 /// Returns 0, or the error that ends the match.
 pub(crate) type Room = extern "C" fn(*mut Ctx, usize, usize) -> i32;
 
-/// What a try passes to the native code. Every field is a word, so the
+/// What a call passes to the native code, and the state of its try that the
+/// code rarely needs, which leaves the registers to the rest. Every field is a word, so the
 /// offsets are the same on every target.
 #[repr(C)]
 pub(crate) struct Ctx {
@@ -45,11 +46,16 @@ pub(crate) struct Ctx {
     pub subject: *const u8,
     pub len: usize,
     pub true_end: usize,
+    /// The start of the first try, and on return the last start that is done
+    /// with.
     pub start: usize,
+    /// The last start that the code may try.
+    pub last_start: usize,
     pub start_offset: usize,
     /// The character tables of the pattern.
     pub tables: *const u8,
-    /// The bitmaps of the classes, 32 bytes each.
+    /// The bitmaps of the classes, 32 bytes each, and after them the one of
+    /// the first code units.
     pub classes: *const u8,
     /// The buffer of the frames and its ready words. The code reads both
     /// again after each call of `room`.
@@ -72,6 +78,14 @@ pub(crate) struct Ctx {
     /// The end of a match and the words of its captures that are set.
     pub end: usize,
     pub otop: usize,
+    /// The points on the buffer.
+    pub depth: usize,
+    /// The record of the innermost group, or `usize::MAX`.
+    pub group: usize,
+    /// The words of the point that backtracking popped.
+    pub rec_eptr: usize,
+    pub rec_aux: usize,
+    pub rec_group: usize,
     pub room: Room,
     /// The `Attempt` of the try, for `room`.
     pub attempt: *mut c_void,
@@ -89,6 +103,7 @@ pub(crate) mod off {
     pub const LEN: i32 = at(offset_of!(Ctx, len));
     pub const TRUE_END: i32 = at(offset_of!(Ctx, true_end));
     pub const START: i32 = at(offset_of!(Ctx, start));
+    pub const LAST_START: i32 = at(offset_of!(Ctx, last_start));
     pub const START_OFFSET: i32 = at(offset_of!(Ctx, start_offset));
     pub const TABLES: i32 = at(offset_of!(Ctx, tables));
     pub const CLASSES: i32 = at(offset_of!(Ctx, classes));
@@ -104,6 +119,11 @@ pub(crate) mod off {
     pub const START_USED: i32 = at(offset_of!(Ctx, start_used));
     pub const END: i32 = at(offset_of!(Ctx, end));
     pub const OTOP: i32 = at(offset_of!(Ctx, otop));
+    pub const DEPTH: i32 = at(offset_of!(Ctx, depth));
+    pub const GROUP: i32 = at(offset_of!(Ctx, group));
+    pub const REC_EPTR: i32 = at(offset_of!(Ctx, rec_eptr));
+    pub const REC_AUX: i32 = at(offset_of!(Ctx, rec_aux));
+    pub const REC_GROUP: i32 = at(offset_of!(Ctx, rec_group));
     pub const ROOM: i32 = at(offset_of!(Ctx, room));
 }
 
@@ -154,6 +174,7 @@ impl Native for JitCode {
             len: at.subject.len(),
             true_end: at.true_end,
             start: at.start,
+            last_start: at.last_start,
             start_offset: at.start_offset,
             tables: at.tables.as_ptr(),
             classes: self.classes.as_ptr().cast(),
@@ -169,6 +190,11 @@ impl Native for JitCode {
             start_used: at.start_used,
             end: at.start,
             otop: 0,
+            depth: 0,
+            group: usize::MAX,
+            rec_eptr: 0,
+            rec_aux: 0,
+            rec_group: 0,
             room,
             attempt: ptr::from_mut(at).cast(),
         };
@@ -186,6 +212,7 @@ impl Native for JitCode {
         let Ok(calls) = u32::try_from(ctx.calls) else {
             return PCRE2_ERROR_INTERNAL;
         };
+        at.start = ctx.start;
         at.calls = calls;
         at.last_used = ctx.last_used;
         at.start_used = ctx.start_used;

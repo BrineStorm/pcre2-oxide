@@ -11,6 +11,7 @@ use crate::code_unit::CodeUnit;
 use crate::compile::RealCode;
 use crate::consts::*;
 use crate::internal::*;
+use crate::r#match::StartUnits;
 use crate::reader;
 
 /// No instruction, such as the next branch after the last one.
@@ -157,9 +158,22 @@ pub enum Inst {
     },
 }
 
+/// The code units that can start a match, as the optimizations of the
+/// start know them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FirstUnits {
+    /// Nothing is known, or the optimizations are off.
+    Any,
+    /// One code unit, in its two cases.
+    Unit(u8, u8),
+    /// The code units of a bitmap.
+    Map([u8; 32]),
+}
+
 /// The decoded code of a pattern.
 #[derive(Clone, Debug)]
 pub struct Program {
+    first: FirstUnits,
     insts: Vec<Inst>,
     classes: Vec<[u8; 32]>,
     fit: Fit,
@@ -235,6 +249,7 @@ impl Program {
         };
 
         let mut prog = Program {
+            first: StartUnits::of(*re, false, false).program(re.header),
             insts: Vec::with_capacity(starts.len()),
             classes: Vec::new(),
             fit,
@@ -344,6 +359,11 @@ impl Program {
     /// The bitmaps of the classes, a bit for each character.
     pub fn classes(&self) -> &[[u8; 32]] {
         &self.classes
+    }
+
+    /// The code units that can start a match.
+    pub fn first(&self) -> FirstUnits {
+        self.first
     }
 
     /// What the program takes from its pattern.

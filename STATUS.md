@@ -88,7 +88,7 @@ is 0.1.3, which follows 10.50.
 
 Native code for the common patterns of 8 bits, in the crate `pcre2-oxide-jit` on Cranelift:
 
-1. Done. The program of a pattern, and the hook through which native code runs each try.
+1. Done. The program of a pattern, and the hook through which native code runs the tries.
 2. Done. The crate, its executable memory and `JitExt`. The pages for AArch64 build
    but run on no machine of the tests yet.
 3. Done. Code for single characters, classes, anchors, `\b`, the branches of the whole
@@ -106,10 +106,13 @@ Native code for the common patterns of 8 bits, in the crate `pcre2-oxide-jit` on
    access, and a debug build checks the bounds inside the native code. The last quarter of
    `fuzz.yml` and the libFuzzer target `jit` do the same on Linux.
 8. Done. `crates/pcre2-jit/examples/jit_race.rs` times the port and the original, each with
-   and without native code. Repeated groups run up to three times faster than on the
-   interpreter, and most other patterns gain nothing. The JIT of the original is about four
-   times faster. Half of the time of a try goes to the way into the native code, and a
-   pattern takes 0.3 to 2 ms to compile, about half of it in the register allocator.
+   and without native code.
+9. Done. Native code goes from one start position to the next by itself and skips the ones
+   whose first code unit cannot start a match. On the geometric mean of the patterns of
+   `jit_race` a match takes 0.73 of the time of the interpreter, and repeated groups take
+   0.2 to 0.4. Patterns that match at their first start and greedy `.*` are up to 1.5 times
+   slower. The JIT of the original is about three times faster. A pattern takes 0.3 to
+   1.3 ms to compile, most of it in Cranelift.
 
 Every step ends with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
 `cargo deny check`, `cargo test` and `maint/original_memory.py --check` on the release build of `pcre2.dll`, and

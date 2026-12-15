@@ -133,18 +133,23 @@ impl Emitter<'_, '_> {
                 if usize::from(n) >= self.prog.classes().len() {
                     return None;
                 }
-                let byte = self.b.ins().ushr_imm_u(unit, 3);
-                let addr = self.b.ins().iadd(self.e.classes, byte);
-                let map =
-                    self.b
-                        .ins()
-                        .uload8(I64, MemFlagsData::trusted(), addr, 32 * i32::from(n));
-                let bit = self.b.ins().band_imm_u(unit, 7);
-                let map = self.b.ins().ushr(map, bit);
-                let set = self.b.ins().band_imm_u(map, 1);
-                self.b.ins().icmp_imm_u(IntCC::NotEqual, set, 0)
+                self.in_map(usize::from(n), unit)
             }
         })
+    }
+
+    /// Whether a code unit is in a bitmap of the `Ctx`.
+    pub(super) fn in_map(&mut self, n: usize, unit: Value) -> Value {
+        let byte = self.b.ins().ushr_imm_u(unit, 3);
+        let addr = self.b.ins().iadd(self.e.classes, byte);
+        let map = self
+            .b
+            .ins()
+            .uload8(I64, MemFlagsData::trusted(), addr, 32 * n as i32);
+        let bit = self.b.ins().band_imm_u(unit, 7);
+        let map = self.b.ins().ushr(map, bit);
+        let set = self.b.ins().band_imm_u(map, 1);
+        self.b.ins().icmp_imm_u(IntCC::NotEqual, set, 0)
     }
 
     /// The length of the newline at `eptr`, or 0, `IS_NEWLINE`. The newline

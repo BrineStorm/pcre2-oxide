@@ -26,6 +26,13 @@ pub(crate) struct Newline {
 }
 
 impl Newline {
+    /// Whether CRLF is a newline, over which the start of a match steps as
+    /// one, `pcre2_match()`.
+    #[inline(always)]
+    pub(crate) fn may_be_crlf(&self) -> bool {
+        self.nltype == NLTYPE_ANY || self.nltype == NLTYPE_ANYCRLF || self.nllen == 2
+    }
+
     /// The form of a newline convention, one of the `PCRE2_NEWLINE_`
     /// values, or `None` for another value. The setup at the start of
     /// `pcre2_compile()`, `pcre2_match()` and `pcre2_dfa_match()`.

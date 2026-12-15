@@ -1,6 +1,8 @@
-//! The IR of one try of a match, made from the instructions of a program.
+//! The IR of the tries of a match, made from the instructions of a program.
 //!
-//! The function runs the instructions in the order of `match()` in
+//! When a try fails, the function looks for the next start whose code unit
+//! can start a match and tries there, up to the last start of the `Ctx`. A
+//! try runs the instructions in the order of `match()` in
 //! pcre2_match.c. Each instruction is a block, and the state of the try
 //! lives in variables of the builder. A backtracking point is a record of
 //! four words in the buffer of the frames: the position, a word for the
@@ -31,7 +33,7 @@ use cranelift_codegen::ir::{
 };
 use cranelift_codegen::isa::OwnedTargetIsa;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
-use pcre2_oxide::raw::internal::{Inst, Program, NATIVE_MATCH, NATIVE_NOMATCH};
+use pcre2_oxide::raw::internal::{FirstUnits, Inst, Program, NATIVE_MATCH, NATIVE_NOMATCH};
 use pcre2_oxide::raw::{PCRE2_ERROR_DEPTHLIMIT, PCRE2_ERROR_INTERNAL, PCRE2_ERROR_MATCHLIMIT};
 
 pub(crate) use self::char::Newline;
@@ -44,6 +46,11 @@ const MAX_INSTS: usize = 1000;
 
 /// The trap of an access outside the subject or the buffer.
 const OUTSIDE: TrapCode = TrapCode::unwrap_user(1);
+
+/// The starts that the native code looks at for a pattern with one first
+/// code unit before it leaves the search to Rust, which finds a rare code
+/// unit faster.
+const NEAR_STARTS: i64 = 32;
 
 /// Where a backtracking point goes on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -67,30 +74,41 @@ enum Resume {
     RepClass(u32),
 }
 
+/// Where a word of the state of a try lives.
+#[derive(Clone, Copy)]
+enum Place {
+    Var(Variable),
+    /// The field of the `Ctx` at an offset. Every variable is live in
+    /// nearly every block, which costs the register allocator much time.
+    Ctx(i32),
+}
+
 /// The state of a try.
 struct Vars {
+    /// The start of the try.
+    start: Place,
     /// The position in the subject.
-    eptr: Variable,
+    eptr: Place,
     /// The words of the buffer in use, the captures and the records.
-    top: Variable,
+    top: Place,
     /// The points on the buffer.
-    depth: Variable,
-    calls: Variable,
+    depth: Place,
+    calls: Place,
     /// The furthest and the earliest positions that the try looked at.
-    last_used: Variable,
-    start_used: Variable,
+    last_used: Place,
+    start_used: Place,
     /// The words of the captures that are set.
-    otop: Variable,
+    otop: Place,
     /// The record of the innermost group.
-    group: Variable,
+    group: Place,
     /// The buffer and its ready words, which change on a call of `room`.
-    buf: Variable,
-    cap: Variable,
-    hot_limit: Variable,
+    buf: Place,
+    cap: Place,
+    hot_limit: Place,
     /// The words of the point that backtracking popped.
-    rec_eptr: Variable,
-    rec_aux: Variable,
-    rec_group: Variable,
+    rec_eptr: Place,
+    rec_aux: Place,
+    rec_group: Place,
 }
 
 /// Values that the entry block loads from the `Ctx`. The entry block comes
@@ -100,7 +118,6 @@ struct Entry {
     subject: Value,
     len: Value,
     true_end: Value,
-    start: Value,
     start_offset: Value,
     tables: Value,
     classes: Value,
@@ -122,7 +139,7 @@ struct Emitter<'p, 'f> {
     fail: Block,
     /// Pops the last record.
     back: Block,
-    /// Writes the counters back to the `Ctx` and returns its argument.
+    /// Returns its argument.
     exit: Block,
     /// The blocks of resumption in the order of their numbers.
     resumes: Vec<(Resume, Block)>,
@@ -158,7 +175,6 @@ pub(crate) fn function(isa: &OwnedTargetIsa, prog: &Program, newline: Newline) -
         subject: load(off::SUBJECT),
         len: load(off::LEN),
         true_end: load(off::TRUE_END),
-        start: load(off::START),
         start_offset: load(off::START_OFFSET),
         tables: load(off::TABLES),
         classes: load(off::CLASSES),
@@ -167,22 +183,23 @@ pub(crate) fn function(isa: &OwnedTargetIsa, prog: &Program, newline: Newline) -
         depth_limit: load(off::DEPTH_LIMIT),
         flags: load(off::FLAGS),
     };
-    let mut var = || b.declare_var(I64);
+    let mut var = || Place::Var(b.declare_var(I64));
     let v = Vars {
+        start: Place::Ctx(off::START),
         eptr: var(),
         top: var(),
-        depth: var(),
-        calls: var(),
-        last_used: var(),
-        start_used: var(),
-        otop: var(),
-        group: var(),
+        depth: Place::Ctx(off::DEPTH),
+        calls: Place::Ctx(off::CALLS),
+        last_used: Place::Ctx(off::LAST_USED),
+        start_used: Place::Ctx(off::START_USED),
+        otop: Place::Ctx(off::OTOP),
+        group: Place::Ctx(off::GROUP),
         buf: var(),
-        cap: var(),
-        hot_limit: var(),
-        rec_eptr: var(),
-        rec_aux: var(),
-        rec_group: var(),
+        cap: Place::Ctx(off::CAP),
+        hot_limit: Place::Ctx(off::HOT_LIMIT),
+        rec_eptr: Place::Ctx(off::REC_EPTR),
+        rec_aux: Place::Ctx(off::REC_AUX),
+        rec_group: Place::Ctx(off::REC_GROUP),
     };
     let blocks = insts.iter().map(|_| b.create_block()).collect();
     let (fail, back, exit) = (b.create_block(), b.create_block(), b.create_block());
@@ -218,12 +235,18 @@ impl Emitter<'_, '_> {
         self.b.ins().iconst(I64, n)
     }
 
-    fn get(&mut self, var: Variable) -> Value {
-        self.b.use_var(var)
+    fn get(&mut self, from: Place) -> Value {
+        match from {
+            Place::Var(var) => self.b.use_var(var),
+            Place::Ctx(at) => self.ctx_load(at),
+        }
     }
 
-    fn set(&mut self, var: Variable, value: Value) {
-        self.b.def_var(var, value);
+    fn set(&mut self, to: Place, value: Value) {
+        match to {
+            Place::Var(var) => self.b.def_var(var, value),
+            Place::Ctx(at) => self.ctx_store(value, at),
+        }
     }
 
     fn ctx_load(&mut self, at: i32) -> Value {
@@ -297,30 +320,14 @@ impl Emitter<'_, '_> {
         self.b.ins().iadd(buf, bytes)
     }
 
-    /// The state at the start of a try, and its first frame, which counts
-    /// as `NEW_FRAME` does without `MATCH_RECURSE`.
+    /// The state at the start of the first try, of which the `Ctx` has the
+    /// rest, and its first frame, which
+    /// counts as `NEW_FRAME` does without `MATCH_RECURSE`.
     fn entry(&mut self) -> Option<()> {
-        self.set(self.v.eptr, self.e.start);
+        let start = self.get(self.v.start);
+        self.set(self.v.eptr, start);
         self.set(self.v.top, self.e.base);
-        let zero = self.int(0);
-        let none = self.int(-1);
-        self.set(self.v.depth, zero);
-        self.set(self.v.otop, zero);
-        self.set(self.v.group, none);
-        for (var, at) in [
-            (self.v.calls, off::CALLS),
-            (self.v.last_used, off::LAST_USED),
-            (self.v.start_used, off::START_USED),
-            (self.v.buf, off::BUF),
-            (self.v.cap, off::CAP),
-            (self.v.hot_limit, off::HOT_LIMIT),
-        ] {
-            let value = self.ctx_load(at);
-            self.set(var, value);
-        }
-        for var in [self.v.rec_eptr, self.v.rec_aux, self.v.rec_group] {
-            self.set(var, zero);
-        }
+        self.reload_buffer();
 
         let calls = self.get(self.v.calls);
         let over = self
@@ -412,14 +419,8 @@ impl Emitter<'_, '_> {
 
     /// The buffer after a call of `room`, which may move it.
     fn reload_buffer(&mut self) {
-        for (var, at) in [
-            (self.v.buf, off::BUF),
-            (self.v.cap, off::CAP),
-            (self.v.hot_limit, off::HOT_LIMIT),
-        ] {
-            let value = self.ctx_load(at);
-            self.set(var, value);
-        }
+        let buf = self.ctx_load(off::BUF);
+        self.set(self.v.buf, buf);
     }
 
     /// The match limit, and the depth limit when the depth has reached
@@ -477,7 +478,8 @@ impl Emitter<'_, '_> {
     /// `OP_END`, as `end()` of the interpreter has it.
     fn end(&mut self) {
         let eptr = self.get(self.v.eptr);
-        let empty = self.b.ins().icmp(IntCC::Equal, eptr, self.e.start);
+        let start = self.get(self.v.start);
+        let empty = self.b.ins().icmp(IntCC::Equal, eptr, start);
         let refused = self.flag(F_EMPTY_FAILS);
         let empty_refused = self.b.ins().band(empty, refused);
         self.fail_if(empty_refused, eptr);
@@ -485,9 +487,7 @@ impl Emitter<'_, '_> {
         let anchored = self.flag(F_END_ANCHORED);
         let short_anchored = self.b.ins().band(short, anchored);
         self.fail_if(short_anchored, eptr);
-        let otop = self.get(self.v.otop);
         self.ctx_store(eptr, off::END);
-        self.ctx_store(otop, off::OTOP);
         self.exit_with(NATIVE_MATCH);
     }
 
@@ -509,8 +509,8 @@ impl Emitter<'_, '_> {
             .b
             .ins()
             .icmp(IntCC::UnsignedLessThanOrEqual, top, self.e.base);
-        let nomatch = self.b.ins().iconst(I32, i64::from(NATIVE_NOMATCH));
-        self.branch_if(empty, self.exit, &[BlockArg::Value(nomatch)]);
+        let failed = self.b.create_block();
+        self.branch_if(empty, failed, &[]);
         let top = self.b.ins().iadd_imm_s(top, -(REC as i64));
         self.set(self.v.top, top);
         let addr = self.word(top, REC);
@@ -566,18 +566,81 @@ impl Emitter<'_, '_> {
         let number = self.b.block_params(dispatch)[0];
         self.b.ins().br_table(number, table);
 
-        // The counters go back to the `Ctx`.
+        self.b.switch_to_block(failed);
+        self.next_try()?;
+
         self.b.switch_to_block(self.exit);
         let rc = self.b.block_params(self.exit)[0];
-        for (var, at) in [
-            (self.v.calls, off::CALLS),
-            (self.v.last_used, off::LAST_USED),
-            (self.v.start_used, off::START_USED),
-        ] {
-            let value = self.get(var);
-            self.ctx_store(value, at);
-        }
         self.b.ins().return_(&[rc]);
+        Some(())
+    }
+
+    /// The next start after a try that failed, and the state of its try. The
+    /// captures are unset again and the depth is 0, as every record was
+    /// popped. The first frame needs no check, as the limits let the one of
+    /// the first try pass.
+    fn next_try(&mut self) -> Option<()> {
+        let done = self.get(self.v.start);
+        let mut last = self.ctx_load(off::LAST_START);
+        let first = self.prog.first();
+        if let FirstUnits::Unit(..) = first {
+            let near = self.b.ins().iadd_imm_s(done, NEAR_STARTS);
+            last = self.b.ins().umin(last, near);
+        }
+        let (look, begin) = (self.b.create_block(), self.b.create_block());
+        self.b.append_block_param(look, I64);
+        self.b.ins().jump(look, &[BlockArg::Value(done)]);
+
+        // The starts up to the parameter of the block are done with.
+        self.b.switch_to_block(look);
+        let done = self.b.block_params(look)[0];
+        self.set(self.v.start, done);
+        let no_more = self
+            .b
+            .ins()
+            .icmp(IntCC::UnsignedGreaterThanOrEqual, done, last);
+        self.exit_if(no_more, NATIVE_NOMATCH);
+        let start = self.b.ins().iadd_imm_s(done, 1);
+        let can_start = match first {
+            FirstUnits::Any => None,
+            FirstUnits::Unit(a, b) => {
+                let unit = self.unit(start);
+                let is_a = self.b.ins().icmp_imm_u(IntCC::Equal, unit, i64::from(a));
+                Some(if a == b {
+                    is_a
+                } else {
+                    let is_b = self.b.ins().icmp_imm_u(IntCC::Equal, unit, i64::from(b));
+                    self.b.ins().bor(is_a, is_b)
+                })
+            }
+            FirstUnits::Map(_) => {
+                let unit = self.unit(start);
+                Some(self.in_map(self.prog.classes().len(), unit))
+            }
+        };
+        match can_start {
+            Some(ok) => {
+                let again = [BlockArg::Value(start)];
+                self.b.ins().brif(ok, begin, &[], look, &again);
+            }
+            None => {
+                self.b.ins().jump(begin, &[]);
+            }
+        }
+
+        self.b.switch_to_block(begin);
+        for var in [
+            self.v.start,
+            self.v.eptr,
+            self.v.last_used,
+            self.v.start_used,
+        ] {
+            self.set(var, start);
+        }
+        let (one, none) = (self.int(1), self.int(-1));
+        self.set(self.v.calls, one);
+        self.set(self.v.group, none);
+        self.b.ins().jump(*self.blocks.first()?, &[]);
         Some(())
     }
 

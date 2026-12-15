@@ -6,15 +6,15 @@
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use pcre2_oxide::raw::internal::{
     Attempt, Inst, Item, Native, NativeCode, Program, NATIVE_MATCH, NATIVE_NOMATCH, NONE,
 };
 use pcre2_oxide::raw::{
-    compile, match_pattern, Code, MatchContext, MatchData, PCRE2_ERROR_HEAPLIMIT,
-    PCRE2_ERROR_MATCHLIMIT, PCRE2_ERROR_NOMATCH, PCRE2_ERROR_PARTIAL, PCRE2_NO_JIT,
-    PCRE2_NO_START_OPTIMIZE, PCRE2_PARTIAL_HARD, PCRE2_UNSET,
+    compile, match_pattern, Code, MatchContext, MatchData, PCRE2_ANCHORED, PCRE2_ERROR_HEAPLIMIT,
+    PCRE2_ERROR_MATCHLIMIT, PCRE2_ERROR_NOMATCH, PCRE2_ERROR_PARTIAL, PCRE2_FIRSTLINE,
+    PCRE2_NOTEMPTY_ATSTART, PCRE2_NO_JIT, PCRE2_NO_START_OPTIMIZE, PCRE2_PARTIAL_HARD, PCRE2_UNSET,
 };
 
 use crate::matching::bytes;
@@ -142,29 +142,65 @@ fn a_match_runs_its_tries_in_the_native_code() {
     );
 }
 
+/// Notes the starts that each call may try, and tries none of them.
+struct Starts(Arc<Mutex<Vec<(usize, usize)>>>);
+
+impl Native for Starts {
+    fn attempt(&self, at: &mut Attempt<'_>) -> i32 {
+        self.0.lock().unwrap().push((at.start, at.last_start));
+        at.start = at.last_start;
+        NATIVE_NOMATCH
+    }
+}
+
+/// The starts of the calls of the native code in a match, which fails.
+fn starts(pattern: &str, options: u32, subject: &[u8], moptions: u32) -> Vec<(usize, usize)> {
+    let code = compile(pattern.as_bytes(), options, None).unwrap();
+    let prog = Program::build(&code.real_code()).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    assert!(code.set_native(NativeCode::new(&prog, Box::new(Starts(seen.clone())))));
+    let mut data = MatchData::from_pattern(&code);
+    let rc = match_pattern(&code, subject, 0, moptions, &mut data, None);
+    assert_eq!(rc, PCRE2_ERROR_NOMATCH);
+    let seen = seen.lock().unwrap().clone();
+    seen
+}
+
+#[test]
+fn the_native_code_gets_the_starts_that_it_may_try_by_itself() {
+    let no_opt = PCRE2_NO_START_OPTIMIZE;
+    // All the starts but the one at the end of the subject.
+    assert_eq!(starts(r"\w*\d", no_opt, b"abcdef", 0), [(0, 5), (6, 6)]);
+    // The minimum length of 3.
+    assert_eq!(starts(r"\w\w\d", 0, b"abcdef", 0), [(0, 3)]);
+    // The required code unit, after the first one or at the start.
+    assert_eq!(starts(r"a\w*9", 0, b"aaa9aa", 0), [(0, 2)]);
+    assert_eq!(starts(r"\w*9", 0, b"aaa9aa", 0), [(0, 3)]);
+    // One start at a time.
+    assert_eq!(
+        starts(r"\w+\d", PCRE2_FIRSTLINE, b"abc", 0),
+        [(0, 0), (1, 1)]
+    );
+    assert_eq!(starts(r"\w+\d", 0, b"abc", PCRE2_ANCHORED), [(0, 0)]);
+    let at_start = starts(r"\w*\d", no_opt, b"abc", PCRE2_NOTEMPTY_ATSTART);
+    assert_eq!(at_start, [(0, 0), (1, 2), (3, 3)]);
+}
+
 #[test]
 fn the_native_code_gets_the_limits_of_the_match() {
     let (code, calls) = with_literal("ab", PCRE2_NO_START_OPTIMIZE, "ab", 0);
     let mut data = MatchData::from_pattern(&code);
     let mut context = MatchContext::new();
-    // Each try counts from 0. The tries at "x" fail before the native
-    // code, and with a limit of 1 the second frame of each one stops the
-    // match, as in the original.
+    // Each try counts from 0, so a limit of 1 lets all five pass.
     context.set_match_limit(1);
     let rc = match_pattern(&code, b"xxxxab", 0, 0, &mut data, Some(&context));
-    assert_eq!(
-        (rc, calls.load(Ordering::Relaxed)),
-        (PCRE2_ERROR_MATCHLIMIT, 0)
-    );
-    context.set_match_limit(2);
-    let rc = match_pattern(&code, b"xxxxab", 0, 0, &mut data, Some(&context));
-    assert_eq!((rc, calls.load(Ordering::Relaxed)), (1, 1));
+    assert_eq!((rc, calls.load(Ordering::Relaxed)), (1, 5));
     // The native code gets the limit.
     context.set_match_limit(0);
     let rc = match_pattern(&code, b"ab", 0, 0, &mut data, Some(&context));
     assert_eq!(
         (rc, calls.load(Ordering::Relaxed)),
-        (PCRE2_ERROR_MATCHLIMIT, 2)
+        (PCRE2_ERROR_MATCHLIMIT, 6)
     );
 }
 

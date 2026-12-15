@@ -34,6 +34,7 @@ use crate::utf::UtfError;
 use engine::*;
 use frame::unset_captures;
 use hot::{first_look, FirstLook};
+use program::FirstUnits;
 
 /// The options that a match accepts, `PUBLIC_MATCH_OPTIONS`.
 pub const PUBLIC_MATCH_OPTIONS: u32 = PCRE2_ANCHORED
@@ -517,6 +518,11 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         Some(prepared) => prepared.units,
         None => StartUnits::of(re, utf, ucp),
     };
+    // Native code tries its branches faster than a look rules them out. The
+    // look still pays where a first code unit brings the search here.
+    if native.is_some() && units.first.is_none() {
+        matcher.first_look = FirstLook::No;
+    }
     let mut req_cu_ptr = None;
     let mut start_partial;
     let mut match_partial;
@@ -578,7 +584,20 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             // whichever code would run it.
             rc = match (start.result(), native) {
                 (Some(rc), _) => rc,
-                (None, Some(native)) => matcher.run_native(native, &mut frames, start_match),
+                (None, Some(native)) => {
+                    let single = anchored
+                        || firstline
+                        || re.flags & PCRE2_HASCRORLF == 0 && matcher.mb.newline.may_be_crlf()
+                        || options & PCRE2_NOTEMPTY_ATSTART != 0 && start_match == start_offset;
+                    let last = if single {
+                        start_match
+                    } else {
+                        units
+                            .same_until(&at, start_match, req_cu_ptr)
+                            .min(bumpalong_limit)
+                    };
+                    matcher.run_native(native, &mut frames, &mut start_match, last)
+                }
                 (None, None) => matcher.run(&mut frames, start_match, start),
             };
 
@@ -636,7 +655,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
                 && start_match < end_subject
                 && subject[start_match].to_u32() == 0x0a
                 && re.flags & PCRE2_HASCRORLF == 0
-                && (nl.nltype == NLTYPE_ANY || nl.nltype == NLTYPE_ANYCRLF || nl.nllen == 2)
+                && nl.may_be_crlf()
             {
                 start_match += 1;
             }
@@ -960,6 +979,46 @@ impl<'a> StartUnits<'a> {
             }
         }
         true
+    }
+
+    /// The last start up to which `may_match()` gives the answer that it
+    /// gave for `start`, and `skip()` goes by the first code unit alone.
+    /// Native code tries the starts up to it by itself. The start at the
+    /// end of the subject is left out, as it has no code unit.
+    fn same_until<U: CodeUnit>(
+        &self,
+        matcher: &StartSubject<U>,
+        start: usize,
+        req_cu_ptr: Option<usize>,
+    ) -> usize {
+        let end = matcher.end_subject;
+        let mut last = end.saturating_sub(1);
+        if matcher.re.optimization_flags & PCRE2_OPTIM_START_OPTIMIZE != 0 {
+            if self.startline {
+                return start;
+            }
+            last = last.min(end.saturating_sub(usize::from(matcher.re.minlength)));
+            if self.required.is_some() {
+                last = last.min(match req_cu_ptr {
+                    Some(found) => found.saturating_sub(usize::from(self.first.is_some())),
+                    // The subject is too long for a search.
+                    None => end.saturating_sub(REQ_CU_MAX * 1000),
+                });
+            }
+        }
+        last.max(start)
+    }
+
+    /// The first code units for the program of a pattern.
+    fn program(&self, re: &Header) -> FirstUnits {
+        if re.optimization_flags & PCRE2_OPTIM_START_OPTIMIZE == 0 {
+            return FirstUnits::Any;
+        }
+        match (self.first, self.start_bits) {
+            (Some((cu, cu2)), _) => FirstUnits::Unit(cu as u8, cu2 as u8),
+            (None, Some(bits)) => FirstUnits::Map(*bits),
+            (None, None) => FirstUnits::Any,
+        }
     }
 }
 
