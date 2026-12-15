@@ -27,7 +27,7 @@ use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::types::{I32, I64};
 use cranelift_codegen::ir::{
     AbiParam, Block, BlockArg, Function, InstBuilder, JumpTableData, MemFlagsData, SigRef,
-    Signature, UserFuncName, Value,
+    Signature, TrapCode, UserFuncName, Value,
 };
 use cranelift_codegen::isa::OwnedTargetIsa;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
@@ -41,6 +41,9 @@ use crate::call::{off, F_EMPTY_FAILS, F_END_ANCHORED, REC};
 /// Cranelift grows faster than the size of the function, and a larger
 /// program stays on the interpreter.
 const MAX_INSTS: usize = 1000;
+
+/// The trap of an access outside the subject or the buffer.
+const OUTSIDE: TrapCode = TrapCode::unwrap_user(1);
 
 /// Where a backtracking point goes on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -269,8 +272,26 @@ impl Emitter<'_, '_> {
         self.b.ins().jump(self.exit, &[BlockArg::Value(rc)]);
     }
 
-    /// The address of the word `at` of the buffer.
-    fn word(&mut self, at: Value) -> Value {
+    /// In a debug build, stops the program when `count` units from `at` are
+    /// not below `end`. The fuzzers look for such a stop.
+    fn check_inside(&mut self, at: Value, count: i64, end: Value) {
+        if !cfg!(debug_assertions) {
+            return;
+        }
+        // Two tests, as `at + count` can wrap.
+        let outside = IntCC::UnsignedGreaterThanOrEqual;
+        let first = self.b.ins().icmp(outside, at, end);
+        let last = self.b.ins().iadd_imm_s(at, count - 1);
+        let last = self.b.ins().icmp(outside, last, end);
+        let bad = self.b.ins().bor(first, last);
+        self.b.ins().trapnz(bad, OUTSIDE);
+    }
+
+    /// The address of the word `at` of the buffer, from which the code
+    /// reads or writes `count` words.
+    fn word(&mut self, at: Value, count: usize) -> Value {
+        let cap = self.get(self.v.cap);
+        self.check_inside(at, count as i64, cap);
         let buf = self.get(self.v.buf);
         let bytes = self.b.ins().ishl_imm_u(at, 3);
         self.b.ins().iadd(buf, bytes)
@@ -379,7 +400,7 @@ impl Emitter<'_, '_> {
         let calls = self.get(self.v.calls);
         let calls = self.b.ins().iadd_imm_s(calls, 1);
         self.set(self.v.calls, calls);
-        let addr = self.word(top);
+        let addr = self.word(top, REC);
         let tag = self.int(tag);
         for (k, value) in [eptr, aux, group, tag].into_iter().enumerate() {
             self.b
@@ -492,7 +513,7 @@ impl Emitter<'_, '_> {
         self.branch_if(empty, self.exit, &[BlockArg::Value(nomatch)]);
         let top = self.b.ins().iadd_imm_s(top, -(REC as i64));
         self.set(self.v.top, top);
-        let addr = self.word(top);
+        let addr = self.word(top, REC);
         let [eptr, aux, group, tag] =
             [0, 8, 16, 24].map(|at| self.b.ins().load(I64, MemFlagsData::trusted(), addr, at));
         let (restore, point) = (self.b.create_block(), self.b.create_block());
@@ -501,7 +522,7 @@ impl Emitter<'_, '_> {
 
         self.b.switch_to_block(restore);
         let slot = self.b.ins().ushr_imm_u(tag, 1);
-        let addr = self.word(slot);
+        let addr = self.word(slot, 2);
         self.b.ins().store(MemFlagsData::trusted(), eptr, addr, 0);
         self.b.ins().store(MemFlagsData::trusted(), aux, addr, 8);
         self.set(self.v.otop, group);

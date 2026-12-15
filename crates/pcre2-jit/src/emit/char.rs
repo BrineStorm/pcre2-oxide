@@ -59,6 +59,7 @@ fn advance_one(item: Item) -> i64 {
 impl Emitter<'_, '_> {
     /// The code unit at a position that is inside the subject.
     pub(super) fn unit(&mut self, at: Value) -> Value {
+        self.check_inside(at, 1, self.e.true_end);
         let addr = self.b.ins().iadd(self.e.subject, at);
         self.b.ins().uload8(I64, MemFlagsData::trusted(), addr, 0)
     }

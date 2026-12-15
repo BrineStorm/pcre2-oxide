@@ -11,6 +11,11 @@ repository = "https://github.com/BrineStorm/pcre2-oxide"
 [profile.dev]
 debug = "line-tables-only"
 
+# Cranelift without optimization takes most of the time of the tests and of
+# the fuzzer with native code. Its assertions stay on.
+[profile.dev.package."*"]
+opt-level = 1
+
 # One unit of code generation with link-time optimization lets the
 # compiler inline the engine across the crates, which the speed of
 # matching depends on.

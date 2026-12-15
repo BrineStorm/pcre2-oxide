@@ -2,12 +2,14 @@
 """Compares the port with the original on random patterns and subjects.
 
 Usage: fuzz.py <libpcre2-8 shared library> [--batches N] [--minutes M] [--seed S]
-               [--now] [--always] [--busy]
+               [--now] [--always] [--busy] [--jit]
 
 --now starts at once in quiet hours and keeps on until they end. Later quiet
 hours are kept. --always works through all quiet hours. --minutes stops
 after the first batch that ends past M minutes. --busy runs the batches one
-after another at normal priority, as on a machine of CI.
+after another at normal priority, as on a machine of CI. --jit gives the
+patterns native code, compares it with the interpreter too, and makes most
+patterns from the parts that the code generator covers.
 
 The library is a DLL of Windows or a shared object of Linux, and the other
 libraries of the original lie next to it with the names of their system.
@@ -57,6 +59,10 @@ BATCH = 2000
 PAUSE = 3
 # The priority class of the script and of pcre2fuzz on Windows, idle.
 IDLE_PRIORITY = 0x00000040
+# The arguments of pcre2fuzz.
+ARGUMENTS = []
+# The patterns that had native code in the runs of a batch, for --jit.
+NATIVE = []
 # Arguments of subprocess.run() for pcre2fuzz, the idle priority on Windows.
 PRIORITY = {}
 TIMEOUT = 120
@@ -106,6 +112,21 @@ UNICODE_ATOMS = [
 ]
 QUANTIFIERS = ["", "", "", "*", "+", "?", "{2}", "{1,3}", "{0,}", "*?", "+?", "??", "*+", "++"]
 GROUPS = ["(", "(?:", "(?=", "(?!", "(?<=", "(?<!", "(?>", "(?|", "(?i:", "(*sr:", "(?<n>"]
+# The parts with native code, for --jit.
+NATIVE_SHARE = 0.8
+NATIVE_ATOMS = [
+    "a", "b", "c", "x", "ab", "abc", ".", "\\d", "\\D", "\\w", "\\W", "\\s", "\\S", "\\N",
+    "[abc]", "[^a]", "[a-c]", "[[:alpha:]]", "[\\d_]", "\\n", "\\r", "[^\\n]", "\\x{e9}",
+]
+NATIVE_LONE_ATOMS = ["\\b", "\\B", "^", "$", "\\A", "\\z", "\\Z", "\\G"]
+NATIVE_QUANTIFIERS = [
+    "", "", "", "", "*", "+", "?", "{2}", "{1,3}", "{2,}", "{0}", "*?", "+?", "??", "{1,3}?", "*+",
+    "++", "?+",
+]
+# A possessive group has no native code.
+NATIVE_GROUP_QUANTIFIERS = [q for q in NATIVE_QUANTIFIERS if q not in ("*+", "++", "?+")]
+NATIVE_GROUPS = ["(", "(", "(?:", "(?:", "(?|", "(?i:", "(?s:", "(?m:", "(?<n>"]
+NATIVE_STARTS = ["(*CR)", "(*LF)", "(*CRLF)", "(*ANYCRLF)", "(*ANY)", "(*NUL)"]
 SUBJECT_UNITS = ["a", "b", "c", "x", "\n", "\r", " ", "1", "_", "é", "Ā", "α", "😀", "́"]
 
 # The share of pattern conversions and of POSIX cases among the cases.
@@ -158,6 +179,23 @@ def random_pattern(rng, utf, depth=0):
         cut = rng.randrange(len(pattern) + 1)
         pattern = pattern[:cut] + rng.choice("()[]{}\\*+?|") + pattern[cut:]
     return pattern
+
+
+def random_native_pattern(rng, depth=0):
+    """A random valid pattern from the parts with native code."""
+    parts = []
+    for _ in range(rng.randint(1, 4 - depth)):
+        if depth < 3 and rng.random() < 0.35:
+            branches = [random_native_pattern(rng, depth + 1) for _ in range(rng.choice([1, 1, 2, 3]))]
+            if rng.random() < 0.1:
+                branches.append("")
+            parts.append(rng.choice(NATIVE_GROUPS) + "|".join(branches) + ")"
+                         + rng.choice(NATIVE_GROUP_QUANTIFIERS))
+        elif rng.random() < 0.12:
+            parts.append(rng.choice(NATIVE_LONE_ATOMS))
+        else:
+            parts.append(rng.choice(NATIVE_ATOMS) + rng.choice(NATIVE_QUANTIFIERS))
+    return "".join(parts)
 
 
 def without_c_walk(pattern, utf, width=8):
@@ -268,7 +306,9 @@ def random_wide_conversion(rng, width):
     return (f"V{width}", options, pattern, separator, escape)
 
 
-def random_case(rng, wide=False):
+def random_case(rng, wide=False, jit=False):
+    if jit and rng.random() < NATIVE_SHARE:
+        return random_match(rng, native=True)
     if rng.random() < CONVERT_SHARE:
         if wide and rng.random() < WIDE_SHARE:
             return random_wide_conversion(rng, rng.choice([16, 32]))
@@ -280,8 +320,8 @@ def random_case(rng, wide=False):
     return random_match(rng)
 
 
-def random_match(rng, width=8):
-    utf = rng.random() < 0.4
+def random_match(rng, width=8, native=False):
+    utf = not native and rng.random() < 0.4
     copts = UTF | (UCP if rng.random() < 0.5 else 0) if utf else 0
     for option in COMPILE_OPTIONS:
         if rng.random() < 0.1:
@@ -292,9 +332,14 @@ def random_match(rng, width=8):
             mopts |= option
     if mopts & 0x30 == 0x30:
         mopts &= ~0x10
-    pattern = without_c_walk(random_pattern(rng, utf), utf, width).encode("utf-8")
+    if native:
+        start = rng.choice(NATIVE_STARTS) if rng.random() < 0.15 else ""
+        pattern = (start + random_native_pattern(rng)).encode("utf-8")
+    else:
+        pattern = without_c_walk(random_pattern(rng, utf), utf, width).encode("utf-8")
     units = SUBJECT_UNITS if utf else SUBJECT_UNITS[:9]
-    subject = "".join(rng.choice(units) for _ in range(rng.randint(0, 12))).encode("utf-8")
+    most = 40 if native and rng.random() < 0.2 else 12
+    subject = "".join(rng.choice(units) for _ in range(rng.randint(0, most))).encode("utf-8")
     if not utf and rng.random() < 0.2:
         subject += bytes([rng.randrange(256)])
     return copts, pattern, mopts, subject
@@ -571,13 +616,16 @@ def run_port(cases):
     too long."""
     text = "".join(line_of(case) + "\n" for case in cases)
     try:
-        done = subprocess.run([str(PROGRAM)], input=text.encode(), capture_output=True,
+        done = subprocess.run([str(PROGRAM), *ARGUMENTS], input=text.encode(), capture_output=True,
                               timeout=TIMEOUT, **PRIORITY)
     except subprocess.TimeoutExpired:
         return None
     answers = done.stdout.decode(errors="replace").splitlines()
     if done.returncode != 0 or len(answers) != len(cases):
         return None
+    native = re.match(rb"(\d+) patterns with native code", done.stderr)
+    if native:
+        NATIVE.append(int(native.group(1)))
     return answers
 
 
@@ -614,6 +662,9 @@ def main():
     if not args:
         sys.exit(__doc__)
     busy = "--busy" in args
+    jit = "--jit" in args
+    if jit:
+        ARGUMENTS.append("--jit")
     if WINDOWS and not busy:
         kernel = ctypes.windll.kernel32
         kernel.SetPriorityClass(kernel.GetCurrentProcess(), IDLE_PRIORITY)
@@ -644,8 +695,9 @@ def main():
     while (batches is None or number < batches) and (deadline is None or time.monotonic() < deadline):
         wait_for_working_hours(log, allowed_until, always)
         refresh_program()
+        NATIVE.clear()
         number += 1
-        cases = [random_case(rng, bool(library.wide)) for _ in range(BATCH)]
+        cases = [random_case(rng, bool(library.wide), jit) for _ in range(BATCH)]
         expected = [library.answer(case) for case in cases]
         answers = run_port(cases)
         found = 0
@@ -664,7 +716,8 @@ def main():
                                f"  theirs: {theirs}\n  ours:   {ours}\n")
                 found += 1
         findings.flush()
-        log(f"batch {number}: {len(cases)} cases, {found} findings")
+        log(f"batch {number}: {len(cases)} cases, {found} findings"
+            + (f", {NATIVE[-1]} patterns with native code" if NATIVE else ""))
         if not busy:
             time.sleep(PAUSE)
 

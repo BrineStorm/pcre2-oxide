@@ -68,8 +68,8 @@ those of a build for Windows, and the sizes of match contexts there are those of
 - `maint/fuzz.py` compares random cases with the libraries of the original in the three
   widths, and the workflow `fuzz.yml` does it on Linux for three hours every six hours. `tests/regressions.txt`, written by `maint/regressions.py`, collects the cases of
   reviews and fuzzing.
-- `fuzz/` has libFuzzer targets for compilation, both matchers and substitution, and the
-  workflow `cflite.yml` runs them each night through ClusterFuzzLite.
+- `fuzz/` has libFuzzer targets for compilation, both matchers, substitution and native
+  code, and the workflow `cflite.yml` runs them each night through ClusterFuzzLite.
 - `maint/abi_check.py` compares the C interface through ctypes with the libraries of the
   original.
 - The tests of the C interface pass under Miri with both borrow models, with
@@ -101,7 +101,10 @@ Native code for the common patterns of 8 bits, in the crate `pcre2-oxide-jit` on
 6. Done. The oracle test runs the 8-bit test files once more with native code for the
    patterns that have it, about 2100 of them, and the outputs stay the same.
    `tests/PASSING.txt` records these runs under the names with `-jit`.
-7. Fuzzing with native code.
+7. Done. `maint/fuzz.py --jit` compares native code with the interpreter and the original,
+   also with low limits and from later starts. The subjects lie next to pages without
+   access, and a debug build checks the bounds inside the native code. The last quarter of
+   `fuzz.yml` and the libFuzzer target `jit` do the same on Linux.
 8. Speed against the JIT of the original.
 
 Every step ends with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,

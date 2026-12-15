@@ -1,5 +1,7 @@
 //! The native code against the interpreter on the same pattern.
 
+use std::cell::RefCell;
+
 use pcre2_oxide::raw::{
     compile, match_pattern, Code, CompileContext, MatchContext, MatchData, PCRE2_ANCHORED,
     PCRE2_CASELESS, PCRE2_DOLLAR_ENDONLY, PCRE2_ENDANCHORED, PCRE2_ERROR_BADOPTION,
@@ -7,6 +9,7 @@ use pcre2_oxide::raw::{
     PCRE2_NO_AUTO_POSSESS, PCRE2_NO_JIT, PCRE2_NO_START_OPTIMIZE,
 };
 
+use crate::guard::Guard;
 use crate::JitExt;
 
 /// Newline conventions, from `PCRE2_NEWLINE_CR` to `PCRE2_NEWLINE_NUL`.
@@ -51,9 +54,19 @@ fn run(
     (rc, text)
 }
 
+thread_local! {
+    /// The pages without access around the subjects of a test.
+    static GUARD: RefCell<Guard> = RefCell::new(Guard::new(1).unwrap());
+}
+
 /// Fails when the native code and the interpreter disagree on a subject.
 fn same(code: &Code, subject: &[u8], offset: usize, options: u32, mc: &MatchContext, what: &str) {
-    let (rc, native) = run(code, subject, offset, options, mc);
+    let (at_start, (rc, native)) = GUARD.with_borrow_mut(|guard| {
+        let guarded = guard.fill(subject, false).unwrap();
+        let at_start = run(code, guarded, offset, options, mc);
+        let guarded = guard.fill(subject, true).unwrap();
+        (at_start.1, run(code, guarded, offset, options, mc))
+    });
     let (_, interp) = run(code, subject, offset, options | PCRE2_NO_JIT, mc);
     let case = format!(
         "{what} on {:?} at {offset} with {options:#x}",
@@ -65,6 +78,7 @@ fn same(code: &Code, subject: &[u8], offset: usize, options: u32, mc: &MatchCont
         "{rc} for {case}"
     );
     assert_eq!(native, interp, "{case}");
+    assert_eq!(at_start, interp, "{case}");
 }
 
 const SUBJECTS: &[&[u8]] = &[
@@ -224,6 +238,9 @@ fn the_limits_stop_the_native_code_where_they_stop_the_interpreter() {
                 same(&code, subject, 0, 0, &mc, pattern);
                 let mut mc = MatchContext::new();
                 mc.set_depth_limit(limit);
+                same(&code, subject, 0, 0, &mc, pattern);
+                // With both, the order of the two checks shows.
+                mc.set_match_limit(limit);
                 same(&code, subject, 0, 0, &mc, pattern);
             }
         }

@@ -27,12 +27,19 @@
 //! subject and the start and end of `REG_STARTEND`. The answer is
 //! `X C <error> <offset>` for a failed `regcomp()`, otherwise `X <rc>`
 //! followed by the ten pairs of offsets after a match.
+//!
+//! `NativeCases` also gives the patterns of 8 bits native code and compares
+//! it with the interpreter. A difference is `J <what differs>`.
+
+use std::any::Any;
 
 use pcre2_oxide::raw::posix::{regcomp, regexec, RegMatch, REG_STARTEND};
 use pcre2_oxide::raw::{
     compile, dfa_match, match_pattern, pattern_convert, Code, CodeUnit, ConvertContext,
     MatchContext, MatchData, PCRE2_ERROR_PARTIAL, PCRE2_UNSET,
 };
+
+use pcre2_oxide_jit::fuzzing::{compare, Subjects};
 
 /// The number of entries of `pmatch` in a POSIX case.
 const POSIX_PAIRS: usize = 10;
@@ -150,22 +157,42 @@ fn run_posix(fields: &[&str]) -> String {
     answer
 }
 
+/// Runs cases with native code for the patterns that can have it.
+#[derive(Default)]
+pub struct NativeCases {
+    subjects: Subjects,
+    /// The patterns that had native code.
+    pub patterns: usize,
+}
+
+impl NativeCases {
+    /// The answer to one line of input. The native code gives the answer
+    /// of `pcre2_match` after it agreed with the interpreter.
+    pub fn run_case(&mut self, line: &str) -> String {
+        answer(line, Some(self))
+    }
+}
+
 /// The answer to one line of input.
 pub fn run_case(line: &str) -> String {
+    answer(line, None)
+}
+
+fn answer(line: &str, native: Option<&mut NativeCases>) -> String {
     let fields: Vec<&str> = line.split(' ').collect();
     match fields.first() {
         Some(&"V") => run_conversion::<u8>(&fields[1..]),
         Some(&"V16") => run_conversion::<u16>(&fields[1..]),
         Some(&"V32") => run_conversion::<u32>(&fields[1..]),
         Some(&"X") => run_posix(&fields[1..]),
-        Some(&"W16") => run_match::<u16>(&fields[1..]),
-        Some(&"W32") => run_match::<u32>(&fields[1..]),
-        _ => run_match::<u8>(&fields),
+        Some(&"W16") => run_match::<u16>(&fields[1..], None),
+        Some(&"W32") => run_match::<u32>(&fields[1..], None),
+        _ => run_match::<u8>(&fields, native),
     }
 }
 
 /// Compiles and matches in a width, for a line of four fields.
-fn run_match<U: CodeUnit>(fields: &[&str]) -> String {
+fn run_match<U: CodeUnit>(fields: &[&str], native: Option<&mut NativeCases>) -> String {
     let [copts, pattern, mopts, subject] = fields[..] else {
         return "E bad line".to_string();
     };
@@ -181,6 +208,19 @@ fn run_match<U: CodeUnit>(fields: &[&str]) -> String {
         Ok(code) => code,
         Err(error) => return format!("C {} {}", error.code, error.offset),
     };
+    if let Some(native) = native {
+        let units: [&dyn Any; 3] = [&code, &pattern, &subject];
+        if let (Some(code), Some(pattern), Some(subject)) = (
+            units[0].downcast_ref::<Code>(),
+            units[1].downcast_ref::<Vec<u8>>(),
+            units[2].downcast_ref::<Vec<u8>>(),
+        ) {
+            match compare(code, pattern, subject, mopts, &mut native.subjects) {
+                Ok(has_code) => native.patterns += usize::from(has_code),
+                Err(why) => return format!("J {why}"),
+            }
+        }
+    }
     let mut context = MatchContext::<U>::default();
     context.set_match_limit(LIMIT);
     context.set_depth_limit(LIMIT);

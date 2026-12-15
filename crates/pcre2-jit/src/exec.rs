@@ -61,13 +61,15 @@ impl Drop for ExecMemory {
 }
 
 #[cfg(windows)]
-mod sys {
+pub(crate) mod sys {
     use std::ffi::{c_int, c_void};
     use std::ptr::NonNull;
 
     const MEM_COMMIT: u32 = 0x1000;
     const MEM_RESERVE: u32 = 0x2000;
     const MEM_RELEASE: u32 = 0x8000;
+    #[cfg(any(test, feature = "fuzzing"))]
+    const PAGE_NOACCESS: u32 = 0x01;
     const PAGE_READWRITE: u32 = 0x04;
     const PAGE_EXECUTE_READ: u32 = 0x20;
 
@@ -81,7 +83,7 @@ mod sys {
     }
 
     /// Fresh read-write pages of at least `len` bytes.
-    pub(super) fn alloc(len: usize) -> Option<NonNull<u8>> {
+    pub(crate) fn alloc(len: usize) -> Option<NonNull<u8>> {
         // SAFETY: a null address asks for new pages, which touches no
         // memory of the process.
         let ptr = unsafe {
@@ -111,10 +113,23 @@ mod sys {
         }
     }
 
+    /// Takes every access to the pages away.
+    ///
+    /// # Safety
+    ///
+    /// `ptr` and `len` are whole pages of a region from `alloc` that no
+    /// reference points to.
+    #[cfg(any(test, feature = "fuzzing"))]
+    pub(crate) unsafe fn forbid(ptr: NonNull<u8>, len: usize) -> bool {
+        let mut old = 0;
+        // SAFETY: the caller gives pages of this process from `alloc`.
+        unsafe { VirtualProtect(ptr.as_ptr().cast(), len, PAGE_NOACCESS, &mut old) != 0 }
+    }
+
     /// # Safety
     ///
     /// `ptr` comes from `alloc`, and nothing runs or reads the pages.
-    pub(super) unsafe fn free(ptr: NonNull<u8>, _len: usize) {
+    pub(crate) unsafe fn free(ptr: NonNull<u8>, _len: usize) {
         // SAFETY: the caller gives the base of a region from `alloc`, which
         // MEM_RELEASE frees whole with size 0.
         unsafe { VirtualFree(ptr.as_ptr().cast(), 0, MEM_RELEASE) };
@@ -122,11 +137,11 @@ mod sys {
 }
 
 #[cfg(unix)]
-mod sys {
+pub(crate) mod sys {
     use std::ptr::NonNull;
 
     /// Fresh read-write pages of at least `len` bytes.
-    pub(super) fn alloc(len: usize) -> Option<NonNull<u8>> {
+    pub(crate) fn alloc(len: usize) -> Option<NonNull<u8>> {
         // SAFETY: an anonymous private mapping at an address of the
         // system's choice touches no memory of the process.
         let ptr = unsafe {
@@ -163,11 +178,23 @@ mod sys {
         done
     }
 
+    /// Takes every access to the pages away.
+    ///
+    /// # Safety
+    ///
+    /// `ptr` and `len` are whole pages of a region from `alloc` that no
+    /// reference points to.
+    #[cfg(any(test, feature = "fuzzing"))]
+    pub(crate) unsafe fn forbid(ptr: NonNull<u8>, len: usize) -> bool {
+        // SAFETY: the caller gives pages of this process from `alloc`.
+        unsafe { libc::mprotect(ptr.as_ptr().cast(), len, libc::PROT_NONE) == 0 }
+    }
+
     /// # Safety
     ///
     /// `ptr` and `len` come from `alloc`, and nothing runs or reads the
     /// pages.
-    pub(super) unsafe fn free(ptr: NonNull<u8>, len: usize) {
+    pub(crate) unsafe fn free(ptr: NonNull<u8>, len: usize) {
         // SAFETY: the caller gives a mapping from `alloc` with its length.
         unsafe { libc::munmap(ptr.as_ptr().cast(), len) };
     }

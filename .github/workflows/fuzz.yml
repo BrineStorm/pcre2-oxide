@@ -48,7 +48,12 @@ jobs:
           cp -a build/libpcre2-*.so* original/
       - run: cargo build --bin pcre2fuzz
       - name: Fuzz
-        run: python3 maint/fuzz.py original/libpcre2-8.so.0 --minutes "${{ inputs.minutes || '170' }}" --busy --always
+        env:
+          MINUTES: ${{ inputs.minutes || '170' }}
+        # The last quarter of the time goes to native code.
+        run: |
+          python3 maint/fuzz.py original/libpcre2-8.so.0 --minutes "$((MINUTES * 3 / 4))" --busy --always
+          python3 maint/fuzz.py original/libpcre2-8.so.0 --minutes "$((MINUTES / 4))" --busy --always --jit
       - name: Summary
         if: always()
         run: tail -n 3 target/fuzz/log.txt || true

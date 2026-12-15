@@ -10,6 +10,10 @@ keywords = ["regex", "pcre", "pcre2", "jit"]
 categories = ["text-processing"]
 publish = false
 
+[features]
+# The comparison with the interpreter that the fuzzers run.
+fuzzing = []
+
 [dependencies]
 # The crate calls hidden parts of the core, which are outside semver.
 pcre2-oxide = { path = "../pcre2", version = "=0.1.3" }

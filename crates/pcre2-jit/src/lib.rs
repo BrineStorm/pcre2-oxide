@@ -64,6 +64,53 @@ mod emit;
 #[allow(unsafe_code)]
 mod exec;
 
+#[cfg(all(
+    any(test, feature = "fuzzing"),
+    any(
+        all(
+            target_arch = "x86_64",
+            any(windows, target_os = "linux", target_os = "macos")
+        ),
+        all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos"))
+    )
+))]
+#[allow(unsafe_code)]
+mod guard;
+/// Other targets have no pages to guard, and their subjects stay in place.
+#[cfg(all(
+    feature = "fuzzing",
+    not(any(
+        all(
+            target_arch = "x86_64",
+            any(windows, target_os = "linux", target_os = "macos")
+        ),
+        all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos"))
+    ))
+))]
+mod guard {
+    pub(crate) struct Guard;
+
+    impl Guard {
+        pub(crate) fn new(_len: usize) -> Option<Guard> {
+            None
+        }
+
+        pub(crate) fn room(&self) -> usize {
+            0
+        }
+
+        pub(crate) fn fill(&mut self, _bytes: &[u8], _at_end: bool) -> Option<&[u8]> {
+            None
+        }
+    }
+}
+
+/// The comparison of native code with the interpreter for the fuzzers.
+/// It is outside semver.
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod fuzzing;
+
 /// Why a pattern got no native code. The pattern still matches through
 /// the interpreter.
 #[derive(Clone, Debug, PartialEq, Eq)]

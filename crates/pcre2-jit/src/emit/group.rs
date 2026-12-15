@@ -89,7 +89,7 @@ impl Emitter<'_, '_> {
             let past = self.b.ins().icmp(IntCC::UnsignedGreaterThan, after, top);
             let outside = self.b.ins().bor(above, past);
             self.exit_if(outside, PCRE2_ERROR_INTERNAL);
-            let addr = self.word(group);
+            let addr = self.word(group, REC);
             let start = self.b.ins().load(I64, MemFlagsData::trusted(), addr, 0);
             let outer = self.b.ins().load(I64, MemFlagsData::trusted(), addr, 16);
             self.set(self.v.group, outer);
@@ -173,12 +173,12 @@ impl Emitter<'_, '_> {
 
         self.b.switch_to_block(store);
         let slot_at = self.int(slot);
-        let pair = self.word(slot_at);
+        let pair = self.word(slot_at, 2);
         let flags = MemFlagsData::trusted();
         let old_start = self.b.ins().load(I64, flags, pair, 0);
         let old_end = self.b.ins().load(I64, flags, pair, 8);
         let otop = self.get(self.v.otop);
-        let rec = self.word(top);
+        let rec = self.word(top, REC);
         let tag = self.int((slot << 1) | 1);
         for (k, value) in [old_start, old_end, otop, tag].into_iter().enumerate() {
             self.b.ins().store(flags, value, rec, 8 * k as i32);
