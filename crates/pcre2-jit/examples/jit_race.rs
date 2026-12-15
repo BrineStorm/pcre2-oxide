@@ -52,6 +52,9 @@ mod windows {
     type JitCompile = unsafe extern "C" fn(*mut c_void, u32) -> c_int;
     type Free = unsafe extern "C" fn(*mut c_void);
     type DataCreate = unsafe extern "C" fn(*const c_void, *mut c_void) -> *mut c_void;
+    type ContextCreate = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+    type StackCreate = unsafe extern "C" fn(usize, usize, *mut c_void) -> *mut c_void;
+    type StackAssign = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void);
     type Ovector = unsafe extern "C" fn(*mut c_void) -> *mut usize;
     type Match = unsafe extern "C" fn(
         *const c_void,
@@ -72,6 +75,9 @@ mod windows {
         data_free: Free,
         ovector: Ovector,
         matcher: Match,
+        /// A match context with a stack for the native code. The 32 KiB
+        /// that it has by default are too few for some cases.
+        context: *mut c_void,
     }
 
     fn load(path: &str) -> Library {
@@ -89,7 +95,19 @@ mod windows {
         // SAFETY: the functions of the C library have these signatures,
         // pcre2.h.
         unsafe {
+            let context_create = std::mem::transmute::<*mut c_void, ContextCreate>(symbol(
+                "pcre2_match_context_create_8",
+            ));
+            let stack_create =
+                std::mem::transmute::<*mut c_void, StackCreate>(symbol("pcre2_jit_stack_create_8"));
+            let stack_assign =
+                std::mem::transmute::<*mut c_void, StackAssign>(symbol("pcre2_jit_stack_assign_8"));
+            let context = context_create(std::ptr::null_mut());
+            let stack = stack_create(32 << 10, 8 << 20, std::ptr::null_mut());
+            assert!(!context.is_null() && !stack.is_null(), "no JIT stack");
+            stack_assign(context, std::ptr::null_mut(), stack);
             Library {
+                context,
                 compile: std::mem::transmute::<*mut c_void, Compile>(symbol("pcre2_compile_8")),
                 jit_compile: std::mem::transmute::<*mut c_void, JitCompile>(symbol(
                     "pcre2_jit_compile_8",
@@ -155,8 +173,9 @@ mod windows {
                     start,
                     options,
                     self.data,
-                    std::ptr::null_mut(),
+                    self.library.context,
                 );
+                no_error(rc);
                 let ovector = (self.library.ovector)(self.data);
                 (rc > 0).then(|| (*ovector, *ovector.add(1)))
             }
@@ -189,11 +208,17 @@ mod windows {
 
         fn find(&mut self, subject: &[u8], start: usize, options: u32) -> Option<(usize, usize)> {
             let rc = match_pattern(&self.code, subject, start, options, &mut self.data, None);
+            no_error(rc);
             match self.data.ovector() {
                 [from, to, ..] if rc > 0 => Some((*from, *to)),
                 _ => None,
             }
         }
+    }
+
+    /// Stops at an error, which would read as a search without a match.
+    fn no_error(rc: i32) {
+        assert!(rc >= -1, "a match fails with {rc}");
     }
 
     /// Runs the first match, or all matches one after another, and gives
