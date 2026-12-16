@@ -76,12 +76,17 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let eptr = st.fr().eptr();
         if self.utf {
             let (_, length) = get_char_len(self.code, ecode, true);
-            if length > self.mb.end_subject - eptr {
+            // A group that \C ended inside a character can be the subject of
+            // a scan. The position is then past the end after that character,
+            // and the length wraps as in the original.
+            if length > self.mb.end_subject.wrapping_sub(eptr) {
                 self.check_partial(st)?;
                 return FAIL;
             }
             let pattern = self.units(ecode, length);
-            let text = &self.subject[eptr..eptr + length];
+            let Some(text) = self.subject.get(eptr..eptr + length) else {
+                return FAIL;
+            };
             if let Some(differs) = pattern.iter().zip(text).position(|(a, b)| a != b) {
                 st.fm().set_eptr(eptr + differs + 1);
                 return FAIL;

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fixed a rare panic in UTF searches
+
 ## 0.1.3
 
 - The port follows PCRE2 10.50 and passes its test files in the 8-, 16- and 32-bit libraries

@@ -120,7 +120,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 return Reference::NoMatch;
             }
             let length = end_ref - p;
-            if end - eptr < length || self.subject[p..end_ref] != self.subject[eptr..eptr + length]
+            // The position can be past the end as in `OP_CHAR`.
+            if end.wrapping_sub(eptr) < length
+                || self.subject.get(eptr..eptr + length) != self.subject.get(p..end_ref)
             {
                 return Reference::NoMatch;
             }

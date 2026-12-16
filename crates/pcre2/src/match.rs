@@ -2287,6 +2287,28 @@ mod tests {
         assert_eq!(reference(b"\\C(*sr:\\X+)(?=\\x{2028})", separator), 1);
     }
 
+    /// A scanned substring that `\C` ended inside a character. The character
+    /// before its end is read whole, so the next item starts past the end.
+    #[test]
+    fn items_after_the_cut_end_of_a_substring_do_not_panic() {
+        let cut = "a\u{436}".as_bytes();
+        let more = "a\u{436}b".as_bytes();
+        let again = "a\u{436}a\u{436}".as_bytes();
+        let cases: [(&[u8], &[u8], i32); 7] = [
+            (b"(a\\C)(*scs:(1)a[^x]b)", cut, -1),
+            (b"(a\\C)(*scs:(1)a[^x]b)", more, 2),
+            (b"(a\\C)(*scs:(1)a[^x]\\x{436})", more, -1),
+            (b"(a\\C)(*scs:(1)a[^x]\\1)", cut, -1),
+            (b"(a\\C)(*scs:(1)a[^x]\\1)", more, -1),
+            (b"(a\\C)(*scs:(1)a[^x]\\1)", again, 2),
+            (b"(a\\C)(*scs:(1)a[^x]b{1,3}?)", cut, -1),
+        ];
+        for (pattern, subject, rc) in cases {
+            let found = found_as(pattern, PCRE2_UTF, subject, 0).0;
+            assert_eq!(found, rc, "{}", pattern.escape_ascii());
+        }
+    }
+
     #[test]
     fn repeats_after_a_split_character_do_not_back_off_past_their_start() {
         for repeat in [
