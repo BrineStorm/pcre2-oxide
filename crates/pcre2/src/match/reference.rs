@@ -124,14 +124,15 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                     eptr += 1;
                 }
             } else {
-                if inverted || end - eptr < end_ref - p {
+                // The position can be past the end as in `OP_CHAR`.
+                if inverted || end.wrapping_sub(eptr) < end_ref - p {
                     break 'compare Some(Reference::NoMatch);
                 }
                 let length = end_ref - p;
-                let (group, text) = (
-                    &self.subject[p..end_ref],
-                    &self.subject[eptr..eptr + length],
-                );
+                let group = &self.subject[p..end_ref];
+                let Some(text) = self.subject.get(eptr..eptr + length) else {
+                    break 'compare Some(Reference::NoMatch);
+                };
                 if group != text {
                     if self.counts_pass(length) {
                         eptr += group.iter().zip(text).take_while(|(a, b)| a == b).count();

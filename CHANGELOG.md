@@ -7,6 +7,7 @@
   machine
 - `Regex::until` runs searches that another thread or a deadline can stop
 - `raw::MatchContext` has `set_work_limit` and `set_interrupt` for the same in all widths
+- Fixed a rare panic in UTF searches
 
 ## 0.1.3
 
