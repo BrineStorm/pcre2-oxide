@@ -235,6 +235,7 @@ where
                 .as_ref()
                 .map(|f| f as &SubstituteCalloutFn<U>),
             substitute_case_callout: self.case_callout.as_ref().map(|f| f as &CaseCalloutFn<U>),
+            ..MatchSettings::default()
         }
     }
 }

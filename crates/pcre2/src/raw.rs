@@ -76,6 +76,7 @@ pub use crate::pattern_info::{
 };
 pub use crate::r#match::callout::{Callout, CalloutBlock, CalloutFn, OffsetVector};
 pub use crate::r#match::match_pattern;
+pub use crate::r#match::work::{Interrupt, InterruptFn};
 pub use crate::serialize::{serialize_decode, serialize_encode, serialize_get_number_of_codes};
 pub use crate::substitute::{
     substitute, CaseCalloutFn, CaseText, SubstituteCallout, SubstituteCalloutBlock,

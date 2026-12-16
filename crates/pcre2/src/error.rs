@@ -4,7 +4,10 @@
 //! match-time and UTF errors. All of them are distinct.
 
 use crate::code_unit::CodeUnit;
-use crate::consts::{PCRE2_ERROR_BADDATA, PCRE2_ERROR_NOMEMORY};
+use crate::consts::{
+    PCRE2_ERROR_BADDATA, PCRE2_ERROR_CANCELLED, PCRE2_ERROR_NOMEMORY, PCRE2_ERROR_TIMEOUT,
+    PCRE2_ERROR_WORKLIMIT,
+};
 use crate::internal::COMPILE_ERROR_BASE;
 
 /// The number of the error for `\C` in a lookbehind, whose message names
@@ -14,6 +17,12 @@ const BACKSLASH_C_IN_LOOKBEHIND: i32 = COMPILE_ERROR_BASE + 36;
 /// Returns the text of an error message, or `None` for a number that is no
 /// error number. Zero is "no error", as in pcre2_error.c.
 pub fn error_message(enumber: i32) -> Option<&'static str> {
+    match enumber {
+        PCRE2_ERROR_WORKLIMIT => return Some("work limit exceeded"),
+        PCRE2_ERROR_TIMEOUT => return Some("match timed out"),
+        PCRE2_ERROR_CANCELLED => return Some("match cancelled"),
+        _ => {}
+    }
     let (texts, index) = if enumber >= COMPILE_ERROR_BASE {
         (COMPILE_ERROR_TEXTS, (enumber - COMPILE_ERROR_BASE) as usize)
     } else if enumber <= 0 {

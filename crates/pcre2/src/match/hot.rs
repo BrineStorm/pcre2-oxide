@@ -681,18 +681,20 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
     /// the last character looked at and the flag of a backtrack for
     /// callouts, in the order of the original. `after` is the position of
     /// the frame when it returns. False when the buffer has no room for
-    /// the frame. The frame is made then, which gets the room as the
-    /// original does and comes to the same failure.
+    /// the frame, or when the match has to look at its limits. The frame is
+    /// made then, which gets the room as the original does and comes to
+    /// the same failure.
     #[inline(always)]
     pub(super) fn virtual_frame(&mut self, st: &Stack<'_>, after: usize) -> Result<bool, i32> {
-        if !self.room_after(st) {
+        if !self.room_after(st) || !self.can_count() {
             return Ok(false);
         }
         self.count_virtual(st, after)?;
         Ok(true)
     }
 
-    /// The count of `virtual_frame()`, when the frame has its room.
+    /// The count of `virtual_frame()`, when the frame has its room and
+    /// `can_count()` is true.
     #[inline(always)]
     fn count_virtual(&mut self, st: &Stack<'_>, after: usize) -> Result<(), i32> {
         let rdepth = st.fr().rdepth() + 1;
@@ -767,7 +769,7 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
         }
         match hot.look(ecode, eptr, self.usable()) {
             Ok(start) => Ok(Some(start)),
-            Err(position) if hot.room => {
+            Err(position) if hot.room && self.can_count() => {
                 self.count_virtual(st, position)?;
                 Ok(None)
             }
@@ -804,7 +806,8 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
         // The frame of the branch comes after the frame of the lookahead,
         // and both need their room.
         let after_both = st.f() + 2 * self.frame_words + frame.extra() as usize;
-        if after_both >= self.frames_ready {
+        let counted = self.mb.match_call_count.saturating_add(2);
+        if after_both >= self.frames_ready || counted > self.mb.count_stop {
             return made;
         }
         let rdepth = frame.rdepth() + 1;
@@ -902,7 +905,7 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
             next if reader::op(self.code, next) == OP_ALT => {
                 self.branches_fail_at_once(start, next, last)
             }
-            _ => TryStart::failed(self.count_failed_try(1, last)),
+            _ => self.count_failed_try(1, last),
         }
     }
 
@@ -934,7 +937,7 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
                 link => ecode += link,
             }
             if reader::op(hot.code, ecode) != OP_ALT {
-                return TryStart::failed(self.count_failed_try(branches, last));
+                return self.count_failed_try(branches, last);
             }
         }
     }
@@ -942,21 +945,22 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
     /// Counts the frames of a try that `fails_at_once()`: the first frame
     /// and one for each branch, with the limits in the order of the
     /// original. `last` is the last position that the branches looked at.
+    /// When the count comes to a limit on the way, `run()` makes the try
+    /// and stops where the original does.
     #[inline(always)]
-    fn count_failed_try(&mut self, branches: u32, last: usize) -> i32 {
-        if let Err(rc) = self.count_frame(0) {
-            return rc;
+    fn count_failed_try(&mut self, branches: u32, last: usize) -> TryStart {
+        if branches >= self.mb.count_stop {
+            return TryStart::FIRST_FRAME;
         }
-        for _ in 0..branches {
-            if let Err(rc) = self.count_frame(1) {
-                return rc;
-            }
+        self.mb.match_call_count = branches + 1;
+        if self.mb.match_limit_depth <= 1 {
+            return TryStart::failed(PCRE2_ERROR_DEPTHLIMIT);
         }
         if last > self.mb.last_used_ptr {
             self.mb.last_used_ptr = last;
         }
         self.mb.callout_flags |= PCRE2_CALLOUT_BACKTRACK;
-        MATCH_NOMATCH
+        TryStart::failed(MATCH_NOMATCH)
     }
 
     /// `RMATCH` to the rest of the pattern after a minimizing repeat, which

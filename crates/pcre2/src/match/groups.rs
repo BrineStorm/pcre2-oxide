@@ -336,7 +336,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let Ok(new_extra) = u32::try_from(taken) else {
             return Ok(false);
         };
-        if n >= self.frames_ready {
+        if n >= self.frames_ready || !self.can_count() {
             return Ok(false);
         }
         let rdepth = frame.rdepth() + 1;

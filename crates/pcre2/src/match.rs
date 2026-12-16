@@ -17,6 +17,7 @@ mod repeat_prop;
 mod repeat_type;
 mod single;
 mod verb;
+pub(crate) mod work;
 
 use crate::code_unit::CodeUnit;
 use crate::code_unit::{back_char, skip_continuation};
@@ -32,6 +33,7 @@ use crate::utf::UtfError;
 use engine::*;
 use frame::unset_captures;
 use hot::{first_look, FirstLook};
+use work::Work;
 
 /// The options that a match accepts, `PUBLIC_MATCH_OPTIONS`.
 pub const PUBLIC_MATCH_OPTIONS: u32 = PCRE2_ANCHORED
@@ -445,6 +447,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         mb: MatchBlock {
             heap_limit,
             match_limit,
+            count_stop: match_limit,
             match_limit_depth,
             match_call_count: 0,
             hitend: false,
@@ -497,6 +500,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         callout_subject_length: length,
         callout_at: 0,
         callout_result: None,
+        work: Work::new(settings),
     };
     matcher.frames_ready = matcher.room_for_frames(&frames);
 
@@ -558,9 +562,12 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             mb.start_used_ptr = start_match;
             mb.last_used_ptr = start_match;
             mb.moptions = options | fragment_options;
-            mb.match_call_count = 0;
             mb.end_offset_top = 0;
             mb.skip_arg_count = 0;
+            if let Err(error) = matcher.start_count() {
+                rc = error;
+                break;
+            }
 
             let start = matcher.fails_at_once(start_match);
             rc = match start.result() {

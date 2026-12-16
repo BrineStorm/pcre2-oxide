@@ -322,6 +322,12 @@ pub const PCRE2_ERROR_BAD_BACKSLASH_K: i32 = -75;
 pub const PCRE2_ERROR_PARTIALSUBS: i32 = -76;
 pub const PCRE2_ERROR_BADOFFSETLIMITVALUE: i32 = -77;
 pub const PCRE2_ERROR_FRESHMATCHDATA: i32 = -78;
+
+// The errors of the additions of the port, far from the numbers that the
+// original goes on with.
+pub const PCRE2_ERROR_WORKLIMIT: i32 = -900;
+pub const PCRE2_ERROR_TIMEOUT: i32 = -901;
+pub const PCRE2_ERROR_CANCELLED: i32 = -902;
 /// The highest error code that a callout may return for an error of its
 /// own. The match function passes this code and lower ones to its caller
 /// unchanged, as it does `PCRE2_ERROR_CALLOUT` and `PCRE2_ERROR_NOMATCH`.

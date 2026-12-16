@@ -21,6 +21,7 @@ use crate::reader;
 use super::frame::{first_frame, first_place, unset_captures};
 pub(crate) use super::frame::{FrameMut, Stack, HEADER_WORDS};
 use super::hot::TryStart;
+use super::work::Work;
 pub(crate) use crate::match_data::{Frames, Results};
 
 /// The results of `match()` and of its inner steps. The negative ones pass
@@ -180,6 +181,10 @@ pub(crate) struct Rmatch {
 pub(crate) struct MatchBlock {
     pub heap_limit: u32,
     pub match_limit: u32,
+    /// The count of frames at which the match stops to look at its limits.
+    /// It is the match limit, or less in a match that looks at its work on
+    /// the way.
+    pub count_stop: u32,
     pub match_limit_depth: u32,
     /// The count of frames made so far.
     pub match_call_count: u32,
@@ -292,6 +297,8 @@ pub(crate) struct Matcher<'a, U: CodeUnit, D: Frames + Results<U>> {
     /// again.
     pub callout_at: usize,
     pub callout_result: Option<(i32, usize)>,
+    /// The work of a match with a budget or a function to stop it.
+    pub work: Option<Work<'a>>,
 }
 
 impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
@@ -461,13 +468,21 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         Ok(())
     }
 
-    /// Counts a new frame against the limits on the count and on the depth
+    /// Tells whether one more frame can be counted right away. Without
+    /// that the frame is made by `between_views()`, which looks at the
+    /// match limit and at the work of the match. The paths that count a
+    /// frame without making it, or make it in place, leave it to that as
+    /// they do when the buffer has no room. So none of them goes on after
+    /// a look at the work, which would cost each frame some instructions.
+    #[inline(always)]
+    pub(super) fn can_count(&self) -> bool {
+        self.mb.match_call_count < self.mb.count_stop
+    }
+
+    /// Counts a new frame after `can_count()`, with the limit on the depth
     /// of frames, the rest of `NEW_FRAME` of the original.
     #[inline(always)]
     pub(super) fn count_frame(&mut self, rdepth: u32) -> Result<(), i32> {
-        if self.mb.match_call_count >= self.mb.match_limit {
-            return Err(PCRE2_ERROR_MATCHLIMIT);
-        }
         self.mb.match_call_count += 1;
         if rdepth >= self.mb.match_limit_depth {
             return Err(PCRE2_ERROR_DEPTHLIMIT);
@@ -586,7 +601,8 @@ macro_rules! execute {
 /// What the matcher does between two views of the frames, with the buffer
 /// in one piece.
 enum Whole {
-    /// A new frame that the buffer has no room for.
+    /// A new frame that the buffer has no room for, or that comes when the
+    /// match has to look at its limits.
     Recurse,
     /// A callout, which gets the words of the frame as one slice.
     Callout,
@@ -646,6 +662,12 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         first.set_last_group_offset(PCRE2_UNSET);
         start_frame(&mut first, (0, frame_words), 0, 0);
         self.branch_end = None;
+        // `start_count()` leaves room in the count for the first two frames
+        // of a try, unless the match limit is below that.
+        if !self.can_count() {
+            std::hint::cold_path();
+            return PCRE2_ERROR_MATCHLIMIT;
+        }
         if let Err(rc) = self.count_frame(0) {
             std::hint::cold_path();
             return rc;
@@ -660,6 +682,10 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         // at `OP_BRA`, which makes the room.
         match start.first_branch() {
             Some((ecode, eptr)) if frame_words < self.frames_ready => {
+                if !self.can_count() {
+                    std::hint::cold_path();
+                    return PCRE2_ERROR_MATCHLIMIT;
+                }
                 if self.first_in_place {
                     // The first frame goes on as the frame of the one
                     // branch of the pattern, as `open_in_place()` does it
@@ -734,7 +760,10 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                     // that the current one runs in place.
                     Stop::Recurse => {
                         let extra = st.fr().extra() as usize;
-                        if extra == 0 {
+                        if !self.can_count() {
+                            // The limits are looked at with the buffer in
+                            // one piece.
+                        } else if extra == 0 {
                             if f + frame_words < self.frames_ready {
                                 f += frame_words;
                                 if let Err(rc) = self.recurse(&mut st, f, self.rmatch) {
@@ -879,7 +908,12 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                     None => return Err(PCRE2_ERROR_INTERNAL),
                 };
                 let n = f + self.frame_words + extra;
-                self.make_room(frames, n)?;
+                if n >= self.frames_ready {
+                    self.make_room(frames, n)?;
+                }
+                if !self.can_count() {
+                    self.count_stopped()?;
+                }
                 let Some(mut st) = Stack::at(frames.ready_mut(), f, self.frame_words) else {
                     return Err(PCRE2_ERROR_INTERNAL);
                 };

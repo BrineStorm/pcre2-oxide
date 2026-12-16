@@ -11,6 +11,13 @@ const HEADER_ONLY: &[&str] = &["PCRE2_MAJOR", "PCRE2_MINOR", "PCRE2_LOCAL_WIDTH"
 /// The constants that the header defines with an expression.
 const EXPRESSIONS: &[&str] = &["PCRE2_SIZE_MAX", "PCRE2_ZERO_TERMINATED", "PCRE2_UNSET"];
 
+/// The errors of the additions of the port, which the original does not have.
+const PORT_ONLY: &[&str] = &[
+    "PCRE2_ERROR_WORKLIMIT",
+    "PCRE2_ERROR_TIMEOUT",
+    "PCRE2_ERROR_CANCELLED",
+];
+
 /// Parses a number of the header, such as `12`, `(-3)` or `0x00000010u`.
 fn header_number(text: &str) -> Option<i64> {
     let text = text.trim_start_matches('(').trim_end_matches(')');
@@ -86,7 +93,7 @@ fn constants_match_the_header_of_the_original() {
         .map(|(name, value)| format!("{name} is {value} in the header"))
         .chain(
             rust.keys()
-                .filter(|name| !header.contains_key(*name))
+                .filter(|name| !header.contains_key(*name) && !PORT_ONLY.contains(&name.as_str()))
                 .map(|name| format!("{name} is absent from the header")),
         )
         .collect();

@@ -19,6 +19,7 @@ use crate::consts::{
 use crate::internal::{DEFAULT_TABLES, PCRE2_OPTIMIZATION_ALL, TABLES_LENGTH};
 
 use crate::r#match::callout::{Callout, CalloutFn};
+use crate::r#match::work::{Interrupt, InterruptFn};
 use crate::substitute::{
     CaseCalloutFn, SubstituteCallout, SubstituteCalloutFn, SubstituteCaseCallout,
 };
@@ -272,6 +273,8 @@ pub struct MatchContext<U: CodeUnit = u8> {
     heap_limit: u32,
     match_limit: u32,
     depth_limit: u32,
+    work_limit: u64,
+    interrupt: Option<Interrupt>,
     callout: Option<Callout<U>>,
     substitute_callout: Option<SubstituteCallout<U>>,
     substitute_case_callout: Option<SubstituteCaseCallout<U>>,
@@ -284,6 +287,8 @@ impl<U: CodeUnit> fmt::Debug for MatchContext<U> {
             .field("heap_limit", &self.heap_limit)
             .field("match_limit", &self.match_limit)
             .field("depth_limit", &self.depth_limit)
+            .field("work_limit", &self.work_limit)
+            .field("interrupt", &self.interrupt.is_some())
             .field("callout", &self.callout.is_some())
             .field("substitute_callout", &self.substitute_callout.is_some())
             .field(
@@ -302,6 +307,8 @@ impl<U: CodeUnit> Default for MatchContext<U> {
             heap_limit: HEAP_LIMIT,
             match_limit: MATCH_LIMIT,
             depth_limit: MATCH_LIMIT_DEPTH,
+            work_limit: u64::MAX,
+            interrupt: None,
             callout: None,
             substitute_callout: None,
             substitute_case_callout: None,
@@ -349,6 +356,8 @@ impl<U: CodeUnit> MatchContext<U> {
             heap_limit: self.heap_limit,
             match_limit: self.match_limit,
             depth_limit: self.depth_limit,
+            work_limit: self.work_limit,
+            interrupt: self.interrupt.as_deref(),
             callout: self.callout.as_deref(),
             substitute_callout: self.substitute_callout.as_deref(),
             substitute_case_callout: self.substitute_case_callout.as_deref(),
@@ -399,6 +408,31 @@ impl<U: CodeUnit> MatchContext<U> {
         0
     }
 
+    /// The limit on the work of a match, or `u64::MAX` for none.
+    pub fn work_limit(&self) -> u64 {
+        self.work_limit
+    }
+
+    /// Sets a limit on the work of a whole match, which the original does
+    /// not have. The match limit counts anew at each start position, and
+    /// this limit counts over all of them. A match that needs more fails
+    /// with `PCRE2_ERROR_WORKLIMIT`.
+    ///
+    /// A match takes the same work each time, on any machine. The unit is
+    /// about the time of one step of backtracking, and other versions of
+    /// the port may count in another way.
+    pub fn set_work_limit(&mut self, limit: u64) -> i32 {
+        self.work_limit = limit;
+        0
+    }
+
+    /// Sets a function that can stop a match while it runs, which the
+    /// original does not have. `None` removes the function.
+    pub fn set_interrupt(&mut self, interrupt: Option<Interrupt>) -> i32 {
+        self.interrupt = interrupt;
+        0
+    }
+
     /// `pcre2_set_recursion_limit()`, an obsolete synonym of
     /// `set_depth_limit`.
     pub fn set_recursion_limit(&mut self, limit: u32) -> i32 {
@@ -420,6 +454,10 @@ pub struct MatchSettings<'a, U: CodeUnit = u8> {
     pub match_limit: u32,
     /// `pcre2_set_depth_limit()`.
     pub depth_limit: u32,
+    /// The limit on the work of a match, `u64::MAX` for none.
+    pub work_limit: u64,
+    /// The function that can stop a match.
+    pub interrupt: Option<&'a InterruptFn>,
     /// The function of `pcre2_set_callout()`.
     pub callout: Option<&'a CalloutFn<U>>,
     /// The function of `pcre2_set_substitute_callout()`.
@@ -436,6 +474,8 @@ impl<U: CodeUnit> Default for MatchSettings<'_, U> {
             heap_limit: HEAP_LIMIT,
             match_limit: MATCH_LIMIT,
             depth_limit: MATCH_LIMIT_DEPTH,
+            work_limit: u64::MAX,
+            interrupt: None,
             callout: None,
             substitute_callout: None,
             substitute_case_callout: None,
