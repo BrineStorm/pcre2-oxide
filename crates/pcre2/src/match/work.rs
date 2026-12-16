@@ -26,10 +26,10 @@ use std::sync::Arc;
 /// while it runs, each time after some thousands of units of work. The
 /// match goes on after a result of 0. `PCRE2_ERROR_TIMEOUT` ends it with
 /// that error and any other result ends it with `PCRE2_ERROR_CANCELLED`.
-pub type Interrupt = Arc<InterruptFn>;
+pub type Interrupt = Arc<InterruptFn<'static>>;
 
 /// The function behind an `Interrupt`.
-pub type InterruptFn = dyn Fn() -> i32 + Send + Sync;
+pub type InterruptFn<'a> = dyn Fn() -> i32 + Send + Sync + 'a;
 
 /// The work between two calls of the function that can stop a match. A
 /// frame takes from 5 to 100 nanoseconds.
@@ -68,7 +68,7 @@ impl Tally {
 /// The work of a match that has a budget or a function to stop it.
 pub(crate) struct Work<'a> {
     limit: u64,
-    interrupt: Option<&'a InterruptFn>,
+    interrupt: Option<&'a InterruptFn<'a>>,
     /// The work that is done, without the frames of this start position
     /// after the first `settled` ones.
     spent: u64,

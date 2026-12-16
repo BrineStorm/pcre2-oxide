@@ -459,7 +459,7 @@ pub struct MatchSettings<'a, U: CodeUnit = u8> {
     /// The limit on the work of a match, `u64::MAX` for none.
     pub work_limit: u64,
     /// The function that can stop a match.
-    pub interrupt: Option<&'a InterruptFn>,
+    pub interrupt: Option<&'a InterruptFn<'a>>,
     /// The function of `pcre2_set_callout()`.
     pub callout: Option<&'a CalloutFn<U>>,
     /// The function of `pcre2_set_substitute_callout()`.

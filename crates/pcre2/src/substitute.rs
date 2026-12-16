@@ -1183,6 +1183,7 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
         mut use_existing_match: bool,
         match_data: &mut D,
         contexts: Contexts<'_, U, S>,
+        mut scan: GlobalSearch,
     ) -> Result<(i32, usize), Failure> {
         let code = self.code;
         let defaults = &MatchSettings::default();
@@ -1215,7 +1216,6 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
         // The subject stays the same, so a check of it that a match with
         // PCRE2_MATCH_INVALID_UTF makes serves the matches after it. All
         // the matches share the budget of work of the match context.
-        let mut scan = GlobalSearch::default();
         loop {
             let rc = if use_existing_match {
                 use_existing_match = false;
@@ -1450,6 +1450,36 @@ pub fn substitute<U: CodeUnit, P: Compiled<U> + ?Sized>(
         buffer,
         blength,
         &Heap,
+        GlobalSearch::default(),
+    )
+}
+
+/// `substitute()` from the start of the subject with the settings of a
+/// match context, after a match that left `scan`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn substitute_scan<U: CodeUnit, P: Compiled<U> + ?Sized>(
+    code: &P,
+    subject: &[U],
+    options: u32,
+    match_data: Option<&mut MatchData<U>>,
+    settings: &MatchSettings<'_, U>,
+    replacement: &[U],
+    buffer: &mut [U],
+    blength: &mut usize,
+    scan: GlobalSearch,
+) -> i32 {
+    substitute_in(
+        &code.real_code(),
+        subject,
+        0,
+        options,
+        match_data,
+        Contexts::<U, MatchContext<U>>::Fixed(settings),
+        replacement,
+        buffer,
+        blength,
+        &Heap,
+        scan,
     )
 }
 
@@ -1491,6 +1521,7 @@ pub fn substitute_live<
         buffer,
         blength,
         blocks,
+        GlobalSearch::default(),
     )
 }
 
@@ -1580,6 +1611,7 @@ fn substitute_in<
     buffer: &mut [U],
     blength: &mut usize,
     blocks: &B,
+    scan: GlobalSearch,
 ) -> i32 {
     *blength = PCRE2_UNSET;
     // The case callout is read once at the start, as in the original.
@@ -1659,6 +1691,7 @@ fn substitute_in<
         use_existing_match,
         block,
         contexts,
+        scan,
     );
     let rc = match result {
         Ok((subs, length)) => {

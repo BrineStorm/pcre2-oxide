@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `RegexBuilder::timeout` limits the time of each search
+- `RegexBuilder::work_limit` limits the steps of each search with the same result on any
+  machine
+- `Regex::until` runs searches that another thread or a deadline can stop
+
 ## 0.1.3
 
 - The port follows PCRE2 10.50 and passes its test files in the 8-, 16- and 32-bit libraries

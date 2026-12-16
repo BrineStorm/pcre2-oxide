@@ -2,11 +2,12 @@
 
 use std::borrow::Cow;
 
-use super::{match_error, Error, ErrorKind, Regex};
+use super::stop::Watch;
+use super::{match_error, Error, ErrorKind, Until};
 use crate::consts::*;
 use crate::match_data::MatchData;
 use crate::r#match::GlobalSearch;
-use crate::substitute::substitute as raw_substitute;
+use crate::substitute::substitute_scan;
 use crate::utf::valid_utf;
 
 /// Sets the length of the buffer, with an error of memory when the system
@@ -26,45 +27,54 @@ fn resize(buffer: &mut Vec<u8>, length: usize) -> Result<(), Error> {
 /// `PCRE2_SUBSTITUTE_MATCHED` hands it to `pcre2_substitute()`, which goes
 /// on from there.
 pub(super) fn replace<'s>(
-    regex: &Regex,
+    searches: Until<'_>,
     subject: &'s [u8],
     replacement: &[u8],
     options: u32,
 ) -> Result<Cow<'s, [u8]>, Error> {
     // pcre2_substitute.c, pcre2_substitute() checks a UTF replacement
     // before it searches, so a bad one is an error without a match too.
+    let regex = searches.regex;
     if regex.code.real_code().overall_options & PCRE2_UTF != 0 {
         if let Err(error) = valid_utf(replacement) {
             let offset = Some(error.offset);
             return Err(Error::new(ErrorKind::Substitute, error.code, offset));
         }
     }
+    // The search and the substitution after it share their time and their
+    // work.
+    let watch = searches.watch()?;
+    let mut scan = GlobalSearch::default();
     regex.pool.with(|data| {
-        if !regex.search(data, subject, 0, 0, &mut GlobalSearch::default())? {
+        if !searches.search_in(watch, data, subject, 0, 0, &mut scan)? {
             return Ok(Cow::Borrowed(subject));
         }
         let options = options | PCRE2_SUBSTITUTE_MATCHED;
-        run(regex, Some(data), subject, replacement, options).map(Cow::Owned)
+        let data = Some(data);
+        run(searches, watch, data, subject, replacement, options, scan).map(Cow::Owned)
     })
 }
 
 /// `pcre2_substitute()` into a buffer that grows to the result.
 pub(super) fn substitute(
-    regex: &Regex,
+    searches: Until<'_>,
     subject: &[u8],
     replacement: &[u8],
     options: u32,
 ) -> Result<Vec<u8>, Error> {
+    let watch = searches.watch()?;
+    let scan = GlobalSearch::default();
     // A block of the pool has no match of the caller. With
     // PCRE2_SUBSTITUTE_MATCHED the call goes without a block and gives
     // PCRE2_ERROR_NULL, the error of the original for a match that is
     // missing.
     if options & PCRE2_SUBSTITUTE_MATCHED != 0 {
-        return run(regex, None, subject, replacement, options);
+        return run(searches, watch, None, subject, replacement, options, scan);
     }
-    regex
-        .pool
-        .with(|data| run(regex, Some(data), subject, replacement, options))
+    searches.regex.pool.with(|data| {
+        let data = Some(data);
+        run(searches, watch, data, subject, replacement, options, scan)
+    })
 }
 
 /// One substitution with `data` as the match data of the caller.
@@ -73,26 +83,32 @@ pub(super) fn substitute(
 /// `PCRE2_SUBSTITUTE_OVERFLOW_LENGTH` a buffer that is too small gives the
 /// length that the result needs, and the second call gets a buffer of that
 /// length, as pcre2_substitute.c, pcre2_substitute() expects of its callers.
+/// Both calls start with the work in `scan`, so that the work limit does
+/// not depend on the size of the first buffer.
 fn run(
-    regex: &Regex,
+    searches: Until<'_>,
+    watch: Watch<'_>,
     mut data: Option<&mut MatchData>,
     subject: &[u8],
     replacement: &[u8],
     options: u32,
+    scan: GlobalSearch,
 ) -> Result<Vec<u8>, Error> {
     let options = options | PCRE2_SUBSTITUTE_OVERFLOW_LENGTH;
     let mut call = |buffer: &mut [u8], length: &mut usize| {
-        raw_substitute(
-            &*regex.code,
-            subject,
-            0,
-            options,
-            data.as_deref_mut(),
-            regex.context.as_deref(),
-            replacement,
-            buffer,
-            length,
-        )
+        searches.with_settings(watch, |settings| {
+            substitute_scan(
+                &*searches.regex.code,
+                subject,
+                options,
+                data.as_deref_mut(),
+                settings,
+                replacement,
+                buffer,
+                length,
+                scan,
+            )
+        })
     };
     // A global substitution often writes more than the subject, so its
     // first buffer has room for twice the subject. Most results then need

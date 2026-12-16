@@ -4,6 +4,7 @@
 use std::fmt;
 
 use crate::compile::CompileError;
+use crate::consts::{PCRE2_ERROR_CANCELLED, PCRE2_ERROR_TIMEOUT, PCRE2_ERROR_WORKLIMIT};
 use crate::convert::ConvertError;
 use crate::error::error_message;
 
@@ -56,6 +57,24 @@ impl Error {
     /// subject that is no valid UTF string the offset of the bad character.
     pub fn offset(&self) -> Option<usize> {
         self.offset
+    }
+
+    /// Whether the search took longer than the time of
+    /// [`RegexBuilder::timeout`](crate::RegexBuilder::timeout) or
+    /// [`Stop::after`](crate::Stop::after).
+    pub fn is_timeout(&self) -> bool {
+        self.code == PCRE2_ERROR_TIMEOUT
+    }
+
+    /// Whether [`Stop::cancel`](crate::Stop::cancel) ended the search.
+    pub fn is_cancelled(&self) -> bool {
+        self.code == PCRE2_ERROR_CANCELLED
+    }
+
+    /// Whether the search needed more work than
+    /// [`RegexBuilder::work_limit`](crate::RegexBuilder::work_limit) allows.
+    pub fn is_work_limit(&self) -> bool {
+        self.code == PCRE2_ERROR_WORKLIMIT
     }
 
     /// The message of the original for the number, the text that

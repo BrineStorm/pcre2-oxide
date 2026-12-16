@@ -7,6 +7,7 @@ mod error;
 mod iter;
 mod pool;
 mod replace;
+mod stop;
 #[cfg(test)]
 mod tests;
 
@@ -15,17 +16,19 @@ use std::fmt;
 use std::ops::Range;
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::sync::Arc;
+use std::time::Duration;
 
 pub use builder::RegexBuilder;
 pub use captures::{CaptureLocations, CaptureNames, Captures};
 pub use error::{Error, ErrorKind};
 pub use iter::{CaptureMatches, Matches};
+pub use stop::{Stop, Until};
 
 use crate::compile::Code;
 use crate::consts::*;
-use crate::context::{MatchContext, MatchSettings};
+use crate::context::MatchContext;
 use crate::match_data::MatchData;
-use crate::r#match::{match_scan, GlobalSearch};
+use crate::r#match::GlobalSearch;
 use pool::Pool;
 
 /// One match in a subject, with the offsets of its start and end in bytes.
@@ -109,10 +112,16 @@ pub struct Regex {
     pattern: Box<str>,
     code: Arc<Code>,
     names: Arc<[Option<String>]>,
-    context: Option<Arc<MatchContext>>,
+    limits: Option<Arc<Limits>>,
     // The shards of the pool take more than a kibibyte, and a regex stays
     // small to move with it on the heap.
     pool: Box<Pool>,
+}
+
+/// What a builder sets for the searches of its pattern.
+struct Limits {
+    context: MatchContext,
+    timeout: Option<Duration>,
 }
 
 impl Regex {
@@ -130,14 +139,14 @@ impl Regex {
         RegexBuilder::new().build(pattern)
     }
 
-    fn from_parts(pattern: &str, code: Code, context: Option<Arc<MatchContext>>) -> Regex {
+    fn from_parts(pattern: &str, code: Code, limits: Option<Arc<Limits>>) -> Regex {
         let code = Arc::new(code);
         Regex {
             pattern: pattern.into(),
             pool: Box::new(Pool::new(Arc::clone(&code))),
             names: captures::capture_names(&code),
             code,
-            context,
+            limits,
         }
     }
 
@@ -159,8 +168,7 @@ impl Regex {
     /// Whether the pattern matches in `subject` from the offset `start`.
     /// Lookbehinds and `\b` see the bytes before `start`.
     pub fn is_match_at(&self, subject: &[u8], start: usize) -> Result<bool, Error> {
-        self.pool
-            .with(|data| self.search(data, subject, start, 0, &mut GlobalSearch::default()))
+        self.searches().is_match_at(subject, start)
     }
 
     /// The first match in `subject`.
@@ -180,7 +188,7 @@ impl Regex {
     /// The first match in `subject` from the offset `start`. A start past
     /// the end of the subject gives the error `PCRE2_ERROR_BADOFFSET`.
     pub fn find_at<'s>(&self, subject: &'s [u8], start: usize) -> Result<Option<Match<'s>>, Error> {
-        self.find_at_options(subject, start, 0, &mut GlobalSearch::default())
+        self.searches().find_at(subject, start)
     }
 
     /// `find_at` with options of `pcre2_match()` and the check of the
@@ -195,10 +203,8 @@ impl Regex {
         options: u32,
         scan: &mut GlobalSearch,
     ) -> Result<Option<Match<'s>>, Error> {
-        self.pool.with(|data| {
-            let matched = self.search(data, subject, start, options, scan)?;
-            Ok(matched.then(|| whole(data, subject)))
-        })
+        self.searches()
+            .find_at_options(subject, start, options, scan)
     }
 
     /// The first match in `subject` with its groups.
@@ -212,11 +218,7 @@ impl Regex {
     /// assert_eq!(found.name("value").unwrap().as_bytes(), b"on");
     /// ```
     pub fn captures<'s>(&self, subject: &'s [u8]) -> Result<Option<Captures<'s>>, Error> {
-        let mut locs = self.capture_locations();
-        if self.captures_read(&mut locs, subject)?.is_none() {
-            return Ok(None);
-        }
-        Ok(Some(Captures::new(subject, locs, &self.names)))
+        self.searches().captures(subject)
     }
 
     /// Searches `subject` and puts the offsets of the groups in `locs`.
@@ -237,7 +239,7 @@ impl Regex {
         subject: &'s [u8],
         start: usize,
     ) -> Result<Option<Match<'s>>, Error> {
-        self.captures_read_at_options(locs, subject, start, 0, &mut GlobalSearch::default())
+        self.searches().captures_read_at(locs, subject, start)
     }
 
     /// `captures_read_at` with options of `pcre2_match()`, as
@@ -251,14 +253,8 @@ impl Regex {
         options: u32,
         scan: &mut GlobalSearch,
     ) -> Result<Option<Match<'s>>, Error> {
-        if !Arc::ptr_eq(&locs.code, &self.code) {
-            *locs = self.capture_locations();
-        }
-        self.pool.with(|data| {
-            let matched = self.search(data, subject, start, options, scan);
-            locs.set(data, matched == Ok(true));
-            Ok(matched?.then(|| whole(data, subject)))
-        })
+        self.searches()
+            .captures_read_at_options(locs, subject, start, options, scan)
     }
 
     /// The name of each group, with `None` for a group without one. The
@@ -305,7 +301,7 @@ impl Regex {
     /// assert_eq!(found, [0..0, 1..4, 4..4, 5..5]);
     /// ```
     pub fn find_iter<'r, 's>(&'r self, subject: &'s [u8]) -> Matches<'r, 's> {
-        Matches::new(self, subject)
+        self.searches().find_iter(subject)
     }
 
     /// All matches in `subject` with their groups, in the order of
@@ -322,7 +318,7 @@ impl Regex {
     /// assert_eq!(keys, [b"a", b"b"]);
     /// ```
     pub fn captures_iter<'r, 's>(&'r self, subject: &'s [u8]) -> CaptureMatches<'r, 's> {
-        CaptureMatches::new(self, subject)
+        self.searches().captures_iter(subject)
     }
 
     /// The subject with the first match replaced. Without a match it is the
@@ -345,7 +341,7 @@ impl Regex {
         subject: &'s [u8],
         replacement: &[u8],
     ) -> Result<Cow<'s, [u8]>, Error> {
-        replace::replace(self, subject, replacement, 0)
+        self.searches().replace(subject, replacement)
     }
 
     /// The subject with every match replaced. Without a match it is the
@@ -359,7 +355,7 @@ impl Regex {
         subject: &'s [u8],
         replacement: &[u8],
     ) -> Result<Cow<'s, [u8]>, Error> {
-        replace::replace(self, subject, replacement, PCRE2_SUBSTITUTE_GLOBAL)
+        self.searches().replace_all(subject, replacement)
     }
 
     /// A substitution with any `PCRE2_SUBSTITUTE_` and match options of
@@ -388,27 +384,39 @@ impl Regex {
         replacement: &[u8],
         options: u32,
     ) -> Result<Vec<u8>, Error> {
-        replace::substitute(self, subject, replacement, options)
+        self.searches().substitute(subject, replacement, options)
     }
 
-    /// One search with `pcre2_match()`. True for a match, false for none.
-    fn search(
-        &self,
-        data: &mut MatchData,
-        subject: &[u8],
-        start: usize,
-        options: u32,
-        scan: &mut GlobalSearch,
-    ) -> Result<bool, Error> {
-        let settings = self
-            .context
-            .as_deref()
-            .map_or_else(MatchSettings::default, MatchContext::settings);
-        let rc = match_scan(&*self.code, subject, start, options, &settings, data, scan);
-        match rc {
-            PCRE2_ERROR_NOMATCH => Ok(false),
-            rc if rc >= 0 => Ok(true),
-            rc => Err(match_error(rc, data)),
+    /// The same searches with a signal that can end them, from another
+    /// thread with [`Stop::cancel`] or after a time with [`Stop::after`].
+    ///
+    /// A search looks at the signal again and again while it runs. One item
+    /// of the pattern that goes over the whole subject, such as `.*+`, comes
+    /// to its end before the search stops.
+    ///
+    /// ```
+    /// use pcre2_oxide::{Regex, Stop};
+    ///
+    /// let word = Regex::new(r"\w+").unwrap();
+    /// let stop = Stop::new();
+    /// let mut words = word.until(&stop).find_iter(b"one two three");
+    /// assert_eq!(words.next().unwrap().unwrap().as_bytes(), b"one");
+    /// stop.cancel();
+    /// assert!(words.next().unwrap().unwrap_err().is_cancelled());
+    /// assert!(words.next().is_none());
+    /// ```
+    pub fn until<'r>(&'r self, stop: &'r Stop) -> Until<'r> {
+        Until {
+            regex: self,
+            stop: Some(stop),
+        }
+    }
+
+    /// The searches without a signal.
+    fn searches(&self) -> Until<'_> {
+        Until {
+            regex: self,
+            stop: None,
         }
     }
 }
@@ -436,7 +444,7 @@ impl Clone for Regex {
             pattern: self.pattern.clone(),
             code: Arc::clone(&self.code),
             names: Arc::clone(&self.names),
-            context: self.context.clone(),
+            limits: self.limits.clone(),
             pool: Box::new(Pool::new(Arc::clone(&self.code))),
         }
     }
@@ -461,6 +469,8 @@ const _: () = {
     const fn shared<T: Send + Sync + UnwindSafe + RefUnwindSafe>() {}
     shared::<Regex>();
     shared::<RegexBuilder>();
+    shared::<Stop>();
+    shared::<Until<'_>>();
     shared::<MatchData<u8>>();
     shared::<MatchData<u16>>();
     shared::<MatchData<u32>>();

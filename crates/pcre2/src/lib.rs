@@ -62,6 +62,12 @@
 //! limit of ten million and a heap limit of 20 GB. A pattern may also lower
 //! them with `(*LIMIT_MATCH=n)` and the like, and never raise them.
 //!
+//! Three things bound the whole search, and the original has none of them.
+//! [`RegexBuilder::timeout`] is a time for each search,
+//! [`RegexBuilder::work_limit`] a count of steps that gives the same result
+//! on any machine, and [`Regex::until`] lets another thread end a search.
+//! A long search looks at them again and again while it runs.
+//!
 //! # Speed
 //!
 //! The engine is spread over many functions, and the compiler inlines them
@@ -125,7 +131,7 @@ mod xclass;
 
 pub use regex::{
     escape, version, CaptureLocations, CaptureMatches, CaptureNames, Captures, Error, ErrorKind,
-    Match, Matches, Regex, RegexBuilder,
+    Match, Matches, Regex, RegexBuilder, Stop, Until,
 };
 
 // For the iterators of `pcre2-oxide-compat`. Not part of the API.
