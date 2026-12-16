@@ -81,10 +81,9 @@ those of a build for Windows, and the sizes of match contexts there are those of
 
 ## Next
 
-Version 0.1.2 of `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and
-`pcre2-oxide-sys-cdylib` is on crates.io, with the tag `v0.1.2` and a release archive of
-`pcre2.dll` and `pcre2grep.exe` on GitHub. It follows PCRE2 10.49, and the next version
-is 0.1.3, which follows 10.50. The queue is empty.
+Version 0.1.3 of `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and
+`pcre2-oxide-sys-cdylib` is on crates.io, with the tag `v0.1.3` and a release archive of
+`pcre2.dll` and `pcre2grep.exe` on GitHub. It follows PCRE2 10.50. The queue is empty.
 
 Every step ends with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
 `cargo test` and `maint/original_memory.py --check` on the release build of `pcre2.dll`, and
