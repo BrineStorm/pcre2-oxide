@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.4
 
 - `RegexBuilder::timeout` limits the time of each search
 - `RegexBuilder::work_limit` limits the steps of each search with the same result on any
