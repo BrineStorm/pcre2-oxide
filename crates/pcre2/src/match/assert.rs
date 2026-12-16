@@ -367,6 +367,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 }
                 eptr = back_char(self.subject, eptr - 1);
             }
+            self.passed(st.fr().eptr() - eptr);
         } else {
             if number > eptr {
                 return FAIL;
@@ -404,6 +405,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 }
                 eptr = back_char(self.subject, eptr - 1);
             }
+            self.passed(st.fr().eptr() - eptr);
         } else {
             let available = eptr.min(65535) as u32;
             if min > available {

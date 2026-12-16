@@ -298,7 +298,7 @@ pub(crate) struct Matcher<'a, U: CodeUnit, D: Frames + Results<U>> {
     pub callout_at: usize,
     pub callout_result: Option<(i32, usize)>,
     /// The work of a match with a budget or a function to stop it.
-    pub work: Option<Work<'a>>,
+    pub work: Option<&'a mut Work<'a>>,
 }
 
 impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {

@@ -6,8 +6,12 @@
 //! more time than the limit suggests. The work of a match is one count for
 //! all of its start positions. A frame is one unit, as is each start
 //! position.
+//!
+//! One opcode can pass over a long part of the subject without a frame,
+//! such as a possessive repeat, a back reference or `\X` after many
+//! regional indicators. Such a pass counts by its length.
 
-use super::engine::Matcher;
+use super::engine::{Flow, Matcher, Stack};
 use crate::code_unit::CodeUnit;
 use crate::consts::{
     PCRE2_ERROR_CANCELLED, PCRE2_ERROR_MATCHLIMIT, PCRE2_ERROR_TIMEOUT, PCRE2_ERROR_WORKLIMIT,
@@ -29,6 +33,17 @@ pub type InterruptFn = dyn Fn() -> i32 + Send + Sync;
 /// frame takes from 5 to 100 nanoseconds.
 const STRIDE: u64 = 4096;
 
+/// The size of a frame in machine words for which `STRIDE` is made. The
+/// copy of a larger one, of a pattern with many groups, takes longer.
+const FRAME_WORDS: usize = 256;
+
+/// The code units from which on a pass over the subject counts as work. A
+/// shorter one takes no longer than a few frames.
+const LONG_PASS: usize = 256;
+
+/// The code units of a long pass that are one unit of work.
+const UNITS_PER_WORK: usize = 16;
+
 /// The work of a match that has a budget or a function to stop it.
 pub(crate) struct Work<'a> {
     limit: u64,
@@ -40,19 +55,31 @@ pub(crate) struct Work<'a> {
     /// The work at which the match looks at its budget and calls the
     /// function. It is never more than `limit`.
     next: u64,
+    stride: u64,
+    /// The last start position. The search for the next one goes over the
+    /// subject from there.
+    start: usize,
 }
 
 impl<'a> Work<'a> {
     /// The work of a new match, or `None` for a match that has neither a
-    /// budget nor a function.
-    pub fn new<U: CodeUnit>(settings: &MatchSettings<'a, U>) -> Option<Self> {
+    /// budget nor a function. It starts at `start` and its frames have
+    /// `frame_words` words.
+    pub fn new<U: CodeUnit>(
+        settings: &MatchSettings<'a, U>,
+        start: usize,
+        frame_words: usize,
+    ) -> Option<Self> {
         let (limit, interrupt) = (settings.work_limit, settings.interrupt);
+        let stride = STRIDE / (1 + (frame_words / FRAME_WORDS) as u64);
         (limit != u64::MAX || interrupt.is_some()).then(|| Work {
             limit,
             interrupt,
             spent: 0,
             settled: 0,
-            next: limit.min(STRIDE),
+            next: limit.min(stride),
+            stride,
+            start,
         })
     }
 
@@ -71,8 +98,14 @@ impl<'a> Work<'a> {
             PCRE2_ERROR_TIMEOUT => return Err(PCRE2_ERROR_TIMEOUT),
             _ => return Err(PCRE2_ERROR_CANCELLED),
         }
-        self.next = self.limit.min(self.spent.saturating_add(STRIDE));
+        self.next = self.limit.min(self.spent.saturating_add(self.stride));
         Ok(())
+    }
+
+    /// Adds the frames of this start position up to `count` to the work.
+    fn settle(&mut self, count: u32) {
+        self.spent += u64::from(count - self.settled);
+        self.settled = count;
     }
 
     /// The count of frames of this start position at which the match has
@@ -87,9 +120,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Starts the count of frames of a start position. The frames of the
     /// one before go to the work of the match.
     #[inline(always)]
-    pub(crate) fn start_count(&mut self) -> Result<(), i32> {
+    pub(crate) fn start_count(&mut self, start: usize) -> Result<(), i32> {
         if self.work.is_some() {
-            self.start_work()?;
+            self.start_work(start)?;
         }
         self.mb.match_call_count = 0;
         Ok(())
@@ -97,12 +130,14 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     #[cold]
     #[inline(never)]
-    fn start_work(&mut self) -> Result<(), i32> {
+    fn start_work(&mut self, start: usize) -> Result<(), i32> {
         let Some(work) = &mut self.work else {
             return Ok(());
         };
-        work.spent += u64::from(self.mb.match_call_count - work.settled);
+        work.settle(self.mb.match_call_count);
         work.settled = 0;
+        work.spent += (start.saturating_sub(work.start) / UNITS_PER_WORK) as u64;
+        work.start = start;
         // Each try has the first frame and the frame of a branch, which
         // `run()` counts without a look at the work.
         work.check(3)?;
@@ -122,19 +157,77 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             return Err(PCRE2_ERROR_MATCHLIMIT);
         }
         if let Some(work) = &mut self.work {
-            work.spent += u64::from(count - work.settled);
-            work.settled = count;
+            work.settle(count);
             work.check(1)?;
             self.mb.count_stop = work.stop(self.mb.match_limit);
         }
         Ok(())
+    }
+
+    /// Counts a pass over `units` code units of the subject that made no
+    /// frames, if it was a long one. The next frame or start position looks
+    /// at the work.
+    #[inline(always)]
+    pub(super) fn passed(&mut self, units: usize) {
+        if units >= LONG_PASS {
+            self.long_pass(units);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn long_pass(&mut self, units: usize) {
+        if let Some(work) = &mut self.work {
+            work.settle(self.mb.match_call_count);
+            work.spent += (units / UNITS_PER_WORK) as u64;
+            self.mb.count_stop = work.stop(self.mb.match_limit);
+        }
+    }
+
+    /// `passed()` for one of the passes of a repeat, which can have any
+    /// number of them before the next frame. It looks at the work itself.
+    #[inline(always)]
+    pub(super) fn passed_in_repeat(&mut self, units: usize) -> Result<(), i32> {
+        if units >= LONG_PASS {
+            self.long_pass(units);
+            if let Some(work) = &mut self.work {
+                work.check(0)?;
+                self.mb.count_stop = work.stop(self.mb.match_limit);
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes the least count of a repeat in single steps. A step that
+    /// fails gives the outcome of the failure.
+    #[inline(always)]
+    pub(super) fn least_count(
+        &mut self,
+        st: &mut Stack<'_>,
+        min: u32,
+        mut step: impl FnMut(&mut Self, &mut Stack<'_>) -> Flow,
+    ) -> Flow {
+        let start = st.fr().eptr();
+        let outcome = (0..min).try_for_each(|_| step(self, st));
+        // A lower count takes no long pass.
+        if min as usize >= LONG_PASS / 4 {
+            self.passed(st.fr().eptr().saturating_sub(start));
+        }
+        outcome
+    }
+
+    /// Whether `match_ref()` has to tell how far a comparison of `length`
+    /// code units came that failed.
+    #[inline(always)]
+    pub(super) fn counts_pass(&self, length: usize) -> bool {
+        length >= LONG_PASS && self.work.is_some()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::consts::PCRE2_ERROR_NOMATCH;
+    use crate::consts::*;
     use crate::raw::{compile, match_pattern, MatchContext, MatchData};
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -278,5 +371,130 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Matches with a function that stops the match at its call `last`,
+    /// and gives the result and the count of its calls.
+    fn stopped(options: u32, pattern: &[u8], subject: &[u8], last: u32) -> (i32, u32) {
+        let code = compile(pattern, options, None).unwrap();
+        let mut data = MatchData::from_pattern(&code);
+        let (calls, interrupt) = counting(last, PCRE2_ERROR_TIMEOUT);
+        let mut context = MatchContext::new();
+        context.set_interrupt(Some(interrupt));
+        let rc = match_pattern(&code, subject, 0, 0, &mut data, Some(&context));
+        (rc, calls.load(Ordering::Relaxed))
+    }
+
+    #[test]
+    fn long_passes_of_one_opcode_count_as_work() {
+        let a = b"a".repeat(6_000);
+        let wide = "\u{e9}".repeat(6_000);
+        let wide = wide.as_bytes();
+        let cases: &[(u32, &[u8], &[u8])] = &[
+            // Runs that the next opcode refuses.
+            (0, b"a++(?<!a)", &a),
+            (0, b"(?i)a++(?<!a)", &a),
+            (0, b"[ab]++(?<!a)", &a),
+            (0, b"[^b]++(?<!a)", &a),
+            (0, br"\w++(?<!a)", &a),
+            (0, br"\H++(?<!a)", &a),
+            (0, b".++(?<!a)", &a),
+            (PCRE2_UTF, b"a++(?<!a)", &a),
+            (PCRE2_UTF, b".++(?<!a)", &a),
+            (PCRE2_UTF, br"\p{L}++(?<!a)", &a),
+            (PCRE2_UTF, "\u{e9}++(?<!\u{e9})".as_bytes(), wide),
+            (PCRE2_UTF, "[^\u{100}]++(?<!\u{e9})".as_bytes(), wide),
+            (PCRE2_UTF, "[\u{e9}\u{100}]++(?<!\u{e9})".as_bytes(), wide),
+            (PCRE2_UTF, br"\X++(?<!\x{e9})", wide),
+            // A least count, which makes no frames in the original either.
+            (0, br"a{3000}(?<!a)", &a),
+            (0, br"(?i)a{3000}(?<!a)", &a),
+            (0, br"[^b]{3000}(?<!a)", &a),
+            (0, br"\H{3000}(?<!a)", &a),
+            (0, br"[ab]{3000}(?<!a)", &a),
+            (PCRE2_UTF, br"a{3000}(?<!a)", &a),
+            (PCRE2_UTF, br"\p{L}{3000}(?<!a)", &a),
+            (PCRE2_UTF, "\u{e9}{3000}(?<!\u{e9})".as_bytes(), wide),
+            (PCRE2_UTF, br"\X{3000}(?<!\x{e9})", wide),
+        ];
+        for &(options, pattern, subject) in cases {
+            let text = String::from_utf8_lossy(pattern);
+            let (rc, calls) = stopped(options | PCRE2_NO_START_OPTIMIZE, pattern, subject, 100);
+            assert_eq!((rc, calls), (PCRE2_ERROR_TIMEOUT, 100), "{text}");
+        }
+    }
+
+    #[test]
+    fn long_back_references_count_as_work() {
+        // The reference compares the group with the subject at each step of
+        // the backing off.
+        let mut subject = b"a".repeat(8_000);
+        subject.push(b'b');
+        for (options, pattern) in [
+            (0, &br"^(a{2000})a*\1c"[..]),
+            (PCRE2_CASELESS, br"^(a{2000})a*\1c"),
+            (PCRE2_CASELESS | PCRE2_UTF, br"^(a{2000})a*\1c"),
+            (0, br"^(a{2})(?:a*\1{1000}c)"),
+            (0, br"^(a{2})(?:a*\1{900,1000}+c)"),
+        ] {
+            let text = String::from_utf8_lossy(pattern);
+            let full = options | PCRE2_NO_START_OPTIMIZE | PCRE2_NO_AUTO_POSSESS;
+            let (rc, calls) = stopped(full, pattern, &subject, 50);
+            assert_eq!((rc, calls), (PCRE2_ERROR_TIMEOUT, 50), "{text}");
+        }
+        // A comparison that fails at its start is no work.
+        let mut subject = b"a".repeat(4_000);
+        subject.extend(b"b".repeat(4_000));
+        let (rc, calls) = stopped(0, br"^(a{4000})b*\1c?", &subject, 50);
+        assert_eq!(rc, PCRE2_ERROR_NOMATCH);
+        assert!(calls < 5, "{calls}");
+    }
+
+    #[test]
+    fn regional_indicators_count_as_work_inside_of_one_repeat() {
+        // Each cluster of two counts all of the indicators before it.
+        let flags = "\u{1f1e6}".repeat(4_000);
+        for pattern in [&br"^\X++$"[..], br"^\X{2000}$", br"^\X+$"] {
+            let (rc, calls) = stopped(PCRE2_UTF, pattern, flags.as_bytes(), 100);
+            assert_eq!((rc, calls), (PCRE2_ERROR_TIMEOUT, 100));
+        }
+    }
+
+    #[test]
+    fn script_runs_and_lookbehinds_count_as_work() {
+        let a = b"a".repeat(6_000);
+        for pattern in [
+            &br"(*sr:\w{1000})(?<!a)"[..],
+            br"(?<=a{1000})(?<!a)",
+            br"(?<=a{1000}|a{900})(?<!a)",
+        ] {
+            let text = String::from_utf8_lossy(pattern);
+            let (rc, calls) = stopped(PCRE2_UTF | PCRE2_NO_START_OPTIMIZE, pattern, &a, 100);
+            assert_eq!((rc, calls), (PCRE2_ERROR_TIMEOUT, 100), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_search_for_a_start_counts_as_work() {
+        // Each start is far from the last one and fails at once.
+        let subject = [&b"-".repeat(1_000)[..], b"ab"].concat().repeat(1_000);
+        let (rc, calls) = stopped(0, b"ab(?=b)", &subject, 10);
+        assert_eq!((rc, calls), (PCRE2_ERROR_TIMEOUT, 10));
+    }
+
+    #[test]
+    fn large_frames_call_the_function_more_often() {
+        let calls = |groups: usize| {
+            let pattern = [&b"(?:a|b)+c"[..], &b"(x)?".repeat(groups)].concat();
+            stopped(
+                PCRE2_NO_START_OPTIMIZE,
+                &pattern,
+                &b"ab".repeat(400),
+                u32::MAX,
+            )
+            .1
+        };
+        let (few, many) = (calls(1), calls(2_000));
+        assert!(many > 5 * few, "{few} {many}");
     }
 }

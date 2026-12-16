@@ -7,23 +7,33 @@ use crate::ucd::{
     UCP_GB_REGIONAL_INDICATOR, UCP_GB_ZWJ,
 };
 
+/// An extended grapheme sequence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cluster {
+    /// The position after the sequence.
+    pub end: usize,
+    /// The characters that follow the first one.
+    pub count: usize,
+    /// The code units before the sequence that were read to count regional
+    /// indicators.
+    pub looked_back: usize,
+}
+
 /// Finds the end of the extended grapheme sequence that starts with the
 /// character `c`. The position `eptr` is the one after `c`, the subject
 /// ends where its slice ends, and `check_subject` is the start of the part
 /// of the subject that is valid.
-///
-/// Returns the position after the sequence and the number of characters
-/// that follow `c` in it.
 pub fn extuni<U: CodeUnit>(
     c: u32,
     subject: &[U],
     mut eptr: usize,
     check_subject: usize,
     utf: bool,
-) -> (usize, usize) {
+) -> Cluster {
     let mut was_ep_zwj = false;
     let mut lgb = ucd_graphbreak(c);
     let mut xcount = 0;
+    let mut looked_back = 0;
 
     while eptr < subject.len() {
         let (c, len) = get_char_len(subject, eptr, utf);
@@ -58,6 +68,7 @@ pub fn extuni<U: CodeUnit>(
                 }
                 ricount += 1;
             }
+            looked_back += eptr - bptr;
             if ricount & 1 != 0 {
                 break; // Grapheme break required
             }
@@ -77,7 +88,11 @@ pub fn extuni<U: CodeUnit>(
         xcount += 1;
     }
 
-    (eptr, xcount)
+    Cluster {
+        end: eptr,
+        count: xcount,
+        looked_back,
+    }
 }
 
 #[cfg(test)]
@@ -97,8 +112,8 @@ mod tests {
         let subject = text.as_bytes();
         let mut eptr = start;
         let c = get_char_inc(subject, &mut eptr, true);
-        let (end, xcount) = extuni(c, subject, eptr, 0, true);
-        (end - start, xcount + 1)
+        let cluster = extuni(c, subject, eptr, 0, true);
+        (cluster.end - start, cluster.count + 1)
     }
 
     #[test]
@@ -196,7 +211,7 @@ mod tests {
         let sequence = |start: usize, check_subject: usize| {
             let mut eptr = start;
             let c = get_char_inc(flags, &mut eptr, true);
-            extuni(c, flags, eptr, check_subject, true).0 - start
+            extuni(c, flags, eptr, check_subject, true).end - start
         };
         assert_eq!(sequence(4, 0), 4);
         // The first indicator is outside of the valid part, so the second
@@ -207,7 +222,10 @@ mod tests {
 
     #[test]
     fn bytes_are_characters_without_utf_mode() {
-        let sequence = |subject: &[u8]| extuni(u32::from(subject[0]), subject, 1, 0, false);
+        let sequence = |subject: &[u8]| {
+            let cluster = extuni(u32::from(subject[0]), subject, 1, 0, false);
+            (cluster.end, cluster.count)
+        };
         assert_eq!(sequence(b"\r\na"), (2, 1));
         assert_eq!(sequence(b"ab"), (1, 0));
         // The bytes of a mark in UTF-8 are no mark here.
@@ -233,13 +251,17 @@ mod tests {
                 let mut eptr = start;
                 let c = get_char_inc(subject, &mut eptr, true);
                 for check_subject in 0..=start {
-                    let (end, _) = extuni(c, subject, eptr, check_subject, true);
+                    let end = extuni(c, subject, eptr, check_subject, true).end;
                     assert!(end >= eptr && end <= subject.len());
                 }
             }
         }
-        assert_eq!(extuni(0x61, b"", 0, 0, true), (0, 0));
-        assert_eq!(extuni(u32::MAX, b"\xcc\x81", 0, 0, true), (2, 1));
+        let cluster = |c, subject| {
+            let cluster = extuni::<u8>(c, subject, 0, 0, true);
+            (cluster.end, cluster.count)
+        };
+        assert_eq!(cluster(0x61, b""), (0, 0));
+        assert_eq!(cluster(u32::MAX, b"\xcc\x81"), (2, 1));
     }
 
     #[test]

@@ -170,6 +170,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 unit != c && unit != oc
             })
             .unwrap_or(room);
+        self.passed(run);
         let mut frame = st.fm();
         if run < min {
             // The run ends before the greatest count, so a run as long as
@@ -247,12 +248,13 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         repeat.set_oc(othercase);
         let (min, max) = (repeat.min(), repeat.max());
 
-        for _ in 0..min {
-            if !self.wide_char_step(st) {
-                self.check_partial(st)?;
+        self.least_count(st, min, |m, st| {
+            if !m.wide_char_step(st) {
+                m.check_partial(st)?;
                 return FAIL;
             }
-        }
+            Ok(())
+        })?;
         if min == max {
             return Ok(());
         }
@@ -267,6 +269,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 break;
             }
         }
+        self.passed(st.fr().eptr() - start);
         if reptype == REPTYPE_POS {
             return Ok(());
         }
@@ -342,9 +345,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     fn char_repeat_tail(&mut self, st: &mut Stack<'_>, caseless: bool, reptype: u8) -> Flow {
         let repeat = st.fr().char_repeat();
         let (min, max) = (repeat.min(), repeat.max());
-        for _ in 0..min {
-            self.char_min_step(st, caseless)?;
-        }
+        self.least_count(st, min, |m, st| m.char_min_step(st, caseless))?;
         if min == max {
             return Ok(());
         }
@@ -363,6 +364,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             }
             st.fm().add_eptr(1);
         }
+        self.passed(st.fr().eptr() - start);
         if reptype == REPTYPE_POS {
             return Ok(());
         }
@@ -479,9 +481,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         repeat.set_c(c);
         repeat.set_oc(oc);
 
-        for _ in 0..min {
-            self.not_min_step(st, caseless)?;
-        }
+        self.least_count(st, min, |m, st| m.not_min_step(st, caseless))?;
         if min == max {
             return Ok(());
         }
@@ -502,6 +502,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             }
             st.fm().add_eptr(length);
         }
+        self.passed(st.fr().eptr() - start);
         if reptype == REPTYPE_POS {
             return Ok(());
         }

@@ -58,8 +58,10 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         self.need_char(st)?;
         let c = self.next_char(st);
         let subject = &self.subject[..self.mb.end_subject];
-        let (eptr, _) = extuni(c, subject, st.fr().eptr(), self.mb.check_subject, self.utf);
-        st.fm().set_eptr(eptr);
+        let start = st.fr().eptr();
+        let cluster = extuni(c, subject, start, self.mb.check_subject, self.utf);
+        st.fm().set_eptr(cluster.end);
+        self.passed_in_repeat(cluster.end - start + cluster.looked_back)?;
         self.check_partial(st)?;
         Ok(())
     }

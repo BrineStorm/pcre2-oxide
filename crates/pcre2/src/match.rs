@@ -440,6 +440,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         }
     }
 
+    let mut work = Work::new(settings, start_offset, frame_words);
     let mut matcher = Matcher {
         re: &re,
         code: re.code,
@@ -500,7 +501,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         callout_subject_length: length,
         callout_at: 0,
         callout_result: None,
-        work: Work::new(settings),
+        work: work.as_mut(),
     };
     matcher.frames_ready = matcher.room_for_frames(&frames);
 
@@ -564,7 +565,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             mb.moptions = options | fragment_options;
             mb.end_offset_top = 0;
             mb.skip_arg_count = 0;
-            if let Err(error) = matcher.start_count() {
+            if let Err(error) = matcher.start_count(start_match) {
                 rc = error;
                 break;
             }

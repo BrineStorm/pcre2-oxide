@@ -205,12 +205,11 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
             OP_EXTUNI => {
                 if clen > 0 {
                     let subject = &self.subject[..end_subject];
-                    let (nptr, ncount) =
-                        extuni(c, subject, ptr + clen, self.check_subject, self.utf);
-                    if nptr >= end_subject && self.moptions & PCRE2_PARTIAL_HARD != 0 {
+                    let cluster = extuni(c, subject, ptr + clen, self.check_subject, self.utf);
+                    if cluster.end >= end_subject && self.moptions & PCRE2_PARTIAL_HARD != 0 {
                         f.reset_could_continue = true;
                     }
-                    f.add_new_data(ws, -(state_offset + 1), 0, ncount as i32)?;
+                    f.add_new_data(ws, -(state_offset + 1), 0, cluster.count as i32)?;
                 }
             }
 

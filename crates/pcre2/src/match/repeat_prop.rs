@@ -3,8 +3,9 @@
 //! of `match()` in pcre2_match.c at `REPEATTYPE`. They are the same with
 //! and without UTF mode.
 //!
-//! The original has a loop of its own for every type of property. Here one
-//! loop asks the test that `OP_PROP` alone uses.
+//! The original has a loop of its own for every type of property. Here the
+//! common types have one, and the other types share a loop that asks the
+//! test that `OP_PROP` alone uses.
 
 use super::engine::*;
 use super::property::has_prop;
@@ -37,6 +38,16 @@ fn prop_min_resume_point(ptype: u8) -> Option<u8> {
     })
 }
 
+/// What a repeat of a property took.
+struct PropRun {
+    /// The position after the least count, or `None` when there are not
+    /// enough characters for it.
+    start: Option<usize>,
+    eptr: usize,
+    /// Whether the end of the subject stopped the run.
+    at_end: bool,
+}
+
 impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Tells whether a character passes the property test of the repeat in
     /// the current frame. The frame has the opcode of the test in `ctype`,
@@ -50,9 +61,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         Ok(has != (repeat.ctype() as u8 == OP_NOTPROP))
     }
 
-    /// One character of the least count or of a minimizing repeat. Gives
-    /// the outcome of a failure. A character that fails the test leaves
-    /// the position after it, as in the original.
+    /// One more character of a minimizing repeat. Gives the outcome of a
+    /// failure. A character that fails the test leaves the position after
+    /// it, as in the original.
     fn prop_step(&mut self, st: &mut Stack<'_>) -> Flow {
         self.need_char(st)?;
         let fc = self.next_char(st);
@@ -66,6 +77,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// A repeat of `OP_PROP` or `OP_NOTPROP`. The counts and the opcode of
     /// the test are in the frame, and the code position is at the type of
     /// the property.
+    #[inline(never)]
     pub(super) fn prop_repeat(&mut self, st: &mut Stack<'_>, reptype: u8) -> Flow {
         let ecode = st.fr().ecode();
         let ptype = self.op(ecode);
@@ -84,74 +96,91 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let Some(min_resume) = prop_min_resume_point(ptype) else {
             return Err(Stop::Exit(PCRE2_ERROR_INTERNAL));
         };
-        for _ in 0..min {
-            self.prop_step(st)?;
-        }
-        if min == max {
-            return Ok(());
-        }
-        if reptype == REPTYPE_MIN {
-            return self.try_rest(st, min_resume);
-        }
-
-        let start = st.fr().eptr();
-        st.fm().type_repeat().set_start_eptr(start);
         // The test of the property is read once, and the position lives in
         // a local until the run ends. The common types have loops of their
-        // own, as in the original.
+        // own, as in the original. A minimizing repeat takes the least
+        // count here.
+        let minimize = reptype == REPTYPE_MIN;
+        let counts = (min, if minimize { min } else { max });
         let negated = st.fr().type_repeat().ctype() as u8 == OP_NOTPROP;
-        let (start, count) = (st.fr().eptr(), max - min);
-        let (eptr, at_end) = match ptype {
-            PT_GC => self.prop_run(start, count, negated, |c| {
+        let from = st.fr().eptr();
+        let run = match ptype {
+            PT_GC => self.prop_run(from, counts, negated, |c| {
                 UCP_GENTYPE[usize::from(get_ucd(c).chartype)] == value
             }),
-            PT_PC => self.prop_run(start, count, negated, |c| get_ucd(c).chartype == value),
-            PT_SC => self.prop_run(start, count, negated, |c| get_ucd(c).script == value),
-            PT_LAMP => self.prop_run(start, count, negated, |c| {
+            PT_PC => self.prop_run(from, counts, negated, |c| get_ucd(c).chartype == value),
+            PT_SC => self.prop_run(from, counts, negated, |c| get_ucd(c).script == value),
+            PT_LAMP => self.prop_run(from, counts, negated, |c| {
                 matches!(get_ucd(c).chartype, UCP_LU | UCP_LL | UCP_LT)
             }),
-            _ => {
-                has_prop(0, ptype, value).ok_or(PCRE2_ERROR_INTERNAL)?;
-                self.prop_run(start, count, negated, |c| {
-                    has_prop(c, ptype, value).unwrap_or(false)
-                })
-            }
+            // The resume point above has ruled out the unknown types.
+            _ => self.prop_run(from, counts, negated, |c| {
+                has_prop(c, ptype, value).unwrap_or(false)
+            }),
         };
-        st.fm().set_eptr(eptr);
-        if at_end {
+        st.fm().set_eptr(run.eptr);
+        self.passed(run.eptr - from);
+        if run.at_end {
             self.scheck_partial(st)?;
         }
-        if reptype == REPTYPE_POS {
+        let Some(start) = run.start else {
+            return FAIL;
+        };
+        if min == max || reptype == REPTYPE_POS {
             return Ok(());
         }
+        if minimize {
+            return self.try_rest(st, min_resume);
+        }
+        st.fm().type_repeat().set_start_eptr(start);
         // The backing off is the one of the other character types, with
         // `RM221`.
         self.type_back(st)
     }
 
-    /// Moves past up to `count` characters that pass the test, or fail it
-    /// when `negated`. Gives the position and whether the end of the
-    /// subject stopped the run.
+    /// Moves past characters that pass the test, or fail it when `negated`,
+    /// from the least count of them up to the greatest one.
     #[inline(always)]
     fn prop_run(
         &self,
         mut eptr: usize,
-        count: u32,
+        (min, max): (u32, u32),
         negated: bool,
         test: impl Fn(u32) -> bool,
-    ) -> (usize, bool) {
+    ) -> PropRun {
         let end = self.mb.end_subject;
-        for _ in 0..count {
-            if eptr >= end {
-                return (eptr, true);
+        let mut start = None;
+        for count in [min, max.saturating_sub(min)] {
+            for _ in 0..count {
+                if eptr >= end {
+                    return PropRun {
+                        start,
+                        eptr,
+                        at_end: true,
+                    };
+                }
+                let (fc, length) = get_char_len(self.subject, eptr, self.utf);
+                if test(fc) == negated {
+                    // A failure of the least count leaves the position
+                    // after the character, as in the original.
+                    if start.is_none() {
+                        eptr += length;
+                    }
+                    return PropRun {
+                        start,
+                        eptr,
+                        at_end: false,
+                    };
+                }
+                eptr += length;
             }
-            let (fc, length) = get_char_len(self.subject, eptr, self.utf);
-            if test(fc) == negated {
-                break;
-            }
-            eptr += length;
+            start = start.or(Some(eptr));
         }
-        (eptr, false)
+        PropRun {
+            start,
+            eptr,
+            at_end: false,
+        }
     }
 
     /// `RM208` to `RM216` and `RM222` to `RM224`, after a try of a
@@ -168,12 +197,11 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     }
 
     /// A repeat of `OP_EXTUNI`. The counts are in the frame.
+    #[inline(never)]
     pub(super) fn extuni_repeat(&mut self, st: &mut Stack<'_>, reptype: u8) -> Flow {
         let repeat = st.fr().type_repeat();
         let (min, max) = (repeat.min(), repeat.max());
-        for _ in 0..min {
-            self.extuni_step(st)?;
-        }
+        self.least_count(st, min, Self::extuni_step)?;
         if min == max {
             return Ok(());
         }
@@ -191,6 +219,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             }
             self.extuni_step(st)?;
         }
+        self.passed(st.fr().eptr() - start);
         if reptype == REPTYPE_POS {
             return Ok(());
         }
@@ -238,7 +267,8 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             return Err(Stop::Return(rrc));
         }
         let start_eptr = st.fr().type_repeat().start_eptr();
-        let (fc, mut eptr) = self.char_back_from(st.fr().eptr() - 1);
+        let end = st.fr().eptr();
+        let (fc, mut eptr) = self.char_back_from(end - 1);
         let mut rgb = ucd_graphbreak(fc);
         while eptr > start_eptr {
             let (fc, fptr) = self.char_back_from(eptr - 1);
@@ -250,6 +280,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             rgb = lgb;
         }
         st.fm().set_eptr(eptr);
+        self.passed(end - eptr);
         self.extuni_back(st)
     }
 }

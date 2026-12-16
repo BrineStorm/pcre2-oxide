@@ -836,6 +836,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             }
             OP_SCRIPT_RUN => {
                 p.ok_or(PCRE2_ERROR_INTERNAL)?;
+                self.passed(eptr.saturating_sub(before));
                 // After \C in UTF mode a repeat can back off to before its
                 // start. The original checks nothing then.
                 if !script_run(self.subject, before, eptr, self.utf) {

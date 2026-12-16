@@ -179,9 +179,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         repeat.set_min(min);
         repeat.set_max(max);
 
-        for _ in 0..min {
-            self.class_step(st)?;
-        }
+        self.least_count(st, min, Self::class_step)?;
         if min == max {
             return Ok(());
         }
@@ -208,6 +206,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 st.fm().add_eptr(length);
             }
         }
+        self.passed(st.fr().eptr() - start);
         if reptype == REPTYPE_POS {
             return Ok(());
         }
