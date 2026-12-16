@@ -17,6 +17,7 @@ Every test file of PCRE2 passes · Same bytecode as the C library · 0.93× the 
 [Releases](https://github.com/BrineStorm/pcre2-oxide/releases) ·
 [Architecture](ARCHITECTURE.md) ·
 [Performance](PERFORMANCE.md) ·
+[Improvements](IMPROVEMENTS.md) ·
 [AI disclosure](AI-disclosure.md)
 
 </div>
@@ -81,7 +82,8 @@ dependencies outside the standard library.
 - The C interface passes its tests under Miri with both borrow models and gives the results
   of the original through `ctypes`.
 
-[STATUS.md](STATUS.md) lists the deliberate differences from the original.
+[STATUS.md](STATUS.md) lists the deliberate differences from the original, and
+[IMPROVEMENTS.md](IMPROVEMENTS.md) has what the port adds to it.
 
 ## Platforms
 
