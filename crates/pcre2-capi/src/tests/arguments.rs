@@ -1409,3 +1409,25 @@ fn a_class_with_lists_over_64k_bytes_compiles_in_16_bits() {
         bits16::code_free(code);
     }
 }
+
+/// The functions that read the results of a match take a null pointer for
+/// a block without results. The original reads through it.
+#[test]
+fn null_match_data_has_no_results() {
+    macro_rules! check {
+        ($($bits:ident)*) => {$({
+            let (mut start, mut options) = (7, 7);
+            // SAFETY: the functions accept a null pointer, and the two
+            // numbers live through the call.
+            unsafe {
+                assert_eq!($bits::get_ovector_count(ptr::null()), 0);
+                assert!($bits::get_ovector_pointer(ptr::null_mut()).is_null());
+                assert_eq!($bits::get_startchar(ptr::null()), 0);
+                assert_eq!($bits::get_match_data_heapframes_size(ptr::null()), 0);
+                assert_eq!($bits::next_match(ptr::null_mut(), &mut start, &mut options), 0);
+            }
+            assert_eq!((start, options), (7, 7));
+        })*};
+    }
+    check!(bits8 bits16 bits32);
+}

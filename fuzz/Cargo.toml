@@ -30,3 +30,10 @@ path = "fuzz_targets/substitute.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "stops"
+path = "fuzz_targets/stops.rs"
+test = false
+doc = false
+bench = false

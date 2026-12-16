@@ -70,8 +70,11 @@ those of a build for Windows, and the sizes of match contexts there are those of
 - `maint/fuzz.py` compares random cases with the libraries of the original in the three
   widths, and the workflow `fuzz.yml` does it on Linux for three hours every six hours. `tests/regressions.txt`, written by `maint/regressions.py`, collects the cases of
   reviews and fuzzing.
-- `fuzz/` has libFuzzer targets for compilation, both matchers and substitution, and the
-  workflow `cflite.yml` runs them each night through ClusterFuzzLite.
+- `crates/pcre2test/tests/extras/` tests what the port adds to PCRE2. On the patterns and
+  subjects of the original, a search with a work limit or a function that stops it gives the
+  plain result or its own error, in every width.
+- `fuzz/` has libFuzzer targets for compilation, both matchers, substitution and stopped
+  searches, and the workflow `cflite.yml` runs them each night through ClusterFuzzLite.
 - `maint/abi_check.py` compares the C interface through ctypes with the libraries of the
   original.
 - The tests of the C interface pass under Miri with both borrow models, with
