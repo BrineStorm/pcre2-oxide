@@ -173,7 +173,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
     /// The type is the opcode `d`. The types of the virtual opcodes of the
     /// original are properties, `\X`, `\R`, `\h` and `\v`.
     pub(super) fn type_repeat(
-        &self,
+        &mut self,
         f: &mut Frame,
         ws: &mut [i32],
         op: u8,
@@ -210,6 +210,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                 if at_character {
                     let subject = &self.subject[..self.end_subject];
                     let cluster = extuni(c, subject, ptr + f.clen, self.check_subject, self.utf);
+                    self.count_pass(cluster.end - ptr + cluster.looked_back)?;
                     if limit
                         && cluster.end >= self.end_subject
                         && self.moptions & PCRE2_PARTIAL_HARD != 0

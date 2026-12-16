@@ -416,7 +416,8 @@ impl<U: CodeUnit> MatchContext<U> {
     /// Sets a limit on the work of a whole match, which the original does
     /// not have. The match limit counts anew at each start position, and
     /// this limit counts over all of them. A match that needs more fails
-    /// with `PCRE2_ERROR_WORKLIMIT`.
+    /// with `PCRE2_ERROR_WORKLIMIT`. The matches of one substitution share
+    /// the limit.
     ///
     /// A match takes the same work each time, on any machine. The unit is
     /// about the time of one step of backtracking, and other versions of
@@ -427,7 +428,8 @@ impl<U: CodeUnit> MatchContext<U> {
     }
 
     /// Sets a function that can stop a match while it runs, which the
-    /// original does not have. `None` removes the function.
+    /// original does not have. `None` removes the function. A substitution
+    /// calls it as one long match does.
     pub fn set_interrupt(&mut self, interrupt: Option<Interrupt>) -> i32 {
         self.interrupt = interrupt;
         0

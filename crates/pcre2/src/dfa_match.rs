@@ -22,6 +22,7 @@ use crate::match_data::{MatchData, Outcome, Results};
 use crate::memory::{Heap, Memory};
 use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF};
 use crate::r#match::callout::CalloutFn;
+use crate::r#match::work::{Tally, Work, UNITS_PER_WORK};
 use crate::r#match::{StartSubject, StartUnits};
 use frame::{Frame, Store};
 use groups::RwsBlocks;
@@ -79,6 +80,8 @@ pub(crate) struct MatchBlock<'a, U: CodeUnit = u8> {
     /// original, in kibibytes.
     heap_used: usize,
     match_call_count: u32,
+    /// The work over all start positions, when something limits it.
+    work: Option<Work<'a>>,
     /// The leftmost and the rightmost place that the match looked at.
     start_used_ptr: usize,
     last_used_ptr: usize,
@@ -94,6 +97,21 @@ pub(crate) struct MatchBlock<'a, U: CodeUnit = u8> {
     new_block: Option<usize>,
     /// A nested call that an opcode asks for.
     call: Option<Frame>,
+}
+
+impl<U: CodeUnit> MatchBlock<'_, U> {
+    /// Counts `units` of work that are done. Gives the error of a match
+    /// that has to stop.
+    #[inline(always)]
+    fn count_work(&mut self, units: usize) -> Result<(), i32> {
+        self.work.as_mut().map_or(Ok(()), |work| work.count(units))
+    }
+
+    /// Counts a pass over `length` code units of the subject.
+    #[inline(always)]
+    fn count_pass(&mut self, length: usize) -> Result<(), i32> {
+        self.count_work(length / UNITS_PER_WORK)
+    }
 }
 
 /// Matches a compiled pattern against a subject from a start offset by
@@ -284,6 +302,7 @@ fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory, D: Results<U> 
         heap_limit: settings.heap_limit.min(re.limit_heap),
         heap_used: 0,
         match_call_count: 0,
+        work: Work::new(settings, &Tally::default(), start_match, 0),
         start_used_ptr: start_match,
         last_used_ptr: start_match,
         allowemptypartial: re.max_lookbehind > 0 || re.flags & PCRE2_MATCH_EMPTY != 0,
@@ -421,6 +440,9 @@ fn drive<U: CodeUnit, M: Memory>(
         if !run.running {
             if let Some(rc) = next_start(mb, search, run) {
                 return Ok(rc);
+            }
+            if let Some(work) = &mut mb.work {
+                work.search_to(run.start_match);
             }
             run.f = Frame::new(
                 0,

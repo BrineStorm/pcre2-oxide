@@ -8,7 +8,7 @@ use super::{whole, Captures, Error, Match, Regex};
 use crate::consts::PCRE2_NO_UTF_CHECK;
 use crate::match_data::MatchData;
 use crate::match_next::next_match;
-use crate::r#match::UtfScan;
+use crate::r#match::GlobalSearch;
 
 /// The place of a global search in its subject.
 struct Walk<'r, 's> {
@@ -18,7 +18,7 @@ struct Walk<'r, 's> {
     /// after the last match and after an error.
     next: Option<(usize, u32)>,
     /// The check of the subject that the last search made.
-    scan: UtfScan,
+    scan: GlobalSearch,
 }
 
 impl fmt::Debug for Walk<'_, '_> {
@@ -39,7 +39,7 @@ impl<'r, 's> Walk<'r, 's> {
             regex,
             subject,
             next: Some((0, 0)),
-            scan: UtfScan::default(),
+            scan: GlobalSearch::default(),
         }
     }
 

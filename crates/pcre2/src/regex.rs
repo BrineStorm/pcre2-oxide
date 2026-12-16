@@ -25,7 +25,7 @@ use crate::compile::Code;
 use crate::consts::*;
 use crate::context::{MatchContext, MatchSettings};
 use crate::match_data::MatchData;
-use crate::r#match::{match_scan, UtfScan};
+use crate::r#match::{match_scan, GlobalSearch};
 use pool::Pool;
 
 /// One match in a subject, with the offsets of its start and end in bytes.
@@ -160,7 +160,7 @@ impl Regex {
     /// Lookbehinds and `\b` see the bytes before `start`.
     pub fn is_match_at(&self, subject: &[u8], start: usize) -> Result<bool, Error> {
         self.pool
-            .with(|data| self.search(data, subject, start, 0, &mut UtfScan::default()))
+            .with(|data| self.search(data, subject, start, 0, &mut GlobalSearch::default()))
     }
 
     /// The first match in `subject`.
@@ -180,7 +180,7 @@ impl Regex {
     /// The first match in `subject` from the offset `start`. A start past
     /// the end of the subject gives the error `PCRE2_ERROR_BADOFFSET`.
     pub fn find_at<'s>(&self, subject: &'s [u8], start: usize) -> Result<Option<Match<'s>>, Error> {
-        self.find_at_options(subject, start, 0, &mut UtfScan::default())
+        self.find_at_options(subject, start, 0, &mut GlobalSearch::default())
     }
 
     /// `find_at` with options of `pcre2_match()` and the check of the
@@ -193,7 +193,7 @@ impl Regex {
         subject: &'s [u8],
         start: usize,
         options: u32,
-        scan: &mut UtfScan,
+        scan: &mut GlobalSearch,
     ) -> Result<Option<Match<'s>>, Error> {
         self.pool.with(|data| {
             let matched = self.search(data, subject, start, options, scan)?;
@@ -237,7 +237,7 @@ impl Regex {
         subject: &'s [u8],
         start: usize,
     ) -> Result<Option<Match<'s>>, Error> {
-        self.captures_read_at_options(locs, subject, start, 0, &mut UtfScan::default())
+        self.captures_read_at_options(locs, subject, start, 0, &mut GlobalSearch::default())
     }
 
     /// `captures_read_at` with options of `pcre2_match()`, as
@@ -249,7 +249,7 @@ impl Regex {
         subject: &'s [u8],
         start: usize,
         options: u32,
-        scan: &mut UtfScan,
+        scan: &mut GlobalSearch,
     ) -> Result<Option<Match<'s>>, Error> {
         if !Arc::ptr_eq(&locs.code, &self.code) {
             *locs = self.capture_locations();
@@ -398,7 +398,7 @@ impl Regex {
         subject: &[u8],
         start: usize,
         options: u32,
-        scan: &mut UtfScan,
+        scan: &mut GlobalSearch,
     ) -> Result<bool, Error> {
         let settings = self
             .context

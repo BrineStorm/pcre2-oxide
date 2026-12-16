@@ -269,6 +269,9 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
         // original, where a lack of it is the error that shows.
         self.reserve(f, RWS_OVEC_RSIZE)?;
 
+        // The list of calls that wait can be long.
+        self.count_work(waiting.len() / 32)?;
+
         // A call of the same group at the same place, with nothing more
         // of the subject looked at, would go on for ever.
         let again = |ri: RecursionInfo| {
@@ -313,14 +316,15 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
     }
 
     /// The number of characters in a part of the subject.
-    fn characters(&self, start: usize, end: usize) -> i32 {
+    fn characters(&mut self, start: usize, end: usize) -> Res<i32> {
         let part = self.subject.get(start..end).unwrap_or(&[]);
         let count = if self.utf {
+            self.count_pass(part.len())?;
             part.iter().filter(|&&unit| !U::not_first_cu(unit)).count()
         } else {
             part.len()
         };
-        count.min(i32::MAX as usize) as i32
+        Ok(count.min(i32::MAX as usize) as i32)
     }
 
     /// Goes on with the opcode that waited for a nested call, which has
@@ -369,7 +373,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                 // of the match to pass, the shortest match first.
                 let next = state_offset + U::LINK_SIZE as i32 + 1;
                 for pair in (0..rc as usize).rev() {
-                    let charcount = self.characters(offset(2 * pair), offset(2 * pair + 1));
+                    let charcount = self.characters(offset(2 * pair), offset(2 * pair + 1))?;
                     if charcount > 0 {
                         f.add_new_data(ws, -next, 0, charcount - 1)?;
                     } else {
@@ -422,7 +426,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                         f.clen = 0;
                         f.add_new(ws, next_state_offset, 0)?;
                     } else {
-                        let charcount = self.characters(f.ptr, local_ptr);
+                        let charcount = self.characters(f.ptr, local_ptr)?;
                         f.add_new_data(ws, -next_state_offset, 0, charcount - 1)?;
                     }
                 }
@@ -463,7 +467,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                         f.add_active(ws, repeat, 0)?;
                     }
                 } else {
-                    let charcount = self.characters(start, end);
+                    let charcount = self.characters(start, end)?;
                     f.add_new_data(ws, -next_state_offset, 0, charcount - 1)?;
                     if let Some(repeat) = repeat_state_offset {
                         f.add_new_data(ws, -repeat, 0, charcount - 1)?;

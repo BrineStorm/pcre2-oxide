@@ -210,6 +210,8 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                 f.between = false;
             }
             while f.i < f.active_count {
+                // A state is compared with the ones before it.
+                self.count_work(1 + f.i / 32)?;
                 if let Flow::Call = self.state(f, ws, ov, waiting)? {
                     return Ok(None);
                 }
@@ -307,6 +309,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                     count += 1;
                 }
                 gone_back = count;
+                self.count_pass(gone_back)?;
             } else {
                 gone_back = f.current_subject.min(max_back);
                 f.current_subject -= gone_back;

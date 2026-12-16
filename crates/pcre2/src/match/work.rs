@@ -10,6 +10,8 @@
 //! One opcode can pass over a long part of the subject without a frame,
 //! such as a possessive repeat, a back reference or `\X` after many
 //! regional indicators. Such a pass counts by its length.
+//!
+//! The DFA matcher has no frames. Its work is the states that it acts on.
 
 use super::engine::{Flow, Matcher, Stack};
 use crate::code_unit::CodeUnit;
@@ -42,7 +44,26 @@ const FRAME_WORDS: usize = 256;
 const LONG_PASS: usize = 256;
 
 /// The code units of a long pass that are one unit of work.
-const UNITS_PER_WORK: usize = 16;
+pub(crate) const UNITS_PER_WORK: usize = 16;
+
+/// The work of the matches that share one budget, such as the ones of a
+/// substitution.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Tally {
+    spent: u64,
+    /// The work at the last call of the function. Many short matches reach
+    /// the next call together.
+    called: u64,
+}
+
+impl Tally {
+    /// Adds work over `units` code units that is done between matches. The
+    /// next match looks at it.
+    #[inline(always)]
+    pub fn passed(&mut self, units: usize) {
+        self.spent += (units / UNITS_PER_WORK) as u64;
+    }
+}
 
 /// The work of a match that has a budget or a function to stop it.
 pub(crate) struct Work<'a> {
@@ -55,6 +76,8 @@ pub(crate) struct Work<'a> {
     /// The work at which the match looks at its budget and calls the
     /// function. It is never more than `limit`.
     next: u64,
+    /// The work at the last call of the function.
+    called: u64,
     stride: u64,
     /// The last start position. The search for the next one goes over the
     /// subject from there.
@@ -62,11 +85,12 @@ pub(crate) struct Work<'a> {
 }
 
 impl<'a> Work<'a> {
-    /// The work of a new match, or `None` for a match that has neither a
-    /// budget nor a function. It starts at `start` and its frames have
-    /// `frame_words` words.
+    /// The work of a new match after the one in `tally`, or `None` for a
+    /// match that has neither a budget nor a function. It starts at `start`
+    /// and its frames have `frame_words` words.
     pub fn new<U: CodeUnit>(
         settings: &MatchSettings<'a, U>,
+        tally: &Tally,
         start: usize,
         frame_words: usize,
     ) -> Option<Self> {
@@ -75,9 +99,10 @@ impl<'a> Work<'a> {
         (limit != u64::MAX || interrupt.is_some()).then(|| Work {
             limit,
             interrupt,
-            spent: 0,
+            spent: tally.spent,
             settled: 0,
-            next: limit.min(stride),
+            next: limit.min(tally.called.saturating_add(stride)),
+            called: tally.called,
             stride,
             start,
         })
@@ -98,8 +123,35 @@ impl<'a> Work<'a> {
             PCRE2_ERROR_TIMEOUT => return Err(PCRE2_ERROR_TIMEOUT),
             _ => return Err(PCRE2_ERROR_CANCELLED),
         }
+        self.called = self.spent;
         self.next = self.limit.min(self.spent.saturating_add(self.stride));
         Ok(())
+    }
+
+    /// Adds `units` of work that are done and looks at the budget.
+    #[cold]
+    #[inline(never)]
+    pub fn count(&mut self, units: usize) -> Result<(), i32> {
+        self.spent = self.spent.saturating_add(units as u64);
+        self.check(0)
+    }
+
+    /// Adds the search for a start position that came to `start`.
+    pub fn search_to(&mut self, start: usize) {
+        self.spent += (start.saturating_sub(self.start) / UNITS_PER_WORK) as u64;
+        self.start = start;
+    }
+
+    /// The work at the end of the match, with `count` frames at the last
+    /// start position.
+    #[cold]
+    #[inline(never)]
+    pub fn tally(&mut self, count: u32) -> Tally {
+        self.settle(count);
+        Tally {
+            spent: self.spent,
+            called: self.called,
+        }
     }
 
     /// Adds the frames of this start position up to `count` to the work.
@@ -136,8 +188,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         };
         work.settle(self.mb.match_call_count);
         work.settled = 0;
-        work.spent += (start.saturating_sub(work.start) / UNITS_PER_WORK) as u64;
-        work.start = start;
+        work.search_to(start);
         // Each try has the first frame and the frame of a branch, which
         // `run()` counts without a look at the work.
         work.check(3)?;
@@ -228,7 +279,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 mod tests {
     use super::*;
     use crate::consts::*;
-    use crate::raw::{compile, match_pattern, MatchContext, MatchData};
+    use crate::raw::{compile, match_pattern, substitute, MatchContext, MatchData};
     use std::sync::atomic::{AtomicU32, Ordering};
 
     /// The result of a match and its offsets.
@@ -496,5 +547,54 @@ mod tests {
         };
         let (few, many) = (calls(1), calls(2_000));
         assert!(many > 5 * few, "{few} {many}");
+    }
+
+    /// Replaces each match, and gives the result.
+    fn replaced(pattern: &[u8], subject: &[u8], replacement: &[u8], context: &MatchContext) -> i32 {
+        let code = compile(pattern, 0, None).unwrap();
+        let mut buffer = vec![0; subject.len() * (replacement.len() + 1) + 1];
+        let mut length = 0;
+        substitute(
+            &code,
+            subject,
+            0,
+            PCRE2_SUBSTITUTE_GLOBAL,
+            None,
+            Some(context),
+            replacement,
+            &mut buffer,
+            &mut length,
+        )
+    }
+
+    #[test]
+    fn the_matches_of_a_substitution_share_their_work() {
+        let subject = b"ab".repeat(20_000);
+        let mut context = MatchContext::new();
+        // One match takes a few units, and all of them far more.
+        context.set_work_limit(20_000);
+        assert_eq!(run(b"a(b)", &subject, &context).0, 2);
+        let result = replaced(b"a(b)", &subject, b"-", &context);
+        assert_eq!(result, PCRE2_ERROR_WORKLIMIT);
+        context.set_work_limit(1_000_000);
+        assert_eq!(replaced(b"a(b)", &subject, b"-", &context), 20_000);
+
+        let (calls, interrupt) = counting(5, PCRE2_ERROR_TIMEOUT);
+        let mut context = MatchContext::new();
+        context.set_interrupt(Some(interrupt));
+        let result = replaced(b"a(b)", &subject, b"-", &context);
+        assert_eq!(result, PCRE2_ERROR_TIMEOUT);
+        assert_eq!(calls.load(Ordering::Relaxed), 5);
+    }
+
+    #[test]
+    fn long_replacements_count_as_work() {
+        let (calls, interrupt) = counting(50, 1);
+        let mut context = MatchContext::new();
+        context.set_interrupt(Some(interrupt));
+        let replacement = b"x".repeat(40_000);
+        let result = replaced(b"a", &b"a".repeat(200), &replacement, &context);
+        assert_eq!(result, PCRE2_ERROR_CANCELLED);
+        assert_eq!(calls.load(Ordering::Relaxed), 50);
     }
 }

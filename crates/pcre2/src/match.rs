@@ -33,7 +33,7 @@ use crate::utf::UtfError;
 use engine::*;
 use frame::unset_captures;
 use hot::{first_look, FirstLook};
-use work::Work;
+use work::{Tally, Work};
 
 /// The options that a match accepts, `PUBLIC_MATCH_OPTIONS`.
 pub const PUBLIC_MATCH_OPTIONS: u32 = PCRE2_ANCHORED
@@ -76,7 +76,7 @@ pub fn match_in<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     settings: &MatchSettings<'_, U>,
     data: &mut D,
 ) -> i32 {
-    let scan = &mut UtfScan::default();
+    let scan = &mut GlobalSearch::default();
     match_with(
         code,
         None,
@@ -98,7 +98,7 @@ pub(crate) fn match_scan<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Resul
     options: u32,
     settings: &MatchSettings<'_, U>,
     data: &mut D,
-    scan: &mut UtfScan,
+    scan: &mut GlobalSearch,
 ) -> i32 {
     match_with(
         code,
@@ -122,7 +122,7 @@ pub(crate) fn match_prepared<U: CodeUnit, D: Frames + Results<U>>(
     options: u32,
     settings: &MatchSettings<'_, U>,
     data: &mut D,
-    scan: &mut UtfScan,
+    scan: &mut GlobalSearch,
 ) -> i32 {
     match_with(
         prepared.re,
@@ -148,7 +148,7 @@ fn match_with<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     options: u32,
     settings: &MatchSettings<'_, U>,
     data: &mut D,
-    scan: &mut UtfScan,
+    scan: &mut GlobalSearch,
 ) -> i32 {
     match run_match(
         code,
@@ -168,24 +168,32 @@ fn match_with<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     }
 }
 
-/// What a check of a UTF subject found from an offset to its end. A global
-/// search keeps it over the subject that it borrows, so that a match with
-/// `PCRE2_MATCH_INVALID_UTF`, which is always checked, does not check the
-/// rest of the subject again. The original does at each call of
-/// `pcre2_match()`, and the time of a global search grows with the square
-/// of the subject. Not part of the API and outside semver.
+/// What the matches of a global search keep for the ones after them. Not
+/// part of the API and outside semver.
+///
+/// One part is what a check of a UTF subject found from an offset to its
+/// end. A global search keeps it over the subject that it borrows, so that
+/// a match with `PCRE2_MATCH_INVALID_UTF`, which is always checked, does
+/// not check the rest of the subject again. The original does at each call
+/// of `pcre2_match()`, and the time of a global search grows with the
+/// square of the subject.
+///
+/// The other part is the work of the matches, so that a substitution has
+/// one budget for all of its matches.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, Default)]
-pub struct UtfScan {
+pub struct GlobalSearch {
     /// The address and the length of the subject of the last check, and
     /// the offset where it started.
     from: Option<(usize, usize, usize)>,
     /// The first bad character from that offset, by its offset in the
     /// subject.
     error: Option<UtfError>,
+    /// The work so far.
+    pub(crate) tally: Tally,
 }
 
-impl UtfScan {
+impl GlobalSearch {
     /// `valid_utf()` of the subject from `at`, with the offset of a bad
     /// character in the whole subject. A check from a character between
     /// the start of the last one and its first bad character finds that
@@ -271,7 +279,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     options: u32,
     settings: &MatchSettings<'_, U>,
     data: &mut D,
-    scan: &mut UtfScan,
+    scan: &mut GlobalSearch,
 ) -> Result<i32, i32> {
     let re = code.real_code();
     let original_options = options;
@@ -440,7 +448,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         }
     }
 
-    let mut work = Work::new(settings, start_offset, frame_words);
+    let mut work = Work::new(settings, &scan.tally, start_offset, frame_words);
     let mut matcher = Matcher {
         re: &re,
         code: re.code,
@@ -676,6 +684,9 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     // The results are read from the match block where it lies. Taking the
     // block out of the matcher copies the fields that are read below.
     matcher.data.put(frames, matcher.heapframes_size);
+    if let Some(work) = &mut matcher.work {
+        scan.tally = work.tally(matcher.mb.match_call_count);
+    }
     let mb = &matcher.mb;
     let data = &mut *matcher.data;
 
@@ -3003,7 +3014,7 @@ mod tests {
                             options,
                             &settings,
                             &mut ready,
-                            &mut UtfScan::default(),
+                            &mut GlobalSearch::default(),
                         );
                         let at = (pattern, options, offset);
                         assert_eq!(rc, expected, "{at:?}");
@@ -3036,7 +3047,7 @@ mod tests {
         let free = MatchContext::new();
         let mut run = |subject: &[u8], offset, options, context: &MatchContext| {
             let settings = context.settings();
-            let scan = &mut UtfScan::default();
+            let scan = &mut GlobalSearch::default();
             match_prepared(
                 &prepared, subject, offset, options, &settings, &mut data, scan,
             )
@@ -3054,7 +3065,7 @@ mod tests {
         // With the newline in place the heap limit is the error.
         let prepared = Prepared::new(&re);
         let settings = tight.settings();
-        let scan = &mut UtfScan::default();
+        let scan = &mut GlobalSearch::default();
         let rc = match_prepared(&prepared, b"a", 0, 0, &settings, &mut data, scan);
         assert_eq!(rc, PCRE2_ERROR_HEAPLIMIT);
     }
@@ -3097,7 +3108,7 @@ mod tests {
             for subject in subjects {
                 let mut fresh = MatchData::from_pattern(&code);
                 let mut kept = MatchData::from_pattern(&code);
-                let mut scan = UtfScan::default();
+                let mut scan = GlobalSearch::default();
                 // The offsets go forward as in a global search, then back,
                 // where the check is made again.
                 let length = subject.len();
@@ -3136,7 +3147,7 @@ mod tests {
     #[test]
     fn a_check_of_the_same_subject_serves_later_offsets() {
         let subject = b"ab\xffcd\xc4\x80e".to_vec();
-        let mut scan = UtfScan::default();
+        let mut scan = GlobalSearch::default();
         let first_bad = |result: Result<(), UtfError>| result.unwrap_err().offset;
         assert_eq!(first_bad(scan.check(&subject, 0)), 2);
         assert_eq!(first_bad(scan.check(&subject, 1)), 2);

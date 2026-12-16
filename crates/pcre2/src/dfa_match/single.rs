@@ -206,6 +206,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
                 if clen > 0 {
                     let subject = &self.subject[..end_subject];
                     let cluster = extuni(c, subject, ptr + clen, self.check_subject, self.utf);
+                    self.count_pass(cluster.end - ptr + cluster.looked_back)?;
                     if cluster.end >= end_subject && self.moptions & PCRE2_PARTIAL_HARD != 0 {
                         f.reset_could_continue = true;
                     }

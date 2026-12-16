@@ -130,7 +130,7 @@ pub use regex::{
 
 // For the iterators of `pcre2-oxide-compat`. Not part of the API.
 #[doc(hidden)]
-pub use r#match::UtfScan;
+pub use r#match::GlobalSearch;
 
 // The modules of the crate name the items of `raw` from the root, as they did
 // before the C interface moved there.
