@@ -638,6 +638,40 @@ fn a_function_can_stop_a_match() {
 }
 
 #[test]
+fn each_callout_looks_at_the_function() {
+    let code = compile(b"a(?C1)b(?C2)c", 0, None).unwrap();
+    for last in 1..=2 {
+        let calls = Arc::new(AtomicU32::new(0));
+        let seen = Arc::clone(&calls);
+        let mut context = MatchContext::new();
+        context.set_callout(Some(Arc::new(|_: &_| 0)));
+        context.set_interrupt(Some(Arc::new(move || {
+            i32::from(seen.fetch_add(1, Ordering::Relaxed) + 1 == last)
+        })));
+        let mut data = MatchData::new(1);
+        let ws = &mut [0; 100];
+        let rc = dfa_match(&code, b"abc", 0, 0, &mut data, Some(&context), ws);
+        assert_eq!(rc, PCRE2_ERROR_CANCELLED);
+        assert_eq!(calls.load(Ordering::Relaxed), last);
+    }
+}
+
+#[test]
+fn the_first_line_ends_at_its_newline() {
+    let find = |subject: &[u8]| {
+        let run = Run {
+            compile_options: PCRE2_FIRSTLINE,
+            ..Run::default()
+        };
+        run.found(b"a(?=c)", subject)
+    };
+    assert_eq!(find(b"abab\nac").0, PCRE2_ERROR_NOMATCH);
+    assert_eq!(find(b"abac\nac").0, 1);
+    // With a search for the newline at each start this takes 10^10 steps.
+    assert_eq!(find(&b"ab".repeat(100_000)).0, PCRE2_ERROR_NOMATCH);
+}
+
+#[test]
 fn a_work_limit_counts_over_all_start_positions() {
     let subject = [&b"ab".repeat(30)[..], b"-abc"].concat();
     for pattern in [

@@ -201,7 +201,8 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     pub(super) fn extuni_repeat(&mut self, st: &mut Stack<'_>, reptype: u8) -> Flow {
         let repeat = st.fr().type_repeat();
         let (min, max) = (repeat.min(), repeat.max());
-        self.least_count(st, min, Self::extuni_step)?;
+        // Each step counts its own pass.
+        (0..min).try_for_each(|_| self.extuni_step(st))?;
         if min == max {
             return Ok(());
         }
@@ -219,7 +220,6 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             }
             self.extuni_step(st)?;
         }
-        self.passed(st.fr().eptr() - start);
         if reptype == REPTYPE_POS {
             return Ok(());
         }

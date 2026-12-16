@@ -56,12 +56,13 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// the subject before the cluster or a hard partial match after it.
     pub(super) fn extuni_step(&mut self, st: &mut Stack<'_>) -> Flow {
         self.need_char(st)?;
+        let first = st.fr().eptr();
         let c = self.next_char(st);
         let subject = &self.subject[..self.mb.end_subject];
         let start = st.fr().eptr();
         let cluster = extuni(c, subject, start, self.mb.check_subject, self.utf);
         st.fm().set_eptr(cluster.end);
-        self.passed_in_repeat(cluster.end - start + cluster.looked_back)?;
+        self.passed_in_repeat(cluster.end - first + cluster.looked_back)?;
         self.check_partial(st)?;
         Ok(())
     }

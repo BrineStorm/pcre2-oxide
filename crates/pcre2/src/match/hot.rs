@@ -806,8 +806,8 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
         // The frame of the branch comes after the frame of the lookahead,
         // and both need their room.
         let after_both = st.f() + 2 * self.frame_words + frame.extra() as usize;
-        let counted = self.mb.match_call_count.saturating_add(2);
-        if after_both >= self.frames_ready || counted > self.mb.count_stop {
+        let counted = self.mb.match_call_count.saturating_add(1);
+        if after_both >= self.frames_ready || counted >= self.mb.count_stop {
             return made;
         }
         let rdepth = frame.rdepth() + 1;

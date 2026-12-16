@@ -43,11 +43,16 @@ const FRAME_WORDS: usize = 256;
 /// can go through all of a longer one.
 const CODE_UNITS: usize = 1024;
 
-/// The code units from which on a pass over the subject counts as work. A
-/// shorter one takes no longer than a few frames.
-const LONG_PASS: usize = 256;
+/// The code units of the subject that the opcodes pass over between two
+/// looks at the work. Each pass adds its length, so that many short ones
+/// count as a long one does.
+pub(crate) const PASSED_STEP: usize = 4096;
 
-/// The code units of a long pass that are one unit of work.
+/// The length from which on a comparison with a group that fails tells how
+/// far it came. A shorter one takes no longer than a few frames.
+const LONG_COMPARISON: usize = 256;
+
+/// The code units of a pass that are one unit of work.
 pub(crate) const UNITS_PER_WORK: usize = 16;
 
 /// The code units that a step from an open group to the one around it counts
@@ -62,6 +67,8 @@ pub(crate) struct Tally {
     /// The work at the last call of the function. Many short matches reach
     /// the next call together.
     called: u64,
+    /// The next match calls the function at its start.
+    due: bool,
 }
 
 impl Tally {
@@ -70,6 +77,12 @@ impl Tally {
     #[inline(always)]
     pub fn passed(&mut self, units: usize) {
         self.spent += (units / UNITS_PER_WORK) as u64;
+    }
+
+    /// Lets the next match call the function at its start, after a function
+    /// of the caller that can take any time.
+    pub fn look_next(&mut self) {
+        self.due = true;
     }
 }
 
@@ -106,13 +119,17 @@ impl<'a> Work<'a> {
     ) -> Option<Self> {
         let (limit, interrupt) = (settings.work_limit, settings.interrupt);
         let slower = 1 + frame_words / FRAME_WORDS + code_units / CODE_UNITS;
-        let stride = (STRIDE / slower as u64).max(1);
+        // A start position takes three units, see `start_work()`.
+        let stride = (STRIDE / slower as u64).max(3);
         (limit != u64::MAX || interrupt.is_some()).then(|| Work {
             limit,
             interrupt,
             spent: tally.spent,
             settled: 0,
-            next: limit.min(tally.called.saturating_add(stride)),
+            next: limit.min(match tally.due {
+                true => tally.spent,
+                false => tally.called.saturating_add(stride),
+            }),
             called: tally.called,
             stride,
             start,
@@ -129,6 +146,11 @@ impl<'a> Work<'a> {
         if after > self.limit {
             return Err(PCRE2_ERROR_WORKLIMIT);
         }
+        self.call()
+    }
+
+    /// Calls the function and sets the point for the next look.
+    fn call(&mut self) -> Result<(), i32> {
         match self.interrupt.map_or(0, |interrupt| interrupt()) {
             0 => {}
             PCRE2_ERROR_TIMEOUT => return Err(PCRE2_ERROR_TIMEOUT),
@@ -147,28 +169,29 @@ impl<'a> Work<'a> {
         self.check(0)
     }
 
+    /// Calls the function now, after one that can take any time.
+    #[cold]
+    #[inline(never)]
+    pub fn look(&mut self) -> Result<(), i32> {
+        if self.spent > self.limit {
+            return Err(PCRE2_ERROR_WORKLIMIT);
+        }
+        self.call()
+    }
+
     /// Adds the search for a start position that came to `start`.
     pub fn search_to(&mut self, start: usize) {
         self.spent += (start.saturating_sub(self.start) / UNITS_PER_WORK) as u64;
         self.start = start;
     }
 
-    /// The work at the end of the match, with `count` frames at the last
-    /// start position.
-    #[cold]
-    #[inline(never)]
-    pub fn tally(&mut self, count: u32) -> Tally {
-        self.settle(count);
-        Tally {
-            spent: self.spent,
-            called: self.called,
-        }
-    }
-
-    /// Adds the frames of this start position up to `count` to the work.
-    fn settle(&mut self, count: u32) {
-        self.spent += u64::from(count - self.settled);
+    /// Adds the frames of this start position up to `count` to the work, and
+    /// the passes that left `room` of `PASSED_STEP`.
+    fn settle(&mut self, count: u32, room: &mut usize) {
+        let passed = PASSED_STEP.wrapping_sub(*room);
+        self.spent += u64::from(count - self.settled) + (passed / UNITS_PER_WORK) as u64;
         self.settled = count;
+        *room = PASSED_STEP - passed % UNITS_PER_WORK;
     }
 
     /// The count of frames of this start position at which the match has
@@ -191,13 +214,26 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         Ok(())
     }
 
+    /// The work at the end of the match, for the next one of its scan.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn tally(&mut self) -> Option<Tally> {
+        let work = self.work.as_mut()?;
+        work.settle(self.mb.match_call_count, &mut self.mb.pass_room);
+        Some(Tally {
+            spent: work.spent,
+            called: work.called,
+            due: false,
+        })
+    }
+
     #[cold]
     #[inline(never)]
     fn start_work(&mut self, start: usize) -> Result<(), i32> {
         let Some(work) = &mut self.work else {
             return Ok(());
         };
-        work.settle(self.mb.match_call_count);
+        work.settle(self.mb.match_call_count, &mut self.mb.pass_room);
         work.settled = 0;
         work.search_to(start);
         // Each try has the first frame and the frame of a branch, which
@@ -219,39 +255,66 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             return Err(PCRE2_ERROR_MATCHLIMIT);
         }
         if let Some(work) = &mut self.work {
-            work.settle(count);
+            work.settle(count, &mut self.mb.pass_room);
             work.check(1)?;
             self.mb.count_stop = work.stop(self.mb.match_limit);
         }
         Ok(())
     }
 
+    /// Looks at the work when the match went back over many frames, or went
+    /// back after a long pass.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn went_back(&mut self, f: usize) -> Result<(), i32> {
+        if let Some(work) = &mut self.work {
+            work.settle(self.mb.match_call_count, &mut self.mb.pass_room);
+            // The way back is no work for the budget, but it takes time.
+            work.look()?;
+            self.mb.count_stop = work.stop(self.mb.match_limit);
+        }
+        self.look_from(f);
+        Ok(())
+    }
+
+    /// Sets the next look on the way back from the frame at `f`.
+    pub(super) fn look_from(&mut self, f: usize) {
+        if let Some(work) = &self.work {
+            self.mb.look_below = f.saturating_sub(work.stride as usize * self.frame_words);
+        }
+    }
+
     /// Counts a pass over `units` code units of the subject that made no
-    /// frames, if it was a long one. The next frame or start position looks
-    /// at the work.
+    /// frames. The next frame or start position looks at the work, and so
+    /// does the next return to a frame.
     #[inline(always)]
     pub(super) fn passed(&mut self, units: usize) {
-        if units >= LONG_PASS {
-            self.long_pass(units);
+        if self.uses_room(units) {
+            self.passed_step();
         }
+    }
+
+    /// Takes a pass from the room for passes before the next look. Going
+    /// below zero is cheaper to see than a sum that came to a limit.
+    #[inline(always)]
+    fn uses_room(&mut self, units: usize) -> bool {
+        let (room, used) = self.mb.pass_room.overflowing_sub(units);
+        self.mb.pass_room = room;
+        used
     }
 
     #[cold]
     #[inline(never)]
-    fn long_pass(&mut self, units: usize) {
-        if let Some(work) = &mut self.work {
-            work.settle(self.mb.match_call_count);
-            work.spent += (units / UNITS_PER_WORK) as u64;
-            self.mb.count_stop = work.stop(self.mb.match_limit);
-        }
-    }
-
-    /// Counts the end of a call. The match goes on in the same frame, which
-    /// can end thousands of calls around it one after another.
-    #[inline(always)]
-    pub(super) fn call_ended(&mut self) {
-        if self.work.is_some() {
-            self.long_pass(UNITS_PER_WORK);
+    fn passed_step(&mut self) {
+        let Some(work) = &mut self.work else {
+            self.mb.pass_room = PASSED_STEP;
+            return;
+        };
+        work.settle(self.mb.match_call_count, &mut self.mb.pass_room);
+        self.mb.count_stop = work.stop(self.mb.match_limit);
+        // A match that goes back makes no new frame that would look.
+        if work.spent > work.next {
+            self.mb.look_below = usize::MAX;
         }
     }
 
@@ -259,8 +322,8 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// number of them before the next frame. It looks at the work itself.
     #[inline(always)]
     pub(super) fn passed_in_repeat(&mut self, units: usize) -> Result<(), i32> {
-        if units >= LONG_PASS {
-            self.long_pass(units);
+        if self.uses_room(units) {
+            self.passed_step();
             if let Some(work) = &mut self.work {
                 work.check(0)?;
                 self.mb.count_stop = work.stop(self.mb.match_limit);
@@ -280,8 +343,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     ) -> Flow {
         let start = st.fr().eptr();
         let outcome = (0..min).try_for_each(|_| step(self, st));
-        // A lower count takes no long pass.
-        if min as usize >= LONG_PASS / 4 {
+        if min > 1 {
             self.passed(st.fr().eptr().saturating_sub(start));
         }
         outcome
@@ -291,7 +353,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// code units came that failed.
     #[inline(always)]
     pub(super) fn counts_pass(&self, length: usize) -> bool {
-        length >= LONG_PASS && self.work.is_some()
+        length >= LONG_COMPARISON && self.work.is_some()
     }
 }
 
@@ -496,6 +558,25 @@ mod tests {
     }
 
     #[test]
+    fn short_passes_of_one_opcode_add_up() {
+        let a = b"a".repeat(6_000);
+        let wide = "\u{e9}".repeat(6_000);
+        let cases: &[(u32, &[u8], &[u8])] = &[
+            (0, br"a{250}b", &a),
+            (0, br"[ab]{250}b", &a),
+            (0, br"\w{250}b", &a),
+            (PCRE2_UTF, br"\p{L}{250}b", &a),
+            (PCRE2_UTF, br"\X{250}b", wide.as_bytes()),
+            (PCRE2_UTF, "\u{e9}{125}b".as_bytes(), wide.as_bytes()),
+        ];
+        for &(options, pattern, subject) in cases {
+            let text = String::from_utf8_lossy(pattern);
+            let (rc, calls) = stopped(options | PCRE2_NO_START_OPTIMIZE, pattern, subject, 15);
+            assert_eq!((rc, calls), (PCRE2_ERROR_TIMEOUT, 15), "{text}");
+        }
+    }
+
+    #[test]
     fn long_back_references_count_as_work() {
         // The reference compares the group with the subject at each step of
         // the backing off.
@@ -513,6 +594,9 @@ mod tests {
             let (rc, calls) = stopped(full, pattern, &subject, 50);
             assert_eq!((rc, calls), (PCRE2_ERROR_TIMEOUT, 50), "{text}");
         }
+        // Short repeats add up.
+        let pattern = br"^(a{2})(?:a*\1{63}c)";
+        assert!(calls(PCRE2_NO_START_OPTIMIZE, pattern, &subject) > 10);
         // A comparison that fails at its start is no work.
         let mut subject = b"a".repeat(4_000);
         subject.extend(b"b".repeat(4_000));
@@ -551,6 +635,105 @@ mod tests {
         let subject = [&b"-".repeat(1_000)[..], b"ab"].concat().repeat(1_000);
         let (rc, calls) = stopped(0, b"ab(?=b)", &subject, 10);
         assert_eq!((rc, calls), (PCRE2_ERROR_TIMEOUT, 10));
+    }
+
+    /// The calls of the function in a whole match.
+    fn calls(options: u32, pattern: &[u8], subject: &[u8]) -> u32 {
+        stopped(options, pattern, subject, u32::MAX).1
+    }
+
+    #[test]
+    fn a_return_over_many_frames_looks_at_the_work() {
+        // Each step back scans to the end without a new frame.
+        let a = b"a".repeat(4_000);
+        let (rc, calls) = stopped(PCRE2_NO_START_OPTIMIZE, br"^(?:a|b)*\w*+c", &a, 100);
+        assert_eq!((rc, calls), (PCRE2_ERROR_TIMEOUT, 100));
+    }
+
+    #[test]
+    fn long_extended_classes_count_by_their_length() {
+        let class = |items| format!(r"^[{}\p{{L}}]++$", r"\p{Lu}\p{Nd}".repeat(items)).into_bytes();
+        let wide = "\u{3b1}".repeat(6_000);
+        let few = calls(PCRE2_UTF, &class(2), wide.as_bytes());
+        let many = calls(PCRE2_UTF, &class(3_000), wide.as_bytes());
+        assert!(many > 10 * few.max(1), "{few} {many}");
+    }
+
+    #[test]
+    fn the_search_for_the_first_line_is_made_once() {
+        // With a search at each start this takes 10^10 steps.
+        let subject = b"ab".repeat(100_000);
+        let code = compile(b"a(?=c)", PCRE2_FIRSTLINE, None).unwrap();
+        let mut data = MatchData::from_pattern(&code);
+        let mut context = MatchContext::new();
+        context.set_work_limit(1_000_000);
+        let rc = match_pattern(&code, &subject, 0, 0, &mut data, Some(&context));
+        assert_eq!(rc, PCRE2_ERROR_NOMATCH);
+    }
+
+    #[test]
+    fn the_first_line_ends_at_its_newline() {
+        let find = |pattern: &[u8], subject: &[u8], start| {
+            let code = compile(pattern, PCRE2_FIRSTLINE, None).unwrap();
+            let mut data = MatchData::from_pattern(&code);
+            match match_pattern(&code, subject, start, 0, &mut data, None) {
+                rc if rc > 0 => Some(data.ovector()[0]),
+                _ => None,
+            }
+        };
+        assert_eq!(find(b"a(?=c)", b"abab\nac", 0), None);
+        assert_eq!(find(b"a(?=c)", b"abac\nac", 0), Some(2));
+        assert_eq!(find(b"a(?=c)", b"abab\nac", 5), Some(5));
+        assert_eq!(find(b"\na", b"ab\nac", 0), Some(2));
+    }
+
+    #[test]
+    fn the_match_limit_at_its_end_stays_exact_with_a_function() {
+        let mut context = MatchContext::new();
+        context.set_match_limit(u32::MAX);
+        context.set_interrupt(Some(counting(u32::MAX, 0).1));
+        assert_eq!(run(b"(?:a|b)+c", b"ababc", &context), (1, vec![0, 5]));
+    }
+
+    #[test]
+    fn a_stride_is_never_shorter_than_a_start_position() {
+        let interrupt = || 0;
+        let settings = MatchSettings::<u8> {
+            interrupt: Some(&interrupt),
+            ..MatchSettings::default()
+        };
+        let mut work = Work::new(&settings, &Tally::default(), 0, usize::MAX / 2, 0).unwrap();
+        // After a look the match can do the units that it asked for.
+        for _ in 0..3 {
+            work.check(3).unwrap();
+            assert!(work.next >= work.spent + 3);
+            work.spent += 3;
+        }
+    }
+
+    #[test]
+    fn each_callout_looks_at_the_function() {
+        let code = compile(b"a(?C1)b(?C2)c", 0, None).unwrap();
+        let mut data = MatchData::from_pattern(&code);
+        for last in 1..=2 {
+            let (calls, interrupt) = counting(last, PCRE2_ERROR_TIMEOUT);
+            let mut context = MatchContext::new();
+            context.set_interrupt(Some(interrupt));
+            context.set_callout(Some(Arc::new(|_: &_| 0)));
+            let rc = match_pattern(&code, b"abc", 0, 0, &mut data, Some(&context));
+            assert_eq!(rc, PCRE2_ERROR_TIMEOUT);
+            assert_eq!(calls.load(Ordering::Relaxed), last);
+        }
+    }
+
+    #[test]
+    fn the_check_of_a_utf_subject_counts_as_work() {
+        let subject = b"a".repeat(1_000_000);
+        assert_eq!(stopped(0, b"^a", &subject, 1), (1, 0));
+        assert_eq!(
+            stopped(PCRE2_UTF, b"^a", &subject, 1),
+            (PCRE2_ERROR_TIMEOUT, 1)
+        );
     }
 
     #[test]
@@ -635,6 +818,28 @@ mod tests {
         let result = replaced(b"a(b)", &subject, b"-", &context);
         assert_eq!(result, PCRE2_ERROR_TIMEOUT);
         assert_eq!(calls.load(Ordering::Relaxed), 5);
+    }
+
+    #[test]
+    fn replacements_without_room_count_as_work() {
+        let code = compile(b"a", 0, None).unwrap();
+        let (calls, interrupt) = counting(50, 1);
+        let mut context = MatchContext::new();
+        context.set_interrupt(Some(interrupt));
+        let mut length = 0;
+        let rc = substitute(
+            &code,
+            &b"a".repeat(200),
+            0,
+            PCRE2_SUBSTITUTE_GLOBAL | PCRE2_SUBSTITUTE_EXTENDED | PCRE2_SUBSTITUTE_OVERFLOW_LENGTH,
+            None,
+            Some(&context),
+            &b"x".repeat(40_000),
+            &mut [0; 1],
+            &mut length,
+        );
+        assert_eq!(rc, PCRE2_ERROR_CANCELLED);
+        assert_eq!(calls.load(Ordering::Relaxed), 50);
     }
 
     #[test]

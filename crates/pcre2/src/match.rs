@@ -207,6 +207,7 @@ impl GlobalSearch {
                 return self.error.map_or(Ok(()), Err);
             }
         }
+        self.tally.passed(subject.len() - at);
         let result = U::valid_utf(&subject[at..]).map_err(|error| UtfError {
             offset: at + error.offset,
             ..error
@@ -463,6 +464,8 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             heap_limit,
             match_limit,
             count_stop: match_limit,
+            look_below: 0,
+            pass_room: work::PASSED_STEP,
             match_limit_depth,
             match_call_count: 0,
             hitend: false,
@@ -548,6 +551,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             partial: partial != 0,
             newline,
         };
+        let mut line_end = None;
         loop {
             // A scan of a substring puts back the end of the subject when it
             // ends. Taking the end from here as well keeps any way out of a
@@ -555,7 +559,15 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             matcher.mb.end_subject = end_subject;
             matcher.mb.true_end_subject = true_end_subject;
             if re.optimization_flags & PCRE2_OPTIM_START_OPTIMIZE != 0 {
-                match units.skip(&at, start_match, start_offset, anchored, firstline) {
+                let mut end = end_subject;
+                if firstline {
+                    let known = line_end;
+                    end = at.first_line(start_match, &mut line_end);
+                    if line_end != known {
+                        matcher.passed(end - start_match);
+                    }
+                }
+                match units.skip(&at, start_match, start_offset, anchored, end) {
                     Some(next) => start_match = next,
                     None => {
                         rc = MATCH_NOMATCH;
@@ -690,8 +702,8 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     // The results are read from the match block where it lies. Taking the
     // block out of the matcher copies the fields that are read below.
     matcher.data.put(frames, matcher.heapframes_size);
-    if let Some(work) = &mut matcher.work {
-        scan.tally = work.tally(matcher.mb.match_call_count);
+    if let Some(tally) = matcher.tally() {
+        scan.tally = tally;
     }
     let mb = &matcher.mb;
     let data = &mut *matcher.data;
@@ -756,6 +768,25 @@ pub(crate) struct StartSubject<'a, U: CodeUnit = u8> {
     pub newline: Newline,
 }
 
+/// The place of the first newline from `at` on, or the end of the subject.
+#[cold]
+#[inline(never)]
+fn line_end<U: CodeUnit>(
+    subject: &[U],
+    mut at: usize,
+    end: usize,
+    newline: &Newline,
+    utf: bool,
+) -> usize {
+    while at < end && newline.at(&subject[..end], at, utf).is_none() {
+        at += 1;
+        if utf {
+            at = skip_continuation(subject, at, end);
+        }
+    }
+    at
+}
+
 impl<U: CodeUnit> StartSubject<'_, U> {
     /// The newline as a value of its own for a test that is a call. The
     /// call takes the address of its newline, and with the address of the
@@ -766,11 +797,18 @@ impl<U: CodeUnit> StartSubject<'_, U> {
         Newline { nltype, nllen, nl }
     }
 
-    /// Tests for a newline at a position, `IS_NEWLINE`.
+    /// The end of the line from a start position, where the search for a
+    /// start stops with PCRE2_FIRSTLINE. `known` keeps it for the next
+    /// starts. The original looks for it again at each of them.
     #[inline(always)]
-    fn is_newline(&self, ptr: usize) -> bool {
-        let text = &self.subject[..self.end_subject];
-        self.newline().at(text, ptr, self.utf).is_some()
+    pub(crate) fn first_line(&self, start: usize, known: &mut Option<usize>) -> usize {
+        if let Some(end) = known.filter(|&end| start <= end) {
+            return end;
+        }
+        let newline = self.newline();
+        let end = line_end(self.subject, start, self.end_subject, &newline, self.utf);
+        *known = Some(end);
+        end
     }
 
     /// Tests for a newline before a position, `WAS_NEWLINE`.
@@ -863,8 +901,9 @@ impl<'a> StartUnits<'a> {
     }
 
     /// Moves the start of a match to a place where a match can begin,
-    /// `pcre2_match()`. Gives nothing when no match can begin. With
-    /// PCRE2_FIRSTLINE the search stops at the end of the first line.
+    /// `pcre2_match()`. Gives nothing when no match can begin. The search
+    /// stops at `end`, the end of the subject or, with PCRE2_FIRSTLINE, of
+    /// the first line.
     #[inline(always)]
     pub(crate) fn skip<U: CodeUnit>(
         &self,
@@ -872,21 +911,9 @@ impl<'a> StartUnits<'a> {
         mut start_match: usize,
         start_offset: usize,
         anchored: bool,
-        firstline: bool,
+        end: usize,
     ) -> Option<usize> {
         let subject = matcher.subject;
-        let mut end = matcher.end_subject;
-        if firstline {
-            let mut t = start_match;
-            while t < end && !matcher.is_newline(t) {
-                t += 1;
-                if matcher.utf {
-                    t = skip_continuation(subject, t, end);
-                }
-            }
-            end = t;
-        }
-
         if anchored {
             // An anchored pattern can only fail at once.
             if self.first.is_some() || self.start_bits.is_some() {

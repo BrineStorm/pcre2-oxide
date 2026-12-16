@@ -78,7 +78,8 @@ impl Error {
     }
 
     /// The message of the original for the number, the text that
-    /// `pcre2_get_error_message()` gives.
+    /// `pcre2_get_error_message()` gives. The errors of a timeout, a stop
+    /// and a work limit are additions of this crate with texts of its own.
     pub fn message(&self) -> &'static str {
         error_message(self.code).unwrap_or("unknown error")
     }

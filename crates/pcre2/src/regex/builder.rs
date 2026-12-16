@@ -226,7 +226,9 @@ impl RegexBuilder {
     /// limit.
     ///
     /// A search reads the clock again and again while it runs and ends
-    /// shortly after its time. Each search of an iterator has the whole
+    /// shortly after its time. A short search can end with its result
+    /// before it reads the clock at all. The time of
+    /// [`build`](RegexBuilder::build) has no limit. Each search of an iterator has the whole
     /// time, and [`replace_all`](Regex::replace_all) is one search. A
     /// [`Stop`](crate::Stop) gives one time to many searches together.
     ///

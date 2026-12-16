@@ -76,6 +76,8 @@ pub(super) struct Caller<'c> {
 /// The state of the match between two runs of its loop, which a call that
 /// sets up room on the stack takes over.
 pub(super) struct Run {
+    /// The end of the first line, for `StartSubject::first_line()`.
+    pub line_end: Option<usize>,
     /// The call that runs.
     pub f: Frame,
     /// The result of the nested call that has ended, with the place and

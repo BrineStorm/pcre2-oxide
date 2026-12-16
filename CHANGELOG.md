@@ -6,6 +6,7 @@
 - `RegexBuilder::work_limit` limits the steps of each search with the same result on any
   machine
 - `Regex::until` runs searches that another thread or a deadline can stop
+- `raw::MatchContext` has `set_work_limit` and `set_interrupt` for the same in all widths
 
 ## 0.1.3
 

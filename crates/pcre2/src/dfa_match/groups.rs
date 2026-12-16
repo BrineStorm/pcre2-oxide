@@ -482,7 +482,7 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
     /// `do_callout_dfa()`. The callout is `extracode` code units after
     /// `code`, which is so for one in a condition. Gives the result of
     /// the function, or 0 without one, and the length of the callout.
-    pub(super) fn do_callout(&self, f: &Frame, code: usize, extracode: usize) -> (i32, usize) {
+    pub(super) fn do_callout(&mut self, f: &Frame, code: usize, extracode: usize) -> (i32, usize) {
         let at = code + extracode;
         let numbered = self.op(at) == OP_CALLOUT;
         let length = if numbered {
@@ -529,7 +529,12 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
             pattern_code: self.code,
             callout_flags: 0,
         };
-        (callout_result(callout(&block)), length)
+        let mut rc = callout_result(callout(&block));
+        // The function can take any time.
+        if let (0, Some(work)) = (rc, &mut self.work) {
+            rc = work.look().err().unwrap_or(0);
+        }
+        (rc, length)
     }
 }
 

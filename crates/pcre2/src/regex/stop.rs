@@ -19,7 +19,8 @@ use crate::r#match::{match_scan, GlobalSearch};
 ///
 /// Clones share the signal, so one can go to another thread and stop the
 /// searches from there. A stop is final, and each later search with the
-/// same signal fails at its start.
+/// same signal fails at its start. A short search that already runs can
+/// still end with its result.
 ///
 /// ```
 /// use pcre2_oxide::{Regex, Stop};
@@ -117,6 +118,7 @@ impl Watch<'_> {
 /// that was stopped fails with an error for which
 /// [`Error::is_cancelled`] or [`Error::is_timeout`] is true.
 #[derive(Clone, Copy, Debug)]
+#[must_use = "it searches only when one of its methods is called"]
 pub struct Until<'r> {
     pub(super) regex: &'r Regex,
     /// `None` for the methods of `Regex`, which search through this type.
@@ -146,8 +148,9 @@ impl<'r> Until<'r> {
         self.find_at_options(subject, start, 0, &mut GlobalSearch::default())
     }
 
-    /// [`Regex::find_at_options`].
-    pub(super) fn find_at_options<'s>(
+    /// [`Regex::find_at_options`]. Not part of the API and outside semver.
+    #[doc(hidden)]
+    pub fn find_at_options<'s>(
         self,
         subject: &'s [u8],
         start: usize,
@@ -188,8 +191,10 @@ impl<'r> Until<'r> {
         self.captures_read_at_options(locs, subject, start, 0, &mut GlobalSearch::default())
     }
 
-    /// [`Regex::captures_read_at_options`].
-    pub(super) fn captures_read_at_options<'s>(
+    /// [`Regex::captures_read_at_options`]. Not part of the API and outside
+    /// semver.
+    #[doc(hidden)]
+    pub fn captures_read_at_options<'s>(
         self,
         locs: &mut CaptureLocations,
         subject: &'s [u8],

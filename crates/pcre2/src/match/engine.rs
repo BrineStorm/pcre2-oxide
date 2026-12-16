@@ -185,6 +185,11 @@ pub(crate) struct MatchBlock {
     /// It is the match limit, or less in a match that looks at its work on
     /// the way.
     pub count_stop: u32,
+    /// A return to a frame before this offset looks at the work.
+    pub look_below: usize,
+    /// The code units that the opcodes can still pass over before the match
+    /// looks at its work.
+    pub pass_room: usize,
     pub match_limit_depth: u32,
     /// The count of frames made so far.
     pub match_call_count: u32,
@@ -806,6 +811,11 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                         f = back;
                         self.mb.callout_flags |= PCRE2_CALLOUT_BACKTRACK;
                         resume = Some(rrc);
+                        if f < self.mb.look_below {
+                            if let Err(rc) = self.went_back(f) {
+                                return rc;
+                            }
+                        }
                         continue;
                     }
                     Stop::Exit(rc) => return rc,
@@ -913,6 +923,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 }
                 if !self.can_count() {
                     self.count_stopped()?;
+                    self.look_from(n);
                 }
                 let Some(mut st) = Stack::at(frames.ready_mut(), f, self.frame_words) else {
                     return Err(PCRE2_ERROR_INTERNAL);

@@ -1284,9 +1284,12 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
             } else {
                 self.expand(match_data)?;
             }
-            // The replacement can be far longer than the match.
-            let written = self.out.offset - output_start;
-            scan.tally.passed(written + self.replacement.len());
+            // The replacement can be far longer than the match. It counts
+            // where the buffer has no room for it too.
+            let needed = self.out.extra_needed - extra_needed_start;
+            let written = (self.out.offset - output_start).saturating_add(needed);
+            scan.tally
+                .passed(written.saturating_add(self.replacement.len()));
 
             let (mut fresh, mut made) = (None, None);
             let mcontext = contexts.get(&mut fresh, &mut made, defaults);
@@ -1309,6 +1312,7 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
                     // and the matched text stays. A negative one makes it
                     // the last.
                     let rc = callout(&block);
+                    scan.tally.look_next();
                     if rc != 0 {
                         self.out.offset = output_start;
                         if !replacement_only {

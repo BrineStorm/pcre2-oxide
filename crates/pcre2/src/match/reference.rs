@@ -255,7 +255,8 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             return Ok(());
         }
 
-        self.least_count(st, min, Self::ref_step)?;
+        // Each step counts its own pass.
+        (0..min).try_for_each(|_| self.ref_step(st))?;
         if min == max {
             return Ok(());
         }
@@ -306,7 +307,6 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             }
             count += 1;
         }
-        self.passed(st.fr().eptr() - start);
         if reptype == REPTYPE_POS {
             return Ok(());
         }
@@ -366,7 +366,6 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 st.fm().add_eptr(slength);
             }
         }
-        self.passed(st.fr().eptr() - start);
         self.try_rest(st, RM22)
     }
 }
