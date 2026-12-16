@@ -4,6 +4,7 @@
 
 use super::engine::*;
 use super::hot::{Simple, SIMPLE};
+use super::work::UNITS_PER_GROUP;
 use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::internal::*;
@@ -27,21 +28,27 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Walks the open groups from the innermost one, whose frame is at
     /// `offset`, the `last_group_offset` of a frame. Gives the frame before
     /// the start of the first group whose type passes the test, or `None`
-    /// when no open group passes.
+    /// when no open group passes. Calls inside calls can leave thousands of
+    /// groups open, so a long walk counts as work.
     pub(super) fn open_group(
-        &self,
+        &mut self,
         st: &Stack<'_>,
         mut offset: usize,
         test: impl Fn(u32) -> bool,
     ) -> Result<Option<usize>, i32> {
+        let mut walked = 0;
+        let mut found = None;
         while offset != PCRE2_UNSET {
             let p = self.group_start(st, offset)?;
             if test(st.frame(offset).group_frame_type()) {
-                return Ok(Some(p));
+                found = Some(p);
+                break;
             }
             offset = st.frame(p).last_group_offset();
+            walked += UNITS_PER_GROUP;
         }
-        Ok(None)
+        self.passed(walked);
+        Ok(found)
     }
 
     /// Sets a captured string of the current frame. Only damaged code has
@@ -86,7 +93,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// Whether a call was entered after the innermost open assertion.
     /// A running call always has a frame among the open groups.
-    fn innermost_is_call(&self, st: &Stack<'_>, offset: usize) -> Result<bool, i32> {
+    fn innermost_is_call(&mut self, st: &Stack<'_>, offset: usize) -> Result<bool, i32> {
         let kind = std::cell::Cell::new(0);
         self.open_group(st, offset, |frame_type| {
             kind.set(frame_type & GF_IDMASK);

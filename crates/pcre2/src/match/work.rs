@@ -39,12 +39,20 @@ const STRIDE: u64 = 4096;
 /// copy of a larger one, of a pattern with many groups, takes longer.
 const FRAME_WORDS: usize = 256;
 
+/// The length of the code of a pattern for which `STRIDE` is made. One frame
+/// can go through all of a longer one.
+const CODE_UNITS: usize = 1024;
+
 /// The code units from which on a pass over the subject counts as work. A
 /// shorter one takes no longer than a few frames.
 const LONG_PASS: usize = 256;
 
 /// The code units of a long pass that are one unit of work.
 pub(crate) const UNITS_PER_WORK: usize = 16;
+
+/// The code units that a step from an open group to the one around it counts
+/// as. It reads two frames that may be far apart.
+pub(super) const UNITS_PER_GROUP: usize = 8;
 
 /// The work of the matches that share one budget, such as the ones of a
 /// substitution.
@@ -87,15 +95,18 @@ pub(crate) struct Work<'a> {
 impl<'a> Work<'a> {
     /// The work of a new match after the one in `tally`, or `None` for a
     /// match that has neither a budget nor a function. It starts at `start`
-    /// and its frames have `frame_words` words.
+    /// and its frames have `frame_words` words. The code of the pattern has
+    /// `code_units` code units.
     pub fn new<U: CodeUnit>(
         settings: &MatchSettings<'a, U>,
         tally: &Tally,
         start: usize,
         frame_words: usize,
+        code_units: usize,
     ) -> Option<Self> {
         let (limit, interrupt) = (settings.work_limit, settings.interrupt);
-        let stride = STRIDE / (1 + (frame_words / FRAME_WORDS) as u64);
+        let slower = 1 + frame_words / FRAME_WORDS + code_units / CODE_UNITS;
+        let stride = (STRIDE / slower as u64).max(1);
         (limit != u64::MAX || interrupt.is_some()).then(|| Work {
             limit,
             interrupt,
@@ -232,6 +243,15 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             work.settle(self.mb.match_call_count);
             work.spent += (units / UNITS_PER_WORK) as u64;
             self.mb.count_stop = work.stop(self.mb.match_limit);
+        }
+    }
+
+    /// Counts the end of a call. The match goes on in the same frame, which
+    /// can end thousands of calls around it one after another.
+    #[inline(always)]
+    pub(super) fn call_ended(&mut self) {
+        if self.work.is_some() {
+            self.long_pass(UNITS_PER_WORK);
         }
     }
 
@@ -546,6 +566,36 @@ mod tests {
             .1
         };
         let (few, many) = (calls(1), calls(2_000));
+        assert!(many > 5 * few, "{few} {many}");
+    }
+
+    #[test]
+    fn calls_inside_of_calls_count_as_work() {
+        // The first ends all of its calls in one frame after each step back.
+        // The second looks through all the open groups for the first group.
+        for pattern in [&b"(a(?1)?a|a)+b"[..], b"(a)((?1)(?2)?|z)+c"] {
+            let code = compile(pattern, PCRE2_NO_START_OPTIMIZE, None).unwrap();
+            let mut data = MatchData::from_pattern(&code);
+            let (calls, interrupt) = counting(u32::MAX, 0);
+            let mut context = MatchContext::new();
+            context.set_interrupt(Some(interrupt));
+            context.set_match_limit(12_000);
+            let subject = b"a".repeat(3_000);
+            let rc = match_pattern(&code, &subject, 0, 0, &mut data, Some(&context));
+            assert_eq!(rc, PCRE2_ERROR_MATCHLIMIT);
+            let calls = calls.load(Ordering::Relaxed);
+            assert!(calls > 100, "{calls}");
+        }
+    }
+
+    #[test]
+    fn long_patterns_call_the_function_more_often() {
+        let calls = |length: usize| {
+            let pattern = [&b"(?:a|b)+c"[..], &br"\w".repeat(length)].concat();
+            let subject = b"ab".repeat(400);
+            stopped(PCRE2_NO_START_OPTIMIZE, &pattern, &subject, u32::MAX).1
+        };
+        let (few, many) = (calls(1), calls(10_000));
         assert!(many > 5 * few, "{few} {many}");
     }
 

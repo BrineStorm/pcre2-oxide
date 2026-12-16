@@ -136,6 +136,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// the call in the current frame with the captures from before the
     /// call. Groups that the call lists keep what the call captured.
     pub(super) fn recursion_end(&mut self, st: &mut Stack<'_>, p: usize) {
+        self.call_ended();
         let previous = st.frame(p);
         let after = previous.ecode() + 1 + U::LINK_SIZE;
         let previous_top = previous.offset_top();

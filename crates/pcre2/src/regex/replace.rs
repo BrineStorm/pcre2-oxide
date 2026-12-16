@@ -87,7 +87,7 @@ pub(super) fn substitute(
 /// not depend on the size of the first buffer.
 fn run(
     searches: Until<'_>,
-    watch: Watch<'_>,
+    watch: Option<Watch<'_>>,
     mut data: Option<&mut MatchData>,
     subject: &[u8],
     replacement: &[u8],

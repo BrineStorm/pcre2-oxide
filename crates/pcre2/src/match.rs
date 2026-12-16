@@ -448,7 +448,13 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         }
     }
 
-    let mut work = Work::new(settings, &scan.tally, start_offset, frame_words);
+    let mut work = Work::new(
+        settings,
+        &scan.tally,
+        start_offset,
+        frame_words,
+        re.code.len(),
+    );
     let mut matcher = Matcher {
         re: &re,
         code: re.code,

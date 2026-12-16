@@ -248,19 +248,28 @@ impl<'r> Until<'r> {
         replace::substitute(self, subject, replacement, options)
     }
 
-    /// Starts the time of one search. A stop that came before is an error
-    /// here, because a short search ends before its first look at it.
-    pub(super) fn watch(self) -> Result<Watch<'r>, Error> {
+    /// Starts the time of one search, with `None` when nothing can stop it.
+    /// A stop that came before is an error here, because a short search
+    /// ends before its first look at it.
+    #[inline]
+    pub(super) fn watch(self) -> Result<Option<Watch<'r>>, Error> {
+        if self.stop.is_none() && self.regex.limits.is_none() {
+            return Ok(None);
+        }
+        self.start_watch()
+    }
+
+    /// The part of `watch()` that a plain search does without.
+    #[inline(never)]
+    fn start_watch(self) -> Result<Option<Watch<'r>>, Error> {
         match self.stop.map_or(0, Stop::check) {
-            0 => Ok(Watch {
-                stop: self.stop,
-                deadline: self
-                    .regex
-                    .limits
-                    .as_deref()
-                    .and_then(|limits| limits.timeout)
-                    .and_then(|time| Instant::now().checked_add(time)),
-            }),
+            0 => {
+                let timeout = self.regex.limits.as_deref().and_then(|l| l.timeout);
+                let deadline = timeout.and_then(|time| Instant::now().checked_add(time));
+                let stop = self.stop;
+                let watched = stop.is_some() || deadline.is_some();
+                Ok(watched.then_some(Watch { stop, deadline }))
+            }
             rc => Err(Error::new(ErrorKind::Match, rc, None)),
         }
     }
@@ -269,16 +278,17 @@ impl<'r> Until<'r> {
     /// stop it.
     pub(super) fn with_settings<R>(
         self,
-        watch: Watch<'_>,
+        watch: Option<Watch<'_>>,
         run: impl FnOnce(&MatchSettings<'_>) -> R,
     ) -> R {
-        let interrupt = || watch.check();
+        let interrupt;
         let mut settings = self
             .regex
             .limits
             .as_deref()
             .map_or_else(MatchSettings::default, |limits| limits.context.settings());
-        if watch.stop.is_some() || watch.deadline.is_some() {
+        if let Some(watch) = watch {
+            interrupt = move || watch.check();
             settings.interrupt = Some(&interrupt);
         }
         run(&settings)
@@ -286,6 +296,7 @@ impl<'r> Until<'r> {
 
     /// One search with `pcre2_match()` and a work limit of its own. True
     /// for a match, false for none.
+    #[inline]
     pub(super) fn search(
         self,
         data: &mut MatchData,
@@ -301,7 +312,7 @@ impl<'r> Until<'r> {
     /// `search()` as the first part of a substitution.
     pub(super) fn search_in(
         self,
-        watch: Watch<'_>,
+        watch: Option<Watch<'_>>,
         data: &mut MatchData,
         subject: &[u8],
         start: usize,

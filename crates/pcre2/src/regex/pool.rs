@@ -94,16 +94,18 @@ impl Pool {
     /// time of a short search. A callout that searches with the same
     /// `Regex` finds the list locked and takes the next one.
     pub(crate) fn with<R>(&self, f: impl FnOnce(&mut MatchData) -> R) -> R {
-        let Some((_, mut free)) = self.free_list() else {
-            return f(&mut MatchData::from_pattern(&*self.code));
-        };
-        let data = match free.last_mut() {
-            Some(data) => data,
-            None => {
-                free.push(MatchData::from_pattern(&*self.code));
+        let mut list = self.free_list();
+        let mut spare = None;
+        let data = match &mut list {
+            Some((_, free)) => {
+                if free.is_empty() {
+                    free.push(MatchData::from_pattern(&*self.code));
+                }
                 &mut free[0]
             }
+            None => spare.insert(MatchData::from_pattern(&*self.code)),
         };
+        // One call for both cases, so that it goes inline.
         let result = f(data);
         if data.heapframes_size() > KEPT_FRAMES {
             data.reset_heapframes();

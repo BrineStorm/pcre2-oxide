@@ -302,7 +302,7 @@ fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory, D: Results<U> 
         heap_limit: settings.heap_limit.min(re.limit_heap),
         heap_used: 0,
         match_call_count: 0,
-        work: Work::new(settings, &Tally::default(), start_match, 0),
+        work: Work::new(settings, &Tally::default(), start_match, 0, 0),
         start_used_ptr: start_match,
         last_used_ptr: start_match,
         allowemptypartial: re.max_lookbehind > 0 || re.flags & PCRE2_MATCH_EMPTY != 0,
