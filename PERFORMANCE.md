@@ -76,6 +76,8 @@ Each compile case includes `pcre2_code_free()`.
 - **UTF.** Caseless UTF matching takes 1.3 times the time of the original on a performance
   core and 1.15 times on an efficiency core. Unicode properties take 0.95 and 1.2 times the time.
 - **Faster cases.** The port looks for the first code unit of a match, in one case or in
-  both, in blocks of 32 bytes. A start position that fails in the simple items at the start
+  both, in blocks of 32 bytes, and also for one of a few ranges such as digits. When a pattern
+  starts with a repeat such as `\w+` and fails in a run of word characters, the search goes on
+  after the run. A start position that fails in the simple items at the start
   of the pattern makes no frame, and neither does a branch or a repeat that fails on its
   first character. The original makes a frame for each of them.

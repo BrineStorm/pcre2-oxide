@@ -491,10 +491,14 @@ fn next_start<U: CodeUnit>(
             true => at.first_line(run.start_match, &mut run.line_end),
             false => mb.end_subject,
         };
-        match search
-            .units
-            .skip(at, run.start_match, mb.start_offset, search.anchored, end)
-        {
+        match search.units.skip(
+            at,
+            run.start_match,
+            mb.start_offset,
+            search.anchored,
+            end,
+            &mut run.req_cu_ptr,
+        ) {
             Some(next) => run.start_match = next,
             None => return Some(PCRE2_ERROR_NOMATCH),
         }

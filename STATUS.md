@@ -30,6 +30,8 @@ those of a build for Windows, and the sizes of match contexts there are those of
 - The passes of the compiler run in loops with lists of their own, so a deep pattern
   compiles on a small stack.
 - The speed against the original is in `PERFORMANCE.md`.
+- `match/leads.rs` passes the rest of a run after a failed try, which the original does not do.
+  `pcre2_dfa_match` tries each start, because its match limit counts over all of them.
 - The core crate is `pcre2-oxide`. The interface of the C library is in its module `raw`,
   and the workspace needs Rust 1.97 or newer. `Error` gives the number, the offset and the
   message of the original, with `Display` and `std::error::Error`. `Regex` and `RegexBuilder`

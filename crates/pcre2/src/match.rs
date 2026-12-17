@@ -8,6 +8,7 @@ pub(crate) mod engine;
 mod frame;
 mod groups;
 mod hot;
+mod leads;
 pub(crate) mod property;
 mod recurse;
 mod reference;
@@ -24,7 +25,7 @@ use crate::code_unit::{back_char, skip_continuation};
 use crate::compile::{Compiled, RealCode};
 use crate::consts::*;
 use crate::context::{MatchContext, MatchSettings};
-use crate::find::find_unit;
+use crate::find::{find_in_map, find_unit, in_map};
 use crate::internal::*;
 use crate::match_data::{MatchData, Outcome, WORD_BYTES};
 use crate::memory::{Block, Memory};
@@ -33,6 +34,7 @@ use crate::utf::UtfError;
 use engine::*;
 use frame::unset_captures;
 use hot::{first_look, FirstLook};
+use leads::Advance;
 use work::{Tally, Work};
 
 /// The options that a match accepts, `PUBLIC_MATCH_OPTIONS`.
@@ -566,6 +568,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         None => StartUnits::of(re, utf, ucp),
     };
     let mut req_cu_ptr = None;
+    let mut advance = Advance::new(&re);
     let mut start_partial;
     let mut match_partial;
     let mut rc;
@@ -615,7 +618,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
                         matcher.passed(end - start_match);
                     }
                 }
-                match units.skip(&at, start_match, origin, anchored, end) {
+                match units.skip(&at, start_match, origin, anchored, end, &mut req_cu_ptr) {
                     Some(next) => start_match = next,
                     None => {
                         scan.over = start_match < end_subject;
@@ -667,7 +670,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
                 MATCH_SKIP if mb.verb_skip_ptr > start_match => mb.verb_skip_ptr,
                 MATCH_SKIP | MATCH_NOMATCH | MATCH_PRUNE | MATCH_THEN => {
                     mb.ignore_skip_arg = 0;
-                    let next = start_match + 1;
+                    let next = advance.next_start(&matcher, start_match);
                     if utf {
                         skip_continuation(subject, next, end_subject)
                     } else {
@@ -940,22 +943,6 @@ impl<'a> StartUnits<'a> {
         }
     }
 
-    /// Tells whether a code unit is in the map of the start. A code unit
-    /// above 255 looks at the bit of 255, which the study sets for them.
-    #[inline]
-    fn in_bits(bits: &[u8; 32], c: u32) -> bool {
-        let c = c.min(255);
-        bits[(c / 8) as usize] & (1 << (c & 7)) != 0
-    }
-
-    /// The first code unit of a text that is in the map of the start. The
-    /// scan is a function of its own, so that its loop has the registers
-    /// for itself where `skip()` is part of the loop over the starts.
-    #[inline(never)]
-    fn find_in_bits<U: CodeUnit>(text: &[U], bits: &[u8; 32]) -> Option<usize> {
-        text.iter().position(|&c| Self::in_bits(bits, c.to_u32()))
-    }
-
     /// Moves the start of a match to a place where a match can begin,
     /// `pcre2_match()`. Gives nothing when no match can begin. The search
     /// stops at `end`, the end of the subject or, with PCRE2_FIRSTLINE, of
@@ -968,6 +955,7 @@ impl<'a> StartUnits<'a> {
         start_offset: usize,
         anchored: bool,
         end: usize,
+        req_cu_ptr: &mut Option<usize>,
     ) -> Option<usize> {
         let subject = matcher.subject;
         if anchored {
@@ -976,7 +964,7 @@ impl<'a> StartUnits<'a> {
                 let ok = start_match < end && {
                     let c = subject[start_match].to_u32();
                     self.first.is_some_and(|(cu, cu2)| c == cu || c == cu2)
-                        || self.start_bits.is_some_and(|bits| Self::in_bits(bits, c))
+                        || self.start_bits.is_some_and(|bits| in_map(bits, c))
                 };
                 if !ok {
                     return None;
@@ -991,6 +979,9 @@ impl<'a> StartUnits<'a> {
                 return None;
             }
         } else if self.startline {
+            if self.lacks_required(matcher, start_match, req_cu_ptr) {
+                return None;
+            }
             if start_match > start_offset {
                 while start_match < end && !matcher.was_newline(start_match) {
                     start_match += 1;
@@ -1010,13 +1001,36 @@ impl<'a> StartUnits<'a> {
                 }
             }
         } else if let Some(bits) = self.start_bits {
-            start_match = Self::find_in_bits(&subject[start_match..end], bits)
+            if self.lacks_required(matcher, start_match, req_cu_ptr) {
+                return None;
+            }
+            start_match = find_in_map(&subject[start_match..end], bits)
                 .map_or(end, |found| start_match + found);
             if !matcher.partial && start_match >= matcher.end_subject {
                 return None;
             }
         }
         Some(start_match)
+    }
+
+    /// Tells whether the subject from a start lacks the code unit that every
+    /// match needs, before `skip()` looks for a place where a match can
+    /// begin. The original looks after the skip alone. A later start has
+    /// less of the subject, so the answer is the same there, and a subject
+    /// without the code unit is passed once and not place by place. The
+    /// search for a first code unit is as fast as this one and does not need
+    /// it.
+    #[inline(always)]
+    fn lacks_required<U: CodeUnit>(
+        &self,
+        matcher: &StartSubject<U>,
+        start_match: usize,
+        req_cu_ptr: &mut Option<usize>,
+    ) -> bool {
+        self.required.is_some()
+            && req_cu_ptr.is_none()
+            && !matcher.partial
+            && !self.may_match(matcher, start_match, false, req_cu_ptr)
     }
 
     /// Tells whether a match from a start can have the least length and the
