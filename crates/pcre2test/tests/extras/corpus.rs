@@ -63,7 +63,7 @@ pub(super) fn to_16(text: &[u8], utf: bool) -> Vec<u16> {
     }
 }
 
-fn to_32(text: &[u8], utf: bool) -> Vec<u32> {
+pub(super) fn to_32(text: &[u8], utf: bool) -> Vec<u32> {
     match std::str::from_utf8(text) {
         Ok(text) if utf => text.chars().map(u32::from).collect(),
         _ => text.iter().map(|&unit| unit.into()).collect(),

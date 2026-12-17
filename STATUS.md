@@ -76,7 +76,9 @@ those of a build for Windows, and the sizes of match contexts there are those of
 - `coverage.yml` measures once a week which lines and branches the tests reach.
 - `crates/pcre2test/tests/extras/` tests what the port adds to PCRE2. On the patterns and
   subjects of the original, a search with a work limit or a function that stops it gives the
-  plain result or its own error, in every width.
+  plain result or its own error, in every width. The port is also compared with itself there.
+  A pattern finds the same with and without its optimizations, and the iterators give the
+  matches of a loop of searches.
 - `fuzz/` has libFuzzer targets for compilation, both matchers, substitution and stopped
   searches, and the workflow `cflite.yml` runs them each night through ClusterFuzzLite.
 - `maint/abi_check.py` compares the C interface through ctypes with the libraries of the
@@ -97,15 +99,12 @@ Version 0.1.4 of `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and
 The plan for tests and fuzzing is below. The first priority is
 
 1. Tests for the code that the report of `coverage.yml` shows as not reached.
-2. A comparison of the port with itself. A pattern gives the same matches with and without
-   auto-possessification and the optimizations of the start, and the iterators give the
-   matches of a loop of `find_at` calls.
 
 The second priority, if the tests are to grow further, is
 
-3. A first corpus for the libFuzzer targets from the test files of the original, with start
+2. A first corpus for the libFuzzer targets from the test files of the original, with start
    offsets, callouts and the widths of 16 and 32 bits.
-4. Mutation tests of the matcher and of substitution.
+3. Mutation tests of the matcher and of substitution.
 
 The generator of `maint/fuzz.py` can grow after the report of step 1. The candidates are start
 offsets, `PCRE2_MATCH_INVALID_UTF`, callouts, `(*scs:`, calls that return groups and very
