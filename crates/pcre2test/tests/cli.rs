@@ -297,7 +297,9 @@ fn stack_size_is_set_or_too_big() {
         let fields: Vec<&str> = line.split_whitespace().collect();
         (fields[3].parse::<u64>().ok(), fields[4].parse::<u64>().ok())
     };
-    if let (Some(soft), hard) = stack() {
+    // The emulator of another processor leaves the limit of the stack alone.
+    let emulated = std::env::var_os("QEMU_LD_PREFIX").is_some();
+    if let (Some(soft), hard, false) = (stack().0, stack().1, emulated) {
         let mib = soft / (1024 * 1024) + 1;
         if mib <= 2047 && hard.is_none_or(|hard| mib * 1024 * 1024 <= hard) {
             let (exit_code, _, stderr) = run(&["-S", &mib.to_string(), "-q"]);

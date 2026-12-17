@@ -563,10 +563,12 @@ fn serialization_checks_its_arguments_like_the_original() {
             2
         );
         // The header has the magic number, the version, the sizes of a
-        // code unit, of a pointer and of PCRE2_SIZE, and the count.
+        // code unit, of a pointer and of PCRE2_SIZE, and the count, each in
+        // the byte order of the machine.
+        let header = [0x50523253u32, 10 | 50 << 16, 1 | 8 << 8 | 8 << 16, 2];
         assert_eq!(
             std::slice::from_raw_parts(bytes, 16),
-            [0x53u8, 0x32, 0x52, 0x50, 10, 0, 50, 0, 1, 8, 8, 0, 2, 0, 0, 0]
+            header.map(u32::to_ne_bytes).concat()
         );
         assert_eq!(size, 1426);
 
