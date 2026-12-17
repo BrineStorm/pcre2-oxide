@@ -1,0 +1,72 @@
+name: Binaries
+
+# Builds the archives of a release, with the libraries for C programs and
+# pcre2grep, and checks each of them with a program in C. The archives of a
+# tag have a signed record of the run that built them.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+    branches: [binaries]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  PCRE2_TAG: pcre2-10.50
+
+jobs:
+  archive:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The older system lets the libraries run with an older glibc.
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+            musl: x86_64-unknown-linux-musl
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
+            musl: aarch64-unknown-linux-musl
+          - target: x86_64-pc-windows-gnu
+            os: windows-latest
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone the original
+        run: git clone --depth 1 --branch "$PCRE2_TAG" -c core.autocrlf=false https://github.com/PCRE2Project/pcre2 upstream
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }},${{ matrix.musl || matrix.target }}
+      - name: Tools of musl
+        if: matrix.musl
+        run: sudo apt-get update -q && sudo apt-get install -qy musl-tools
+      - name: Build and check the archive
+        run: sh maint/release_archive.sh ${{ matrix.target }}
+      - uses: actions/attest-build-provenance@v3
+        if: github.ref_type == 'tag'
+        with:
+          subject-path: |
+            target/archives/*.tar.gz
+            target/archives/*.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: |
+            target/archives/*.tar.gz
+            target/archives/*.zip
+            target/archives/*.sha256
