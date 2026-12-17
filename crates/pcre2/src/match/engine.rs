@@ -16,6 +16,7 @@ use crate::internal::*;
 use crate::match_data::WORD_BYTES;
 use crate::memory::Block;
 use crate::newline::{Newline, NLTYPE_FIXED};
+use crate::r#match::PARTIAL_STREAM;
 use crate::reader;
 
 use super::frame::{first_frame, first_place, unset_captures};
@@ -155,6 +156,19 @@ pub(crate) type Flow = Result<(), Stop>;
 /// A failure that backtracks.
 pub(crate) const FAIL: Flow = Err(Stop::Return(MATCH_NOMATCH));
 
+impl MatchBlock {
+    /// Goes on with another end of the subject. In a part of a stream the
+    /// end of a substring is final, so nothing more can come after it.
+    #[inline(always)]
+    pub fn set_end(&mut self, end: usize, true_end: usize) {
+        self.end_subject = end;
+        self.true_end_subject = true_end;
+        if let Some(part_end) = self.part_end {
+            self.partial = if end == part_end { PARTIAL_STREAM } else { 0 };
+        }
+    }
+}
+
 impl From<i32> for Stop {
     /// An error of a helper ends the match.
     #[inline(always)]
@@ -204,8 +218,11 @@ pub(crate) struct MatchBlock {
     pub start_offset: usize,
     /// The count of offsets in use at the end of a match.
     pub end_offset_top: usize,
-    /// 0 for no partial matching, 1 for soft, 2 for hard.
+    /// 0 for no partial matching, 1 for soft, 2 for hard, and
+    /// `PARTIAL_STREAM`.
     pub partial: u16,
+    /// The end of a part of a stream, where the text can go on.
+    pub part_end: Option<usize>,
     pub bsr_convention: u16,
     /// The start of the part of the subject that was checked for UTF. A
     /// lookbehind cannot go back further.
@@ -457,6 +474,15 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     pub fn check_partial(&mut self, st: &Stack<'_>) -> Result<(), i32> {
         if st.fr().eptr() >= self.mb.end_subject {
             self.scheck_partial(st)?;
+        }
+        Ok(())
+    }
+
+    /// Ends a match in a part of a stream at the end of the subject, where
+    /// a partial match of the original takes the end as it is.
+    pub fn part_end(&mut self) -> Result<(), i32> {
+        if self.mb.partial == PARTIAL_STREAM {
+            return self.hit_end();
         }
         Ok(())
     }

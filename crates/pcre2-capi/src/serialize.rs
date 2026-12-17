@@ -2,7 +2,8 @@
 //!
 //! A pattern is a block in the layout of the original, so the data has a
 //! copy of each block, and a decoded pattern is a copy of its block in the
-//! data, in the byte order of the machine as in the original. The original
+//! data, in the byte order of the machine as in the original. Only the maps
+//! and the lists of classes are little-endian everywhere. The original
 //! trusts the code of the data. The port checks it with the library before a
 //! matcher sees it.
 

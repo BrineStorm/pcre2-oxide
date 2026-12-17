@@ -167,8 +167,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         outside.set_saved_eptr(saved_eptr);
         outside.set_true_end_extra(true_end_extra);
         outside.set_saved_moptions(moptions);
-        self.mb.end_subject = end;
-        self.mb.true_end_subject = end;
+        self.mb.set_end(end, end);
         self.mb.moptions &= !PCRE2_NOTEOL;
         self.rmatch(st, ecode, RM38, GF_ASSERT)
     }
@@ -180,8 +179,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let end_subject = outside.saved_end_subject();
         let true_end_subject = end_subject + outside.true_end_extra();
         let moptions = outside.saved_moptions();
-        self.mb.end_subject = end_subject;
-        self.mb.true_end_subject = true_end_subject;
+        self.mb.set_end(end_subject, true_end_subject);
         self.mb.moptions = moptions;
     }
 
@@ -222,8 +220,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// the substring here.
     pub(super) fn scs_ket_resume(&mut self, st: &mut Stack<'_>, rrc: i32) -> Flow {
         let inside = st.fr().op_assert_scs().saved_end_subject();
-        self.mb.end_subject = inside;
-        self.mb.true_end_subject = inside;
+        self.mb.set_end(inside, inside);
         Err(Stop::Return(rrc))
     }
 

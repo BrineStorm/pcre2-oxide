@@ -322,6 +322,7 @@ fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory, D: Results<U> 
             check_subject,
             utf,
             partial,
+            part: false,
             newline,
         },
         anchored,

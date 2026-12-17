@@ -5,9 +5,9 @@ use std::collections::BTreeSet;
 use std::io::{self, Read};
 
 use pcre2_oxide::raw::{
-    PCRE2_ENDANCHORED, PCRE2_ERROR_HEAPLIMIT, PCRE2_ERROR_MATCHLIMIT, PCRE2_ERROR_RECURSELOOP,
-    PCRE2_ERROR_UTF8_ERR1, PCRE2_ERROR_UTF8_ERR21, PCRE2_FIRSTLINE, PCRE2_MATCH_INVALID_UTF,
-    PCRE2_UTF,
+    PCRE2_ANCHORED, PCRE2_ENDANCHORED, PCRE2_ERROR_HEAPLIMIT, PCRE2_ERROR_MATCHLIMIT,
+    PCRE2_ERROR_RECURSELOOP, PCRE2_ERROR_UTF8_ERR1, PCRE2_ERROR_UTF8_ERR21, PCRE2_FIRSTLINE,
+    PCRE2_MATCH_INVALID_UTF, PCRE2_UTF,
 };
 use pcre2_oxide::{Error, Regex, RegexBuilder, Stream};
 
@@ -76,7 +76,11 @@ fn alike(whole: &Found, parts: &Found) -> bool {
         // comes to it.
         (PCRE2_ERROR_UTF8_ERR21..=PCRE2_ERROR_UTF8_ERR1, 0) => true,
         (0, _) | (_, 0) => false,
-        _ => whole.0[..shorter] == parts.0[..shorter],
+        (ours, theirs) => {
+            let limits = [PCRE2_ERROR_RECURSELOOP, PCRE2_ERROR_MATCHLIMIT];
+            let same = ours == theirs || limits.contains(&theirs);
+            same && whole.0[..shorter] == parts.0[..shorter]
+        }
     }
 }
 
@@ -188,6 +192,53 @@ fn the_end_of_a_part_is_not_the_end_of_the_text() {
         ("^a|b", PCRE2_MATCH_INVALID_UTF, b"xb\xffb\xff\xff\xffb", 3),
         ("^b", PCRE2_MATCH_INVALID_UTF, b"ab\xffb\xe2b", 0),
         ("x*", PCRE2_MATCH_INVALID_UTF, b"\xff\xffx\xff\xff", 3),
+        ("^.|\\X", PCRE2_MATCH_INVALID_UTF, flags, 6),
+        // A part that starts with a byte from inside a character.
+        ("($)", PCRE2_MATCH_INVALID_UTF, b" \x80", 0),
+        ("h*", PCRE2_MATCH_INVALID_UTF, b"\xcc\x81\x80", 3),
+        ("$", PCRE2_MATCH_INVALID_UTF, b"ab\x80cd\x80\x80", 0),
+        (
+            "",
+            PCRE2_MATCH_INVALID_UTF | PCRE2_ENDANCHORED,
+            b"ab\xb8\xb8c\xe8d\xb8",
+            4,
+        ),
+        ("x*", PCRE2_MATCH_INVALID_UTF, b"a\x80\x80xx\x80b\x80", 6),
+        ("(?<=b)|c", PCRE2_MATCH_INVALID_UTF, b"ab\x80c\x80b\x80", 3),
+        ("(?<!a)", PCRE2_MATCH_INVALID_UTF, b"b\xc3\xa9\x80\x80", 4),
+        (
+            r"\W??",
+            PCRE2_MATCH_INVALID_UTF,
+            b"a\xcc\x81ab\x80 \x80b",
+            10,
+        ),
+        // The end of a part may be inside a line.
+        (".*?(*THEN)", 0, b"a\na1\r\n\ra\r\n\nc bb", 6),
+        (r"\N*?", PCRE2_MATCH_INVALID_UTF, b" \xff\r\xc3\xa9", 4),
+        // A check of the whole text lets lookbehinds see all of it.
+        (
+            r"(*ANYCRLF)(?m)^\w+\R",
+            PCRE2_UTF,
+            b"one\ntwo\nthree\nfour\n",
+            4,
+        ),
+        (r"ab|(?<=\bb)c", PCRE2_UTF, b"abc", 1),
+        ("abc|(?<=(?<=(?<=a)b)c)d", PCRE2_UTF, b"abcd", 2),
+        // An LF can come after a CR.
+        (r"a\R?", 0, b"a\r\nb", 1),
+        (r"a\R??b", 0, b"a\r\nb", 1),
+        (r"\R{2}", 0, b"\n\r\nb", 1),
+        (r"\R+", 0, b"\r\r\nb", 1),
+        (r"\R++", PCRE2_UTF, b"\r\r\nb\r", 2),
+        (r"a\C{3}", PCRE2_UTF, b"abcd", 1),
+        (r"(\w+) (*scs:(1)a+)b", 0, b"aaa b aab b", 2),
+        (r"(ab)(*scs:(1)a(b+)$)", 0, b"abab", 2),
+        (
+            "b+",
+            PCRE2_MATCH_INVALID_UTF | PCRE2_ANCHORED,
+            b"bb\xffb",
+            2,
+        ),
         (r"a\Kb", 0, b"abb ab", 2),
     ] {
         let found = every_cut(pattern, options, subject);
@@ -196,6 +247,80 @@ fn the_end_of_a_part_is_not_the_end_of_the_text() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// The error that ends the search of a text with invalid UTF.
+#[test]
+fn an_error_in_parts_is_the_one_of_the_whole_text() {
+    let regex = RegexBuilder::new().utf(true).build("(*CRLF)z").unwrap();
+    for subject in [
+        &b"ab\x80"[..],
+        b"\x80",
+        b"a\xc2\xc3",
+        b"a\xe2\x82",
+        b"\xe2a",
+        b"\xf0\x9f\xc3\xa9",
+        b"\xf0\x9f\r\n",
+        b"a\xed\xa0\x80",
+        b"a\xff",
+    ] {
+        let expected = regex.find(subject).unwrap_err();
+        for size in 1..=subject.len() {
+            let mut stream = regex.stream();
+            let parts = subject.chunks(size).map(Some).chain([None]);
+            let error = parts
+                .map(|part| {
+                    match part {
+                        Some(part) => stream.push(part),
+                        None => stream.finish(),
+                    }
+                    stream.next_match().map(|found| found.is_some())
+                })
+                .find_map(Result::err);
+            let error = error.expect("an error");
+            assert_eq!(
+                (error.code(), error.offset()),
+                (expected.code(), expected.offset()),
+                "{} in parts of {size}",
+                subject.escape_ascii()
+            );
+        }
+    }
+}
+
+/// A row of flags or of bytes from inside characters waits for nothing, and
+/// the end of a scanned substring is not the end of the text.
+#[test]
+fn text_that_no_match_needs_does_not_wait() {
+    let flags = "🇩🇪".as_bytes().repeat(5_000);
+    for (pattern, options, text, limit) in [
+        ("x", PCRE2_UTF, &flags[..], 0),
+        ("x", PCRE2_MATCH_INVALID_UTF, &[0x80; 40_000], 0),
+        ("(?<=abc)x", 0, &[b'a'; 40_000], 0),
+        (
+            r"(\w+) (*scs:(1)a+)b",
+            0,
+            &b"aaa b aaa b ccc ".repeat(2_000),
+            20,
+        ),
+    ] {
+        let mut builder = RegexBuilder::new();
+        let regex = builder.options(options).build(pattern).unwrap();
+        let mut stream = regex.stream();
+        stream.buffer_limit(limit);
+        let mut matches = 0;
+        for part in text.chunks(1_000) {
+            stream.push(part);
+            while stream.next_match().expect(pattern).is_some() {
+                matches += 1;
+            }
+        }
+        assert_eq!(matches, if limit == 0 { 0 } else { 4_000 }, "{pattern}");
+        let state = format!("{stream:?}");
+        let kept = state.split("buffer_len: ").nth(1).unwrap();
+        let kept: usize = kept.split(',').next().unwrap().parse().unwrap();
+        assert!(kept <= 2_000, "{pattern} {state}");
+    }
 }
 
 #[test]

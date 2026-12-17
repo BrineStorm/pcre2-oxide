@@ -525,7 +525,7 @@ class Wide:
     def extra(self, rc, data):
         """The start character and the mark, where a match sets them, and
         the callouts."""
-        text = f" s{self.get_startchar(data)}" if rc >= 0 or rc == -2 else ""
+        text = f" s{self.get_startchar(data)}" if rc >= -28 and rc != -1 else ""
         if rc >= -2:
             mark = self.text_at(self.get_mark(data))
             text += " m" + "".join(f"{u:0{self.width // 4}x}" for u in mark)
@@ -865,7 +865,13 @@ def main():
             kept = [i for i, case in enumerate(cases) if case not in bad]
             cases = [cases[i] for i in kept]
             expected = [expected[i] for i in kept]
-            answers = run_port(cases) or []
+            answers = run_port(cases)
+            if answers is None:
+                # The cases fail together alone.
+                findings.write("CRASH OR HANG of a batch\n"
+                               + "".join(f"  {line_of(case)}\n" for case in cases))
+                found += 1
+                answers = []
         for case, theirs, ours in zip(cases, expected, answers):
             if theirs != ours:
                 findings.write(f"DIFF {describe(case)}\n  {line_of(case)}\n"

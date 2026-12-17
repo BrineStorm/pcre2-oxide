@@ -5,6 +5,10 @@
 mod common;
 
 use libfuzzer_sys::fuzz_target;
+use pcre2_oxide::raw::{
+    PCRE2_ERROR_MATCHLIMIT, PCRE2_ERROR_RECURSELOOP, PCRE2_ERROR_UTF8_ERR1, PCRE2_ERROR_UTF8_ERR21,
+    PCRE2_NO_START_OPTIMIZE,
+};
 use pcre2_oxide::{Regex, RegexBuilder, Stream};
 
 type Groups = Vec<Option<(u64, u64)>>;
@@ -73,11 +77,27 @@ fuzz_target!(|data: &[u8]| {
     let subject = &input.bytes(1)[..input.bytes(1).len().min(400)];
     let expected = whole(&regex, subject);
     let found = in_parts(&regex, subject, 1 + usize::from(input.width % 16));
-    // A limit or invalid UTF can end one of the searches earlier than the
-    // other. The matches before that are the same.
+    let limit = |code| matches!(code, PCRE2_ERROR_MATCHLIMIT | PCRE2_ERROR_RECURSELOOP);
+    let utf = PCRE2_ERROR_UTF8_ERR21..=PCRE2_ERROR_UTF8_ERR1;
+    let before = || expected.0.iter().zip(&found.0).all(|(a, b)| a == b);
     let same = match (expected.1, found.1) {
         (None, None) => expected.0 == found.0,
-        _ => expected.0.iter().zip(&found.0).all(|(a, b)| a == b),
+        // The search of a part does not know that the whole text is too short
+        // for a match, and may come to a limit.
+        (_, Some(theirs)) if limit(theirs) => before(),
+        // The whole text is checked before its search. The search of a part
+        // ends where the invalid UTF is, if it comes to it.
+        (Some(ours), None) => utf.contains(&ours) || found.0.len() == MOST,
+        (None, Some(_)) => expected.0.len() == MOST && before(),
+        (ours, theirs) => ours == theirs && before(),
     };
-    assert!(same, "whole {expected:?}\nparts {found:?}");
+    // The least length of a match, which the optimizations of the start use, is
+    // too high in the original for some patterns. Only the search of the whole
+    // text uses it.
+    let mut lost = || {
+        let options = input.compile_options & !common::NO_CHECK | PCRE2_NO_START_OPTIMIZE;
+        let plain = builder.options(options).build_bytes(input.bytes(0));
+        plain.is_ok_and(|plain| whole(&plain, subject) != expected)
+    };
+    assert!(same || lost(), "whole {expected:?}\nparts {found:?}");
 });

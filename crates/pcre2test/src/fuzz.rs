@@ -38,7 +38,7 @@ use pcre2_oxide::raw::posix::{regcomp, regexec, RegMatch, REG_STARTEND};
 use pcre2_oxide::raw::{
     compile, dfa_match, match_pattern, pattern_convert, CalloutBlock, Code, CodeUnit,
     ConvertContext, MatchContext, MatchData, PCRE2_ERROR_CALLOUT, PCRE2_ERROR_NOMATCH,
-    PCRE2_ERROR_PARTIAL, PCRE2_UNSET,
+    PCRE2_ERROR_PARTIAL, PCRE2_ERROR_UTF32_ERR2, PCRE2_ERROR_UTF8_ERR1, PCRE2_UNSET,
 };
 use std::sync::{Arc, Mutex};
 
@@ -261,7 +261,8 @@ fn run_rich<U: CodeUnit>(fields: &[&str]) -> String {
     }
     let answer = |rc: i32, data: &MatchData<U>| {
         let mut text = result(rc, data);
-        if rc >= 0 || rc == PCRE2_ERROR_PARTIAL {
+        let bad_utf = (PCRE2_ERROR_UTF32_ERR2..=PCRE2_ERROR_UTF8_ERR1).contains(&rc);
+        if rc >= 0 || rc == PCRE2_ERROR_PARTIAL || bad_utf {
             text.push_str(&format!(" s{}", data.startchar()));
         }
         if rc >= PCRE2_ERROR_PARTIAL {

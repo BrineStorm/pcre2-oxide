@@ -843,8 +843,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 let mut frame = st.fm();
                 frame.set_eptr(saved_eptr);
                 frame.op_assert_scs().set_saved_end_subject(inside);
-                self.mb.end_subject = end_subject;
-                self.mb.true_end_subject = true_end_subject;
+                self.mb.set_end(end_subject, true_end_subject);
                 return self.rmatch(st, ecode + 1 + U::LINK_SIZE, RM39, 0);
             }
             OP_SCRIPT_RUN => {

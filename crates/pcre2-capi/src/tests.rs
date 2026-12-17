@@ -491,6 +491,72 @@ fn a_callout_may_match_again_with_the_same_block() {
     }
 }
 
+/// The matches in the callouts need buffers of different sizes, and the
+/// match around them needs a larger one between the callouts.
+#[test]
+fn callouts_may_match_again_after_the_frames_have_grown() {
+    use std::ffi::c_void;
+    struct Again {
+        code: *const crate::compile::CodeBlock<u8>,
+        data: *mut crate::match_data::MatchDataBlock<u8>,
+        text: Vec<u8>,
+        calls: u32,
+    }
+    unsafe extern "C" fn callout(
+        _: *mut crate::matcher::CalloutBlockC<u8>,
+        again: *mut c_void,
+    ) -> c_int {
+        // SAFETY: the data is the state of the test, whose pattern and
+        // block are live.
+        unsafe {
+            let again = &mut *again.cast::<Again>();
+            again.calls += 1;
+            let length = if again.calls == 1 { 1 } else { 3_000 };
+            let text = again.text.as_ptr();
+            let rc = bits8::match_(again.code, text, length, 0, 0, again.data, ptr::null());
+            assert_eq!(rc, 2);
+        }
+        0
+    }
+    let compile = |pattern: &[u8]| {
+        let (mut error, mut offset) = (0, 0);
+        // SAFETY: the pattern lives through the call.
+        let code = unsafe {
+            bits8::compile(
+                pattern.as_ptr(),
+                pattern.len(),
+                0,
+                &mut error,
+                &mut offset,
+                ptr::null(),
+            )
+        };
+        assert!(!code.is_null(), "{error} at {offset}");
+        code
+    };
+    let code = compile(b"(?C1)(?:(a)|b)*(?C2)");
+    let inner = compile(b"(?:(a)|b)*");
+    // SAFETY: the patterns, the subject and the blocks live through the test.
+    unsafe {
+        let data = bits8::match_data_create(4, ptr::null());
+        let text = vec![b'a'; 9_000];
+        let mut again = Again {
+            code: inner,
+            data,
+            text: text.clone(),
+            calls: 0,
+        };
+        let context = bits8::match_context_create(ptr::null());
+        bits8::set_callout(context, Some(callout), (&raw mut again).cast());
+        let rc = bits8::match_(code, text.as_ptr(), text.len(), 0, 0, data, context);
+        assert_eq!((rc, again.calls), (2, 2));
+        bits8::match_data_free(data);
+        bits8::match_context_free(context);
+        bits8::code_free(inner);
+        bits8::code_free(code);
+    }
+}
+
 mod counted {
     use std::alloc::{alloc, dealloc, Layout};
     use std::ffi::c_void;

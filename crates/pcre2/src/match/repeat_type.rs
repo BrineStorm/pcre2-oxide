@@ -176,6 +176,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             let eptr = st.fr().eptr();
             if min as usize > end.saturating_sub(eptr) {
                 if utf {
+                    self.part_end()?;
                     return FAIL;
                 }
                 self.scheck_partial(st)?;
@@ -224,6 +225,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                     return FAIL;
                 }
                 let after = st.fr().eptr();
+                if fc == 0x0d && after >= end {
+                    self.part_end()?;
+                }
                 if fc == 0x0d && after < end && self.subject[after].to_u32() == 0x0a {
                     st.fm().set_eptr(after + 1);
                 }
@@ -332,6 +336,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             }
             OP_ALLANY => true,
             OP_ANYNL => {
+                if fc == 0x0d && after >= end {
+                    self.part_end()?;
+                }
                 if fc == 0x0d && after < end && self.subject[after].to_u32() == 0x0a {
                     st.fm().set_eptr(after + 1);
                 }
@@ -425,6 +432,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                         let cr = eptr;
                         eptr += 1;
                         if cr + 1 >= end {
+                            self.part_end()?;
                             break;
                         }
                         if self.subject[cr + 1].to_u32() == 0x0a {

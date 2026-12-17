@@ -9,6 +9,7 @@
 - `Regex::find_reader` searches a file that is larger than memory, and `Regex::stream` a text
   that comes in parts
 - The C interface and `pcre2grep` run on 32-bit and on big-endian targets
+- Serialized patterns from `raw` work on machines of either byte order
 - A search for a class such as `[0-9]{4}` passes text without it in blocks of 32 bytes
 - A search that fails in a long word or number goes on after it, which takes a quarter of the
   time or less for patterns such as `\w+@`

@@ -210,6 +210,10 @@ pub(crate) struct StreamPart {
     /// Where the search began, which is before the start offset after a
     /// search of a shorter part. It is zero for a place before the subject.
     pub origin: usize,
+    /// The search came to the start offset through a valid character.
+    /// Invalid UTF there ends the text of that character, which can match at
+    /// its end.
+    pub goes_on: bool,
     /// The first character that a lookbehind may look at.
     pub check_from: usize,
 }
@@ -228,11 +232,12 @@ impl GlobalSearch {
                 return self.error.map_or(Ok(()), Err);
             }
         }
-        self.tally.passed(subject.len() - at);
         let result = U::valid_utf(&subject[at..]).map_err(|error| UtfError {
             offset: at + error.offset,
             ..error
         });
+        let end = result.map_or_else(|error| error.offset + 1, |()| subject.len());
+        self.tally.passed(end - at);
         self.from = Some((key.0, key.1, at));
         self.error = result.err();
         result
@@ -373,11 +378,22 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     let mut check_subject = 0;
     if utf && (options & PCRE2_NO_UTF_CHECK == 0 || allow_invalid) {
         let mut skipped_bad_start = false;
-        if allow_invalid {
+        if allow_invalid && stream.is_some_and(|part| part.goes_on) {
+            // The check below finds a bad code unit at the start.
+        } else if allow_invalid {
             let next = skip_continuation(subject, start_match, end_subject);
+            if partial == PARTIAL_STREAM && next == end_subject {
+                // The search starts after such code units, and more may come.
+                scan.over = false;
+                scan.bad_end = false;
+                return Ok(PCRE2_ERROR_NOMATCH);
+            }
             skipped_bad_start = next != start_match;
             start_match = next;
-        } else if start_match < end_subject && U::not_first_cu(subject[start_match]) {
+        } else if stream.is_none()
+            && start_match < end_subject
+            && U::not_first_cu(subject[start_match])
+        {
             if start_offset > 0 {
                 return Err(PCRE2_ERROR_BADUTFOFFSET);
             }
@@ -514,6 +530,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             start_offset: origin,
             end_offset_top: 0,
             partial,
+            part_end: None,
             bsr_convention: re.bsr_convention,
             check_subject,
             end_subject,
@@ -588,6 +605,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
                 partial = 0;
             }
             matcher.mb.partial = partial;
+            matcher.mb.part_end = (partial != 0).then_some(end_subject);
             scan.over = false;
             scan.bad_end = false;
         }
@@ -600,6 +618,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             check_subject: matcher.mb.check_subject,
             utf,
             partial: partial != 0,
+            part: partial == PARTIAL_STREAM,
             newline,
         };
         let mut line_end = None;
@@ -607,8 +626,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             // A scan of a substring puts back the end of the subject when it
             // ends. Taking the end from here as well keeps any way out of a
             // scan from leaving a shorter subject to the next attempt.
-            matcher.mb.end_subject = end_subject;
-            matcher.mb.true_end_subject = true_end_subject;
+            matcher.mb.set_end(end_subject, true_end_subject);
             if re.optimization_flags & PCRE2_OPTIM_START_OPTIMIZE != 0 {
                 let mut end = end_subject;
                 if firstline {
@@ -621,7 +639,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
                 match units.skip(&at, start_match, origin, anchored, end, &mut req_cu_ptr) {
                     Some(next) => start_match = next,
                     None => {
-                        scan.over = start_match < end_subject;
+                        scan.over = anchored && start_match < end_subject;
                         rc = MATCH_NOMATCH;
                         break;
                     }
@@ -824,6 +842,8 @@ pub(crate) struct StartSubject<'a, U: CodeUnit = u8> {
     pub utf: bool,
     /// The match is a partial one, soft or hard.
     pub partial: bool,
+    /// More text can come after the end of the subject.
+    pub part: bool,
     pub newline: Newline,
 }
 
@@ -988,6 +1008,13 @@ impl<'a> StartUnits<'a> {
                     if matcher.utf {
                         start_match = skip_continuation(subject, start_match, end);
                     }
+                }
+                // The end of a part of a stream may be inside a line.
+                if matcher.part
+                    && start_match >= matcher.end_subject
+                    && !matcher.was_newline(start_match)
+                {
+                    return None;
                 }
                 // After a CR the start goes past an LF when CRLF counts as
                 // one newline.

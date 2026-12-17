@@ -105,7 +105,7 @@ impl<'a> ClassRanges<'a> {
     pub(super) fn char_lists(&self) -> impl Iterator<Item = u8> + 'a {
         let start = self.field(CHAR_LISTS_START);
         let words = self.values.get(HEADER + start / 4..).unwrap_or(&[]);
-        let bytes = words.iter().flat_map(|word| word.to_ne_bytes());
+        let bytes = words.iter().flat_map(|word| word.to_le_bytes());
         bytes.skip(start % 4).take(self.char_lists_size())
     }
 }
@@ -363,13 +363,13 @@ fn parse_class(class: &Class, buffer: &mut [u32]) -> usize {
     }
 }
 
-/// Writes bytes into values at an offset in bytes, in the order of memory.
+/// Writes bytes into values at an offset in bytes, in little-endian order.
 fn put_bytes(values: &mut [u32], offset: usize, bytes: &[u8]) {
     for (at, &byte) in (offset..).zip(bytes) {
         if let Some(value) = values.get_mut(at / 4) {
-            let mut word = value.to_ne_bytes();
+            let mut word = value.to_le_bytes();
             word[at % 4] = byte;
-            *value = u32::from_ne_bytes(word);
+            *value = u32::from_le_bytes(word);
         }
     }
 }
@@ -403,10 +403,10 @@ fn char_lists_of(buffer: &mut [u32], mut dst: usize, total_size: usize, width: u
     let mut write = |buffer: &mut [u32], wide: bool, value: u32| {
         if wide {
             next_char = next_char.saturating_sub(4);
-            put_bytes(buffer, next_char, &value.to_ne_bytes());
+            put_bytes(buffer, next_char, &value.to_le_bytes());
         } else {
             next_char = next_char.saturating_sub(2);
-            put_bytes(buffer, next_char, &(value as u16).to_ne_bytes());
+            put_bytes(buffer, next_char, &(value as u16).to_le_bytes());
         }
     };
 
@@ -713,7 +713,7 @@ mod tests {
         let u16s = |values: &[u16]| -> Vec<u8> {
             values
                 .iter()
-                .flat_map(|value| value.to_ne_bytes())
+                .flat_map(|value| value.to_le_bytes())
                 .collect()
         };
         let none: [[u32; 2]; 0] = [];
@@ -748,7 +748,7 @@ mod tests {
             low | (high << XCL_TYPE_BIT_LEN) | (wide << (2 * XCL_TYPE_BIT_LEN))
         );
         let mut lists = u16s(&[6, 0x203, 0x401, 0x601, 0x801, 0xa01, 0xe000, 0x0003]);
-        lists.extend(0x20001u32.to_ne_bytes());
+        lists.extend(0x20001u32.to_le_bytes());
         assert_eq!(cranges.char_lists, lists);
     }
 

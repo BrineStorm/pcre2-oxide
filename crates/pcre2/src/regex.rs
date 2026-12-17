@@ -581,6 +581,9 @@ impl Regex {
     /// assert_eq!(stream.next_match().unwrap().unwrap().as_bytes(), b"5");
     /// assert!(stream.next_match().unwrap().is_none());
     /// ```
+    ///
+    /// Callouts see the text that the search keeps as their subject. A match
+    /// in progress starts again with each part and calls them again.
     pub fn stream(&self) -> Stream<'_> {
         self.searches().stream()
     }
@@ -588,6 +591,9 @@ impl Regex {
     /// Searches the text of a reader, such as a file that is larger than
     /// memory. The matches are the ones of [`find_iter`](Regex::find_iter)
     /// in the whole text.
+    ///
+    /// A match in progress is searched again after each read. This is slow
+    /// for long matches when the reader gives a few bytes at a time.
     ///
     /// ```
     /// use pcre2_oxide::Regex;

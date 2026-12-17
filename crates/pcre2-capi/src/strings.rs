@@ -29,7 +29,8 @@ pub unsafe fn room<'a, T>(buffer: *mut T, size: usize) -> &'a mut [T] {
 }
 
 /// The units of a string of the caller. `PCRE2_ZERO_TERMINATED` measures
-/// the string up to its zero. Null is an empty string.
+/// the string up to its zero. Null is an empty string. A length that no
+/// object has ends as in `room()`.
 ///
 /// # Safety
 ///
@@ -47,6 +48,7 @@ pub unsafe fn units<'a, U: CodeUnit>(string: *const U, length: usize) -> &'a [U]
     } else {
         length
     };
+    let length = length.min(isize::MAX as usize / size_of::<U>());
     // SAFETY: the caller promises the units.
     unsafe { std::slice::from_raw_parts(string, length) }
 }

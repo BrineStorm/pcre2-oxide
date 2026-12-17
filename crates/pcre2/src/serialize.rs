@@ -402,6 +402,44 @@ mod tests {
         );
     }
 
+    /// The maps and the lists of classes have the same bytes in every width
+    /// and on every machine.
+    #[test]
+    fn classes_in_the_data_are_little_endian() {
+        fn data<U: CodeUnit>(text: &str, options: u32) -> Vec<u8> {
+            let text: Vec<U> = text.bytes().map(|b| U::from_u32(b.into())).collect();
+            let code: Code<U> = crate::compile(&text, options, None).expect("a valid pattern");
+            let data = serialize_encode(&[&code]).expect("data");
+            data[DATA_HEADER_SIZE + TABLES_LENGTH + CODE_HEADER_SIZE..].to_vec()
+        }
+        let mut map = [0; 32];
+        map[12] = 0x0e;
+        map[15] = 0x01;
+        // Each item has the lowest bit for the last character of a range.
+        let list = [0x100, 0x200, 0x300, 0x400, 0x500, 0x600];
+        let list: Vec<u8> = list
+            .into_iter()
+            .flat_map(|c: u16| ((c << 1) | 1).to_le_bytes())
+            .collect();
+        for (text, options, expected) in [
+            ("[a-cx]", 0, &map[..]),
+            (
+                r"[\x{100}\x{200}\x{300}\x{400}\x{500}\x{600}]",
+                PCRE2_UTF,
+                &list[..],
+            ),
+        ] {
+            for found in [
+                data::<u8>(text, options),
+                data::<u16>(text, options),
+                data::<u32>(text, options),
+            ] {
+                let has = found.windows(expected.len()).any(|part| part == expected);
+                assert!(has, "{text} in {found:x?}");
+            }
+        }
+    }
+
     #[test]
     fn padding_in_the_data_has_the_bytes_of_the_original() {
         // Names of one to four characters leave no to three bytes between

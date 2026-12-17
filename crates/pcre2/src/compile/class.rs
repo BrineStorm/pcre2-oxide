@@ -392,9 +392,9 @@ impl<U: CodeUnit, M: Memory> Generator<'_, '_, U, M> {
             return Err(ERR23);
         };
         // The two bytes of padding get a value, like in the original. The
-        // lists are bytes in the order of memory, and their place has the
+        // lists are little-endian bytes, and their place has the
         // code units of the block.
-        let padding = 0xdead_u16.to_ne_bytes();
+        let padding = 0xdead_u16.to_le_bytes();
         let padding = padding[..aligned - total].iter().copied();
         let mut word = [0; 4];
         for (at, byte) in padding.chain(cranges.char_lists()).enumerate() {
@@ -903,7 +903,7 @@ mod tests {
         let u16s = |values: &[u16]| -> Vec<u8> {
             values
                 .iter()
-                .flat_map(|value| value.to_ne_bytes())
+                .flat_map(|value| value.to_le_bytes())
                 .collect()
         };
 

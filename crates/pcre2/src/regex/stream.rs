@@ -12,7 +12,7 @@ use std::ops::Range;
 
 use super::pool::PoolGuard;
 use super::{match_error, CaptureLocations, Error, ErrorKind, Until};
-use crate::code_unit::{back_char, get_char_len};
+use crate::code_unit::get_char_len;
 use crate::compile::{Compiled, RealCode};
 use crate::consts::*;
 use crate::internal::*;
@@ -39,6 +39,8 @@ enum Next {
         /// The first character that a lookbehind may look at.
         floor: usize,
         options: u32,
+        /// The search came to this start through a valid character.
+        goes_on: bool,
     },
     /// A search one character after an offset, once that character is here.
     After(usize),
@@ -91,6 +93,10 @@ pub struct Stream<'r> {
     /// How many characters before its start a search can look at.
     look_back: usize,
     utf: bool,
+    /// Invalid UTF splits the text.
+    invalid: bool,
+    /// The pattern has `\X`.
+    clusters: bool,
     /// A CR at the end can be the first half of a newline.
     crlf: bool,
 }
@@ -100,6 +106,7 @@ impl<'r> Stream<'r> {
         let regex = searches.regex;
         let re = regex.code.real_code();
         let newline = Newline::from_convention(u32::from(re.newline_convention));
+        let (look_back, clusters) = look_back(re);
         Stream {
             searches,
             data: regex.pool.get(),
@@ -111,14 +118,17 @@ impl<'r> Stream<'r> {
                 origin: 0,
                 floor: 0,
                 options: 0,
+                goes_on: false,
             },
             past: Past::Nothing,
             scan: GlobalSearch::default(),
             finished: false,
             waiting: false,
             limit: usize::MAX,
-            look_back: look_back(re),
+            look_back,
             utf: re.overall_options & PCRE2_UTF != 0,
+            invalid: re.overall_options & PCRE2_MATCH_INVALID_UTF != 0,
+            clusters,
             crlf: newline.is_some_and(|nl| nl.nltype != NLTYPE_FIXED || nl.nllen == 2),
         }
     }
@@ -228,25 +238,35 @@ impl<'r> Stream<'r> {
         }
     }
 
-    /// The place some characters before another one. The flags of `\X` come
-    /// in pairs, which are counted from the first of a row of them.
-    fn before(&self, mut at: usize, count: usize) -> usize {
+    /// The place some characters before another one.
+    fn back(&self, at: usize, count: usize) -> usize {
         if !self.utf {
             return at.saturating_sub(count);
         }
-        let step = |at: usize| back_char(&self.buffer, at - 1);
-        for _ in 0..count {
-            if at == 0 {
-                return 0;
-            }
-            at = step(at);
-        }
-        while at > 0 {
+        (0..count).fold(at, |at, _| self.step(at))
+    }
+
+    /// The place one character before another one, or six bytes where they
+    /// have no start of a character. The last of those bytes is invalid, so
+    /// a search does not look past them.
+    fn step(&self, at: usize) -> usize {
+        let first = at.saturating_sub(6);
+        let start = self.buffer[first..at]
+            .iter()
+            .rposition(|b| b & 0xc0 != 0x80);
+        first + start.unwrap_or(0)
+    }
+
+    /// The first byte that a search from a place can look at. The flags of
+    /// `\X` come in pairs, which are counted from the first of a row of them.
+    fn before(&self, at: usize, count: usize) -> usize {
+        let mut at = self.back(at, count);
+        while self.clusters && at > 0 && at < self.buffer.len() {
             let (c, _) = get_char_len(&self.buffer, at, true);
             if ucd_graphbreak(c) != UCP_GB_REGIONAL_INDICATOR {
                 break;
             }
-            at = step(at);
+            at = self.step(at);
         }
         at
     }
@@ -258,19 +278,18 @@ impl<'r> Stream<'r> {
         if self.finished {
             return text.len();
         }
-        if self.crlf && text.last() == Some(&b'\r') {
-            return text.len() - 1;
-        }
+        let ready = text.len() - usize::from(self.crlf && text.last() == Some(&b'\r'));
         if self.utf {
-            let tail = text.iter().rev().take(6);
-            if let Some(after) = tail.clone().position(|&b| b & 0xc0 != 0x80) {
-                let first = text[text.len() - 1 - after];
-                if (0xc0..0xfe).contains(&first) && after + 1 < first.leading_ones() as usize {
-                    return text.len() - 1 - after;
-                }
-            }
+            // The first of them, since the length that it gives comes before
+            // its bytes in the check of invalid UTF.
+            let tail = text.len().saturating_sub(5);
+            let cut = (tail..text.len()).find(|&at| {
+                let first = text[at];
+                (0xc0..0xfe).contains(&first) && text.len() - at < first.leading_ones() as usize
+            });
+            return cut.unwrap_or(ready);
         }
-        text.len()
+        ready
     }
 
     /// Finds the next match, whose groups go to `locations`.
@@ -301,9 +320,11 @@ impl<'r> Stream<'r> {
                     origin,
                     floor,
                     options,
+                    goes_on,
                 } => {
                     let part = StreamPart {
                         origin,
+                        goes_on,
                         check_from: floor.max(self.before(start, self.look_back)),
                     };
                     return match self.search(ready, start, part, options) {
@@ -321,11 +342,19 @@ impl<'r> Stream<'r> {
     /// A new search at an offset.
     fn search_from(&self, start: usize, options: u32) -> Next {
         let re = self.searches.regex.code.real_code();
+        // `find_iter()` checks the text once, after which a lookbehind can
+        // look at all of it. With invalid UTF each search checks it.
+        let floor = if self.invalid {
+            self.back(start, usize::from(re.max_lookbehind))
+        } else {
+            0
+        };
         Next::Search {
             start,
             origin: start,
-            floor: self.before(start, usize::from(re.max_lookbehind)),
+            floor,
             options,
+            goes_on: false,
         }
     }
 
@@ -391,7 +420,6 @@ impl<'r> Stream<'r> {
                 Ok(false)
             }
             PCRE2_ERROR_NOMATCH | PCRE2_ERROR_PARTIAL => {
-                let invalid = code.real_code().overall_options & PCRE2_MATCH_INVALID_UTF != 0;
                 if rc == PCRE2_ERROR_PARTIAL {
                     let again = data.ovector()[0];
                     return self.wait(again);
@@ -399,7 +427,7 @@ impl<'r> Stream<'r> {
                 if self.scan.bad_end {
                     self.past = Past::Invalid;
                 } else if self.scan.over {
-                    if !invalid {
+                    if !self.invalid {
                         self.next = Next::Done;
                         return Ok(false);
                     }
@@ -424,10 +452,15 @@ impl<'r> Stream<'r> {
             }
             rc => {
                 let error = match_error(rc, data);
-                let offset = error.offset().map(|at| {
-                    usize::try_from(self.offset.saturating_add(at as u64)).unwrap_or(usize::MAX)
-                });
-                Err(Error::new(error.kind(), error.code(), offset))
+                let Some(at) = error.offset() else {
+                    return Err(error);
+                };
+                // The text that is not ready can say what the error is.
+                let bad = valid_utf(self.buffer.get(at..).unwrap_or_default()).err();
+                let code = bad.map_or(error.code(), |bad| bad.code);
+                let offset = self.offset.saturating_add(at as u64);
+                let offset = usize::try_from(offset).unwrap_or(usize::MAX);
+                Err(Error::new(error.kind(), code, Some(offset)))
             }
         }
     }
@@ -438,11 +471,15 @@ impl<'r> Stream<'r> {
             self.next = Next::Done;
             return Ok(false);
         }
-        if let Next::Search { start, .. } = &mut self.next {
+        let valid = !self.utf || valid_utf(&self.buffer[self.step(again)..again]).is_ok();
+        if let Next::Search { start, goes_on, .. } = &mut self.next {
+            if again > *start {
+                *goes_on = valid;
+            }
             *start = again;
         }
         self.waiting = true;
-        if self.buffer.len() - self.kept_from() > self.limit {
+        if self.buffer.len() - self.before(again, 0) > self.limit {
             return Err(Error::new(ErrorKind::Match, PCRE2_ERROR_HEAPLIMIT, None));
         }
         Ok(false)
@@ -467,15 +504,23 @@ impl fmt::Debug for Stream<'_> {
 /// calls itself does not compile. One more character is for `\b`, and one
 /// keeps the start of the buffer out of sight, since it is not the start of
 /// the text. A newline can take the place of two characters.
-fn look_back(re: RealCode<'_, u8>) -> usize {
+///
+/// Tells also whether the pattern has `\X`.
+fn look_back(re: RealCode<'_, u8>) -> (usize, bool) {
     let utf = re.overall_options & PCRE2_UTF != 0;
     let mut total = 3;
+    let mut clusters = false;
     let mut at = 0;
     while op(re.code, at) != OP_END {
         // The greatest length is the last number of both items.
         match op(re.code, at) {
             OP_REVERSE => total += imm2(re.code, at + 1) as usize,
             OP_VREVERSE => total += imm2(re.code, at + 3) as usize,
+            OP_EXTUNI => clusters = true,
+            OP_TYPEUPTO | OP_TYPEMINUPTO | OP_TYPEEXACT | OP_TYPEPOSUPTO => {
+                clusters |= op(re.code, at + 3) == OP_EXTUNI;
+            }
+            OP_TYPESTAR..=OP_TYPEPOSUPTO => clusters |= op(re.code, at + 1) == OP_EXTUNI,
             _ => {}
         }
         let next = next_item(re.code, at, utf);
@@ -484,7 +529,7 @@ fn look_back(re: RealCode<'_, u8>) -> usize {
         }
         at = next;
     }
-    total.max(usize::from(re.max_lookbehind) + 3)
+    (total.max(usize::from(re.max_lookbehind) + 3), clusters)
 }
 
 /// A match in a text that comes in parts. The offsets count from the start
@@ -596,7 +641,9 @@ impl<'r, R: Read> StreamReader<'r, R> {
                 return Ok(None);
             }
             // A long match in progress is searched again after each read, so
-            // the reads grow with it.
+            // the size of the reads grows with it. A reader that gives less is
+            // not asked again before the search, since it may wait for an
+            // answer to the match.
             let size = READ_SIZE.max(self.stream.buffer.len());
             if self.part.len() < size {
                 self.part.resize(size, 0);
