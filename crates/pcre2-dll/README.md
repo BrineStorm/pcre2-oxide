@@ -14,6 +14,12 @@ Matching is fastest with link-time optimization and one unit of code generation,
 of the downloaded crate gets with
 `CARGO_PROFILE_RELEASE_LTO=true CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 cargo build --release`.
 
+On Linux the script `maint/shared_libraries.sh` of the
+[repository](https://github.com/BrineStorm/pcre2-oxide) builds `libpcre2-8.so.0`,
+`libpcre2-16.so.0`, `libpcre2-32.so.0` and `libpcre2-posix.so.3`, with the symbol versions of
+the original. A program that is already built with the original then runs with the port, for
+example with `LD_LIBRARY_PATH` set to the folder of the libraries.
+
 On Windows `pcre2_maketables()` reads the locale of the universal C runtime. For a program
 of MinGW that uses `msvcrt.dll`, `cargo build --release --features msvcrt` gives a library
 that reads the locale of `msvcrt.dll`.

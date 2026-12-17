@@ -1,0 +1,14 @@
+PCRE2_10.47 {
+  global:
+    pcre2_regcomp;
+    pcre2_regerror;
+    pcre2_regexec;
+    pcre2_regfree;
+
+  local: *;
+};
+
+PCRE2_10.48 { } PCRE2_10.47;
+
+PCRE2_10.49 { } PCRE2_10.48;
+

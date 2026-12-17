@@ -1,0 +1,103 @@
+PCRE2_10.47 {
+  global:
+    pcre2_callout_enumerate_@WIDTH@;
+    pcre2_code_copy_@WIDTH@;
+    pcre2_code_copy_with_tables_@WIDTH@;
+    pcre2_code_free_@WIDTH@;
+    pcre2_compile_@WIDTH@;
+    pcre2_compile_context_copy_@WIDTH@;
+    pcre2_compile_context_create_@WIDTH@;
+    pcre2_compile_context_free_@WIDTH@;
+    pcre2_config_@WIDTH@;
+    pcre2_convert_context_copy_@WIDTH@;
+    pcre2_convert_context_create_@WIDTH@;
+    pcre2_convert_context_free_@WIDTH@;
+    pcre2_converted_pattern_free_@WIDTH@;
+    pcre2_dfa_match_@WIDTH@;
+    pcre2_general_context_copy_@WIDTH@;
+    pcre2_general_context_create_@WIDTH@;
+    pcre2_general_context_free_@WIDTH@;
+    pcre2_get_error_message_@WIDTH@;
+    pcre2_get_mark_@WIDTH@;
+    pcre2_get_match_data_heapframes_size_@WIDTH@;
+    pcre2_get_match_data_size_@WIDTH@;
+    pcre2_get_ovector_count_@WIDTH@;
+    pcre2_get_ovector_pointer_@WIDTH@;
+    pcre2_get_startchar_@WIDTH@;
+    pcre2_jit_compile_@WIDTH@;
+    pcre2_jit_free_unused_memory_@WIDTH@;
+    pcre2_jit_match_@WIDTH@;
+    pcre2_jit_stack_assign_@WIDTH@;
+    pcre2_jit_stack_create_@WIDTH@;
+    pcre2_jit_stack_free_@WIDTH@;
+    pcre2_maketables_@WIDTH@;
+    pcre2_maketables_free_@WIDTH@;
+    pcre2_match_@WIDTH@;
+    pcre2_match_context_copy_@WIDTH@;
+    pcre2_match_context_create_@WIDTH@;
+    pcre2_match_context_free_@WIDTH@;
+    pcre2_match_data_create_@WIDTH@;
+    pcre2_match_data_create_from_pattern_@WIDTH@;
+    pcre2_match_data_free_@WIDTH@;
+    pcre2_next_match_@WIDTH@;
+    pcre2_pattern_convert_@WIDTH@;
+    pcre2_pattern_info_@WIDTH@;
+    pcre2_serialize_decode_@WIDTH@;
+    pcre2_serialize_encode_@WIDTH@;
+    pcre2_serialize_free_@WIDTH@;
+    pcre2_serialize_get_number_of_codes_@WIDTH@;
+    pcre2_set_bsr_@WIDTH@;
+    pcre2_set_callout_@WIDTH@;
+    pcre2_set_character_tables_@WIDTH@;
+    pcre2_set_compile_extra_options_@WIDTH@;
+    pcre2_set_compile_recursion_guard_@WIDTH@;
+    pcre2_set_depth_limit_@WIDTH@;
+    pcre2_set_glob_escape_@WIDTH@;
+    pcre2_set_glob_separator_@WIDTH@;
+    pcre2_set_heap_limit_@WIDTH@;
+    pcre2_set_match_limit_@WIDTH@;
+    pcre2_set_max_pattern_compiled_length_@WIDTH@;
+    pcre2_set_max_pattern_length_@WIDTH@;
+    pcre2_set_max_varlookbehind_@WIDTH@;
+    pcre2_set_newline_@WIDTH@;
+    pcre2_set_offset_limit_@WIDTH@;
+    pcre2_set_optimize_@WIDTH@;
+    pcre2_set_parens_nest_limit_@WIDTH@;
+    pcre2_set_recursion_limit_@WIDTH@;
+    pcre2_set_recursion_memory_management_@WIDTH@;
+    pcre2_set_substitute_callout_@WIDTH@;
+    pcre2_set_substitute_case_callout_@WIDTH@;
+    pcre2_substitute_@WIDTH@;
+    pcre2_substring_copy_byname_@WIDTH@;
+    pcre2_substring_copy_bynumber_@WIDTH@;
+    pcre2_substring_free_@WIDTH@;
+    pcre2_substring_get_byname_@WIDTH@;
+    pcre2_substring_get_bynumber_@WIDTH@;
+    pcre2_substring_length_byname_@WIDTH@;
+    pcre2_substring_length_bynumber_@WIDTH@;
+    pcre2_substring_list_free_@WIDTH@;
+    pcre2_substring_list_get_@WIDTH@;
+    pcre2_substring_nametable_scan_@WIDTH@;
+    pcre2_substring_number_from_name_@WIDTH@;
+
+  local: *;
+};
+
+PCRE2_10.48 { } PCRE2_10.47;
+
+PCRE2_10.49 { } PCRE2_10.48;
+
+
+PCRE2_10.50 {
+  global:
+    pcre2_get_bsr_@WIDTH@;
+    pcre2_get_depth_limit_@WIDTH@;
+    pcre2_get_heap_limit_@WIDTH@;
+    pcre2_get_match_limit_@WIDTH@;
+    pcre2_get_max_pattern_length_@WIDTH@;
+    pcre2_get_newline_@WIDTH@;
+    pcre2_get_offset_limit_@WIDTH@;
+    pcre2_get_parens_nest_limit_@WIDTH@;
+    pcre2_get_subject_@WIDTH@;
+} PCRE2_10.49;
+

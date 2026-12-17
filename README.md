@@ -83,6 +83,8 @@ dependencies outside the standard library.
 - ClusterFuzzLite runs libFuzzer each night and looks for panics, overflows and timeouts.
 - The C interface passes its tests under Miri with both borrow models and gives the results
   of the original through `ctypes`.
+- The C programs `pcre2test` and `pcre2grep` of the original pass its test suite on Linux with
+  the port as their library.
 
 [STATUS.md](STATUS.md) lists the deliberate differences from the original, and
 [IMPROVEMENTS.md](IMPROVEMENTS.md) has what the port adds to it.

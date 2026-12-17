@@ -85,6 +85,12 @@ those of a build for Windows, and the sizes of match contexts there are those of
   `fuzz/seeds.py` makes their first corpus from the test files of the original.
 - `maint/abi_check.py` compares the C interface through ctypes with the libraries of the
   original.
+- `maint/original_programs.sh` runs the C programs of the original on Linux with the port as
+  their library. `maint/shared_libraries.sh` builds the port as the four shared libraries of
+  the original for it, with the same names and versions of symbols. RunTest, RunGrepTest and
+  `pcre2posix_test` pass in full, and CI runs them with `maint/abi_check.py`.
+- `tests/rare/` has patterns for code that the test files do not reach, with the output of a
+  live 10.50 in the three widths.
 - The tests of the C interface pass under Miri with both borrow models, with
   `cargo +nightly miri test -p pcre2-oxide-sys -p pcre2-oxide-sys-cdylib` and `MIRIFLAGS=-Zmiri-tree-borrows`.
 - `maint/driver_check.sh` runs every test file through the test program of the original and
@@ -98,15 +104,13 @@ Version 0.1.4 of `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and
 `pcre2-oxide-sys-cdylib` is on crates.io, with the tag `v0.1.4` and a release archive of
 `pcre2.dll` and `pcre2grep.exe` on GitHub. It follows PCRE2 10.50.
 
-The plan for tests and fuzzing is below. The first priority is
+The plan for tests and fuzzing is below.
 
-1. Tests for the code that the report of `coverage.yml` shows as not reached.
-
-The second priority, if the tests are to grow further, is
-
+1. Programs that use PCRE2, such as GNU grep, Git and PHP, with the port as their library and
+   with their own tests.
 2. Mutation tests of the matcher and of substitution.
 
-The generator of `maint/fuzz.py` can grow after the report of step 1. The candidates are start
+The generator of `maint/fuzz.py` can grow too. The candidates are start
 offsets, `PCRE2_MATCH_INVALID_UTF`, callouts, `(*scs:`, calls that return groups and very
 large repeat counts.
 
