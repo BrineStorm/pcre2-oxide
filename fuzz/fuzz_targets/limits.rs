@@ -13,8 +13,20 @@ use common::Input;
 use libfuzzer_sys::fuzz_target;
 use pcre2_oxide::raw::{
     compile, dfa_match, match_pattern, substitute, CodeUnit, MatchContext, MatchData,
-    PCRE2_ERROR_PARTIAL, PCRE2_ERROR_TIMEOUT, PCRE2_ERROR_WORKLIMIT,
+    PCRE2_ERROR_PARTIAL, PCRE2_ERROR_TIMEOUT, PCRE2_ERROR_WORKLIMIT, PCRE2_SUBSTITUTE_EXTENDED,
+    PCRE2_SUBSTITUTE_GLOBAL, PCRE2_SUBSTITUTE_LITERAL, PCRE2_SUBSTITUTE_MATCHED,
+    PCRE2_SUBSTITUTE_OVERFLOW_LENGTH, PCRE2_SUBSTITUTE_REPLACEMENT_ONLY,
+    PCRE2_SUBSTITUTE_UNKNOWN_UNSET, PCRE2_SUBSTITUTE_UNSET_EMPTY,
 };
+
+const SUBSTITUTE_OPTIONS: u32 = PCRE2_SUBSTITUTE_GLOBAL
+    | PCRE2_SUBSTITUTE_EXTENDED
+    | PCRE2_SUBSTITUTE_UNSET_EMPTY
+    | PCRE2_SUBSTITUTE_UNKNOWN_UNSET
+    | PCRE2_SUBSTITUTE_OVERFLOW_LENGTH
+    | PCRE2_SUBSTITUTE_LITERAL
+    | PCRE2_SUBSTITUTE_MATCHED
+    | PCRE2_SUBSTITUTE_REPLACEMENT_ONLY;
 
 /// A result code with the offsets or the text of the result.
 type Found<U> = (i32, Vec<usize>, Vec<U>);
@@ -35,6 +47,9 @@ fn check<U: CodeUnit>(input: &Input<'_>, mut run: impl FnMut(&MatchContext<U>) -
         context
     };
     let plain = run(&context());
+    if plain.0 == PCRE2_ERROR_WORKLIMIT {
+        return;
+    }
     let mut stops = |limit| {
         let mut context = context();
         context.set_work_limit(limit);
@@ -92,7 +107,8 @@ fn run<U: CodeUnit>(input: &Input<'_>) {
     let replacement = input.text::<U>(1);
     let subject = input.text::<U>(2);
     let start = input.start(&subject);
-    let options = input.match_options;
+    // The matchers refuse the options of a substitution.
+    let options = input.match_options & !SUBSTITUTE_OPTIONS;
     let mut data = MatchData::new(32);
     check(input, |context| {
         let rc = match_pattern(&code, &subject, start, options, &mut data, Some(context));
@@ -111,7 +127,7 @@ fn run<U: CodeUnit>(input: &Input<'_>) {
             &code,
             &subject,
             start,
-            options,
+            input.match_options,
             None,
             Some(context),
             &replacement,

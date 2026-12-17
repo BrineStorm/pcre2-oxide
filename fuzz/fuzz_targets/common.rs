@@ -13,13 +13,17 @@ use pcre2_oxide::raw::{
     CaseText, CodeUnit, MatchContext, PCRE2_ERROR_CALLOUT, PCRE2_ERROR_NOMATCH, PCRE2_NO_UTF_CHECK,
 };
 
+/// Takes the check of the subject away. Two searches of invalid UTF without it
+/// may differ.
+pub const NO_CHECK: u32 = PCRE2_NO_UTF_CHECK;
+
 /// What an input says, with its parts after that.
 pub struct Input<'a> {
     pub compile_options: u32,
     pub match_options: u32,
-    start: u16,
+    pub start: u16,
     pub width: u8,
-    callout: u8,
+    pub callout: u8,
     parts: Vec<&'a [u8]>,
 }
 
@@ -28,11 +32,11 @@ pub struct Input<'a> {
 pub fn split(data: &[u8], count: usize) -> Option<Input<'_>> {
     let (head, rest) = data.split_first_chunk::<12>()?;
     let word = |i: usize| u32::from_le_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]);
-    // With PCRE2_NO_UTF_CHECK the caller promises valid UTF, and a broken
-    // promise is undefined in the original, so the fuzzer never makes it.
+    // PCRE2_NO_UTF_CHECK stays, also with invalid UTF. The original leaves the
+    // result undefined, and the port must not panic.
     Some(Input {
-        compile_options: word(0) & !PCRE2_NO_UTF_CHECK,
-        match_options: word(4) & !PCRE2_NO_UTF_CHECK,
+        compile_options: word(0),
+        match_options: word(4),
         start: u16::from_le_bytes([head[8], head[9]]),
         width: head[10],
         callout: head[11],
@@ -101,13 +105,15 @@ impl Input<'_> {
     }
 
     /// Low limits keep every run short, so that a slow pattern shows up as a
-    /// timeout only when the limits fail to stop it. The callouts count
+    /// timeout only when the limits fail to stop it. The match limit counts
+    /// anew at each start, and the work limit is for the whole search. The callouts count
     /// their calls from the start in each context.
     pub fn context<U: CodeUnit>(&self) -> MatchContext<U> {
         let mut context = MatchContext::default();
         context.set_match_limit(100_000);
         context.set_depth_limit(1_000);
         context.set_heap_limit(1_024);
+        context.set_work_limit(1_000_000);
         if self.callout == 0 {
             return context;
         }

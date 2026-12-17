@@ -19,12 +19,13 @@ FAMILIES = [["repeat_fuzz.py", "8"], ["repeat_fuzz.py", "16"], ["repeat_fuzz.py"
 FAMILIES += [["lookahead_fuzz.py", family] for family in ("places", "after", "limits", "accept", "room")]
 RANDOM = ["match_fuzz.py", "group_fuzz.py", "substitute_fuzz.py"]
 CASES = "40000"
-# A run of a random fuzzer takes seconds, and the largest family some minutes.
-HANG = 3600
+# A run of a random fuzzer takes seconds, and the largest family two minutes.
+HANG = 900
 
 
 def run(libraries, script, arguments):
     command = [script, *libraries, *arguments]
+    print("start", script, *arguments, flush=True)
     try:
         done = subprocess.run([sys.executable, str(HERE / script), *command[1:]], stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, timeout=HANG)

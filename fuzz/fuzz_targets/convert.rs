@@ -5,13 +5,18 @@
 mod common;
 
 use libfuzzer_sys::fuzz_target;
-use pcre2_oxide::raw::{compile, pattern_convert, CodeUnit, PCRE2_CONVERT_NO_UTF_CHECK};
+use pcre2_oxide::raw::{compile, pattern_convert, CodeUnit, ConvertContext};
 
 fn run<U: CodeUnit>(input: &common::Input<'_>) {
     // The match options are free here and choose the kind of pattern. The
-    // promise of valid UTF is left out, as in common.rs.
-    let options = input.match_options & !PCRE2_CONVERT_NO_UTF_CHECK;
-    if let Ok(pattern) = pattern_convert(&input.text::<U>(0), options, None) {
+    // start offset is free too and chooses the characters of a glob. A
+    // character that is not allowed leaves the one of the system.
+    let mut context = ConvertContext::new();
+    let [escape, separator] = input.start.to_le_bytes();
+    context.set_glob_escape(escape.into());
+    context.set_glob_separator(b"/\\."[usize::from(separator % 3)].into());
+    let options = input.match_options;
+    if let Ok(pattern) = pattern_convert(&input.text::<U>(0), options, Some(&context)) {
         let _ = compile(&pattern, input.compile_options, None);
     }
 }

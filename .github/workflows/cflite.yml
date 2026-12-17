@@ -20,7 +20,8 @@ concurrency:
 jobs:
   batch:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # A target without a corpus runs all its seeds before the time counts.
+    timeout-minutes: 120
     steps:
       # The action clones the repository without a token, which fails for a
       # private one, so it builds from this checkout.

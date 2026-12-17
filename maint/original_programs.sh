@@ -61,7 +61,8 @@ pcre2test=$out/pcre2test
 pcre2grep=$out/build/pcre2grep
 export LD_LIBRARY_PATH srcdir pcre2test pcre2grep
 for program in "$pcre2test" "$pcre2grep" "$out/build/pcre2posix_test"; do
-  if ldd "$program" | grep libpcre2 | grep -v "$out/port/"; then
+  ldd "$program" | grep libpcre2 > "$out/ldd" || { echo "$program has no libpcre2"; exit 1; }
+  if grep -v "$out/port/" "$out/ldd"; then
     echo "$program does not run with the port"
     exit 1
   fi

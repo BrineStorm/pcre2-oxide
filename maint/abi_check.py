@@ -685,9 +685,11 @@ def main():
         port_lib, original_lib = ports[width], originals[width]
         port, original = Library(port_lib, width), Library(original_lib, width)
         general_port, general_original = port.general(), original.general()
-        # The original is built with JIT, which the port lacks.
+        # PCRE2_CONFIG_JIT and PCRE2_CONFIG_JITTARGET. The port has no JIT, and
+        # the original has it in the package for Windows.
+        jit = general_original[1][3][0] == 1
         for p, o in zip(general_port, general_original):
-            if p[0] in (1, 2) and len(p) == 4:
+            if jit and p[0] in (1, 2) and len(p) == 4:
                 continue
             compare(f"{width}-bit general {p[0]}", p, o, failures)
         for options, pattern in corpus():

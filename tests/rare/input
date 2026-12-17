@@ -117,7 +117,19 @@
 
 /\X\X/utf
     \x{1f1e6}\x{1f1e7}\x{1f1e8}\x{1f1e9}\x{1f1ea}\=offset=8
+    \x{1f1e6}\x{1f1e7}\x{1f1e8}\x{1f1e9}\x{1f1ea}\=offset=4
+    \x{1f1e6}\x{1f1e7}\x{1f1e8}\x{1f1e9}\x{1f1ea}\=offset=2
 
 /[^a]+\R{2}\X{2,3}+\N{2,}?$/B
     xyz\r\n\nabcdef
     xyz\r\=ph
+
+/(?:\x{df}|x)y/i,utf
+    \x{1e9e}y
+    xy
+    \x{100}y
+
+/^c|c$/match_invalid_utf
+    a\xffc\xff
+    c\xffa
+    a\xffc

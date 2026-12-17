@@ -13,6 +13,7 @@ import pathlib
 import struct
 import sys
 import zipfile
+import zlib
 
 TESTS = pathlib.Path(__file__).resolve().parent.parent / "tests"
 # Longer inputs slow the fuzzer down.
@@ -51,14 +52,18 @@ def replacements():
             yield pattern, int(fields[2], 16), subject, templates[int(fields[1])]
 
 
-def pack(options, match_options, start, number, *parts):
+def pack(options, match_options, start, *parts):
     """An input, or nothing when a part has a zero byte or is too long. The
-    number of the input chooses the width and what the callouts do."""
+    checksum of the input chooses the width, the start of one input in four and
+    what the callouts of one input in two do."""
     if any(0 in part for part in parts[:-1]) or sum(map(len, parts)) > LONGEST:
         return None
-    callouts = number // 3 * 37 % 256 if number % 2 else 0
-    head = struct.pack("<IIHBB", options, match_options, start, number % 3, callouts)
-    return head + b"\0".join(parts)
+    body = b"\0".join(parts)
+    free = zlib.crc32(body, options ^ match_options)
+    callouts = free >> 8 & 255 if free & 1 else 0
+    if free & 6 == 0:
+        start = free >> 16 & 15
+    return struct.pack("<IIHBB", options, match_options, start, (free >> 20) % 252, callouts) + body
 
 
 def write(directory, target, inputs):
@@ -81,22 +86,23 @@ def main():
         subjects.sort(key=lambda search: len(search[2]))
         for pick in {0, len(subjects) // 2, len(subjects) - 1} if subjects else ():
             match_options, start, subject = subjects[pick]
-            at = number + pick
-            searches.append(pack(options, match_options, start, at, pattern, subject))
+            searches.append(pack(options, match_options, start, pattern, subject))
         if subjects:
             _, start, subject = subjects[-1]
             change = struct.pack("<HB", 136 + number * 7 % 400, number % 256)
-            damaged.append(pack(options, 0, start, number, pattern, subject, change))
+            damaged.append(pack(options, 0, start, pattern, subject, change))
         # PCRE2_CONVERT_POSIX_BASIC, PCRE2_CONVERT_POSIX_EXTENDED and
         # PCRE2_CONVERT_GLOB.
         kind = (4, 8, 16)[number % 3]
-        globs.append(pack(0, kind, 0, number // 3, pattern))
+        # The start is the escape character, a backslash here.
+        globs.append(pack(0, kind, 92 + 256 * (number % 3), pattern))
     replaced = []
-    for number, (pattern, options, subject, template) in enumerate(replacements()):
-        replaced.append(pack(pattern[0], options, 0, number, pattern[1], template, subject))
-    write(directory, "compile_match", searches)
-    write(directory, "substitute", replaced)
-    write(directory, "stops", replaced[::4])
+    for pattern, options, subject, template in replacements():
+        replaced.append(pack(pattern[0], options, 0, pattern[1], template, subject))
+    write(directory, "search", searches)
+    write(directory, "replace", replaced)
+    write(directory, "limits", replaced[::4])
+    write(directory, "stream", searches)
     write(directory, "serialize", damaged)
     write(directory, "convert", globs)
 

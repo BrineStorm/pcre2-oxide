@@ -20,7 +20,7 @@ fn run<U: CodeUnit>(input: &common::Input<'_>) {
     };
     let mut data = serialize_encode(&[&code]).expect("a pattern to serialize");
     // Each change has an offset of two bytes and the new byte.
-    for change in input.bytes(2).chunks_exact(3) {
+    for change in input.bytes(2).as_chunks::<3>().0 {
         let offset = usize::from(u16::from_le_bytes([change[0], change[1]]));
         let block = data.len() - BLOCK;
         data[BLOCK + offset % block] = change[2];

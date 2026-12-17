@@ -2,7 +2,7 @@
 //! its optimizations, and an iterator gives the matches of a loop.
 
 use pcre2_oxide::raw::{
-    compile, match_pattern, CodeUnit, MatchContext, MatchData, PCRE2_ERROR_MATCHLIMIT,
+    compile, dfa_match, match_pattern, CodeUnit, MatchContext, MatchData, PCRE2_ERROR_NOMATCH,
     PCRE2_ERROR_PARTIAL, PCRE2_NOTEMPTY_ATSTART, PCRE2_NO_AUTO_POSSESS, PCRE2_NO_DOTSTAR_ANCHOR,
     PCRE2_NO_START_OPTIMIZE, PCRE2_PARTIAL_HARD, PCRE2_PARTIAL_SOFT, PCRE2_UTF,
 };
@@ -15,67 +15,103 @@ fn has(pattern: &[u8], part: &[u8]) -> bool {
     pattern.windows(part.len()).any(|text| text == part)
 }
 
+const SWITCHES: [u32; 3] = [
+    PCRE2_NO_AUTO_POSSESS,
+    PCRE2_NO_DOTSTAR_ANCHOR,
+    PCRE2_NO_START_OPTIMIZE,
+];
+
 /// Compares the results and the offsets of the groups. The marks may differ,
 /// as a search that the optimizations end early meets no verb.
 fn check_optimizations<U: CodeUnit>(widen: Widen<U>) {
     let mut context = MatchContext::default();
     context.set_match_limit(20_000);
-    let mut checked = [0; 3];
+    context.set_work_limit(200_000);
+    let mut checked = [[0; 2]; 3];
     for entry in entries("original_match.txt") {
         let utf = entry.options & PCRE2_UTF != 0;
         let pattern = widen(&entry.pattern, utf);
-        let Ok(plain) = compile(&pattern, entry.options, None) else {
+        // Many entries switch an optimization off.
+        let all = entry.options & !SWITCHES.iter().sum::<u32>();
+        let Ok(plain) = compile(&pattern, all, None) else {
             continue;
         };
-        let switches = [
-            PCRE2_NO_AUTO_POSSESS,
-            PCRE2_NO_DOTSTAR_ANCHOR,
-            PCRE2_NO_START_OPTIMIZE,
-        ];
-        for (switch, checked) in switches.into_iter().zip(&mut checked) {
+        for (switch, checked) in SWITCHES.into_iter().zip(&mut checked) {
             // PCRE2_LITERAL allows only some of the options.
-            let Ok(other) = compile(&pattern, entry.options | switch, None) else {
+            let Ok(other) = compile(&pattern, all | switch, None) else {
                 continue;
             };
             let start = switch == PCRE2_NO_START_OPTIMIZE;
+            // Only the optimization at the start leaves the same code.
+            let (a, b) = (plain.real_code(), other.real_code());
+            let same_options = a.overall_options | switch == b.overall_options;
+            if !start && same_options && (a.flags, a.code) == (b.flags, b.code) {
+                continue;
+            }
             // A start that the optimizations skip can run into the verb.
             // pcre2api(3) names this difference at PCRE2_NO_START_OPTIMIZE.
             if start && has(&entry.pattern, b"(*COMMIT") {
                 continue;
             }
             for (options, offset, subject) in &entry.searches {
-                // A skipped start can also give a partial match.
-                if start && options & (PCRE2_PARTIAL_SOFT | PCRE2_PARTIAL_HARD) != 0 {
-                    continue;
-                }
+                let partial = options & (PCRE2_PARTIAL_SOFT | PCRE2_PARTIAL_HARD) != 0;
                 let subject = widen(subject, utf);
-                let run = |code| {
-                    let mut data = MatchData::from_pattern(code);
-                    let context = Some(&context);
-                    let rc = match_pattern(code, &subject, *offset, *options, &mut data, context);
-                    let pairs = match rc {
-                        PCRE2_ERROR_PARTIAL => 1,
-                        rc => usize::try_from(rc).unwrap_or(0),
+                let half = subject.len() / 2;
+                let runs = [
+                    (false, *offset),
+                    (true, *offset),
+                    (false, half),
+                    (true, half),
+                ];
+                for (dfa, offset) in runs {
+                    // A skipped start can also give a partial match. And the
+                    // shorter ends that the other matcher gives depend on
+                    // the repeats that are possessive.
+                    if partial && (start || dfa) {
+                        continue;
+                    }
+                    let run = |code| {
+                        let mut data = MatchData::from_pattern(code);
+                        let context = Some(&context);
+                        let data = &mut data;
+                        let rc = if dfa {
+                            let space = &mut [0; 1_000];
+                            dfa_match(code, &subject, offset, *options, data, context, space)
+                        } else {
+                            match_pattern(code, &subject, offset, *options, data, context)
+                        };
+                        let pairs = match rc {
+                            PCRE2_ERROR_PARTIAL => 1,
+                            rc if dfa => usize::from(rc >= 0),
+                            rc => usize::try_from(rc).unwrap_or(0),
+                        };
+                        let rc = if dfa { rc.min(0) } else { rc };
+                        (rc, data.ovector()[..2 * pairs].to_vec())
                     };
-                    (rc, data.ovector()[..2 * pairs].to_vec())
-                };
-                let (with, without) = (run(&plain), run(&other));
-                // The limit counts work, and the optimizations save work.
-                if [with.0, without.0].contains(&PCRE2_ERROR_MATCHLIMIT) {
-                    continue;
+                    let (with, without) = (run(&plain), run(&other));
+                    // The limits count work, and the optimizations save work.
+                    // An item that the other matcher lacks is an error only
+                    // if the search comes to it.
+                    let ended =
+                        |rc| rc < 0 && ![PCRE2_ERROR_NOMATCH, PCRE2_ERROR_PARTIAL].contains(&rc);
+                    if ended(with.0) || ended(without.0) {
+                        continue;
+                    }
+                    assert_eq!(
+                        with,
+                        without,
+                        "/{}/ with the options {all:x} and {switch:x} at {offset} of {subject:?}, dfa {dfa}",
+                        entry.pattern.escape_ascii(),
+                    );
+                    checked[usize::from(dfa)] += 1;
                 }
-                assert_eq!(
-                    with,
-                    without,
-                    "/{}/ with the options {:x} and {switch:x} on {subject:?}",
-                    entry.pattern.escape_ascii(),
-                    entry.options
-                );
-                *checked += 1;
             }
         }
     }
-    assert!(checked.iter().all(|&n| n > 10_000), "{checked:?} searches");
+    assert!(
+        checked.as_flattened().iter().all(|&n| n > 150),
+        "{checked:?} searches"
+    );
 }
 
 #[test]

@@ -464,6 +464,10 @@ Matched, but too many substrings
 /\X\X/utf
     \x{1f1e6}\x{1f1e7}\x{1f1e8}\x{1f1e9}\x{1f1ea}\=offset=8
 No match
+    \x{1f1e6}\x{1f1e7}\x{1f1e8}\x{1f1e9}\x{1f1ea}\=offset=4
+ 0: \x{1f1e8}\x{1f1e9}\x{1f1ea}
+    \x{1f1e6}\x{1f1e7}\x{1f1e8}\x{1f1e9}\x{1f1ea}\=offset=2
+ 0: \x{1f1e7}\x{1f1e8}\x{1f1e9}\x{1f1ea}
 
 /[^a]+\R{2}\X{2,3}+\N{2,}?$/B
 ------------------------------------------------------------------
@@ -482,3 +486,19 @@ No match
  0: xyz\x0d\x0a\x0aabcdef
     xyz\r\=ph
 Partial match: xyz\x0d
+
+/(?:\x{df}|x)y/i,utf
+    \x{1e9e}y
+ 0: \x{1e9e}y
+    xy
+ 0: xy
+    \x{100}y
+No match
+
+/^c|c$/match_invalid_utf
+    a\xffc\xff
+No match
+    c\xffa
+ 0: c
+    a\xffc
+ 0: c
