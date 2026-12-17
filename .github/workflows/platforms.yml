@@ -1,0 +1,76 @@
+name: Platforms
+
+# Runs the tests on the platforms that the CI of each push leaves out.
+on:
+  schedule:
+    - cron: "41 3 * * 4"
+  workflow_dispatch:
+  push:
+    branches: [platforms]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  PCRE2_TAG: pcre2-10.50
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - name: linux-musl
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - name: windows-msvc
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone the original
+        run: git clone --depth 1 --branch "$PCRE2_TAG" -c core.autocrlf=false https://github.com/PCRE2Project/pcre2 upstream
+      - name: Tools of musl
+        if: matrix.name == 'linux-musl'
+        run: sudo apt-get update -q && sudo apt-get install -qy musl-tools
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --no-fail-fast --target ${{ matrix.target }}
+
+  # The C interface follows the little-endian build of the original and stays
+  # out here.
+  big-endian:
+    name: linux-s390x
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: true
+      CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: true
+      CARGO_TARGET_S390X_UNKNOWN_LINUX_GNU_LINKER: s390x-linux-gnu-gcc
+      CARGO_TARGET_S390X_UNKNOWN_LINUX_GNU_RUNNER: qemu-s390x -L /usr/s390x-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone the original
+        run: git clone --depth 1 --branch "$PCRE2_TAG" -c core.autocrlf=false https://github.com/PCRE2Project/pcre2 upstream
+      - name: Compiler and emulator
+        run: sudo apt-get update -q && sudo apt-get install -qy gcc-s390x-linux-gnu libc6-dev-s390x-cross qemu-user
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: s390x-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release --no-fail-fast --target s390x-unknown-linux-gnu -p pcre2-oxide -p pcre2-oxide-compat -p pcre2test
