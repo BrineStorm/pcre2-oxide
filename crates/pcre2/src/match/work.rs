@@ -79,6 +79,13 @@ impl Tally {
         self.spent += (units / UNITS_PER_WORK) as u64;
     }
 
+    /// A limit under which a match with this work comes to its end. A match
+    /// looks at its limit before the next start position, which takes three
+    /// units, and counts one of them.
+    pub fn enough(&self) -> u64 {
+        self.spent.saturating_add(3)
+    }
+
     /// Lets the next match call the function at its start, after a function
     /// of the caller that can take any time.
     pub fn look_next(&mut self) {

@@ -19,11 +19,14 @@ The port gives the results of PCRE2 10.50. This file lists what it has beyond th
 
 - `Regex` and `RegexBuilder` give Rust programs iterators over matches and captures, groups
   by name, replacement and errors with the numbers and offsets of PCRE2.
+- A subject can be split at the matches, and a Rust function can make the replacement of each
+  match.
 - A callout can be a Rust closure.
 - A search can have a timeout, and another thread can stop it while it runs. In the original
   the caller has to do this in a callout.
 - A work limit counts the steps of the whole search. The match limit of PCRE2 counts anew at
-  each start position, so the time of a search under it grows with the subject.
+  each start position, so the time of a search under it grows with the subject. The work of a
+  usual search can be measured to choose the limit.
 - `raw` has the 8-, 16- and 32-bit libraries as one generic interface.
 - `pcre2-oxide-compat` replaces the `pcre2` crate without changes to the code that uses it.
 

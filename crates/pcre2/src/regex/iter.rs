@@ -80,6 +80,11 @@ impl<'r, 's> Matches<'r, 's> {
             data: searches.regex.pool.get(),
         }
     }
+
+    /// Where the search for the last match started.
+    pub(super) fn start_offset(&mut self) -> usize {
+        self.data.data().start_offset
+    }
 }
 
 impl<'s> Iterator for Matches<'_, 's> {

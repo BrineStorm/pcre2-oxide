@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     match_error, replace, whole, CaptureLocations, CaptureMatches, Captures, Error, ErrorKind,
-    Match, Matches, Regex,
+    Match, Matches, Regex, Split, SplitN,
 };
 use crate::consts::*;
 use crate::context::MatchSettings;
@@ -225,6 +225,16 @@ impl<'r> Until<'r> {
         CaptureMatches::new(self, subject)
     }
 
+    /// [`Regex::split`] until the stop, as [`find_iter`](Until::find_iter).
+    pub fn split<'s>(self, subject: &'s [u8]) -> Split<'r, 's> {
+        Split::new(self, subject)
+    }
+
+    /// [`Regex::splitn`] until the stop, as [`find_iter`](Until::find_iter).
+    pub fn splitn<'s>(self, subject: &'s [u8], limit: usize) -> SplitN<'r, 's> {
+        SplitN::new(self, subject, limit)
+    }
+
     /// [`Regex::replace`] until the stop.
     pub fn replace<'s>(
         self,
@@ -243,6 +253,32 @@ impl<'r> Until<'r> {
         replace::replace(self, subject, replacement, PCRE2_SUBSTITUTE_GLOBAL)
     }
 
+    /// [`Regex::replace_with`] until the stop.
+    pub fn replace_with<'s, F, R>(
+        self,
+        subject: &'s [u8],
+        replacement: F,
+    ) -> Result<Cow<'s, [u8]>, Error>
+    where
+        F: FnMut(&Captures<'s>) -> R,
+        R: AsRef<[u8]>,
+    {
+        replace::replace_with(self, subject, false, replacement)
+    }
+
+    /// [`Regex::replace_all_with`] until the stop.
+    pub fn replace_all_with<'s, F, R>(
+        self,
+        subject: &'s [u8],
+        replacement: F,
+    ) -> Result<Cow<'s, [u8]>, Error>
+    where
+        F: FnMut(&Captures<'s>) -> R,
+        R: AsRef<[u8]>,
+    {
+        replace::replace_with(self, subject, true, replacement)
+    }
+
     /// [`Regex::substitute`] until the stop.
     pub fn substitute(
         self,
@@ -251,6 +287,20 @@ impl<'r> Until<'r> {
         options: u32,
     ) -> Result<Vec<u8>, Error> {
         replace::substitute(self, subject, replacement, options)
+    }
+
+    /// [`Regex::work`] until the stop.
+    pub fn work(self, subject: &[u8]) -> Result<u64, Error> {
+        // A search counts its work only when something can stop it.
+        let watch = self.watch()?.unwrap_or(Watch {
+            stop: None,
+            deadline: None,
+        });
+        let mut scan = GlobalSearch::default();
+        self.regex
+            .pool
+            .with(|data| self.search_in(Some(watch), data, subject, 0, 0, &mut scan))?;
+        Ok(scan.tally.enough())
     }
 
     /// Starts the time of one search, with `None` when nothing can stop it.
@@ -352,6 +402,8 @@ mod tests {
         let mut locs = searches.regex.capture_locations();
         let mut matches = searches.find_iter(subject);
         let mut captures = searches.captures_iter(subject);
+        let mut parts = searches.split(subject);
+        let mut few = searches.splitn(subject, 2);
         let errors = vec![
             searches.is_match(subject).unwrap_err(),
             searches.is_match_at(subject, 1).unwrap_err(),
@@ -367,8 +419,14 @@ mod tests {
             searches.replace(subject, b"").unwrap_err(),
             searches.replace_all(subject, b"").unwrap_err(),
             searches.substitute(subject, b"", 0).unwrap_err(),
+            parts.next().unwrap().unwrap_err(),
+            few.next().unwrap().unwrap_err(),
+            searches.replace_with(subject, |_| "").unwrap_err(),
+            searches.replace_all_with(subject, |_| "").unwrap_err(),
+            searches.work(subject).unwrap_err(),
         ];
         assert!(matches.next().is_none() && captures.next().is_none());
+        assert!(parts.next().is_none() && few.next().is_none());
         assert!(errors.iter().all(|error| error.kind() == ErrorKind::Match));
         errors
     }

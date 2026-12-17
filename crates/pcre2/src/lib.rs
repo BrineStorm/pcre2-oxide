@@ -131,7 +131,7 @@ mod xclass;
 
 pub use regex::{
     escape, version, CaptureLocations, CaptureMatches, CaptureNames, Captures, Error, ErrorKind,
-    Match, Matches, Regex, RegexBuilder, Stop, Until,
+    Match, Matches, Regex, RegexBuilder, Split, SplitN, Stop, Until,
 };
 
 // For the iterators of `pcre2-oxide-compat`. Not part of the API.

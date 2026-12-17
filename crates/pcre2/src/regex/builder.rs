@@ -52,6 +52,13 @@ impl RegexBuilder {
     /// PCRE2 rejects, or an option it does not know, gives an error of kind
     /// `Compile` with the number and offset of the original.
     pub fn build(&self, pattern: &str) -> Result<Regex, Error> {
+        self.build_bytes(pattern.as_bytes())
+    }
+
+    /// Compiles a pattern of bytes, as [`build`](RegexBuilder::build) does
+    /// for a string. With [`utf`](RegexBuilder::utf) the bytes must be valid
+    /// UTF-8.
+    pub fn build_bytes(&self, pattern: &[u8]) -> Result<Regex, Error> {
         let mut context = CompileContext::new();
         if let Some(newline) = self.newline {
             let rc = context.set_newline(newline);
@@ -60,7 +67,7 @@ impl RegexBuilder {
             }
         }
         context.set_compile_extra_options(self.extra_options);
-        let code = compile(pattern.as_bytes(), self.options, Some(&context))?;
+        let code = compile(pattern, self.options, Some(&context))?;
         let limits = [self.match_limit, self.depth_limit, self.heap_limit];
         let custom = limits.iter().any(Option::is_some)
             || self.work_limit.is_some()

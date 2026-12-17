@@ -7,6 +7,7 @@ mod error;
 mod iter;
 mod pool;
 mod replace;
+mod split;
 mod stop;
 #[cfg(test)]
 mod tests;
@@ -22,6 +23,7 @@ pub use builder::RegexBuilder;
 pub use captures::{CaptureLocations, CaptureNames, Captures};
 pub use error::{Error, ErrorKind};
 pub use iter::{CaptureMatches, Matches};
+pub use split::{Split, SplitN};
 pub use stop::{Stop, Until};
 
 use crate::compile::Code;
@@ -109,13 +111,21 @@ impl fmt::Debug for Match<'_> {
 /// A `Regex` can search from many threads at once. A clone shares the
 /// compiled code.
 pub struct Regex {
-    pattern: Box<str>,
+    pattern: Arc<Pattern>,
     code: Arc<Code>,
     names: Arc<[Option<String>]>,
     limits: Option<Arc<Limits>>,
     // The shards of the pool take more than a kibibyte, and a regex stays
     // small to move with it on the heap.
     pool: Box<Pool>,
+}
+
+/// The pattern as it was given.
+struct Pattern {
+    text: Box<str>,
+    /// The bytes of a pattern that is no UTF-8. The text then has
+    /// replacement characters.
+    bytes: Option<Box<[u8]>>,
 }
 
 /// What a builder sets for the searches of its pattern.
@@ -139,10 +149,28 @@ impl Regex {
         RegexBuilder::new().build(pattern)
     }
 
-    fn from_parts(pattern: &str, code: Code, limits: Option<Arc<Limits>>) -> Regex {
+    /// Compiles a pattern of bytes with no options. The bytes need not be
+    /// UTF-8, and each of them is a character of the pattern.
+    ///
+    /// ```
+    /// use pcre2_oxide::Regex;
+    ///
+    /// let header = Regex::from_bytes(b"^\xff\xfe(.)").unwrap();
+    /// let found = header.captures(b"\xff\xfea").unwrap().unwrap();
+    /// assert_eq!(&found[1], b"a");
+    /// ```
+    pub fn from_bytes(pattern: &[u8]) -> Result<Regex, Error> {
+        RegexBuilder::new().build_bytes(pattern)
+    }
+
+    fn from_parts(pattern: &[u8], code: Code, limits: Option<Arc<Limits>>) -> Regex {
         let code = Arc::new(code);
+        let text = String::from_utf8_lossy(pattern);
         Regex {
-            pattern: pattern.into(),
+            pattern: Arc::new(Pattern {
+                bytes: matches!(text, Cow::Owned(_)).then(|| pattern.into()),
+                text: text.into(),
+            }),
             pool: Box::new(Pool::new(Arc::clone(&code))),
             names: captures::capture_names(&code),
             code,
@@ -150,9 +178,17 @@ impl Regex {
         }
     }
 
-    /// The pattern as it was given.
+    /// The pattern as it was given. A pattern of bytes that are no UTF-8
+    /// has the replacement character U+FFFD in their place, and
+    /// [`as_bytes`](Regex::as_bytes) gives it unchanged.
     pub fn as_str(&self) -> &str {
-        &self.pattern
+        &self.pattern.text
+    }
+
+    /// The bytes of the pattern as they were given.
+    pub fn as_bytes(&self) -> &[u8] {
+        let pattern = &*self.pattern;
+        pattern.bytes.as_deref().unwrap_or(pattern.text.as_bytes())
     }
 
     /// The compiled code, for the functions of [`raw`](crate::raw).
@@ -321,6 +357,45 @@ impl Regex {
         self.searches().captures_iter(subject)
     }
 
+    /// The parts of `subject` between the matches.
+    ///
+    /// The matches are the ones of [`find_iter`](Regex::find_iter), except
+    /// that an empty match right after another match separates nothing. A
+    /// match at the start or at the end of the subject gives an empty part
+    /// there, and a subject without a match is one part. `split` of Perl
+    /// leaves out the empty parts at the end.
+    ///
+    /// An error is given once, and the iterator ends after it. A match that
+    /// `\K` makes end before it starts, or start inside the match before it,
+    /// gives the error `PCRE2_ERROR_BADSUBSPATTERN`, as in
+    /// [`replace_all`](Regex::replace_all).
+    ///
+    /// ```
+    /// use pcre2_oxide::Regex;
+    ///
+    /// let comma = Regex::new(r"\s*,\s*").unwrap();
+    /// let parts: Result<Vec<_>, _> = comma.split(b"a , b,,c").collect();
+    /// assert_eq!(parts.unwrap(), [&b"a"[..], b"b", b"", b"c"]);
+    /// ```
+    pub fn split<'r, 's>(&'r self, subject: &'s [u8]) -> Split<'r, 's> {
+        self.searches().split(subject)
+    }
+
+    /// At most `limit` parts of `subject`, as [`split`](Regex::split) gives
+    /// them. The last part is the rest of the subject with the matches in
+    /// it. A limit of 0 gives no parts.
+    ///
+    /// ```
+    /// use pcre2_oxide::Regex;
+    ///
+    /// let colon = Regex::new(": *").unwrap();
+    /// let parts: Result<Vec<_>, _> = colon.splitn(b"Date: 10:30", 2).collect();
+    /// assert_eq!(parts.unwrap(), [&b"Date"[..], b"10:30"]);
+    /// ```
+    pub fn splitn<'r, 's>(&'r self, subject: &'s [u8], limit: usize) -> SplitN<'r, 's> {
+        self.searches().splitn(subject, limit)
+    }
+
     /// The subject with the first match replaced. Without a match it is the
     /// subject itself.
     ///
@@ -358,6 +433,54 @@ impl Regex {
         self.searches().replace_all(subject, replacement)
     }
 
+    /// The subject with the first match replaced by the result of a
+    /// function, which gets the groups of the match. Without a match it is
+    /// the subject itself.
+    ///
+    /// The result of the function goes into the new text as it is, and a
+    /// `$` in it is a plain character.
+    pub fn replace_with<'s, F, R>(
+        &self,
+        subject: &'s [u8],
+        replacement: F,
+    ) -> Result<Cow<'s, [u8]>, Error>
+    where
+        F: FnMut(&Captures<'s>) -> R,
+        R: AsRef<[u8]>,
+    {
+        self.searches().replace_with(subject, replacement)
+    }
+
+    /// The subject with every match replaced by the result of a function,
+    /// as [`replace_with`](Regex::replace_with) does for the first one.
+    ///
+    /// The matches and the errors are the ones of
+    /// [`replace_all`](Regex::replace_all). All of them together have the
+    /// work limit and the timeout of one search, and the time of the
+    /// function counts too.
+    ///
+    /// ```
+    /// use pcre2_oxide::Regex;
+    ///
+    /// let number = Regex::new(r"\d+").unwrap();
+    /// let doubled = number.replace_all_with(b"2 and 21", |found| {
+    ///     let digits = std::str::from_utf8(&found[0]).unwrap();
+    ///     (2 * digits.parse::<u32>().unwrap()).to_string()
+    /// });
+    /// assert_eq!(&*doubled.unwrap(), b"4 and 42");
+    /// ```
+    pub fn replace_all_with<'s, F, R>(
+        &self,
+        subject: &'s [u8],
+        replacement: F,
+    ) -> Result<Cow<'s, [u8]>, Error>
+    where
+        F: FnMut(&Captures<'s>) -> R,
+        R: AsRef<[u8]>,
+    {
+        self.searches().replace_all_with(subject, replacement)
+    }
+
     /// A substitution with any `PCRE2_SUBSTITUTE_` and match options of
     /// [`raw`](crate::raw). `PCRE2_SUBSTITUTE_EXTENDED` turns on the
     /// conditions such as `${1:+yes:no}` and the case escapes such as `\U`.
@@ -385,6 +508,29 @@ impl Regex {
         options: u32,
     ) -> Result<Vec<u8>, Error> {
         self.searches().substitute(subject, replacement, options)
+    }
+
+    /// The work that the first search in `subject` takes, with or without a
+    /// match, in the units of [`RegexBuilder::work_limit`]. The same search
+    /// under a limit of this many units never fails with the error of the
+    /// limit, which helps to choose one.
+    ///
+    /// The limits and the timeout of the pattern apply here too.
+    ///
+    /// ```
+    /// use pcre2_oxide::{Regex, RegexBuilder};
+    ///
+    /// let pattern = "(?:a|b)+c";
+    /// let usual = b"ababababc";
+    /// let work = Regex::new(pattern).unwrap().work(usual).unwrap();
+    /// let limited = RegexBuilder::new().work_limit(10 * work).build(pattern).unwrap();
+    /// assert!(limited.is_match(usual).unwrap());
+    /// let hard = [b"ab".repeat(10_000), b"-c".to_vec()].concat();
+    /// let error = limited.is_match(&hard).unwrap_err();
+    /// assert!(error.is_work_limit());
+    /// ```
+    pub fn work(&self, subject: &[u8]) -> Result<u64, Error> {
+        self.searches().work(subject)
     }
 
     /// The same searches with a signal that can end them, from another
@@ -441,7 +587,7 @@ fn whole<'s>(data: &MatchData, subject: &'s [u8]) -> Match<'s> {
 impl Clone for Regex {
     fn clone(&self) -> Regex {
         Regex {
-            pattern: self.pattern.clone(),
+            pattern: Arc::clone(&self.pattern),
             code: Arc::clone(&self.code),
             names: Arc::clone(&self.names),
             limits: self.limits.clone(),
@@ -452,7 +598,7 @@ impl Clone for Regex {
 
 impl fmt::Debug for Regex {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("Regex").field(&self.pattern).finish()
+        f.debug_tuple("Regex").field(&self.as_str()).finish()
     }
 }
 
