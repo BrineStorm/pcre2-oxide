@@ -22,6 +22,12 @@
 //! or 32 bits, with four or eight hex digits for each code unit. In the same
 //! way `V16` and `V32` are conversions in 16 or 32 bits.
 //!
+//! A line that starts with `E8`, `E16` or `E32` is a rich case of a width.
+//! After the four fields come the start offset and 1 for a callout function
+//! or 0 for none. The answer has after the offsets of each match its start
+//! character and its mark, where the match sets them, the number of its
+//! callouts and a hash of all that they got.
+//!
 //! A line that starts with `X` goes through the POSIX interface. Its fields
 //! are the flags of `regcomp()`, the pattern, the flags of `regexec()`, the
 //! subject and the start and end of `REG_STARTEND`. The answer is
@@ -30,15 +36,20 @@
 
 use pcre2_oxide::raw::posix::{regcomp, regexec, RegMatch, REG_STARTEND};
 use pcre2_oxide::raw::{
-    compile, dfa_match, match_pattern, pattern_convert, Code, CodeUnit, ConvertContext,
-    MatchContext, MatchData, PCRE2_ERROR_PARTIAL, PCRE2_UNSET,
+    compile, dfa_match, match_pattern, pattern_convert, CalloutBlock, Code, CodeUnit,
+    ConvertContext, MatchContext, MatchData, PCRE2_ERROR_CALLOUT, PCRE2_ERROR_NOMATCH,
+    PCRE2_ERROR_PARTIAL, PCRE2_UNSET,
 };
+use std::sync::{Arc, Mutex};
 
 /// The number of entries of `pmatch` in a POSIX case.
 const POSIX_PAIRS: usize = 10;
 
 /// The limits of both matches, which keep a case short.
 const LIMIT: u32 = 100_000;
+
+/// The limits of the rich cases, where deep recursion can make each step slow.
+const RICH_LIMIT: u32 = 10_000;
 /// The size of the workspace of a DFA match, in ints.
 const DFA_WORKSPACE: usize = 1000;
 
@@ -59,6 +70,14 @@ fn units<U: CodeUnit>(hex: &str) -> Option<Vec<U>> {
                 .ok()
                 .map(U::from_u32)
         })
+        .collect()
+}
+
+/// The hex digits of code units, as `units` reads them.
+fn hex<U: CodeUnit>(text: &[U]) -> String {
+    let digits = U::WIDTH as usize / 4;
+    text.iter()
+        .map(|c| format!("{:0digits$x}", c.to_u32()))
         .collect()
 }
 
@@ -100,11 +119,7 @@ fn run_conversion<U: CodeUnit>(fields: &[&str]) -> String {
     }
     match pattern_convert(&pattern, options, Some(&context)) {
         Ok(converted) => {
-            let digits = U::WIDTH as usize / 4;
-            let hex: String = converted
-                .iter()
-                .map(|c| format!("{:0digits$x}", c.to_u32()))
-                .collect();
+            let hex = hex(&converted);
             format!("V 0 {}", if hex.is_empty() { "-" } else { &hex })
         }
         Err(error) => format!("V {} {}", error.code, error.offset),
@@ -158,10 +173,130 @@ pub fn run_case(line: &str) -> String {
         Some(&"V16") => run_conversion::<u16>(&fields[1..]),
         Some(&"V32") => run_conversion::<u32>(&fields[1..]),
         Some(&"X") => run_posix(&fields[1..]),
+        Some(&"E8") => run_rich::<u8>(&fields[1..]),
+        Some(&"E16") => run_rich::<u16>(&fields[1..]),
+        Some(&"E32") => run_rich::<u32>(&fields[1..]),
         Some(&"W16") => run_match::<u16>(&fields[1..]),
         Some(&"W32") => run_match::<u32>(&fields[1..]),
         _ => run_match::<u8>(&fields),
     }
+}
+
+/// The callouts of a match, as `fuzz.py` counts them.
+#[derive(Default)]
+struct Callouts {
+    calls: u32,
+    hash: u32,
+}
+
+/// How many callouts a match may take.
+const CALLOUTS: u32 = 300;
+
+impl Callouts {
+    /// Adds the lower 32 bits of a value to the hash.
+    fn add(&mut self, value: usize) {
+        self.hash = self.hash.wrapping_mul(31).wrapping_add(value as u32);
+    }
+
+    /// Adds what a callout gets to the hash, which then chooses the result,
+    /// `count_callout()` in `fuzz.py`.
+    fn callout<U: CodeUnit>(&mut self, block: &CalloutBlock<U>) -> i32 {
+        self.calls += 1;
+        if self.calls > CALLOUTS {
+            return PCRE2_ERROR_CALLOUT;
+        }
+        for value in [
+            block.callout_number as usize,
+            block.callout_flags as usize,
+            block.capture_top as usize,
+            block.capture_last as usize,
+            block.start_match,
+            block.current_position,
+            block.pattern_position,
+            block.next_item_length,
+            block.callout_string_offset,
+            block.callout_string.map_or(0, <[U]>::len),
+        ] {
+            self.add(value);
+        }
+        for i in 2..2 * block.capture_top as usize {
+            self.add(block.offset_vector.get(i).unwrap_or(PCRE2_UNSET));
+        }
+        for unit in block.mark.unwrap_or_default() {
+            self.add(unit.to_u32() as usize);
+        }
+        match self.hash {
+            hash if hash % 11 == 0 => 1,
+            hash if hash % 97 == 0 => PCRE2_ERROR_NOMATCH,
+            _ => 0,
+        }
+    }
+}
+
+/// Compiles and matches in a width, for a line of six fields.
+fn run_rich<U: CodeUnit>(fields: &[&str]) -> String {
+    let [copts, pattern, mopts, subject, start, callouts] = fields[..] else {
+        return "E bad line".to_string();
+    };
+    let (Ok(copts), Some(pattern), Ok(mopts), Some(subject), Ok(start)) = (
+        u32::from_str_radix(copts, 16),
+        units::<U>(pattern),
+        u32::from_str_radix(mopts, 16),
+        units::<U>(subject),
+        start.parse(),
+    ) else {
+        return "E bad field".to_string();
+    };
+    let code: Code<U> = match compile(&pattern, copts, None) {
+        Ok(code) => code,
+        Err(error) => return format!("C {} {}", error.code, error.offset),
+    };
+    let seen = Arc::new(Mutex::new(Callouts::default()));
+    let mut context = limits::<U>(RICH_LIMIT);
+    if callouts == "1" {
+        let seen = Arc::clone(&seen);
+        context.set_callout(Some(Arc::new(move |block: &CalloutBlock<U>| {
+            seen.lock().expect("no callout panics").callout(block)
+        })));
+    }
+    let answer = |rc: i32, data: &MatchData<U>| {
+        let mut text = result(rc, data);
+        if rc >= 0 || rc == PCRE2_ERROR_PARTIAL {
+            text.push_str(&format!(" s{}", data.startchar()));
+        }
+        if rc >= PCRE2_ERROR_PARTIAL {
+            text.push_str(" m");
+            text.push_str(&hex(data.mark(&code).unwrap_or_default()));
+        }
+        let Callouts { calls, hash } =
+            std::mem::take(&mut *seen.lock().expect("no callout panics"));
+        text + &format!(" c{calls} {hash:x}")
+    };
+
+    let mut data = MatchData::from_pattern(&code);
+    let rc = match_pattern(&code, &subject, start, mopts, &mut data, Some(&context));
+    let matched = answer(rc, &data);
+
+    let mut data = MatchData::from_pattern(&code);
+    let mut workspace = vec![0; DFA_WORKSPACE];
+    let rc = dfa_match(
+        &code,
+        &subject,
+        start,
+        mopts,
+        &mut data,
+        Some(&context),
+        &mut workspace,
+    );
+    format!("M {matched} ; D {}", answer(rc, &data))
+}
+
+/// The context of both matches with their limits.
+fn limits<U: CodeUnit>(limit: u32) -> MatchContext<U> {
+    let mut context = MatchContext::default();
+    context.set_match_limit(limit);
+    context.set_depth_limit(limit);
+    context
 }
 
 /// Compiles and matches in a width, for a line of four fields.
@@ -181,10 +316,7 @@ fn run_match<U: CodeUnit>(fields: &[&str]) -> String {
         Ok(code) => code,
         Err(error) => return format!("C {} {}", error.code, error.offset),
     };
-    let mut context = MatchContext::<U>::default();
-    context.set_match_limit(LIMIT);
-    context.set_depth_limit(LIMIT);
-
+    let context = limits::<U>(LIMIT);
     let mut data = MatchData::from_pattern(&code);
     let rc = match_pattern(&code, &subject, 0, mopts, &mut data, Some(&context));
     let matched = result(rc, &data);

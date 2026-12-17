@@ -24,6 +24,7 @@ OUTPUT = ROOT / "tests" / "regressions.txt"
 UTF, UCP, CASELESS, MULTILINE, FIRSTLINE = 0x80000, 0x20000, 0x8, 0x400, 0x100
 PARTIAL_HARD, PARTIAL_SOFT = 0x20, 0x10
 NO_AUTO_POSSESS = 0x4000
+AUTO_CALLOUT, MATCH_INVALID_UTF = 0x4, 0x4000000
 GLOB, GLOB_NO_WILD_SEPARATOR, POSIX_BASIC = 0x10, 0x30, 0x04
 
 CASES = [
@@ -132,6 +133,17 @@ CASES = [
     # possessive.
     ("W", 32, 0, [ord("."), ord("*"), 0xFFFFFFFF], 0, [ord("x"), 0xFFFFFFFF]),
     ("W", 32, 0, [ord("\\"), ord("W"), ord("*"), 0xFFFFFFFF], 0, [ord("x"), 0xFFFFFFFF]),
+    # Start offsets, callouts, marks and subjects with broken UTF.
+    *[
+        ("E", width, copts, list(pattern), 0, list(subject), start, 1)
+        for width in [8, 16, 32]
+        for copts, pattern, subject, start in [
+            (AUTO_CALLOUT, rb"(?<n>(a)|b)(?&n(<n>))(*MARK:m)c", b"xabcbac", 2),
+            (0, rb"(\w(b*))(*scs:(1,2)(?C1)b)(?C'ab').", b"aabbc", 1),
+            (0, rb"(?(DEFINE)(?<n>a|b))(?C7)(?&n){2,200}(*PRUNE:p)x", b"ab" * 40 + b"x", 3),
+            (MATCH_INVALID_UTF, rb"(?C1).\b", b"a\xffb\x80", 1),
+        ]
+    ],
 ]
 
 RAW = [

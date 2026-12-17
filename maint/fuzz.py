@@ -19,8 +19,9 @@ of the cases are glob and POSIX patterns, which go through
 pcre2_pattern_convert() instead, and another share goes through the POSIX
 interface of libpcre2-posix, which lies next to libpcre2-8. When
 libpcre2-16 and libpcre2-32 lie there too, a share of the cases goes through
-them, with code units above 255 in the subjects. The port
-does the same in the program pcre2fuzz, which the script copies from
+them, with code units above 255 in the subjects. A share of the cases has the
+constructs, the options, the start offsets and the callouts that the plain
+cases lack, in all widths. The port does the same in the program pcre2fuzz, which the script copies from
 target/debug to target/fuzz first, so that a new build can replace the
 original file while the script runs.
 
@@ -61,6 +62,8 @@ IDLE_PRIORITY = 0x00000040
 PRIORITY = {}
 TIMEOUT = 120
 LIMIT = 100_000
+# The limits of the rich cases, where deep recursion can make each step slow.
+RICH_LIMIT = 10_000
 DFA_WORKSPACE = 1000
 QUIET_HOURS = (0, 10)
 
@@ -106,12 +109,60 @@ UNICODE_ATOMS = [
 ]
 QUANTIFIERS = ["", "", "", "*", "+", "?", "{2}", "{1,3}", "{0,}", "*?", "+?", "??", "*+", "++"]
 GROUPS = ["(", "(?:", "(?=", "(?!", "(?<=", "(?<!", "(?>", "(?|", "(?i:", "(*sr:", "(?<n>"]
+
+# What the rich cases add to the above.
+RICH_OPTIONS = [
+    0x00000001,  # allow_empty_class
+    0x00000002,  # alt_bsux
+    0x00000040,  # dupnames
+    0x00000100,  # firstline
+    0x00200000,  # alt_circumflex
+    0x00400000,  # alt_verbnames
+    0x01000000,  # extended_more
+    0x02000000,  # literal
+    0x08000000,  # alt_extended_class
+]
+MATCH_INVALID_UTF = 0x04000000
+RICH_STARTS = [
+    "(*CRLF)", "(*CR)", "(*ANYCRLF)", "(*ANY)", "(*NUL)", "(*BSR_ANYCRLF)", "(*NOTEMPTY)",
+    "(*LIMIT_MATCH=50)", "(*LIMIT_DEPTH=9)",
+]
+RICH_ATOMS = [
+    "(?1)", "(?2)", "(?-1)", "(?+1)", "(?&n)", "(?1(1))", "(?1(2))", "(?2(1,2))", "(?R(1))",
+    "(?1(1,<n>))", "(?&n(1))", "(?-1(-1))", "(?P>n(<n>))", "\\g{-1}", "\\k<n>", "\\3",
+    "[^\\n]", "[[:^space:]x]", "[a-z--[aeb]]", "(?[ [a-c] - [b] ])", "\\N", "[]", "[^]",
+    "\\Qa.\\E", "\\o{141}",
+]
+RICH_LONE_ATOMS = [
+    "(?C)", "(?C7)", "(?C'ab')", "(?C{x})", "(*MARK:n)", "(*PRUNE:p)", "(*SKIP:m)", "(*THEN:t)",
+    "(*COMMIT:c)", "(*ACCEPT:a)", "(*F:f)", "(?i)", "(?s)", "(?m)", "(?x) ", "(?^)", "(?U)",
+    "[[:<:]]", "[[:>:]]", "(?#c)",
+]
+RICH_GROUPS = [
+    "(*scs:(1)", "(*scs:(2)", "(*scs:(<n>)", "(*scs:(1,2)", "(*scs:(-1)", "(*napla:", "(*naplb:",
+    "(?(1)", "(?(2)", "(?(<n>)", "(?(R)", "(?(R1)", "(?(DEFINE)", "(?(?=a)", "(?(?<!b)",
+    "(?(?C3)(?!a)", "(*asr:", "(?*", "(?<*", "(?P<m>", "(?s-i:",
+]
+RICH_FIRST = [
+    "(?<n>(a)|b)", "(?<n>a(b)?)", "(?<n>\\w)(.)", "(?<n>.+?)(b)?", "(?<n>(a*))", "(?<n>a|(?:(b)))*",
+    "(?:(?<n>a)|(b|_))+", "(?<n>(?C1)\\w(b*))", "(?=(?<n>(.)))", "(?(DEFINE)(?<n>(a|b)+))",
+]
+RICH_QUANTIFIERS = [
+    "{2,4}+", "{3}", "{0}", "{0,1}", "{,3}", "{5,}?", "{40}", "{0,90}", "{30,200}?", "{64,}",
+    "{256}", "{0,700}+",
+]
+# Bytes that are no UTF-8 alone, whole broken characters and surrogates.
+BROKEN_UTF = [b"\x80", b"\xff", b"\xc3", b"\xe2\x82", b"\xf0\x9f\x98", b"\xed\xa0\x80",
+              b"\xc0\x80", b"\xf4\x90\x80\x80"]
 SUBJECT_UNITS = ["a", "b", "c", "x", "\n", "\r", " ", "1", "_", "é", "Ā", "α", "😀", "́"]
 
 # The share of pattern conversions and of POSIX cases among the cases.
 CONVERT_SHARE = 0.1
 POSIX_SHARE = 0.05
 WIDE_SHARE = 0.1
+RICH_SHARE = 0.4
+# How many callouts a match of a rich case may take.
+CALLOUTS = 300
 POSIX_PAIRS = 10
 REG_STARTEND = 0x80
 REG_FLAGS = [0x1, 0x2, 0x10, 0x20, 0x200, 0x1000]  # icase newline dotall nosub ungreedy nospec
@@ -268,7 +319,74 @@ def random_wide_conversion(rng, width):
     return (f"V{width}", options, pattern, separator, escape)
 
 
+def rich_pattern(rng, utf, depth=0):
+    """A pattern with the constructs that random_pattern() leaves out."""
+    parts = []
+    for _ in range(rng.randint(1, 4 - depth)):
+        roll = rng.random()
+        if depth < 3 and roll < 0.35:
+            item = rng.choice(RICH_GROUPS if rng.random() < 0.6 else GROUPS)
+            item += rich_pattern(rng, utf, depth + 1)
+            while rng.random() < 0.3:
+                item += "|" + rich_pattern(rng, utf, depth + 1)
+            item += ")"
+        elif roll < 0.5:
+            parts.append(rng.choice(RICH_LONE_ATOMS if rng.random() < 0.6 else LONE_ATOMS))
+            continue
+        elif roll < 0.65:
+            item = rng.choice(RICH_ATOMS)
+        else:
+            item = rng.choice(ATOMS + (UNICODE_ATOMS if utf else []))
+        parts.append(item + rng.choice(RICH_QUANTIFIERS if rng.random() < 0.12 else QUANTIFIERS))
+    return "".join(parts)
+
+
+def random_rich(rng, width):
+    """A case with a start offset and callouts. Its pattern often starts
+    with two groups, so that the calls and the scans have some to name."""
+    copts, _, mopts, subject = random_match(rng, width)
+    utf = copts & UTF != 0
+    for option in RICH_OPTIONS:
+        if rng.random() < 0.04:
+            copts |= option
+    if rng.random() < 0.2:
+        copts |= 0x00000004  # auto_callout
+    text = rich_pattern(rng, utf)
+    if rng.random() < 0.8:
+        text = rng.choice(RICH_FIRST) + text
+    while rng.random() < 0.08:
+        text = rng.choice(RICH_STARTS) + text
+    text = without_c_walk(text, utf, width)
+    if rng.random() < 0.2:
+        # Enough text for the large repeats.
+        subject = subject[:8] * rng.randint(2, 60) + subject
+    broken = utf and rng.random() < 0.4
+    if broken:
+        copts |= MATCH_INVALID_UTF
+    if width == 8:
+        pattern = list(text.encode("utf-8"))
+        if broken:
+            for _ in range(rng.randint(0, 3)):
+                at = rng.randrange(len(subject) + 1)
+                subject = subject[:at] + rng.choice(BROKEN_UTF) + subject[at:]
+        subject = list(subject)
+    else:
+        pattern = encode_wide(text, width, utf)
+        subject = encode_wide(subject.decode("utf-8", "replace"), width, utf)
+        if broken:
+            for _ in range(rng.randint(0, 3)):
+                unit = rng.choice([0xd800, 0xdfff, 0xdbff, 0x110000 if width == 32 else 0xdc00])
+                subject.insert(rng.randrange(len(subject) + 1), unit)
+    start = 0
+    if rng.random() < 0.5:
+        # An offset past the end is an error.
+        start = rng.randint(0, len(subject) + (rng.random() < 0.05))
+    return ("E", width, copts, pattern, mopts, subject, start, int(rng.random() < 0.7))
+
+
 def random_case(rng, wide=False):
+    if wide and rng.random() < RICH_SHARE:
+        return random_rich(rng, rng.choice([8, 8, 8, 16, 32]))
     if rng.random() < CONVERT_SHARE:
         if wide and rng.random() < WIDE_SHARE:
             return random_wide_conversion(rng, rng.choice([16, 32]))
@@ -313,19 +431,42 @@ class RegMatch(ctypes.Structure):
     _fields_ = [("rm_so", ctypes.c_int), ("rm_eo", ctypes.c_int)]
 
 
+class CalloutBlock(ctypes.Structure):
+    """pcre2_callout_block of pcre2.h."""
+    _fields_ = [
+        ("version", ctypes.c_uint32), ("number", ctypes.c_uint32),
+        ("capture_top", ctypes.c_uint32), ("capture_last", ctypes.c_uint32),
+        ("offset_vector", ctypes.POINTER(ctypes.c_size_t)), ("mark", ctypes.c_void_p),
+        ("subject", ctypes.c_void_p), ("subject_length", ctypes.c_size_t),
+        ("start_match", ctypes.c_size_t), ("current_position", ctypes.c_size_t),
+        ("pattern_position", ctypes.c_size_t), ("next_item_length", ctypes.c_size_t),
+        ("string_offset", ctypes.c_size_t), ("string_length", ctypes.c_size_t),
+        ("string", ctypes.c_void_p), ("flags", ctypes.c_uint32),
+    ]
+
+
+CALLOUT = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.POINTER(CalloutBlock), ctypes.c_void_p)
+
+
 class Wide:
-    """libpcre2-16 or libpcre2-32 of the original."""
+    """The library of the original for one width."""
 
     def __init__(self, path, width):
         lib = ctypes.CDLL(path)
         vp, sz, u32 = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32
-        self.unit = ctypes.c_uint16 if width == 16 else ctypes.c_uint32
+        self.unit = {8: ctypes.c_uint8, 16: ctypes.c_uint16, 32: ctypes.c_uint32}[width]
 
         def function(name, restype, *argtypes):
             f = getattr(lib, f"{name}_{width}")
             f.restype = restype
             f.argtypes = list(argtypes)
             return f
+
+        def context(limit):
+            made = function("pcre2_match_context_create", vp, vp)(None)
+            for name in ["match", "depth"]:
+                function(f"pcre2_set_{name}_limit", ctypes.c_int, vp, u32)(made, limit)
+            return made
 
         self.compile = function("pcre2_compile", vp, vp, sz, u32, ctypes.POINTER(ctypes.c_int),
                                 ctypes.POINTER(sz), vp)
@@ -337,9 +478,7 @@ class Wide:
                             ctypes.POINTER(ctypes.c_int), sz)
         self.ovector = function("pcre2_get_ovector_pointer", ctypes.POINTER(sz), vp)
         self.ovector_count = function("pcre2_get_ovector_count", u32, vp)
-        self.context = function("pcre2_match_context_create", vp, vp)(None)
-        function("pcre2_set_match_limit", ctypes.c_int, vp, u32)(self.context, LIMIT)
-        function("pcre2_set_depth_limit", ctypes.c_int, vp, u32)(self.context, LIMIT)
+        self.context, self.rich_context = context(LIMIT), context(RICH_LIMIT)
         self.workspace = (ctypes.c_int * DFA_WORKSPACE)()
         self.width = width
         self.convert_context = function("pcre2_convert_context_create", vp, vp)
@@ -349,6 +488,72 @@ class Wide:
         self.pattern_convert = function("pcre2_pattern_convert", ctypes.c_int, vp, sz, u32,
                                         ctypes.POINTER(vp), ctypes.POINTER(sz), vp)
         self.converted_free = function("pcre2_converted_pattern_free", None, vp)
+        self.get_mark = function("pcre2_get_mark", vp, vp)
+        self.get_startchar = function("pcre2_get_startchar", sz, vp)
+        self.set_callout = function("pcre2_set_callout", ctypes.c_int, vp, vp, vp)
+        self.callout = CALLOUT(self.count_callout)
+        self.calls = self.hash = 0
+
+    def add(self, value):
+        self.hash = (self.hash * 31 + value) & 0xffffffff
+
+    def count_callout(self, block, _):
+        """Adds what a callout gets to the hash, which then chooses the
+        result. The function callout() in fuzz.rs does the same."""
+        block = block.contents
+        self.calls += 1
+        if self.calls > CALLOUTS:
+            return -37
+        for value in [block.number, block.flags, block.capture_top, block.capture_last,
+                      block.start_match, block.current_position, block.pattern_position,
+                      block.next_item_length, block.string_offset, block.string_length]:
+            self.add(value)
+        for i in range(2, 2 * block.capture_top):
+            self.add(block.offset_vector[i])
+        for unit in self.text_at(block.mark):
+            self.add(unit)
+        return 1 if self.hash % 11 == 0 else -1 if self.hash % 97 == 0 else 0
+
+    def text_at(self, address):
+        units = []
+        if address:
+            text = ctypes.cast(address, ctypes.POINTER(self.unit))
+            while text[len(units)] != 0:
+                units.append(text[len(units)])
+        return units
+
+    def extra(self, rc, data):
+        """The start character and the mark, where a match sets them, and
+        the callouts."""
+        text = f" s{self.get_startchar(data)}" if rc >= 0 or rc == -2 else ""
+        if rc >= -2:
+            mark = self.text_at(self.get_mark(data))
+            text += " m" + "".join(f"{u:0{self.width // 4}x}" for u in mark)
+        text += f" c{self.calls} {self.hash:x}"
+        self.calls = self.hash = 0
+        return text
+
+    def run_rich(self, copts, pattern, mopts, subject, start, callouts):
+        units = (self.unit * max(len(pattern), 1))(*pattern)
+        text = (self.unit * max(len(subject), 1))(*subject)
+        error, offset = ctypes.c_int(), ctypes.c_size_t()
+        code = self.compile(units, len(pattern), copts, ctypes.byref(error),
+                            ctypes.byref(offset), None)
+        if not code:
+            return f"C {error.value} {offset.value}"
+        context = self.rich_context
+        self.set_callout(context, self.callout if callouts else None, None)
+        data = self.data_create(code, None)
+        rc = self.match(code, text, len(subject), start, mopts, data, context)
+        matched = self.result(rc, data) + self.extra(rc, data)
+        self.data_free(data)
+        data = self.data_create(code, None)
+        rc = self.dfa(code, text, len(subject), start, mopts, data, context, self.workspace,
+                      DFA_WORKSPACE)
+        dfa = self.result(rc, data) + self.extra(rc, data)
+        self.data_free(data)
+        self.code_free(code)
+        return f"M {matched} ; D {dfa}"
 
     def convert(self, options, pattern, separator, escape):
         context = self.convert_context(None)
@@ -447,10 +652,10 @@ class Library:
         posix.pcre2_regfree.argtypes = [ctypes.POINTER(RegexT)]
         self.posix = posix
         self.wide = {}
-        for width in [16, 32]:
-            wide = sibling(path, width, 0)
-            if wide.exists():
-                self.wide[width] = Wide(str(wide), width)
+        wide = {width: sibling(path, width, 0) for width in [16, 32]}
+        if all(library.exists() for library in wide.values()):
+            self.wide = {width: Wide(str(wide[width]), width) for width in wide}
+            self.wide[8] = Wide(path, 8)
         self.context = lib.pcre2_match_context_create_8(None)
         lib.pcre2_set_match_limit_8(self.context, LIMIT)
         lib.pcre2_set_depth_limit_8(self.context, LIMIT)
@@ -502,6 +707,8 @@ class Library:
             return self.posix_run(*case[1:])
         if case[0] == "W":
             return self.wide[case[1]].run(*case[2:])
+        if case[0] == "E":
+            return self.wide[case[1]].run_rich(*case[2:])
         if case[0] in ("V16", "V32"):
             return self.wide[int(case[0][1:])].convert(*case[1:])
         return self.run(*case)
@@ -538,14 +745,15 @@ def line_of(case):
     if case[0] == "X":
         _, cflags, pattern, eflags, subject, so, eo = case
         return f"X {cflags:x} {pattern.hex() or '-'} {eflags:x} {subject.hex() or '-'} {so} {eo}"
-    if case[0] == "W":
-        _, width, copts, pattern, mopts, subject = case
+    if case[0] in ("W", "E"):
+        kind, width, copts, pattern, mopts, subject, *rest = case
         digits = width // 4
 
         def units(values):
             return "".join(f"{u:0{digits}x}" for u in values) or "-"
 
-        return f"W{width} {copts:x} {units(pattern)} {mopts:x} {units(subject)}"
+        fields = [f"{kind}{width}", f"{copts:x}", units(pattern), f"{mopts:x}", units(subject)]
+        return " ".join(fields + [str(field) for field in rest])
     copts, pattern, mopts, subject = case
     return f"{copts:x} {pattern.hex() or '-'} {mopts:x} {subject.hex() or '-'}"
 
@@ -558,7 +766,7 @@ def describe(case):
         return f"{case[0][1:]}-bit conversion {case[2]!r} with options {case[1]:x}"
     if case[0] == "X":
         return f"POSIX {case[2]!r} on {case[4]!r}"
-    if case[0] == "W":
+    if case[0] in ("W", "E"):
         def text(units):
             return ascii("".join(chr(u) if u < 0xd800 else f"\\u{u:x}" for u in units))
 

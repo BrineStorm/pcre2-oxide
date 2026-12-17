@@ -68,7 +68,8 @@ those of a build for Windows, and the sizes of match contexts there are those of
   `maint/original_driver.py`, checks the other options against the test program of the
   original.
 - `maint/fuzz.py` compares random cases with the libraries of the original in the three
-  widths, and the workflow `fuzz.yml` does it on Linux for three hours every six hours. `tests/regressions.txt`, written by `maint/regressions.py`, collects the cases of
+  widths, and the workflow `fuzz.yml` does it on Linux for three hours every six hours. The
+  cases also have start offsets, callouts, marks and subjects with broken UTF. `tests/regressions.txt`, written by `maint/regressions.py`, collects the cases of
   reviews and fuzzing.
 - `maint/narrow_fuzz.py` runs the six fuzzers of `maint/` that each cover one part of the
   matcher, such as the repeats of one character and the lookaheads. `fuzz.yml` runs it after
@@ -109,10 +110,6 @@ The plan for tests and fuzzing is below.
 1. Programs that use PCRE2, such as GNU grep, Git and PHP, with the port as their library and
    with their own tests.
 2. Mutation tests of the matcher and of substitution.
-
-The generator of `maint/fuzz.py` can grow too. The candidates are start
-offsets, `PCRE2_MATCH_INVALID_UTF`, callouts, `(*scs:`, calls that return groups and very
-large repeat counts.
 
 Every step ends with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
 `cargo test` and `maint/original_memory.py --check` on the release build of `pcre2.dll`, and
