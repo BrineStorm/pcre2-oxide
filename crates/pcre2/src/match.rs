@@ -5,6 +5,7 @@
 mod assert;
 pub(crate) mod callout;
 pub(crate) mod engine;
+pub(crate) mod failures;
 mod frame;
 mod groups;
 mod hot;
@@ -32,6 +33,7 @@ use crate::memory::{Block, Memory};
 use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF};
 use crate::utf::UtfError;
 use engine::*;
+use failures::Failures;
 use frame::unset_captures;
 use hot::{first_look, FirstLook};
 use leads::Advance;
@@ -509,6 +511,13 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         frame_words,
         re.code.len(),
     );
+    let mut failures = None;
+    let mut count_stop = match_limit;
+    // A partial match ends at places that do not fail in it.
+    if settings.failure_memory.kibibytes != 0 && partial == 0 {
+        let memory = failures.insert(Failures::new(settings));
+        count_stop = count_stop.min(memory.stop());
+    }
     let mut matcher = Matcher {
         re: &re,
         code: re.code,
@@ -516,7 +525,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         mb: MatchBlock {
             heap_limit,
             match_limit,
-            count_stop: match_limit,
+            count_stop,
             look_below: 0,
             pass_room: work::PASSED_STEP,
             match_limit_depth,
@@ -575,6 +584,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         callout_at: 0,
         callout_result: None,
         work: work.as_mut(),
+        failures: failures.as_deref_mut(),
     };
     matcher.frames_ready = matcher.room_for_frames(&frames);
 

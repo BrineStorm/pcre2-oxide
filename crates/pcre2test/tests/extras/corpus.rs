@@ -1,5 +1,6 @@
-//! The work limit and the function that stops a search, on the patterns and
-//! subjects of the test files of the original in each width.
+//! The work limit, the function that stops a search and the memory of
+//! failures, on the patterns and subjects of the test files of the original
+//! in each width.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -7,8 +8,8 @@ use std::sync::Arc;
 
 use pcre2_oxide::raw::{
     compile, dfa_match, match_pattern, substitute, Code, CodeUnit, MatchContext, MatchData,
-    PCRE2_ERROR_CANCELLED, PCRE2_ERROR_PARTIAL, PCRE2_ERROR_TIMEOUT, PCRE2_ERROR_WORKLIMIT,
-    PCRE2_UTF,
+    PCRE2_ERROR_CANCELLED, PCRE2_ERROR_MATCHLIMIT, PCRE2_ERROR_PARTIAL, PCRE2_ERROR_TIMEOUT,
+    PCRE2_ERROR_WORKLIMIT, PCRE2_UTF,
 };
 
 use crate::matching::bytes;
@@ -178,7 +179,8 @@ fn check_limits<U: CodeUnit, R: PartialEq + std::fmt::Debug>(
     least
 }
 
-fn check_matches<U: CodeUnit>(widen: Widen<U>) {
+/// `kibibytes` are for the memory of failures, 0 for none.
+fn check_matches<U: CodeUnit>(widen: Widen<U>, kibibytes: u32) {
     let mut checked = 0;
     let mut work = 0;
     for entry in entries("original_match.txt") {
@@ -191,8 +193,11 @@ fn check_matches<U: CodeUnit>(widen: Widen<U>) {
             let subject = widen(subject, utf);
             work += check_limits(
                 |context| {
-                    let rc =
-                        match_pattern(&code, &subject, *offset, *options, &mut data, Some(context));
+                    let mut context = context.clone();
+                    context.set_failure_memory(kibibytes);
+                    context.set_failure_memory_start(0);
+                    let context = Some(&context);
+                    let rc = match_pattern(&code, &subject, *offset, *options, &mut data, context);
                     found(rc, &data, &code)
                 },
                 |found| found.rc,
@@ -215,17 +220,79 @@ fn describe<U: CodeUnit>(entry: &Entry, subject: &[U]) -> String {
 
 #[test]
 fn a_work_limit_changes_no_match_of_8_bits() {
-    check_matches(to_8);
+    check_matches(to_8, 0);
+}
+
+#[test]
+fn a_work_limit_changes_no_match_with_a_memory_of_failures() {
+    check_matches(to_8, 64);
 }
 
 #[test]
 fn a_work_limit_changes_no_match_of_16_bits() {
-    check_matches(to_16);
+    check_matches(to_16, 0);
 }
 
 #[test]
 fn a_work_limit_changes_no_match_of_32_bits() {
-    check_matches(to_32);
+    check_matches(to_32, 0);
+}
+
+/// The memory of failures from the first frame on gives the plain results.
+/// Only a match that reaches its match limit can come further. The matcher
+/// looks at less of the subject, so the characters of the search on the left
+/// and on the right can differ.
+fn check_failure_memory<U: CodeUnit>(widen: Widen<U>) {
+    let (mut checked, mut further) = (0, 0);
+    let mut remembering = context();
+    remembering.set_failure_memory(64);
+    remembering.set_failure_memory_start(0);
+    for entry in entries("original_match.txt") {
+        let utf = entry.options & PCRE2_UTF != 0;
+        let Ok(code) = compile(&widen(&entry.pattern, utf), entry.options, None) else {
+            continue;
+        };
+        let mut data = MatchData::from_pattern(&code);
+        for (options, offset, subject) in &entry.searches {
+            let subject = widen(subject, utf);
+            let mut run = |context: &MatchContext<U>| {
+                let rc =
+                    match_pattern(&code, &subject, *offset, *options, &mut data, Some(context));
+                let mut found = found(rc, &data, &code);
+                found.places[1..].fill(0);
+                found
+            };
+            let (plain, other) = (run(&context()), run(&remembering));
+            checked += 1;
+            if plain == other {
+                continue;
+            }
+            assert_eq!(
+                plain.rc,
+                PCRE2_ERROR_MATCHLIMIT,
+                "{} gives {other:?} with the memory",
+                describe(&entry, &subject)
+            );
+            further += 1;
+        }
+    }
+    assert!(checked > 25_000, "{checked} searches");
+    assert!(further > 0, "no search came further");
+}
+
+#[test]
+fn a_memory_of_failures_changes_no_match_of_8_bits() {
+    check_failure_memory(to_8);
+}
+
+#[test]
+fn a_memory_of_failures_changes_no_match_of_16_bits() {
+    check_failure_memory(to_16);
+}
+
+#[test]
+fn a_memory_of_failures_changes_no_match_of_32_bits() {
+    check_failure_memory(to_32);
 }
 
 fn check_dfa_matches<U: CodeUnit>(widen: Widen<U>) {

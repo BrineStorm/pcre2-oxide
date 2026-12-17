@@ -166,7 +166,7 @@ impl Leads {
 
 /// Tells whether a try of the pattern has no effect but its result, and
 /// whether what follows its first item depends on the place alone.
-fn depends_on_place<U: CodeUnit>(code: &[U], utf: bool) -> bool {
+pub(super) fn depends_on_place<U: CodeUnit>(code: &[U], utf: bool) -> bool {
     let mut at = 0;
     loop {
         match op(code, at) {

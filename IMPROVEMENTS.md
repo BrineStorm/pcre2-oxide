@@ -31,6 +31,10 @@ The port gives the results of PCRE2 10.50. This file lists what it has beyond th
 - A work limit counts the steps of the whole search. The match limit of PCRE2 counts anew at
   each start position, so the time of a search under it grows with the subject. The work of a
   usual search can be measured to choose the limit.
+- A search can remember the places where the rest of the pattern failed, in a memory of a
+  chosen size. A pattern such as `(?:a|a)+b`, whose time doubles with each character in PCRE2,
+  then comes to its end. It is off by default and has no effect on patterns with back
+  references, recursion, conditions or verbs.
 - `raw` has the 8-, 16- and 32-bit libraries as one generic interface.
 - `pcre2-oxide-compat` replaces the `pcre2` crate without changes to the code that uses it.
 

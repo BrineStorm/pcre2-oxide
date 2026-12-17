@@ -121,6 +121,10 @@ CASES = [
     (0, rb"(?=\d)\w+|(?!a)(.)", 0, b"ab1"),
     (0, rb"(a)(?!b)|(?=(a)b).", 0, b"ab"),
     (NO_AUTO_POSSESS, rb"\w+(?=\d(*ACCEPT)x)", 0, b"ab1"),
+    # A reference in a scan of a substring to a group after the substring.
+    (0, rb"(\w)(.)(*scs:(1)\2\h)", PARTIAL_HARD, b"xx-"),
+    (CASELESS, rb"(\w)(.)(*scs:(1)\2)", 0, b"xX-"),
+    (UTF | CASELESS, rb"(\w)(.)(*scs:(1)\2)", 0, b"xX-"),
     # Pattern conversion, with the extra unit of a negative class.
     ("V", GLOB_NO_WILD_SEPARATOR, b"[!a]", ord("/"), ord("\\")),
     ("V", GLOB, b"**/a[.-0]*", ord("/"), ord("\\")),

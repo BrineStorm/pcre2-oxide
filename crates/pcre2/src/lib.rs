@@ -68,6 +68,10 @@
 //! on any machine, and [`Regex::until`] lets another thread end a search.
 //! A long search looks at them again and again while it runs.
 //!
+//! [`RegexBuilder::failure_memory`] makes many of the slow patterns fast.
+//! A search then remembers the places where the rest of the pattern failed
+//! and does not try them again.
+//!
 //! # Speed
 //!
 //! The engine is spread over many functions, and the compiler inlines them

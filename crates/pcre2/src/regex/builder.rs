@@ -22,6 +22,7 @@ pub struct RegexBuilder {
     depth_limit: Option<u32>,
     heap_limit: Option<u32>,
     work_limit: Option<u64>,
+    failure_memory: u32,
     timeout: Option<Duration>,
     callout: Option<CalloutHook>,
 }
@@ -71,6 +72,7 @@ impl RegexBuilder {
         let limits = [self.match_limit, self.depth_limit, self.heap_limit];
         let custom = limits.iter().any(Option::is_some)
             || self.work_limit.is_some()
+            || self.failure_memory != 0
             || self.timeout.is_some()
             || self.callout.is_some();
         let limits = custom.then(|| {
@@ -87,6 +89,7 @@ impl RegexBuilder {
             if let Some(limit) = self.work_limit {
                 context.set_work_limit(limit);
             }
+            context.set_failure_memory(self.failure_memory);
             if let Some(CalloutHook(callout)) = &self.callout {
                 context.set_callout(Some(Arc::clone(callout)));
             }
@@ -225,6 +228,34 @@ impl RegexBuilder {
     /// ```
     pub fn work_limit(&mut self, limit: u64) -> &mut RegexBuilder {
         self.work_limit = Some(limit);
+        self
+    }
+
+    /// Lets a search remember the places from which the rest of the pattern
+    /// failed, in up to `limit` kibibytes. A pattern such as `(?:a|a)+b` then
+    /// takes at most time that grows with the square of the subject, where
+    /// PCRE2 takes time that doubles with each character and ends at its
+    /// match limit. The result of a search stays the same. 0 turns the
+    /// memory off, which is the default.
+    ///
+    /// A search uses the memory after some thousands of steps of
+    /// backtracking at one start position, so others do not pay for it. When
+    /// the memory is full, it starts again empty.
+    ///
+    /// The memory has no effect on a pattern with a back reference, a call
+    /// of a group, a condition, a verb, a callout, a script run, `\K`, a
+    /// lookaround that is not atomic or a lookbehind of varying length. A
+    /// [`timeout`](RegexBuilder::timeout) stops those.
+    ///
+    /// ```
+    /// use pcre2_oxide::RegexBuilder;
+    ///
+    /// let regex = RegexBuilder::new().failure_memory(1024).build("(?:a|a)+b").unwrap();
+    /// let subject = [&b"a".repeat(5_000)[..], b"-b"].concat();
+    /// assert!(!regex.is_match(&subject).unwrap());
+    /// ```
+    pub fn failure_memory(&mut self, limit: u32) -> &mut RegexBuilder {
+        self.failure_memory = limit;
         self
     }
 

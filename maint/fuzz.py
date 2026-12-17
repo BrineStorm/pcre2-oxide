@@ -363,6 +363,11 @@ def random_rich(rng, width):
     broken = utf and rng.random() < 0.4
     if broken:
         copts |= MATCH_INVALID_UTF
+        if mopts & 0x20 and "(*scs:" in text:
+            # After a hard partial match in a scanned substring the original
+            # keeps the end of the substring for the later fragments, which
+            # STATUS.md lists among the deliberate differences.
+            mopts = mopts & ~0x20 | 0x10
     if width == 8:
         pattern = list(text.encode("utf-8"))
         if broken:

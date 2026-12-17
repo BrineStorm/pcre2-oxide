@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use pcre2_oxide::raw::{
     compile, dfa_match, match_pattern, substitute, MatchContext, MatchData, PCRE2_CASELESS,
-    PCRE2_MATCH_INVALID_UTF, PCRE2_NO_UTF_CHECK, PCRE2_SUBSTITUTE_GLOBAL, PCRE2_UTF,
+    PCRE2_ERROR_NOMATCH, PCRE2_ERROR_PARTIAL, PCRE2_MATCH_INVALID_UTF, PCRE2_NO_UTF_CHECK,
+    PCRE2_PARTIAL_HARD, PCRE2_SUBSTITUTE_GLOBAL, PCRE2_UTF,
 };
 use pcre2_oxide::RegexBuilder;
 
@@ -117,6 +118,23 @@ fn check_broken_promises<U: pcre2_oxide::raw::CodeUnit>(widen: Widen<U>, bad: &[
 fn unchecked_invalid_utf_stays_inside_of_the_subject() {
     check_broken_promises(to_8, &[0x80, 0xc3, 0xe2, 0xf4, 0xfd, 0xff]);
     check_broken_promises(to_16, &[0xd800, 0xdc00, 0xdbff, 0xdfff]);
+}
+
+/// A partial match inside a scan of a substring in a fragment of valid UTF
+/// leaves the end of the subject where it is for the later fragments.
+#[test]
+fn a_scanned_substring_keeps_the_end_of_a_broken_subject() {
+    let pattern = br"(?:(a)(*scs:(1)ax)|c)\z";
+    let code = compile(pattern, PCRE2_MATCH_INVALID_UTF, None).expect("a valid pattern");
+    let mut data = MatchData::from_pattern(&code);
+    for (subject, rc) in [
+        (&b"a\xffcd"[..], PCRE2_ERROR_NOMATCH),
+        (b"\xffcd", PCRE2_ERROR_NOMATCH),
+        (b"a\xffc", PCRE2_ERROR_PARTIAL),
+    ] {
+        let found = match_pattern(&code, subject, 0, PCRE2_PARTIAL_HARD, &mut data, None);
+        assert_eq!(found, rc, "{subject:?}");
+    }
 }
 
 /// Only the crates of the C interface can have `unsafe` code, and no crate

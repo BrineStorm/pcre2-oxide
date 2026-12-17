@@ -19,10 +19,11 @@ use crate::newline::{Newline, NLTYPE_FIXED};
 use crate::r#match::PARTIAL_STREAM;
 use crate::reader;
 
+use super::failures::Failures;
 use super::frame::{first_frame, first_place, unset_captures};
 pub(crate) use super::frame::{FrameMut, Stack, HEADER_WORDS};
 use super::hot::TryStart;
-use super::work::Work;
+use super::work::{Work, UNITS_PER_WORK};
 pub(crate) use crate::match_data::{Frames, Results};
 
 /// The results of `match()` and of its inner steps. The negative ones pass
@@ -321,6 +322,8 @@ pub(crate) struct Matcher<'a, U: CodeUnit, D: Frames + Results<U>> {
     pub callout_result: Option<(i32, usize)>,
     /// The work of a match with a budget or a function to stop it.
     pub work: Option<&'a mut Work<'a>>,
+    /// The places that failed, for a match that uses them.
+    pub failures: Option<&'a mut Failures>,
 }
 
 impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
@@ -838,7 +841,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                         self.mb.callout_flags |= PCRE2_CALLOUT_BACKTRACK;
                         resume = Some(rrc);
                         if f < self.mb.look_below {
-                            if let Err(rc) = self.went_back(f) {
+                            if let Err(rc) = self.went_back(f, back_frame, rrc) {
                                 return rc;
                             }
                         }
@@ -855,7 +858,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
             // The rest needs the buffer in one piece.
             match self.between_views(frames, f, whole) {
-                Ok(next) => f = next,
+                Ok(Some(next)) => f = next,
+                // The new frame fails without being made.
+                Ok(None) => resume = Some(MATCH_NOMATCH),
                 Err(rc) => return rc,
             }
         }
@@ -925,25 +930,31 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     }
 
     /// Does what the opcodes cannot do on a view of one frame, with the
-    /// buffer in one piece, and gives the frame that goes on. It is a
-    /// function of its own so that the loop of the engine stays free of
-    /// its code.
+    /// buffer in one piece, and gives the frame that goes on, or `None`
+    /// when the new frame would fail as an earlier one at its place did.
+    /// It is a function of its own so that the loop of the engine stays
+    /// free of its code.
     #[inline(never)]
     fn between_views(
         &mut self,
         frames: &mut D::Buffer,
         f: usize,
         whole: Whole,
-    ) -> Result<usize, i32> {
+    ) -> Result<Option<usize>, i32> {
         match whole {
             // The room is made where the new frame goes, after the
             // places of the groups that the current one runs in place.
             Whole::Recurse => {
-                let extra = match Stack::at(frames.ready_mut(), f, self.frame_words) {
-                    Some(st) => st.fr().extra() as usize,
-                    None => return Err(PCRE2_ERROR_INTERNAL),
+                let Some(st) = Stack::at(frames.ready_mut(), f, self.frame_words) else {
+                    return Err(PCRE2_ERROR_INTERNAL);
                 };
+                let extra = st.fr().extra() as usize;
                 let n = f + self.frame_words + extra;
+                if self.failures.is_some() && self.failed_before(&st, n, self.rmatch) {
+                    // A repeat can come to many such places in a row.
+                    self.passed_in_repeat(UNITS_PER_WORK)?;
+                    return Ok(None);
+                }
                 if n >= self.frames_ready {
                     self.make_room(frames, n)?;
                 }
@@ -959,13 +970,13 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 } else {
                     self.recurse_after(&mut st, extra, self.rmatch)?;
                 }
-                Ok(n)
+                Ok(Some(n))
             }
             // The opcode that asked comes again and finds the result.
             Whole::Callout => {
                 let result = self.do_callout(frames.ready_mut(), f, self.callout_at);
                 self.callout_result = Some(result);
-                Ok(f)
+                Ok(Some(f))
             }
         }
     }

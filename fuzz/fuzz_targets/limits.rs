@@ -1,6 +1,8 @@
-// Searches with a work limit and with a function that stops the search. They
-// are additions of the port. A limit gives the result of the search without
-// it or the error for the limit, and it never gives another result.
+// Searches with a work limit, with a function that stops the search and with
+// a memory of failures. They are additions of the port. A limit gives the
+// result of the search without it or the error for the limit, and it never
+// gives another result. The memory only lets a search go further before it
+// comes to a limit.
 
 #![no_main]
 
@@ -13,10 +15,11 @@ use common::Input;
 use libfuzzer_sys::fuzz_target;
 use pcre2_oxide::raw::{
     compile, dfa_match, match_pattern, substitute, CodeUnit, MatchContext, MatchData,
-    PCRE2_ERROR_PARTIAL, PCRE2_ERROR_TIMEOUT, PCRE2_ERROR_WORKLIMIT, PCRE2_SUBSTITUTE_EXTENDED,
-    PCRE2_SUBSTITUTE_GLOBAL, PCRE2_SUBSTITUTE_LITERAL, PCRE2_SUBSTITUTE_MATCHED,
-    PCRE2_SUBSTITUTE_OVERFLOW_LENGTH, PCRE2_SUBSTITUTE_REPLACEMENT_ONLY,
-    PCRE2_SUBSTITUTE_UNKNOWN_UNSET, PCRE2_SUBSTITUTE_UNSET_EMPTY,
+    PCRE2_ERROR_DEPTHLIMIT, PCRE2_ERROR_HEAPLIMIT, PCRE2_ERROR_MATCHLIMIT, PCRE2_ERROR_PARTIAL,
+    PCRE2_ERROR_TIMEOUT, PCRE2_ERROR_WORKLIMIT, PCRE2_SUBSTITUTE_EXTENDED, PCRE2_SUBSTITUTE_GLOBAL,
+    PCRE2_SUBSTITUTE_LITERAL, PCRE2_SUBSTITUTE_MATCHED, PCRE2_SUBSTITUTE_OVERFLOW_LENGTH,
+    PCRE2_SUBSTITUTE_REPLACEMENT_ONLY, PCRE2_SUBSTITUTE_UNKNOWN_UNSET,
+    PCRE2_SUBSTITUTE_UNSET_EMPTY,
 };
 
 const SUBSTITUTE_OPTIONS: u32 = PCRE2_SUBSTITUTE_GLOBAL
@@ -40,15 +43,39 @@ fn found<U: CodeUnit>(rc: i32, data: &MatchData<U>) -> Found<U> {
 }
 
 fn check<U: CodeUnit>(input: &Input<'_>, mut run: impl FnMut(&MatchContext<U>) -> Found<U>) {
+    let plain = check_stops(input, 0, &mut run);
+    // A small memory also gets full.
+    let kibibytes = 1 + u32::from(input.callout) % 5;
+    let remembered = check_stops(input, kibibytes, &mut run);
+    let limits = [
+        PCRE2_ERROR_MATCHLIMIT,
+        PCRE2_ERROR_DEPTHLIMIT,
+        PCRE2_ERROR_HEAPLIMIT,
+        PCRE2_ERROR_WORKLIMIT,
+    ];
+    assert!(
+        plain == remembered || limits.contains(&plain.0),
+        "{remembered:?} with {kibibytes} KiB, plain {plain:?}"
+    );
+}
+
+/// Compares the stopped searches with the plain one and gives its result.
+fn check_stops<U: CodeUnit>(
+    input: &Input<'_>,
+    kibibytes: u32,
+    run: &mut impl FnMut(&MatchContext<U>) -> Found<U>,
+) -> Found<U> {
     let context = || {
         let mut context = input.context();
         // Each search runs many times.
         context.set_match_limit(2_000);
+        context.set_failure_memory(kibibytes);
+        context.set_failure_memory_start(0);
         context
     };
     let plain = run(&context());
     if plain.0 == PCRE2_ERROR_WORKLIMIT {
-        return;
+        return plain;
     }
     let mut stops = |limit| {
         let mut context = context();
@@ -98,6 +125,7 @@ fn check<U: CodeUnit>(input: &Input<'_>, mut run: impl FnMut(&MatchContext<U>) -
         assert_eq!((result.0, stopped), (PCRE2_ERROR_TIMEOUT, calls));
     }
     assert_eq!(run(&context()), plain, "after the stopped searches");
+    plain
 }
 
 fn run<U: CodeUnit>(input: &Input<'_>) {

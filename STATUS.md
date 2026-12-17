@@ -38,7 +38,8 @@ those of a build for Windows, and the sizes of match contexts there are those of
   compile with options and limits, find the first match from any offset and give its groups
   by number and by name. `RegexBuilder::callout` sets a callout function for all searches of
   the pattern. `RegexBuilder::timeout`, `RegexBuilder::work_limit` and `Regex::until` end a
-  long search. `Regex::work` measures a search in the units of that limit. `find_iter` and
+  long search. `RegexBuilder::failure_memory` remembers failed places, see `match/failures.rs`.
+  `Regex::work` measures a search in the units of that limit. `find_iter` and
   `captures_iter` give the matches of a global search of the original, and `split` gives the
   parts between them. `stream` and `find_reader` find the same matches in a text that comes in
   parts. Patterns can be bytes that are no UTF-8, and a function can make the replacement.
@@ -84,7 +85,8 @@ those of a build for Windows, and the sizes of match contexts there are those of
 - `coverage.yml` measures once a week which lines and branches the tests reach.
 - `crates/pcre2test/tests/extras/` tests what the port adds to PCRE2. On the patterns and
   subjects of the original, a search with a work limit or a function that stops it gives the
-  plain result or its own error, in every width. The port is also compared with itself there.
+  plain result or its own error, in every width, and the memory of failures changes no match.
+  The port is also compared with itself there.
   A pattern finds the same with and without its optimizations, and the iterators give the
   matches of a loop of searches.
 - `fuzz/` has libFuzzer targets for compilation, both matchers, substitution, stopped
@@ -155,6 +157,10 @@ check the fixes.
   original leaves them as the memory had them.
 - With `PCRE2_NO_UTF_CHECK` on a subject that is not valid UTF, a character that runs past
   the end of the subject stops there. The original reads on past it.
+- With `PCRE2_MATCH_INVALID_UTF` and a hard partial match, the original can keep the end of a
+  scanned substring as the end of the subject after a fragment of valid UTF. In a later
+  fragment `\z` and `$` then match before the end, and `/(?:(a)(*scs:(1)ax)|c)\z/` gives a
+  partial match in `a\xffcd`. The port gives no match there.
 - `pcre2_get_ovector_count()`, `pcre2_get_ovector_pointer()`, `pcre2_get_startchar()`,
   `pcre2_get_match_data_heapframes_size()` and `pcre2_next_match()` of the C interface
   accept a NULL match data and return zero or NULL. The original reads through the

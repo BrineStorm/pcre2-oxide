@@ -247,7 +247,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         // `run()` counts without a look at the work.
         work.check(3)?;
         work.spent += 1;
-        self.mb.count_stop = work.stop(self.mb.match_limit);
+        self.set_count_stop();
         Ok(())
     }
 
@@ -264,21 +264,43 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         if let Some(work) = &mut self.work {
             work.settle(count, &mut self.mb.pass_room);
             work.check(1)?;
-            self.mb.count_stop = work.stop(self.mb.match_limit);
         }
+        self.use_failures();
+        self.set_count_stop();
         Ok(())
     }
 
+    /// Sets the count of frames at which the match looks at its work or at
+    /// its memory of failures.
+    fn set_count_stop(&mut self) {
+        let mut stop = self.mb.match_limit;
+        if let Some(work) = &self.work {
+            stop = work.stop(stop);
+        }
+        if let Some(failures) = &self.failures {
+            stop = stop.min(failures.stop());
+        }
+        self.mb.count_stop = stop;
+    }
+
     /// Looks at the work when the match went back over many frames, or went
-    /// back after a long pass.
+    /// back after a long pass. A match that uses its memory of failures
+    /// comes here from each frame that returns, which is `back_frame`
+    /// words after `f` and gives `rrc`.
     #[cold]
     #[inline(never)]
-    pub(super) fn went_back(&mut self, f: usize) -> Result<(), i32> {
+    pub(super) fn went_back(&mut self, f: usize, back_frame: usize, rrc: i32) -> Result<(), i32> {
+        if self.failures.is_some() {
+            self.returned(f + back_frame, f, rrc);
+            if !self.looks_below(f) {
+                return Ok(());
+            }
+        }
         if let Some(work) = &mut self.work {
             work.settle(self.mb.match_call_count, &mut self.mb.pass_room);
             // The way back is no work for the budget, but it takes time.
             work.look()?;
-            self.mb.count_stop = work.stop(self.mb.match_limit);
+            self.set_count_stop();
         }
         self.look_from(f);
         Ok(())
@@ -287,7 +309,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Sets the next look on the way back from the frame at `f`.
     pub(super) fn look_from(&mut self, f: usize) {
         if let Some(work) = &self.work {
-            self.mb.look_below = f.saturating_sub(work.stride as usize * self.frame_words);
+            self.set_look_below(f.saturating_sub(work.stride as usize * self.frame_words));
         }
     }
 
@@ -318,11 +340,11 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             return;
         };
         work.settle(self.mb.match_call_count, &mut self.mb.pass_room);
-        self.mb.count_stop = work.stop(self.mb.match_limit);
         // A match that goes back makes no new frame that would look.
         if work.spent > work.next {
-            self.mb.look_below = usize::MAX;
+            self.set_look_below(usize::MAX);
         }
+        self.set_count_stop();
     }
 
     /// `passed()` for one of the passes of a repeat, which can have any
@@ -333,7 +355,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             self.passed_step();
             if let Some(work) = &mut self.work {
                 work.check(0)?;
-                self.mb.count_stop = work.stop(self.mb.match_limit);
+                self.set_count_stop();
             }
         }
         Ok(())

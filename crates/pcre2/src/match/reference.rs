@@ -75,6 +75,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let mut p = ovector[offset].whole();
         let end_ref = ovector[offset + 1].whole();
         let end = self.mb.end_subject;
+        // In a scan of a substring `end` is the end of the substring. The
+        // group can lie after it, up to the end of the subject.
+        let group_end = self.subject.len();
         // After \C in UTF mode a group can end before it starts. A caseless
         // reference to it in UTF or UCP mode compares nothing, and any other
         // never matches.
@@ -101,7 +104,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                         if eptr >= end {
                             break 'compare Some(Reference::Partial);
                         }
-                        if p >= end {
+                        if p >= group_end {
                             break 'compare Some(Reference::NoMatch);
                         }
                         let (c, d) = (self.subject[p].to_u32(), self.subject[eptr].to_u32());
@@ -117,7 +120,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                     if eptr >= end {
                         break 'compare Some(Reference::Partial);
                     }
-                    if p >= end || self.subject[p] != self.subject[eptr] {
+                    if p >= group_end || self.subject[p] != self.subject[eptr] {
                         break 'compare Some(Reference::NoMatch);
                     }
                     p += 1;
