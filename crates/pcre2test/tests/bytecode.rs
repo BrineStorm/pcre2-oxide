@@ -92,11 +92,13 @@ fn compare_with(file: &str, extra: u32) {
 }
 
 #[test]
+#[cfg_attr(target_endian = "big", ignore = "the record has little-endian code")]
 fn code_is_the_code_of_the_original() {
     compare_with("tests/original_code.txt", PLAIN);
 }
 
 #[test]
+#[cfg_attr(target_endian = "big", ignore = "the record has little-endian code")]
 fn possessified_code_is_the_code_of_the_original() {
     compare_with(
         "tests/original_possess.txt",

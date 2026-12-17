@@ -117,6 +117,7 @@ fn limited(code: &Code, subject: &[u8], match_limit: u32, depth_limit: u32) -> (
 }
 
 #[test]
+#[cfg_attr(target_endian = "big", ignore = "the record has little-endian code")]
 fn matches_are_the_matches_of_the_original() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let text = std::fs::read_to_string(root.join("tests/original_match.txt"))
@@ -226,6 +227,7 @@ fn global(code: &Code, subject: &[u8]) -> Vec<Result<(usize, usize), i32>> {
 }
 
 #[test]
+#[cfg_attr(target_endian = "big", ignore = "the record has little-endian code")]
 fn find_iter_gives_the_matches_of_a_global_search() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let text = std::fs::read_to_string(root.join("tests/original_match.txt"))

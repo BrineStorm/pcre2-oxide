@@ -62,7 +62,9 @@ jobs:
       CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: true
       CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: true
       CARGO_TARGET_S390X_UNKNOWN_LINUX_GNU_LINKER: s390x-linux-gnu-gcc
-      CARGO_TARGET_S390X_UNKNOWN_LINUX_GNU_RUNNER: qemu-s390x -L /usr/s390x-linux-gnu
+      CARGO_TARGET_S390X_UNKNOWN_LINUX_GNU_RUNNER: qemu-s390x
+      # The programs that the tests start need the libraries too.
+      QEMU_LD_PREFIX: /usr/s390x-linux-gnu
     steps:
       - uses: actions/checkout@v4
       - name: Clone the original

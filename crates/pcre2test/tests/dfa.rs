@@ -64,6 +64,7 @@ fn limited(code: &Code, subject: &[u8], limits: [u32; 3]) -> (i32, String) {
 }
 
 #[test]
+#[cfg_attr(target_endian = "big", ignore = "the record has little-endian code")]
 fn dfa_matches_are_the_matches_of_the_original() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let text = std::fs::read_to_string(root.join("tests/original_dfa.txt"))
