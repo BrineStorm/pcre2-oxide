@@ -11,6 +11,7 @@ use crate::code_unit::{back_char, get_char_inc, get_char_len};
 use crate::consts::*;
 use crate::internal::*;
 use crate::newline::NLTYPE_FIXED;
+use crate::r#match::PARTIAL_STREAM;
 use crate::xclass::{is_hspace, is_vspace};
 
 impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
@@ -270,6 +271,10 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             }
             OP_EODN => return self.newline_or_end(st),
             OP_CIRCM => {
+                // More of a stream may follow the newline at its end.
+                if self.mb.partial == PARTIAL_STREAM && eptr == self.mb.end_subject {
+                    self.hit_end()?;
+                }
                 // After a newline, unless it ends the subject.
                 if moptions & PCRE2_NOTBOL != 0 && eptr == 0 {
                     false

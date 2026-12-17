@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     match_error, replace, whole, CaptureLocations, CaptureMatches, Captures, Error, ErrorKind,
-    Match, Matches, Regex, Split, SplitN,
+    Match, Matches, Regex, Split, SplitN, Stream, StreamReader,
 };
 use crate::consts::*;
 use crate::context::MatchSettings;
@@ -223,6 +223,18 @@ impl<'r> Until<'r> {
     /// [`find_iter`](Until::find_iter).
     pub fn captures_iter<'s>(self, subject: &'s [u8]) -> CaptureMatches<'r, 's> {
         CaptureMatches::new(self, subject)
+    }
+
+    /// [`Regex::stream`] until the stop. The stop ends the search that
+    /// follows it.
+    pub fn stream(self) -> Stream<'r> {
+        Stream::new(self)
+    }
+
+    /// [`Regex::find_reader`] until the stop, which is looked at in each
+    /// search. A read that waits goes on.
+    pub fn find_reader<R: std::io::Read>(self, reader: R) -> StreamReader<'r, R> {
+        StreamReader::new(self.stream(), reader)
     }
 
     /// [`Regex::split`] until the stop, as [`find_iter`](Until::find_iter).

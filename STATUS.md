@@ -34,13 +34,14 @@ those of a build for Windows, and the sizes of match contexts there are those of
   and the workspace needs Rust 1.97 or newer. `Error` gives the number, the offset and the
   message of the original, with `Display` and `std::error::Error`. `Regex` and `RegexBuilder`
   compile with options and limits, find the first match from any offset and give its groups
-  by number and by name. `RegexBuilder::callout` sets a callout function for all searches of the pattern.
-  `RegexBuilder::timeout`, `RegexBuilder::work_limit` and `Regex::until` end a long search.
-  `Regex::work` measures a search in the units of that limit.
-  `find_iter` and `captures_iter` give the matches of a global search
-  of the original, and `split` gives the parts between them. Patterns can be bytes that are no
-  UTF-8, and a function can make the replacement. `replace` and `replace_all` give the subject itself when nothing matches,
-  and `substitute` takes the raw options.
+  by number and by name. `RegexBuilder::callout` sets a callout function for all searches of
+  the pattern. `RegexBuilder::timeout`, `RegexBuilder::work_limit` and `Regex::until` end a
+  long search. `Regex::work` measures a search in the units of that limit. `find_iter` and
+  `captures_iter` give the matches of a global search of the original, and `split` gives the
+  parts between them. `stream` and `find_reader` find the same matches in a text that comes in
+  parts. Patterns can be bytes that are no UTF-8, and a function can make the replacement.
+  `replace` and `replace_all` give the subject itself when nothing matches, and `substitute`
+  takes the raw options.
 - The documentation of the core has examples on its front page, on `raw` and on the methods
   of `Regex`, and the doctests of both crates run. `examples/basic.rs` shows a search with
   named groups and a replacement.

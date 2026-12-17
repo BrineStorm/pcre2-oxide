@@ -21,6 +21,10 @@ The port gives the results of PCRE2 10.50. This file lists what it has beyond th
   by name, replacement and errors with the numbers and offsets of PCRE2.
 - A subject can be split at the matches, and a Rust function can make the replacement of each
   match.
+- A text can be searched while it comes in, from a reader or part by part. The matches are the
+  ones of the whole text, and the search keeps only the text that it still needs. With the
+  partial matches of the original the caller has to join the parts, and some patterns give
+  other results, as `pcre2partial` explains.
 - A callout can be a Rust closure.
 - A search can have a timeout, and another thread can stop it while it runs. In the original
   the caller has to do this in a callout.

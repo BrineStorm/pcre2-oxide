@@ -12,7 +12,7 @@ use crate::match_data::Results;
 
 /// Moves an offset on by one character, and past a CRLF when CRLF can be a
 /// newline. The offset is before the end of the subject.
-fn bumpalong<U: CodeUnit>(re: RealCode<'_, U>, subject: &[U], offset: usize) -> usize {
+pub(crate) fn bumpalong<U: CodeUnit>(re: RealCode<'_, U>, subject: &[U], offset: usize) -> usize {
     let unit = |at: usize| subject.get(at).map(|unit| unit.to_u32());
     if unit(offset) == Some(0x0d) && unit(offset + 1) == Some(0x0a) {
         let newline = u32::from(re.newline_convention);

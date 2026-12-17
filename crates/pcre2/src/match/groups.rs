@@ -8,6 +8,7 @@ use super::work::UNITS_PER_GROUP;
 use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::internal::*;
+use crate::r#match::PARTIAL_STREAM;
 use crate::reader;
 
 impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
@@ -156,6 +157,11 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 return FAIL;
             }
             return Err(Stop::Exit(MATCH_NOMATCH));
+        }
+        if self.mb.partial == PARTIAL_STREAM
+            && (moptions | self.mb.poptions) & PCRE2_ENDANCHORED != 0
+        {
+            self.hit_end()?;
         }
 
         // `\K` in a lookaround that a recursion reaches can move the start

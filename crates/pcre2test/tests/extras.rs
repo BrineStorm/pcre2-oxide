@@ -6,4 +6,5 @@ mod corpus;
 mod promises;
 mod regex;
 mod same;
+mod stream;
 mod times;

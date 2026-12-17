@@ -191,6 +191,25 @@ pub struct GlobalSearch {
     error: Option<UtfError>,
     /// The work so far.
     pub(crate) tally: Tally,
+    /// The subject is the part of a stream that came so far. Then
+    /// `PCRE2_PARTIAL_HARD` gives `PCRE2_ERROR_PARTIAL` wherever the text
+    /// after the end could change the result.
+    pub(crate) stream: Option<StreamPart>,
+    /// A search of a part of a stream had no match for the reason that no
+    /// later start can have one either, whatever the rest of the stream is.
+    pub(crate) over: bool,
+    /// A search had no match and the subject ended with invalid UTF.
+    pub(crate) bad_end: bool,
+}
+
+/// The place of a search in the part of a stream that is its subject.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StreamPart {
+    /// Where the search began, which is before the start offset after a
+    /// search of a shorter part. It is zero for a place before the subject.
+    pub origin: usize,
+    /// The first character that a lookbehind may look at.
+    pub check_from: usize,
 }
 
 impl GlobalSearch {
@@ -308,14 +327,24 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     let allow_invalid = re.overall_options & PCRE2_MATCH_INVALID_UTF != 0;
     let ucp = re.overall_options & PCRE2_UCP != 0;
 
+    let stream = scan.stream;
     let partial = if options & PCRE2_PARTIAL_HARD != 0 {
-        2
+        // The value for a stream ends a match at more places than a hard
+        // partial match of the original.
+        if stream.is_some() {
+            PARTIAL_STREAM
+        } else {
+            2
+        }
     } else if options & PCRE2_PARTIAL_SOFT != 0 {
         1
     } else {
         0
     };
-    if partial != 0 && (re.overall_options | options) & PCRE2_ENDANCHORED != 0 {
+    if partial != 0
+        && partial != PARTIAL_STREAM
+        && (re.overall_options | options) & PCRE2_ENDANCHORED != 0
+    {
         return Err(PCRE2_ERROR_BADOPTION);
     }
 
@@ -358,7 +387,9 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             });
         }
         check_subject = start_match;
-        if !skipped_bad_start {
+        if let Some(part) = stream {
+            check_subject = part.check_from.min(start_match);
+        } else if !skipped_bad_start {
             for _ in 0..re.max_lookbehind {
                 if check_subject == 0 {
                     break;
@@ -383,6 +414,10 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             end_subject = true_end_subject;
         }
     }
+
+    // A search that goes on in a longer part of a stream keeps its place of
+    // `\G`, and its first start is not the first one of the search.
+    let origin = stream.map_or(start_offset, |part| part.origin);
 
     let anchored = (re.overall_options | options) & PCRE2_ANCHORED != 0;
     let firstline = !anchored && re.overall_options & PCRE2_FIRSTLINE != 0;
@@ -470,9 +505,11 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             match_call_count: 0,
             hitend: false,
             hasthen: re.flags & PCRE2_HASTHEN != 0,
-            allowemptypartial: re.max_lookbehind > 0 || re.flags & PCRE2_MATCH_EMPTY != 0,
+            allowemptypartial: re.max_lookbehind > 0
+                || re.flags & PCRE2_MATCH_EMPTY != 0
+                || partial == PARTIAL_STREAM,
             allowlookaroundbsk: re.extra_options & PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK != 0,
-            start_offset,
+            start_offset: origin,
             end_offset_top: 0,
             partial,
             bsr_convention: re.bsr_convention,
@@ -540,6 +577,17 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         start_partial = None;
         match_partial = None;
         matcher.mb.hitend = false;
+        // Only the last fragment of a part of a stream can go on after its
+        // end.
+        let mut partial = partial;
+        if partial == PARTIAL_STREAM {
+            if end_subject != true_end_subject {
+                partial = 0;
+            }
+            matcher.mb.partial = partial;
+            scan.over = false;
+            scan.bad_end = false;
+        }
         // The optimizations of the start read the kind of the newline and
         // the length of a fixed one, which a match does not change.
         let at = StartSubject {
@@ -567,9 +615,10 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
                         matcher.passed(end - start_match);
                     }
                 }
-                match units.skip(&at, start_match, start_offset, anchored, end) {
+                match units.skip(&at, start_match, origin, anchored, end) {
                     Some(next) => start_match = next,
                     None => {
+                        scan.over = start_match < end_subject;
                         rc = MATCH_NOMATCH;
                         break;
                     }
@@ -627,6 +676,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
                 }
                 // (*COMMIT) stops the advance of the start.
                 MATCH_COMMIT => {
+                    scan.over = true;
                     rc = MATCH_NOMATCH;
                     break;
                 }
@@ -641,17 +691,19 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
 
             // With PCRE2_FIRSTLINE a match must start in the first line.
             if firstline && matcher.is_newline(start_match) {
+                scan.over = true;
                 break;
             }
             start_match = new_start_match;
             if anchored || start_match > end_subject {
+                scan.over = anchored;
                 break;
             }
 
             // A start after CR goes past the LF of a CRLF, unless the pattern
             // has an explicit CR or LF.
             let nl = matcher.mb.newline;
-            if start_match > start_offset
+            if start_match > origin
                 && subject[start_match - 1].to_u32() == 0x0d
                 && start_match < end_subject
                 && subject[start_match].to_u32() == 0x0a
@@ -674,6 +726,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
                 if start_match >= true_end_subject {
                     rc = MATCH_NOMATCH;
                     match_partial = None;
+                    scan.bad_end = true;
                     break 'fragments;
                 }
                 matcher.mb.check_subject = start_match;
@@ -750,6 +803,9 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     data.set(&outcome);
     Ok(outcome.rc)
 }
+
+/// `MatchBlock::partial` for the part of a stream that came so far.
+pub(crate) const PARTIAL_STREAM: u16 = 3;
 
 /// What the optimizations of the start read from a match: the header of
 /// the pattern, the subject with its end for this match, and the settings

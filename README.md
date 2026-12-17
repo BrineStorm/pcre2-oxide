@@ -56,6 +56,7 @@ fn main() -> Result<(), pcre2_oxide::Error> {
 ## Scope
 
 - `Regex` and `RegexBuilder` for subjects of bytes, with iterators and replacement.
+- A search of files larger than memory and of text that comes in parts.
 - Timeouts, a limit on the steps of a search and searches that another thread can stop, for
   patterns from users. The compilation of a pattern has no time limit.
 - Most of the API of `pcre2.h` in safe Rust in the module `raw`, for code units of 8, 16

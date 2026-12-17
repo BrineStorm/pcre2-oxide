@@ -121,7 +121,7 @@ impl CaptureLocations {
     /// The number of the group named `name` that took part in the match.
     /// When several groups share the name it is the first of them that is
     /// set, as in pcre2_substring.c, pcre2_substring_get_byname().
-    fn number(&self, name: &str) -> Option<usize> {
+    pub(super) fn number(&self, name: &str) -> Option<usize> {
         let (first, last) = substring_nametable_scan(&*self.code, name.as_bytes()).ok()?;
         let table = NameTable::of(self.code.real_code());
         table

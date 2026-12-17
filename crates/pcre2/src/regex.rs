@@ -9,6 +9,7 @@ mod pool;
 mod replace;
 mod split;
 mod stop;
+mod stream;
 #[cfg(test)]
 mod tests;
 
@@ -25,6 +26,7 @@ pub use error::{Error, ErrorKind};
 pub use iter::{CaptureMatches, Matches};
 pub use split::{Split, SplitN};
 pub use stop::{Stop, Until};
+pub use stream::{Stream, StreamMatch, StreamReader};
 
 use crate::compile::Code;
 use crate::consts::*;
@@ -556,6 +558,52 @@ impl Regex {
             regex: self,
             stop: Some(stop),
         }
+    }
+
+    /// Starts a search of a text that comes in parts, such as the packets of
+    /// a connection. It finds the matches of [`find_iter`](Regex::find_iter)
+    /// in the whole text, also the ones that begin in one part and end in
+    /// another.
+    ///
+    /// ```
+    /// use pcre2_oxide::Regex;
+    ///
+    /// let number = Regex::new(r"\d+").unwrap();
+    /// let mut stream = number.stream();
+    /// stream.push(b"7 and 12");
+    /// assert_eq!(stream.next_match().unwrap().unwrap().as_bytes(), b"7");
+    /// // The number may go on in the next part.
+    /// assert!(stream.next_match().unwrap().is_none());
+    /// stream.push(b"34 and 5");
+    /// let found = stream.next_match().unwrap().unwrap();
+    /// assert_eq!((found.start(), found.as_bytes()), (6, &b"1234"[..]));
+    /// stream.finish();
+    /// assert_eq!(stream.next_match().unwrap().unwrap().as_bytes(), b"5");
+    /// assert!(stream.next_match().unwrap().is_none());
+    /// ```
+    pub fn stream(&self) -> Stream<'_> {
+        self.searches().stream()
+    }
+
+    /// Searches the text of a reader, such as a file that is larger than
+    /// memory. The matches are the ones of [`find_iter`](Regex::find_iter)
+    /// in the whole text.
+    ///
+    /// ```
+    /// use pcre2_oxide::Regex;
+    ///
+    /// # fn main() -> std::io::Result<()> {
+    /// let text = std::io::Cursor::new("key=1\nname=2\n");
+    /// let setting = Regex::new(r"(?m)^(\w+)=(\d+)$").unwrap();
+    /// let mut settings = setting.find_reader(text);
+    /// while let Some(line) = settings.next_match()? {
+    ///     println!("{} {:?}", line.start(), line.group(1));
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn find_reader<R: std::io::Read>(&self, reader: R) -> StreamReader<'_, R> {
+        self.searches().find_reader(reader)
     }
 
     /// The searches without a signal.
