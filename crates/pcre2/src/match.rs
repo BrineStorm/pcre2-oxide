@@ -617,8 +617,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             end_subject,
             check_subject: matcher.mb.check_subject,
             utf,
-            partial: partial != 0,
-            part: partial == PARTIAL_STREAM,
+            partial,
             newline,
         };
         let mut line_end = None;
@@ -626,7 +625,9 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             // A scan of a substring puts back the end of the subject when it
             // ends. Taking the end from here as well keeps any way out of a
             // scan from leaving a shorter subject to the next attempt.
-            matcher.mb.set_end(end_subject, true_end_subject);
+            matcher.mb.end_subject = end_subject;
+            matcher.mb.true_end_subject = true_end_subject;
+            debug_assert_eq!(matcher.mb.partial, partial);
             if re.optimization_flags & PCRE2_OPTIM_START_OPTIMIZE != 0 {
                 let mut end = end_subject;
                 if firstline {
@@ -840,10 +841,8 @@ pub(crate) struct StartSubject<'a, U: CodeUnit = u8> {
     /// The start of the part of the subject that is valid UTF.
     pub check_subject: usize,
     pub utf: bool,
-    /// The match is a partial one, soft or hard.
-    pub partial: bool,
-    /// More text can come after the end of the subject.
-    pub part: bool,
+    /// The kind of partial match, as in `MatchBlock`.
+    pub partial: u16,
     pub newline: Newline,
 }
 
@@ -995,7 +994,7 @@ impl<'a> StartUnits<'a> {
                 .map_or(end, |found| start_match + found);
             // A partial match may still begin at the end, as in a
             // lookbehind before the first code unit.
-            if !matcher.partial && start_match >= matcher.end_subject {
+            if matcher.partial == 0 && start_match >= matcher.end_subject {
                 return None;
             }
         } else if self.startline {
@@ -1010,7 +1009,7 @@ impl<'a> StartUnits<'a> {
                     }
                 }
                 // The end of a part of a stream may be inside a line.
-                if matcher.part
+                if matcher.partial == PARTIAL_STREAM
                     && start_match >= matcher.end_subject
                     && !matcher.was_newline(start_match)
                 {
@@ -1033,7 +1032,7 @@ impl<'a> StartUnits<'a> {
             }
             start_match = find_in_map(&subject[start_match..end], bits)
                 .map_or(end, |found| start_match + found);
-            if !matcher.partial && start_match >= matcher.end_subject {
+            if matcher.partial == 0 && start_match >= matcher.end_subject {
                 return None;
             }
         }
@@ -1056,7 +1055,7 @@ impl<'a> StartUnits<'a> {
     ) -> bool {
         self.required.is_some()
             && req_cu_ptr.is_none()
-            && !matcher.partial
+            && matcher.partial == 0
             && !self.may_match(matcher, start_match, false, req_cu_ptr)
     }
 
