@@ -85,6 +85,8 @@ dependencies outside the standard library.
   of the original through `ctypes`.
 - The C programs `pcre2test` and `pcre2grep` of the original pass its test suite on Linux with
   the port as their library.
+- GNU grep, Git, PHP, GLib, nginx and Qt run over 15,000 of their own tests with the port in
+  place of the original. Every test gives the same result with both.
 
 [STATUS.md](STATUS.md) lists the deliberate differences from the original, and
 [IMPROVEMENTS.md](IMPROVEMENTS.md) has what the port adds to it.

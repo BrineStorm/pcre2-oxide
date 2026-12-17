@@ -9,8 +9,6 @@ on:
       files:
         description: The files to change, as globs with a space between them
         default: crates/pcre2/src/match.rs crates/pcre2/src/match/*.rs crates/pcre2/src/substitute.rs crates/pcre2/src/substitute/*.rs
-  push:
-    branches: [mutants]
 
 permissions:
   contents: read
@@ -40,6 +38,9 @@ jobs:
       - name: Change and test
         run: |
           set -f
+          # A change that asks for memory without end fails its test instead of
+          # the machine.
+          ulimit -v 10000000
           files=
           for file in $FILES; do files="$files --file $file"; done
           status=0

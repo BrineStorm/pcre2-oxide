@@ -36,8 +36,10 @@ those of a build for Windows, and the sizes of match contexts there are those of
   compile with options and limits, find the first match from any offset and give its groups
   by number and by name. `RegexBuilder::callout` sets a callout function for all searches of the pattern.
   `RegexBuilder::timeout`, `RegexBuilder::work_limit` and `Regex::until` end a long search.
+  `Regex::work` measures a search in the units of that limit.
   `find_iter` and `captures_iter` give the matches of a global search
-  of the original. `replace` and `replace_all` give the subject itself when nothing matches,
+  of the original, and `split` gives the parts between them. Patterns can be bytes that are no
+  UTF-8, and a function can make the replacement. `replace` and `replace_all` give the subject itself when nothing matches,
   and `substitute` takes the raw options.
 - The documentation of the core has examples on its front page, on `raw` and on the methods
   of `Regex`, and the doctests of both crates run. `examples/basic.rs` shows a search with
@@ -92,6 +94,11 @@ those of a build for Windows, and the sizes of match contexts there are those of
   their library. `maint/shared_libraries.sh` builds the port as the four shared libraries of
   the original for it, with the same names and versions of symbols. RunTest, RunGrepTest and
   `pcre2posix_test` pass in full, and CI runs them with `maint/abi_check.py`.
+- `maint/programs.sh` builds GNU grep, Git, PHP, GLib, nginx and Qt with the original, runs
+  the parts of their tests around PCRE2 with the original and with the port in its place, and
+  compares the results of each test. `programs.yml` does it once a week, and all are the same.
+- `mutants.yml`, started by hand, changes the matcher and substitution in one place at a time
+  and lists the changes that no test notices.
 - `tests/rare/` has patterns for code that the test files do not reach, with the output of a
   live 10.50 in the three widths.
 - The tests of the C interface pass under Miri with both borrow models, with
@@ -107,11 +114,7 @@ Version 0.1.4 of `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and
 `pcre2-oxide-sys-cdylib` is on crates.io, with the tag `v0.1.4` and a release archive of
 `pcre2.dll` and `pcre2grep.exe` on GitHub. It follows PCRE2 10.50.
 
-The plan for tests and fuzzing is below.
-
-1. Programs that use PCRE2, such as GNU grep, Git and PHP, with the port as their library and
-   with their own tests.
-2. Mutation tests of the matcher and of substitution.
+Tests for the changes that the first run of `mutants.yml` lists as missed come next.
 
 Every step ends with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
 `cargo test` and `maint/original_memory.py --check` on the release build of `pcre2.dll`, and
