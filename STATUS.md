@@ -49,7 +49,7 @@ those of a build for Windows, and the sizes of match contexts there are those of
   the licence of Unicode for its tables, and `pcre2grep` the licences of zlib and bzip2 for
   its decoders.
 - `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and `pcre2-oxide-sys-cdylib` 0.1.4
-  are ready to package. The tests that read the original and its corpora do nothing in an
+  are packaged. The tests that read the original and its corpora do nothing in an
   unpacked package. `pcre2grep` and `pcre2test` stay out of crates.io.
 - CI runs fmt, clippy, the tests on Linux and Windows, a build with Rust 1.97, Miri for the C
   interface and `cargo package`. On Linux with the French locale `testinput3` passes in full.
@@ -86,10 +86,28 @@ those of a build for Windows, and the sizes of match contexts there are those of
 
 ## Next
 
-Version 0.1.3 of `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and
-`pcre2-oxide-sys-cdylib` is on crates.io, with the tag `v0.1.3` and a release archive of
-`pcre2.dll` and `pcre2grep.exe` on GitHub. It follows PCRE2 10.50. The next version is 0.1.4,
-which adds timeouts and the cancellation of a search. The queue is empty.
+Version 0.1.4 of `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and
+`pcre2-oxide-sys-cdylib` is on crates.io, with the tag `v0.1.4` and a release archive of
+`pcre2.dll` and `pcre2grep.exe` on GitHub. It follows PCRE2 10.50.
+
+The plan for tests and fuzzing is below, and no step of it has started. The first priority is
+
+1. A report of the code that no test reaches, made with `cargo llvm-cov` in CI.
+2. Nightly runs of `match_fuzz.py`, `group_fuzz.py`, `repeat_fuzz.py`, `lookahead_fuzz.py`,
+   `substitute_fuzz.py` and `used_fuzz.py` from `maint/`, which are run by hand today.
+3. A comparison of the port with itself. A pattern gives the same matches with and without
+   auto-possessification and the optimizations of the start, and the iterators give the
+   matches of a loop of `find_at` calls.
+
+The second priority, if the tests are to grow further, is
+
+4. A first corpus for the libFuzzer targets from the test files of the original, with start
+   offsets, callouts and the widths of 16 and 32 bits.
+5. Mutation tests of the matcher and of substitution.
+
+The generator of `maint/fuzz.py` can grow after the report of step 1. The candidates are start
+offsets, `PCRE2_MATCH_INVALID_UTF`, callouts, `(*scs:`, calls that return groups and very
+large repeat counts.
 
 Every step ends with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
 `cargo test` and `maint/original_memory.py --check` on the release build of `pcre2.dll`, and
