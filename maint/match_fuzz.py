@@ -128,6 +128,7 @@ def main():
                 print("  original", a)
                 print("  port    ", b)
     print(f"{count} cases, {compiled} compiled, {matched} matched, {limited} hit a limit, {differences} differences")
+    sys.exit(1 if differences else 0)
 
 
 if __name__ == "__main__":

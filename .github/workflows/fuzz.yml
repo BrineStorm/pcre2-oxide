@@ -10,7 +10,7 @@ on:
     inputs:
       minutes:
         description: Minutes of fuzzing
-        default: "170"
+        default: "150"
 
 concurrency:
   group: fuzz
@@ -23,7 +23,7 @@ env:
 jobs:
   fuzz:
     runs-on: ubuntu-latest
-    timeout-minutes: 200
+    timeout-minutes: 220
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -48,7 +48,15 @@ jobs:
           cp -a build/libpcre2-*.so* original/
       - run: cargo build --bin pcre2fuzz
       - name: Fuzz
-        run: python3 maint/fuzz.py original/libpcre2-8.so.0 --minutes "${{ inputs.minutes || '170' }}" --busy --always
+        run: python3 maint/fuzz.py original/libpcre2-8.so.0 --minutes "${{ inputs.minutes || '150' }}" --busy --always
+      # The checks of overflows and the assertions end a run as a crash does.
+      - name: Build the port as a library
+        run: cargo build --release -p pcre2-oxide-sys-cdylib
+        env:
+          CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: true
+          CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: true
+      - name: Narrow fuzzers
+        run: python3 maint/narrow_fuzz.py original/libpcre2-8.so.0 target/release/libpcre2.so --minutes 20
       - name: Summary
         if: always()
         run: tail -n 3 target/fuzz/log.txt || true
@@ -59,6 +67,7 @@ jobs:
           path: |
             target/fuzz/findings.txt
             target/fuzz/log.txt
+            target/fuzz/narrow.txt
           if-no-files-found: ignore
       # A finding fails the run, so that GitHub sends a mail about it.
       - name: No findings

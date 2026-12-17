@@ -70,6 +70,10 @@ those of a build for Windows, and the sizes of match contexts there are those of
 - `maint/fuzz.py` compares random cases with the libraries of the original in the three
   widths, and the workflow `fuzz.yml` does it on Linux for three hours every six hours. `tests/regressions.txt`, written by `maint/regressions.py`, collects the cases of
   reviews and fuzzing.
+- `maint/narrow_fuzz.py` runs the six fuzzers of `maint/` that each cover one part of the
+  matcher, such as the repeats of one character and the lookaheads. `fuzz.yml` runs it after
+  the random cases.
+- `coverage.yml` measures once a week which lines and branches the tests reach.
 - `crates/pcre2test/tests/extras/` tests what the port adds to PCRE2. On the patterns and
   subjects of the original, a search with a work limit or a function that stops it gives the
   plain result or its own error, in every width.
@@ -90,20 +94,18 @@ Version 0.1.4 of `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and
 `pcre2-oxide-sys-cdylib` is on crates.io, with the tag `v0.1.4` and a release archive of
 `pcre2.dll` and `pcre2grep.exe` on GitHub. It follows PCRE2 10.50.
 
-The plan for tests and fuzzing is below, and no step of it has started. The first priority is
+The plan for tests and fuzzing is below. The first priority is
 
-1. A report of the code that no test reaches, made with `cargo llvm-cov` in CI.
-2. Nightly runs of `match_fuzz.py`, `group_fuzz.py`, `repeat_fuzz.py`, `lookahead_fuzz.py`,
-   `substitute_fuzz.py` and `used_fuzz.py` from `maint/`, which are run by hand today.
-3. A comparison of the port with itself. A pattern gives the same matches with and without
+1. Tests for the code that the report of `coverage.yml` shows as not reached.
+2. A comparison of the port with itself. A pattern gives the same matches with and without
    auto-possessification and the optimizations of the start, and the iterators give the
    matches of a loop of `find_at` calls.
 
 The second priority, if the tests are to grow further, is
 
-4. A first corpus for the libFuzzer targets from the test files of the original, with start
+3. A first corpus for the libFuzzer targets from the test files of the original, with start
    offsets, callouts and the widths of 16 and 32 bits.
-5. Mutation tests of the matcher and of substitution.
+4. Mutation tests of the matcher and of substitution.
 
 The generator of `maint/fuzz.py` can grow after the report of step 1. The candidates are start
 offsets, `PCRE2_MATCH_INVALID_UTF`, callouts, `(*scs:`, calls that return groups and very
