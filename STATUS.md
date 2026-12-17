@@ -86,8 +86,8 @@ those of a build for Windows, and the sizes of match contexts there are those of
   A pattern finds the same with and without its optimizations, and the iterators give the
   matches of a loop of searches.
 - `fuzz/` has libFuzzer targets for compilation, both matchers, substitution, stopped
-  searches, damaged serialized patterns and the conversion of globs, in every width and with
-  callouts. The workflow `cflite.yml` runs them each night through ClusterFuzzLite.
+  searches, searches of a text in parts, damaged serialized patterns and the conversion of
+  globs, in every width and with callouts. The workflow `cflite.yml` runs them each night through ClusterFuzzLite.
   `fuzz/seeds.py` makes their first corpus from the test files of the original.
 - `maint/abi_check.py` compares the C interface through ctypes with the libraries of the
   original.
