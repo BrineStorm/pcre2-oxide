@@ -152,6 +152,31 @@ fn output_of(args: &[&str], stdin: &[u8]) -> Vec<u8> {
     streams.stdout
 }
 
+/// The paths that the test files of the original leave out, with the
+/// outputs of its test program in `tests/rare`.
+#[test]
+fn rare_paths_give_the_answers_of_the_original() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/rare");
+    // Git can check the files out with the newlines of Windows.
+    let read = |name: &str| {
+        let text = std::fs::read(dir.join(name)).unwrap();
+        String::from_utf8_lossy(&text).replace("\r\n", "\n")
+    };
+    for (width, input, output) in [
+        ("-8", "input", "output-8"),
+        ("-16", "input", "output-16"),
+        ("-32", "input", "output-32"),
+        ("-32", "input-wide", "output-wide"),
+    ] {
+        let got = output_of(&["-q", width], read(input).as_bytes());
+        let got = String::from_utf8_lossy(&got).replace("\r\n", "\n");
+        for (number, (got, wanted)) in got.lines().zip(read(output).lines()).enumerate() {
+            assert_eq!(got, wanted, "line {} of {output}", number + 1);
+        }
+        assert_eq!(got, read(output), "{output}");
+    }
+}
+
 #[test]
 fn echo_writes_the_arguments_after_it() {
     assert_eq!(

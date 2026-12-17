@@ -859,6 +859,71 @@ mod tests {
         assert_eq!(glob(b"[[:punct:]]").unwrap(), br"(?s)\A[[:punct:]](?<!/)\z");
     }
 
+    /// The answers are those of the original library.
+    #[test]
+    fn glob_classes_convert_as_in_the_original() {
+        let pairs: [(&[u8], &[u8]); 17] = [
+            (b"[[:alpha:x]", br"[\[:alpha:x]"),
+            (b"[[:ALPHA:]]", br"[\[:ALPHA:]\]"),
+            (b"[[:nope:]]", br"[\[:nope:]\]"),
+            (b"[]]", br"[\]]"),
+            (b"[!]]", br"[^/\]]"),
+            (b"[a-]", br"[a\-]"),
+            (br"[a-\b]", b"[a-b]"),
+            (br"[\a-\c]", b"[a-c]"),
+            (br"[\]]", br"[\]]"),
+            (b"[[:digit:]-z]", br"[[:digit:]\-z]"),
+            (b"[a-c-e]", br"[a-c\-e]"),
+            (b"[+-9]", b"[+-9](?<!/)"),
+            (b"[!+-9]", b"[^/+-9]"),
+            (b"[x/]", b"[x/](?<!/)"),
+            (b"[]-a]", br"[\]-a]"),
+            (b"[a^-]", br"[a\^\-]"),
+            (b"[-a]", br"[\-a]"),
+        ];
+        for (pattern, inside) in pairs {
+            let wanted = [br"(?s)\A", inside, br"\z"].concat();
+            assert_eq!(glob(pattern).unwrap(), wanted, "{}", pattern.escape_ascii());
+        }
+        // The classes that match the separator must not match it in a
+        // wildcard position.
+        for class in POSIX_CLASSES {
+            let pattern = [b"[[:", class, b":]]"].concat();
+            let with_separator = [&b"ascii"[..], b"graph", b"print", b"punct"].contains(&class);
+            let guard: &[u8] = if with_separator { b"(?<!/)" } else { b"" };
+            let wanted = [br"(?s)\A", &pattern[..], guard, br"\z"].concat();
+            assert_eq!(glob(&pattern).unwrap(), wanted);
+        }
+    }
+
+    #[test]
+    fn an_open_glob_class_is_an_error_at_the_end() {
+        let patterns: [&[u8]; 15] = [
+            b"[[:alpha",
+            b"[[:alpha:",
+            b"[[:alpha:]",
+            b"[[:",
+            b"[",
+            b"[!",
+            b"[^",
+            b"[]",
+            b"[a",
+            b"[a-",
+            b"[a-b",
+            br"[a-\",
+            br"[a-\b",
+            br"[\",
+            br"[\]",
+        ];
+        for pattern in patterns {
+            let wanted = Err(ConvertError {
+                code: PCRE2_ERROR_MISSING_SQUARE_BRACKET,
+                offset: pattern.len(),
+            });
+            assert_eq!(glob(pattern), wanted, "{}", pattern.escape_ascii());
+        }
+    }
+
     #[test]
     fn a_negative_class_without_wild_separators_leaves_the_separator_out() {
         let context = ConvertContext::new();
@@ -879,6 +944,9 @@ mod tests {
         assert_eq!(glob(b"a[b"), error(PCRE2_ERROR_MISSING_SQUARE_BRACKET, 3));
         assert_eq!(glob(b"[z-a]"), error(PCRE2_ERROR_CONVERT_SYNTAX, 4));
         assert_eq!(glob(br"a\"), error(PCRE2_ERROR_CONVERT_SYNTAX, 2));
+        assert_eq!(glob(b"[b-a]"), error(PCRE2_ERROR_CONVERT_SYNTAX, 4));
+        assert_eq!(glob(b"[a-[:digit:]]"), error(PCRE2_ERROR_CONVERT_SYNTAX, 4));
+        assert_eq!(glob(b"[a-[]"), error(PCRE2_ERROR_CONVERT_SYNTAX, 4));
     }
 
     #[test]

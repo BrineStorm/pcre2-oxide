@@ -1,0 +1,18 @@
+# Code units of 32 bits, with the output in output-wide.
+
+/\x{80000000}(?<=(?1))(a)/
+
+/(?<=\x{80000001})b/
+    \x{80000001}b
+
+/(?<=x(?1))\x{80000002}(y)/
+    xy\x{80000002}y
+
+/[\x{8000}-\x{20000}\x{7fffffff}-\x{80000010}]/I
+    \x{80000001}
+
+/[\x{20000}-\x{20010}\x{30000}]+/I
+    \x{30000}a
+
+/[^\x{20000}-\x{ffffffff}]+\x{fffffffe}/BI
+    ab\x{fffffffe}

@@ -1,0 +1,123 @@
+# Patterns and subjects that take rare paths of the library, which the test
+# files of the original leave out. The outputs are those of the pcre2test of
+# the original without JIT, as in
+#   pcre2test -q -16 tests/rare/input tests/rare/output-16
+
+/a+\p{sc:Greek}b+\P{sc:Latin}a+\P{sc:Latin}c+\p{scx:Arab}d+\P{scx:Latin}/B,ucp
+
+/a+\p{Lu}a+\p{L}a+\p{L&}a+\P{L&}a+\p{Xan}a+\P{Xan}\x20+\p{Xsp}\x20+\P{Xps}_+\p{Xwd}-+\P{Xwd}/B,ucp
+
+/a+\p{Any}a+\p{bc:L}a+\p{Alphabetic}\$+\p{Xuc}/B,ucp
+
+/a+(?i:k)b+(?i:[^k])k+(?i:k)(?i:k+[^s]k+\d)/B,ucp
+    aKb\x{e9}kkKkxk7
+
+/\w+(?C'text')\d\w+(?C7)-(?:a+|b)(?C{x})c/B
+    ab1cd-aac
+
+/(?C'one')abc|(?C{two})def|(?C3)x/I
+    zzdef
+    zzq
+
+/a\Cb|\Cd/I
+    xaxb
+
+/(?(?C9)(?=a)ab|cd)/
+    ab\=dfa,callout_fail=9
+    ab\=dfa,callout_error=9
+    ab\=callout_fail=9
+    cd\=dfa
+
+/(?(?=a)ab|cd)/auto_callout
+    ab\=dfa,callout_fail=255
+    cd\=dfa
+
+/a{1}b{1,1}c{1}+\d{1}?[ef]{1}+(g){1}(?:h){1,1}+/B
+    abc1egh
+
+/a{0}b{0,0}\d{0}[ab]{0}+(x){0}(?1)/B
+    x
+
+/(a)(?<n>b)(?1(<n>,2))(?&n(1,2))(?2('n',1))/B
+    ababab
+
+/(?<n>a)(?<n>b)(?1(<n>))(?:c\k<n>|d)/B,dupnames
+    abaca
+
+/(?i)(straSSe)\1/B,ucp
+    strassestraSSE
+    strassestrasS\=ps
+
+/(?i)(\xe9k)\1{2,}?x/B,ucp
+    \xe9k\xc9K\xe9kx
+    \xe9k\xc9K\xe9s
+
+/(?<=a\p{L}|b(*ACCEPT)\p{N}\10|c)d/
+    bd
+    azd
+
+/[[:graph:]][[:print:]][[:punct:]][[:^graph:]][[:^punct:]]/B,ucp
+    ab! a
+
+/[^\h]+[^\v]+[\H][\V][^\H][^\V]/B
+    ab c\nd\te \n
+
+/[[a-z&&[^aeiou]]--[x]]+[[a||b]~~[c]]/B,alt_extended_class
+    bcdxc
+
+/[iI]+[^i]\x{131}?/Bi,utf,turkish_casing
+
+/[a-zK]+\x7f/Bi,utf,caseless_restrict
+    KKk\x7f
+
+/^abc|^abd|(?:^a)/I,multiline
+    x\nabd
+
+/(?=a)(?:a|A)b|(?=a)ac/I
+
+/(?=ab)a|(?>ac)|(*sr:ad)/I
+
+/(*:m)a|b/replace=<$*MARK>,substitute_extended
+    b
+    a
+
+/abc/replace=<${*1}>,substitute_extended
+    abc
+
+/abc/replace=<\gx>,substitute_extended
+    abc
+
+/(a)(b)?/replace=<\g<2>\g<1>>,substitute_extended,substitute_unset_empty
+    a
+
+/(a)(b)?/replace=\g1,substitute_extended
+    a
+
+/(a)(b)?/replace=<\u$2x\L\u$1Y\E\l$2>,substitute_extended,substitute_unset_empty
+    ab
+    a
+
+/(ab)(CD)/replace=<\u\L$2$1\E\l\U$1$2\E\u$1\l$2>,substitute_extended,global
+    abCDabCD
+
+/(ab)(CD)/replace=[3]<\u\L$2$1\E\l\U$1$2\E>,substitute_extended,global,substitute_overflow_length
+    abCDabCD
+
+/a*/replace=x$0,global
+    baac
+
+/(?:(a)|b)*(?(1)c|d)/
+    abac
+    bbd
+    bbc\=dfa
+
+/(((((((((((a)))))))))))\11/
+    aa\=ovector=2
+    aa\=ovector=0,null_context
+
+/\X\X/utf
+    \x{1f1e6}\x{1f1e7}\x{1f1e8}\x{1f1e9}\x{1f1ea}\=offset=8
+
+/[^a]+\R{2}\X{2,3}+\N{2,}?$/B
+    xyz\r\n\nabcdef
+    xyz\r\=ph

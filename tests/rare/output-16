@@ -1,0 +1,484 @@
+# Patterns and subjects that take rare paths of the library, which the test
+# files of the original leave out. The outputs are those of the pcre2test of
+# the original without JIT, as in
+#   pcre2test -q -16 tests/rare/input tests/rare/output-16
+
+/a+\p{sc:Greek}b+\P{sc:Latin}a+\P{sc:Latin}c+\p{scx:Arab}d+\P{scx:Latin}/B,ucp
+------------------------------------------------------------------
+        Bra
+        a++
+        prop script:Greek
+        b++
+        notprop script:Latin
+        a++
+        notprop script:Latin
+        c++
+        prop Arabic
+        d++
+        notprop Latin
+        Ket
+        End
+------------------------------------------------------------------
+
+/a+\p{Lu}a+\p{L}a+\p{L&}a+\P{L&}a+\p{Xan}a+\P{Xan}\x20+\p{Xsp}\x20+\P{Xps}_+\p{Xwd}-+\P{Xwd}/B,ucp
+------------------------------------------------------------------
+        Bra
+        a++
+        prop Lu
+        a+
+        prop L
+        a+
+        prop Lc
+        a++
+        notprop Lc
+        a+
+        prop Xan
+        a++
+        notprop Xan
+         +
+        prop Xsp
+         ++
+        notprop Xps
+        _+
+        prop Xwd
+        -+
+        notprop Xwd
+        Ket
+        End
+------------------------------------------------------------------
+
+/a+\p{Any}a+\p{bc:L}a+\p{Alphabetic}\$+\p{Xuc}/B,ucp
+------------------------------------------------------------------
+        Bra
+        a+
+        AllAny
+        a+
+        prop Bidil
+        a+
+        prop Alphabetic
+        $+
+        prop Xuc
+        Ket
+        End
+------------------------------------------------------------------
+
+/a+(?i:k)b+(?i:[^k])k+(?i:k)(?i:k+[^s]k+\d)/B,ucp
+------------------------------------------------------------------
+        Bra
+        a++
+        Bra
+        clist 004b 006b 212a
+        Ket
+        b+
+        Bra
+        not clist 004b 006b 212a
+        Ket
+        k+
+        Bra
+        clist 004b 006b 212a
+        Ket
+        Bra
+        clist 004b 006b 212a +
+        not clist 0053 0073 017f
+        clist 004b 006b 212a ++
+        prop Nd
+        Ket
+        Ket
+        End
+------------------------------------------------------------------
+    aKb\x{e9}kkKkxk7
+ 0: aKb\xe9kkKkxk7
+
+/\w+(?C'text')\d\w+(?C7)-(?:a+|b)(?C{x})c/B
+------------------------------------------------------------------
+        Bra
+        \w+
+        CalloutStr 'text' 7 13 2
+        \d
+        \w++
+        Callout 7 23 1
+        -
+        Bra
+        a++
+        Alt
+        b
+        Ket
+        CalloutStr {x} 36 39 1
+        c
+        Ket
+        End
+------------------------------------------------------------------
+    ab1cd-aac
+Callout (7): 'text'
+--->ab1cd-aac
+    ^    ^        \d
+Callout (7): 'text'
+--->ab1cd-aac
+    ^   ^         \d
+Callout (7): 'text'
+--->ab1cd-aac
+    ^  ^          \d
+Callout (7): 'text'
+--->ab1cd-aac
+    ^ ^           \d
+  7 ^    ^        -
+Callout (36): {x}
+--->ab1cd-aac
+    ^       ^     c
+ 0: ab1cd-aac
+
+/(?C'one')abc|(?C{two})def|(?C3)x/I
+Capture group count = 0
+Starting code units: a d x
+Subject length lower bound = 1
+    zzdef
+Callout (4): 'one'
+--->zzdef
+      ^       a
+Callout (17): {two}
+--->zzdef
+      ^       d
+ 0: def
+    zzq
+No match
+
+/a\Cb|\Cd/I
+Capture group count = 0
+Contains \C
+Subject length lower bound = 2
+    xaxb
+ 0: axb
+
+/(?(?C9)(?=a)ab|cd)/
+    ab\=dfa,callout_fail=9
+--->ab
+  9 ^      (?=
+No match
+    ab\=dfa,callout_error=9
+--->ab
+  9 ^      (?=
+Failed: error -37: callout error code
+    ab\=callout_fail=9
+--->ab
+  9 ^      (?=
+No match
+    cd\=dfa
+--->cd
+  9 ^      (?=
+ 0: cd
+
+/(?(?=a)ab|cd)/auto_callout
+    ab\=dfa,callout_fail=255
+--->ab
+ +0 ^      (?
+No match
+    cd\=dfa
+--->cd
+ +0 ^      (?
+ +2 ^      (?=
+ +5 ^      a
++10 ^      c
++11 ^^     d
++12 ^ ^    )
++13 ^ ^    End of pattern
+ 0: cd
+
+/a{1}b{1,1}c{1}+\d{1}?[ef]{1}+(g){1}(?:h){1,1}+/B
+------------------------------------------------------------------
+        Bra
+        abc
+        \d
+        [ef]
+        CBra 1
+        g
+        Ket
+        Once
+        Bra
+        h
+        Ket
+        Ket
+        Ket
+        End
+------------------------------------------------------------------
+    abc1egh
+ 0: abc1egh
+ 1: g
+
+/a{0}b{0,0}\d{0}[ab]{0}+(x){0}(?1)/B
+------------------------------------------------------------------
+        Bra
+        Skip zero
+        CBra 1
+        x
+        Ket
+        Recurse
+        Ket
+        End
+------------------------------------------------------------------
+    x
+ 0: x
+
+/(a)(?<n>b)(?1(<n>,2))(?&n(1,2))(?2('n',1))/B
+------------------------------------------------------------------
+        Bra
+        CBra 1
+        a
+        Ket
+        CBra 2
+        b
+        Ket
+        Recurse
+      2 Capture ref
+        Recurse
+      1 Capture ref
+      2 Capture ref
+        Recurse
+      1 Capture ref
+      2 Capture ref
+        Ket
+        End
+------------------------------------------------------------------
+    ababab
+No match
+
+/(?<n>a)(?<n>b)(?1(<n>))(?:c\k<n>|d)/B,dupnames
+------------------------------------------------------------------
+        Bra
+        CBra 1
+        a
+        Ket
+        CBra 2
+        b
+        Ket
+        Recurse
+      1 Capture ref
+      2 Capture ref
+        Bra
+        c
+        \k<n>2
+        Alt
+        d
+        Ket
+        Ket
+        End
+------------------------------------------------------------------
+    abaca
+ 0: abaca
+ 1: a
+ 2: b
+
+/(?i)(straSSe)\1/B,ucp
+------------------------------------------------------------------
+        Bra
+        CBra 1
+        clist 0053 0073 017f
+     /i tra
+        clist 0053 0073 017f
+        clist 0053 0073 017f
+     /i e
+        Ket
+     /i \g{1}
+        Ket
+        End
+------------------------------------------------------------------
+    strassestraSSE
+ 0: strassestraSSE
+ 1: strasse
+    strassestrasS\=ps
+Partial match: strassestrasS
+
+/(?i)(\xe9k)\1{2,}?x/B,ucp
+------------------------------------------------------------------
+        Bra
+        CBra 1
+     /i \x{e9}
+        clist 004b 006b 212a
+        Ket
+     /i \g{1}{2,}?
+     /i x
+        Ket
+        End
+------------------------------------------------------------------
+    \xe9k\xc9K\xe9kx
+ 0: \xe9k\xc9K\xe9kx
+ 1: \xe9k
+    \xe9k\xc9K\xe9s
+No match
+
+/(?<=a\p{L}|b(*ACCEPT)\p{N}\10|c)d/
+    bd
+ 0: d
+    azd
+ 0: d
+
+/[[:graph:]][[:print:]][[:punct:]][[:^graph:]][[:^punct:]]/B,ucp
+------------------------------------------------------------------
+        Bra
+        [[:graph:]]
+        [[:print:]]
+        [[:punct:]]
+        [[:^graph:]]
+        [[:^punct:]]
+        Ket
+        End
+------------------------------------------------------------------
+    ab! a
+ 0: ab! a
+
+/[^\h]+[^\v]+[\H][\V][^\H][^\V]/B
+------------------------------------------------------------------
+        Bra
+        [^\x09 \xa0\x{1680}\x{180e}\x{2000}-\x{200a}\x{202f}\x{205f}\x{3000}]+
+        [^\x0a-\x0d\x85\x{2028}-\x{2029}]+
+        [\x00-\x08\x0a-\x1f!-\x9f\xa1-\xff\x{100}-\x{167f}\x{1681}-\x{180d}\x{180f}-\x{1fff}\x{200b}-\x{202e}\x{2030}-\x{205e}\x{2060}-\x{2fff}\x{3001}-\x{ffff}]
+        [\x00-\x09\x0e-\x84\x86-\xff\x{100}-\x{2027}\x{202a}-\x{ffff}]
+        [^\x00-\x08\x0a-\x1f!-\x9f\xa1-\xff\x{100}-\x{167f}\x{1681}-\x{180d}\x{180f}-\x{1fff}\x{200b}-\x{202e}\x{2030}-\x{205e}\x{2060}-\x{2fff}\x{3001}-\x{ffff}]
+        [^\x00-\x09\x0e-\x84\x86-\xff\x{100}-\x{2027}\x{202a}-\x{ffff}]
+        Ket
+        End
+------------------------------------------------------------------
+    ab c\nd\te \n
+No match
+
+/[[a-z&&[^aeiou]]--[x]]+[[a||b]~~[c]]/B,alt_extended_class
+------------------------------------------------------------------
+        Bra
+        [b-df-hj-np-tvwyz]+
+        [a-c]
+        Ket
+        End
+------------------------------------------------------------------
+    bcdxc
+ 0: bc
+
+/[iI]+[^i]\x{131}?/Bi,utf,turkish_casing
+------------------------------------------------------------------
+        Bra
+        [Ii\x{130}-\x{131}]+
+        not clist 0069 0130
+        clist 0049 0131 ?+
+        Ket
+        End
+------------------------------------------------------------------
+
+/[a-zK]+\x7f/Bi,utf,caseless_restrict
+------------------------------------------------------------------
+        Bra
+        [A-Za-z]++
+     /i \x7f
+        Ket
+        End
+------------------------------------------------------------------
+    KKk\x7f
+ 0: KKk\x{7f}
+
+/^abc|^abd|(?:^a)/I,multiline
+Capture group count = 0
+Options: multiline
+First code unit at start or follows newline
+Subject length lower bound = 1
+    x\nabd
+ 0: abd
+
+/(?=a)(?:a|A)b|(?=a)ac/I
+Capture group count = 0
+First code unit = 'a'
+Subject length lower bound = 2
+
+/(?=ab)a|(?>ac)|(*sr:ad)/I
+Capture group count = 0
+First code unit = 'a'
+Subject length lower bound = 1
+
+/(*:m)a|b/replace=<$*MARK>,substitute_extended
+    b
+ 1: <>
+    a
+ 1: <m>
+
+/abc/replace=<${*1}>,substitute_extended
+    abc
+Failed: error -35 at offset 6 in replacement: invalid replacement string
+        here: <${*1} |<--| >
+
+/abc/replace=<\gx>,substitute_extended
+    abc
+Failed: error -57 at offset 3 in replacement: bad escape sequence in replacement string
+        here: <\g |<--| x>
+
+/(a)(b)?/replace=<\g<2>\g<1>>,substitute_extended,substitute_unset_empty
+    a
+ 1: <a>
+
+/(a)(b)?/replace=\g1,substitute_extended
+    a
+Failed: error -57 at offset 2 in replacement: bad escape sequence in replacement string
+        here: \g |<--| 1
+
+/(a)(b)?/replace=<\u$2x\L\u$1Y\E\l$2>,substitute_extended,substitute_unset_empty
+    ab
+ 1: <BxAYb>
+    a
+ 1: <XAY>
+
+/(ab)(CD)/replace=<\u\L$2$1\E\l\U$1$2\E\u$1\l$2>,substitute_extended,global
+    abCDabCD
+ 2: <CdabaBCDAbcD><CdabaBCDAbcD>
+
+/(ab)(CD)/replace=[3]<\u\L$2$1\E\l\U$1$2\E>,substitute_extended,global,substitute_overflow_length
+    abCDabCD
+Failed: error -48: no more memory: 21 code units are needed
+
+/a*/replace=x$0,global
+    baac
+ 4: xbxaaxcx
+
+/(?:(a)|b)*(?(1)c|d)/
+    abac
+ 0: abac
+ 1: a
+    bbd
+ 0: bbd
+    bbc\=dfa
+Failed: error -40: backreference condition or recursion test is not supported for DFA matching
+
+/(((((((((((a)))))))))))\11/
+    aa\=ovector=2
+Matched, but too many substrings
+ 0: aa
+ 1: a
+    aa\=ovector=0,null_context
+ 0: aa
+ 1: a
+ 2: a
+ 3: a
+ 4: a
+ 5: a
+ 6: a
+ 7: a
+ 8: a
+ 9: a
+10: a
+11: a
+
+/\X\X/utf
+    \x{1f1e6}\x{1f1e7}\x{1f1e8}\x{1f1e9}\x{1f1ea}\=offset=8
+No match
+
+/[^a]+\R{2}\X{2,3}+\N{2,}?$/B
+------------------------------------------------------------------
+        Bra
+        [^a]+ (not)
+        \R{2}
+        extuni{2}
+        extuni?+
+        Any{2}
+        Any*?
+        $
+        Ket
+        End
+------------------------------------------------------------------
+    xyz\r\n\nabcdef
+ 0: xyz\x0d\x0a\x0aabcdef
+    xyz\r\=ph
+Partial match: xyz\x0d
