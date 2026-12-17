@@ -31,7 +31,7 @@ jobs:
           - program: php
             packages: bison re2c autoconf
           - program: glib
-            packages: meson ninja-build libffi-dev libmount-dev
+            packages: ninja-build libffi-dev libmount-dev
           - program: nginx
             packages: zlib1g-dev
           - program: qt
@@ -44,6 +44,10 @@ jobs:
       - name: Packages
         if: matrix.packages != ''
         run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends ${{ matrix.packages }}
+      # GLib needs a newer version than the one of the system.
+      - name: Meson
+        if: matrix.program == 'glib'
+        run: pipx install meson==1.9.1
       - uses: dtolnay/rust-toolchain@stable
       - name: Tests with the original and with the port
         run: sh maint/programs.sh ${{ matrix.program }}

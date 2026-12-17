@@ -88,7 +88,7 @@ test_php() {
 build_glib() {
   fetch https://github.com/GNOME/glib 2.90.2
   meson setup build --wrap-mode=nodownload -Dtests=true -Dintrospection=disabled \
-    -Dman-pages=disabled > configure.log
+    -Dman-pages=disabled > configure.log || { tail -5 configure.log; exit 1; }
   ninja -C build glib/tests/regex glib/tests/shell > make.log
 }
 linked_glib() { echo "$out/glib/build/glib/libglib-2.0.so.0"; }

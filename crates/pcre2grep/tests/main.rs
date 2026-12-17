@@ -157,8 +157,9 @@ fn a_dash_in_a_file_list_on_stdin_searches_the_rest() {
 }
 
 /// A path in a recursive search fits a buffer of 2048 bytes with its
-/// zero. The original on Windows cannot open such long names at all.
-#[cfg(unix)]
+/// zero. The original on Windows and the system on macOS cannot open such
+/// long names at all.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_recursive_name_too_long_for_the_buffer_stops_the_directory() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("long_names");
