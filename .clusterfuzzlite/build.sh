@@ -3,7 +3,8 @@
 # overflow fails a run as a panic does.
 cd "$SRC/pcre2-oxide"
 cargo fuzz build -O --debug-assertions
-for target in compile_match stops substitute; do
+python3 fuzz/seeds.py "$OUT"
+for target in compile_match convert serialize stops substitute; do
   cp "fuzz/target/x86_64-unknown-linux-gnu/release/$target" "$OUT/"
   cp fuzz/regex.dict "$OUT/$target.dict"
 done

@@ -34,8 +34,9 @@ jobs:
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@cargo-llvm-cov
+      # The counters slow the port down too much for the tests of its time.
       - name: Tests
-        run: cargo llvm-cov --branch --no-report --no-fail-fast --workspace
+        run: cargo llvm-cov --branch --no-report --no-fail-fast --workspace -- --skip linear_time --skip stop_in_time
       - name: Report
         if: always()
         run: |

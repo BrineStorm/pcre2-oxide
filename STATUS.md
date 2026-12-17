@@ -79,8 +79,10 @@ those of a build for Windows, and the sizes of match contexts there are those of
   plain result or its own error, in every width. The port is also compared with itself there.
   A pattern finds the same with and without its optimizations, and the iterators give the
   matches of a loop of searches.
-- `fuzz/` has libFuzzer targets for compilation, both matchers, substitution and stopped
-  searches, and the workflow `cflite.yml` runs them each night through ClusterFuzzLite.
+- `fuzz/` has libFuzzer targets for compilation, both matchers, substitution, stopped
+  searches, damaged serialized patterns and the conversion of globs, in every width and with
+  callouts. The workflow `cflite.yml` runs them each night through ClusterFuzzLite.
+  `fuzz/seeds.py` makes their first corpus from the test files of the original.
 - `maint/abi_check.py` compares the C interface through ctypes with the libraries of the
   original.
 - The tests of the C interface pass under Miri with both borrow models, with
@@ -102,9 +104,7 @@ The plan for tests and fuzzing is below. The first priority is
 
 The second priority, if the tests are to grow further, is
 
-2. A first corpus for the libFuzzer targets from the test files of the original, with start
-   offsets, callouts and the widths of 16 and 32 bits.
-3. Mutation tests of the matcher and of substitution.
+2. Mutation tests of the matcher and of substitution.
 
 The generator of `maint/fuzz.py` can grow after the report of step 1. The candidates are start
 offsets, `PCRE2_MATCH_INVALID_UTF`, callouts, `(*scs:`, calls that return groups and very

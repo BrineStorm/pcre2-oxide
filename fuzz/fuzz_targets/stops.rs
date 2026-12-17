@@ -9,23 +9,17 @@ mod common;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use common::Input;
 use libfuzzer_sys::fuzz_target;
 use pcre2_oxide::raw::{
-    compile, dfa_match, match_pattern, substitute, MatchContext, MatchData, PCRE2_ERROR_PARTIAL,
-    PCRE2_ERROR_TIMEOUT, PCRE2_ERROR_WORKLIMIT,
+    compile, dfa_match, match_pattern, substitute, CodeUnit, MatchContext, MatchData,
+    PCRE2_ERROR_PARTIAL, PCRE2_ERROR_TIMEOUT, PCRE2_ERROR_WORKLIMIT,
 };
 
-fn context() -> MatchContext {
-    let mut context = common::context();
-    // Each search runs many times.
-    context.set_match_limit(2_000);
-    context
-}
-
 /// A result code with the offsets or the text of the result.
-type Found = (i32, Vec<usize>, Vec<u8>);
+type Found<U> = (i32, Vec<usize>, Vec<U>);
 
-fn found(rc: i32, data: &MatchData) -> Found {
+fn found<U: CodeUnit>(rc: i32, data: &MatchData<U>) -> Found<U> {
     let pairs = match rc {
         PCRE2_ERROR_PARTIAL => 1,
         rc => rc.max(0) as usize,
@@ -33,7 +27,13 @@ fn found(rc: i32, data: &MatchData) -> Found {
     (rc, data.ovector()[..2 * pairs].to_vec(), Vec::new())
 }
 
-fn check(mut run: impl FnMut(&MatchContext) -> Found) {
+fn check<U: CodeUnit>(input: &Input<'_>, mut run: impl FnMut(&MatchContext<U>) -> Found<U>) {
+    let context = || {
+        let mut context = input.context();
+        // Each search runs many times.
+        context.set_match_limit(2_000);
+        context
+    };
     let plain = run(&context());
     let mut stops = |limit| {
         let mut context = context();
@@ -85,43 +85,46 @@ fn check(mut run: impl FnMut(&MatchContext) -> Found) {
     assert_eq!(run(&context()), plain, "after the stopped searches");
 }
 
-fuzz_target!(|data: &[u8]| {
-    let Some(input) = common::split(data, 3) else {
+fn run<U: CodeUnit>(input: &Input<'_>) {
+    let Ok(code) = compile(&input.text::<U>(0), input.compile_options, None) else {
         return;
     };
-    let pattern = input.parts[0];
-    let replacement = input.parts.get(1).copied().unwrap_or_default();
-    let subject = input.parts.get(2).copied().unwrap_or_default();
+    let replacement = input.text::<U>(1);
+    let subject = input.text::<U>(2);
+    let start = input.start(&subject);
     let options = input.match_options;
-    let Ok(code) = compile(pattern, input.compile_options, None) else {
-        return;
-    };
-    let mut match_data = MatchData::new(32);
-    check(|context| {
-        let rc = match_pattern(&code, subject, 0, options, &mut match_data, Some(context));
-        found(rc, &match_data)
+    let mut data = MatchData::new(32);
+    check(input, |context| {
+        let rc = match_pattern(&code, &subject, start, options, &mut data, Some(context));
+        found(rc, &data)
     });
-    check(|context| {
+    check(input, |context| {
         let space = &mut [0; 1_000];
         let context = Some(context);
-        let rc = dfa_match(&code, subject, 0, options, &mut match_data, context, space);
-        found(rc, &match_data)
+        let rc = dfa_match(&code, &subject, start, options, &mut data, context, space);
+        found(rc, &data)
     });
-    check(|context| {
-        let mut buffer = vec![0; 1_024];
+    check(input, |context| {
+        let mut buffer = vec![U::default(); 1_024];
         let mut length = buffer.len();
         let rc = substitute(
             &code,
-            subject,
-            0,
+            &subject,
+            start,
             options,
             None,
             Some(context),
-            replacement,
+            &replacement,
             &mut buffer,
             &mut length,
         );
         buffer.truncate(if rc < 0 { 0 } else { length });
         (rc, vec![length], buffer)
     });
+}
+
+fuzz_target!(|data: &[u8]| {
+    if let Some(input) = common::split(data, 3) {
+        in_its_width!(run, input);
+    }
 });
