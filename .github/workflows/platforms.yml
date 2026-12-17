@@ -52,8 +52,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --no-fail-fast --target ${{ matrix.target }}
 
-  # The C interface follows the little-endian build of the original and stays
-  # out here.
   big-endian:
     name: linux-s390x
     runs-on: ubuntu-latest
@@ -75,4 +73,4 @@ jobs:
         with:
           targets: s390x-unknown-linux-gnu
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --release --no-fail-fast --target s390x-unknown-linux-gnu -p pcre2-oxide -p pcre2-oxide-compat -p pcre2test
+      - run: cargo test --release --no-fail-fast --target s390x-unknown-linux-gnu --workspace

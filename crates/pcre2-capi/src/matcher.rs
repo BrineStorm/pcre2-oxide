@@ -7,15 +7,18 @@ use std::ptr;
 
 use pcre2_oxide::raw::internal::{PUBLIC_DFA_MATCH_OPTIONS, PUBLIC_MATCH_OPTIONS};
 use pcre2_oxide::raw::{
-    dfa_match_in, match_in, CalloutBlock, CodeUnit, LiveContext, MatchSettings, PCRE2_ENDANCHORED,
-    PCRE2_ERROR_BADOFFSET, PCRE2_ERROR_BADOFFSETLIMITVALUE, PCRE2_ERROR_BADOPTION,
-    PCRE2_ERROR_DFA_UINVALID_UTF, PCRE2_ERROR_DFA_WSSIZE, PCRE2_ERROR_JIT_BADOPTION,
-    PCRE2_ERROR_NULL, PCRE2_MATCH_INVALID_UTF, PCRE2_PARTIAL_HARD, PCRE2_PARTIAL_SOFT, PCRE2_UNSET,
+    dfa_match_in, match_in, CalloutBlock, CodeUnit, LiveContext, MatchSettings, OffsetVector,
+    PCRE2_ENDANCHORED, PCRE2_ERROR_BADOFFSET, PCRE2_ERROR_BADOFFSETLIMITVALUE,
+    PCRE2_ERROR_BADOPTION, PCRE2_ERROR_DFA_UINVALID_UTF, PCRE2_ERROR_DFA_WSSIZE,
+    PCRE2_ERROR_JIT_BADOPTION, PCRE2_ERROR_NOMEMORY, PCRE2_ERROR_NULL, PCRE2_MATCH_INVALID_UTF,
+    PCRE2_PARTIAL_HARD, PCRE2_PARTIAL_SOFT, PCRE2_UNSET,
 };
 
+use crate::caller::CallerBlock;
 use crate::compile::{code_ref, CodeBlock, Pattern};
 use crate::context::{set, Data, MatchContext};
 use crate::match_data::{MatchDataBlock, View};
+use crate::memctl::Memctl;
 use crate::strings::{room, units, within};
 
 /// The pattern and the subject of a match.
@@ -274,22 +277,48 @@ pub unsafe fn set_callout<U: CodeUnit>(
     }
 }
 
+/// The offsets of a callout as `PCRE2_SIZE` values, with the block that has
+/// them when they are a copy.
+type Offsets = (*const usize, Option<CallerBlock<usize>>);
+
+#[cfg(target_pointer_width = "64")]
+fn offsets_of(vector: OffsetVector<'_>, _: &Memctl) -> Option<Offsets> {
+    Some((vector.as_ptr(), None))
+}
+
+/// A word of a frame has 64 bits on every target, so the function of the
+/// caller gets a copy where a size has another width.
+#[cfg(not(target_pointer_width = "64"))]
+fn offsets_of(vector: OffsetVector<'_>, memctl: &Memctl) -> Option<Offsets> {
+    use pcre2_oxide::raw::memory::{Block, Memory};
+    let mut copy = memctl.block(vector.len() * size_of::<usize>())?;
+    let offsets = copy.extend(vector.len());
+    for (to, from) in offsets.iter_mut().zip(vector.iter()) {
+        *to = from;
+    }
+    Some((offsets.as_ptr(), Some(copy)))
+}
+
 /// The callout of the library that calls a callout function of the caller
-/// with its data.
+/// with its data. `memctl` gives the memory of a copy of the offsets.
 pub fn callout_of<U: CodeUnit>(
     callout: CalloutFnC<U>,
     data: *mut c_void,
+    memctl: Memctl,
 ) -> impl Fn(&CalloutBlock<U>) -> i32 + Send + Sync {
     let data = Data(data);
     move |block: &CalloutBlock<U>| {
         let data = data;
         let in_code = |part: &[U]| within(block.pattern_code, part);
+        let Some((offset_vector, _copy)) = offsets_of(block.offset_vector, &memctl) else {
+            return PCRE2_ERROR_NOMEMORY;
+        };
         let mut block = CalloutBlockC {
             version: block.version,
             callout_number: block.callout_number,
             capture_top: block.capture_top,
             capture_last: block.capture_last,
-            offset_vector: block.offset_vector.as_ptr().cast_mut(),
+            offset_vector: offset_vector.cast_mut(),
             mark: block.mark.map_or(ptr::null(), in_code),
             subject: block.subject.as_ptr(),
             subject_length: block.subject.len(),

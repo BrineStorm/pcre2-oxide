@@ -53,9 +53,10 @@ those of a build for Windows, and the sizes of match contexts there are those of
   unpacked package. `pcre2grep` and `pcre2test` stay out of crates.io.
 - CI runs fmt, clippy, the tests on Linux and Windows, a build with Rust 1.97, Miri for the C
   interface and `cargo package`. On Linux with the French locale `testinput3` passes in full.
-- The core, the compat crate and `pcre2test` run on 32-bit targets and on wasm. On
-  `i686-unknown-linux-musl` and `wasm32-wasip1` every test file passes in full in the three
-  widths, and CI runs both. Wasm has no threads, so the tests of threads and of small stacks
+- The workspace runs on 32-bit and on big-endian targets, and the core, the compat crate and
+  `pcre2test` run on wasm. On `i686-unknown-linux-musl` and `wasm32-wasip1` every test file
+  passes in full in the three widths, and CI runs both. `platforms.yml` runs the tests once a
+  week on macOS and Linux with ARM64, with musl, with MSVC and on s390x. Wasm has no threads, so the tests of threads and of small stacks
   are skipped there. The core and the compat crate build for `wasm32-unknown-unknown`.
 
 ## Checks
@@ -69,8 +70,9 @@ those of a build for Windows, and the sizes of match contexts there are those of
   original.
 - `maint/fuzz.py` compares random cases with the libraries of the original in the three
   widths, and the workflow `fuzz.yml` does it on Linux for three hours every six hours. The
-  cases also have start offsets, callouts, marks and subjects with broken UTF. `tests/regressions.txt`, written by `maint/regressions.py`, collects the cases of
-  reviews and fuzzing.
+  cases also have start offsets, callouts, marks and subjects with broken UTF.
+  `tests/regressions.txt`, written by `maint/regressions.py`, collects the cases of reviews
+  and fuzzing.
 - `maint/narrow_fuzz.py` runs the six fuzzers of `maint/` that each cover one part of the
   matcher, such as the repeats of one character and the lookaheads. `fuzz.yml` runs it after
   the random cases.
@@ -169,9 +171,10 @@ check the fixes.
   on one subject checks it again at each call.
 - The frames of a match keep the layout of the 64-bit original on every target. On a
   32-bit target a frame and the counts of the heap limit are larger than in the 32-bit
-  original, and the tests of memory sizes run on 64-bit targets alone. The C interface and
-  `pcre2grep` follow the 64-bit little-endian build of the original. On other targets
-  `pcre2test` knows only the C locale and has no `-unittest` or `-S`.
+  original, and the tests of memory sizes run on 64-bit targets alone. The C interface reports
+  the sizes of the 64-bit original there too, and a callout gets a copy of the offsets.
+- `pcre2test` has no `-S` on 32-bit targets. On wasm, which has no C interface, it also knows
+  only the C locale and has no `-unittest`.
 - With `\=memory` the driver models the addresses that the heap of C gives, so that a
   request after a return that was not shown finds the stale entry of `my_malloc()` as the
   original does. The heap reuses an address depending on its history, so even a short file

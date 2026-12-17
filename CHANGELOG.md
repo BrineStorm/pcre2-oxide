@@ -6,6 +6,7 @@
 - `Regex::replace_with` and `Regex::replace_all_with` take the replacement from a function
 - `Regex::from_bytes` and `RegexBuilder::build_bytes` compile patterns that are no UTF-8
 - `Regex::work` measures a search in the units of `RegexBuilder::work_limit`
+- The C interface and `pcre2grep` run on 32-bit and on big-endian targets
 
 ## 0.1.4
 

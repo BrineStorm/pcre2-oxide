@@ -398,7 +398,8 @@ mod tests {
             free_caller_object::<Object>(ptr::null_mut());
             assert!(copy_caller_object::<Object>(ptr::null()).is_null());
         }
-        assert_eq!(events(), "+32 +32 - -");
+        let size = size_of::<Object>();
+        assert_eq!(events(), format!("+{size} +{size} - -"));
     }
 
     /// Functions that give blocks one byte past an aligned address.
@@ -446,7 +447,11 @@ mod tests {
         assert!(odd.block::<u32>(16).is_none());
         assert!(!odd.chain::<u32>().push(32));
         assert!(crate::memctl::new_with_memctl(&odd, 8).is_null());
-        assert_eq!(events(), "+32 - +16 - +32 - +32 -");
+        let (object, with_memctl) = (size_of::<Object>(), size_of::<Memctl>() + 8);
+        assert_eq!(
+            events(),
+            format!("+{object} - +16 - +32 - +{with_memctl} -")
+        );
         assert!(NOTING.block::<u8>(0).is_none());
         assert_eq!(events(), "");
     }
@@ -460,11 +465,11 @@ mod tests {
             free: Some(noting_free),
             data: ptr::null_mut(),
         };
-        let mut chain = once.chain::<u64>();
+        let mut chain = once.chain::<usize>();
         assert!(chain.push(LINK_BYTES + 16));
         assert!(!chain.push(LINK_BYTES + 32));
         assert_eq!(chain.len(), 1);
-        assert_eq!(chain.get(0), [0, 0]);
+        assert_eq!(chain.get(0), [0; 16 / size_of::<usize>()]);
         drop(chain);
         assert_eq!(events(), "+32 +48! -");
     }

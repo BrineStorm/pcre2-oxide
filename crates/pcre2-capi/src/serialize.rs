@@ -2,8 +2,9 @@
 //!
 //! A pattern is a block in the layout of the original, so the data has a
 //! copy of each block, and a decoded pattern is a copy of its block in the
-//! data. The original trusts the code of the data. The port checks it with
-//! the library before a matcher sees it.
+//! data, in the byte order of the machine as in the original. The original
+//! trusts the code of the data. The port checks it with the library before a
+//! matcher sees it.
 
 use std::ffi::c_int;
 use std::mem::{offset_of, size_of};
@@ -33,6 +34,25 @@ const POINTERS_SIZE: usize = offset_of!(CodeBlock<u8>, header);
 
 /// The offset of the size of a pattern in its block.
 const BLOCKSIZE_OFFSET: usize = POINTERS_SIZE + offset_of!(Header, blocksize);
+
+/// The header of serialized data in the byte order of the machine from the
+/// little-endian one of the library, and back.
+fn native(mut header: [u8; DATA_HEADER_SIZE]) -> [u8; DATA_HEADER_SIZE] {
+    for word in header.as_chunks_mut::<4>().0 {
+        *word = u32::from_le_bytes(*word).to_ne_bytes();
+    }
+    header
+}
+
+/// The header of the library from the start of serialized data.
+///
+/// # Safety
+///
+/// `bytes` points to a header of serialized data.
+unsafe fn header_of(bytes: *const u8) -> [u8; DATA_HEADER_SIZE] {
+    // SAFETY: the caller promises a header, and bytes have no alignment.
+    native(unsafe { bytes.cast::<[u8; DATA_HEADER_SIZE]>().read() })
+}
 
 /// `pcre2_serialize_encode()`. The data comes in memory of the general
 /// context, and the caller frees it with `pcre2_serialize_free()`.
@@ -119,7 +139,7 @@ pub unsafe fn encode<U: CodeUnit>(
     // of the patterns, which were counted above, and the caller promises
     // the patterns with their tables and the two places for the result.
     unsafe {
-        let header = serialized_data_header::<U>(number_of_codes);
+        let header = native(serialized_data_header::<U>(number_of_codes));
         ptr::copy_nonoverlapping(header.as_ptr(), bytes, DATA_HEADER_SIZE);
         let mut dst = bytes.add(DATA_HEADER_SIZE);
         ptr::copy_nonoverlapping(tables, dst, TABLES_LENGTH);
@@ -225,13 +245,8 @@ pub unsafe fn decode<U: CodeUnit>(
         return PCRE2_ERROR_BADDATA;
     }
     // SAFETY: the caller promises a header and a live context.
-    let (header, memctl) = unsafe {
-        (
-            std::slice::from_raw_parts(bytes, DATA_HEADER_SIZE),
-            memctl_from(gcontext),
-        )
-    };
-    let number_of_codes = match serialized_data_count::<U>(header) {
+    let (header, memctl) = unsafe { (header_of(bytes), memctl_from(gcontext)) };
+    let number_of_codes = match serialized_data_count::<U>(&header) {
         Ok(count) => number_of_codes.min(count),
         Err(error) => return error,
     };
@@ -284,7 +299,5 @@ pub unsafe fn number_of_codes<U: CodeUnit>(bytes: *const u8) -> c_int {
         return PCRE2_ERROR_NULL;
     }
     // SAFETY: the caller promises a header.
-    serialize_get_number_of_codes::<U>(unsafe {
-        std::slice::from_raw_parts(bytes, DATA_HEADER_SIZE)
-    })
+    serialize_get_number_of_codes::<U>(&unsafe { header_of(bytes) })
 }

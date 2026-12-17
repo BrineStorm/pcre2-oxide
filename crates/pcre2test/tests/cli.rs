@@ -257,11 +257,10 @@ fn terminal_gets_prompts_and_no_echo() {
 
 /// `-S` sets the limit of the stack where the system has `setrlimit()`, and
 /// the program goes on with the arguments after the number. The C interface
-/// that calls it is built for 64-bit little-endian targets.
+/// calls it on 64-bit systems, whose `struct rlimit` it knows.
 #[cfg(all(
     target_os = "linux",
     target_pointer_width = "64",
-    target_endian = "little",
     not(target_arch = "mips64")
 ))]
 #[test]
@@ -312,7 +311,6 @@ fn stack_size_is_set_or_too_big() {
 #[cfg(all(
     target_os = "linux",
     target_pointer_width = "64",
-    target_endian = "little",
     not(target_arch = "mips64")
 ))]
 #[test]

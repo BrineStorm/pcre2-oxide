@@ -32,8 +32,7 @@ path = "tests/main.rs"
 pcre2-oxide = { path = "../pcre2" }
 
 # The character tables of a locale come from the C library through the C
-# interface, which has the unsafe code of the port and follows the 64-bit
-# little-endian build of the original. Other targets get stand-ins, see
-# `src/sys.rs`.
-[target.'cfg(all(target_pointer_width = "64", target_endian = "little"))'.dependencies]
+# interface, which has the unsafe code of the port. WebAssembly gets stand-ins,
+# see `src/sys.rs`.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
 pcre2-oxide-sys = { path = "../pcre2-capi", features = ["unittest"] }

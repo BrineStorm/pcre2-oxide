@@ -58,6 +58,7 @@ pub struct MatchDataBlock<U: CodeUnit> {
     ready: u32,
 }
 
+#[cfg(target_pointer_width = "64")]
 const _: () = assert!(size_of::<MatchDataBlock<u8>>() == 120);
 
 impl<U: CodeUnit> MatchDataBlock<U> {

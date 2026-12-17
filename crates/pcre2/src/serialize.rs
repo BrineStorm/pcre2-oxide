@@ -1,8 +1,8 @@
 //! Serialization of compiled patterns. After pcre2_serialize.c.
 //!
-//! The serialized form is the one of the original on a 64-bit machine with
-//! the same byte order, so that the port and the original can read each
-//! other's data. It starts with a header of the magic number, the version,
+//! The serialized form is the one of the original on a 64-bit little-endian
+//! machine on every target, so that the port and the original there can read
+//! each other's data. It starts with a header of the magic number, the version,
 //! the configuration and the count of patterns. The character tables
 //! follow, which all patterns share. Then each pattern follows as its
 //! block, which is `pcre2_real_code` with its pointers set to zero, its
@@ -40,15 +40,14 @@ const fn serialized_data_config<U: CodeUnit>() -> u32 {
     (U::WIDTH / 8) | (8 << 8) | (8 << 16)
 }
 
-/// Appends code units in the byte order of the machine.
+/// Appends code units in little-endian byte order.
 fn put_units<U: CodeUnit>(data: &mut Vec<u8>, units: &[U]) {
     for unit in units {
         data.extend_from_slice(&unit.to_u32().to_le_bytes()[..unit_bytes::<U>()]);
     }
 }
 
-/// Reads code units in the byte order of the machine into their place in
-/// a block.
+/// Reads little-endian code units into their place in a block.
 fn get_units<U: CodeUnit>(bytes: &[u8], units: &mut [U]) {
     for (unit, bytes) in units.iter_mut().zip(bytes.chunks_exact(unit_bytes::<U>())) {
         let mut word = [0; 4];

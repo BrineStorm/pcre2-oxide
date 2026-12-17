@@ -94,8 +94,7 @@ jobs:
           cargo build --release -p pcre2-oxide-sys-cdylib
           python -I maint/original_memory.py --check target/release/pcre2.dll --failures --kinds compile,context,convert,copy,dfa,match,matchdata,pattern,serialize,substitute,substring,tables
 
-  # The library, the compat crate and the driver on a 32-bit target. The C
-  # interface follows the 64-bit build of the original and stays out.
+  # The workspace on a 32-bit target.
   test-i686:
     runs-on: ubuntu-latest
     env:
@@ -112,7 +111,7 @@ jobs:
         with:
           targets: i686-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --release --target i686-unknown-linux-musl -p pcre2-oxide -p pcre2-oxide-compat -p pcre2test
+      - run: cargo test --release --target i686-unknown-linux-musl --workspace
 
   # Wasm has no threads and no processes, so the driver skips the tests that
   # start them.

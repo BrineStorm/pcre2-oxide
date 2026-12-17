@@ -138,6 +138,7 @@ pub struct MatchContext<U: CodeUnit> {
     pub depth_limit: u32,
 }
 
+#[cfg(target_pointer_width = "64")]
 const _: () = assert!(
     size_of::<CompileContext>() == 88
         && size_of::<MatchContext<u8>>() == 112
@@ -192,7 +193,7 @@ impl<U: CodeUnit> MatchContext<U> {
             heap_limit: self.heap_limit,
             match_limit: self.match_limit,
             depth_limit: self.depth_limit,
-            callout: self.callout.map(|f| callout_of(f, data)),
+            callout: self.callout.map(|f| callout_of(f, data, self.memctl)),
             substitute_callout: self
                 .substitute_callout
                 .map(|f| substitute_callout_of(f, substitute_data, subject, buffer)),
@@ -249,6 +250,7 @@ pub struct ConvertContext {
     pub glob_escape: u32,
 }
 
+#[cfg(target_pointer_width = "64")]
 const _: () = assert!(size_of::<GeneralContext>() == 24 && size_of::<ConvertContext>() == 32);
 
 // SAFETY: the context starts with its functions.

@@ -50,7 +50,7 @@ fn pattern_info_gives_sizes_and_values() {
         assert!(!code.is_null());
         assert_eq!(
             bits16::pattern_info(code, PCRE2_INFO_SIZE, ptr::null_mut()),
-            8
+            size_of::<usize>() as i32
         );
         assert_eq!(
             bits16::pattern_info(code, PCRE2_INFO_CAPTURECOUNT, ptr::null_mut()),
@@ -948,13 +948,17 @@ fn a_substitution_from_a_match_works_in_a_block_of_its_own() {
             &mut length,
         );
         assert_eq!((rc, &buffer[..length]), (2, &b"x<a>.<ab>"[..]));
-        // The block has the size of the match data, 120 bytes and 16 for
-        // each of its 4 pairs. The match data stays as it was.
-        assert_eq!((size, of_data.take().as_str()), (184, ""));
+        // The block has the size of the match data, which with 64 bits is
+        // 120 bytes and 16 for each of its 4 pairs. The match data stays as
+        // it was.
+        if cfg!(target_pointer_width = "64") {
+            assert_eq!(size, 184);
+        }
+        assert_eq!(of_data.take(), "");
         let events = of_context.take();
         let frames = events
-            .strip_prefix("+184 -null +")
-            .and_then(|rest| rest.strip_suffix(" -184"))
+            .strip_prefix(format!("+{size} -null +").as_str())
+            .and_then(|rest| rest.strip_suffix(format!(" -{size}").as_str()))
             .and_then(|rest| rest.split_once(" -"));
         assert!(
             frames.is_some_and(|(asked, back)| asked == back),
@@ -979,8 +983,8 @@ fn a_substitution_from_a_match_works_in_a_block_of_its_own() {
         );
         assert_eq!(rc, PCRE2_ERROR_NOMEMORY);
         assert_eq!(
-            (of_context.take().as_str(), of_data.take().as_str()),
-            ("+184!", "")
+            (of_context.take(), of_data.take()),
+            (format!("+{size}!"), String::new())
         );
 
         bits8::match_data_free(data);
@@ -994,6 +998,10 @@ fn a_substitution_from_a_match_works_in_a_block_of_its_own() {
 /// The requests of the lines `copy` and `serialize` of
 /// tests/original_memory.txt, which the original makes for these calls.
 #[test]
+#[cfg_attr(
+    not(target_pointer_width = "64"),
+    ignore = "the sizes are those of the original with 64 bits"
+)]
 fn patterns_copies_and_serialized_data_take_the_requests_of_the_original() {
     let trace = traced::Trace::new();
     // SAFETY: every pointer is live where it is used, and each block is
@@ -1093,6 +1101,10 @@ fn patterns_copies_and_serialized_data_take_the_requests_of_the_original() {
 /// are at the offsets of the original, and serialized data has the blocks
 /// of its patterns.
 #[test]
+#[cfg_attr(
+    not(target_pointer_width = "64"),
+    ignore = "the sizes are those of the original with 64 bits"
+)]
 fn pattern_is_a_block_in_the_layout_of_the_original() {
     use pcre2_oxide::raw::internal::{MAGIC_NUMBER, PCRE2_DEREF_TABLES, TABLES_LENGTH};
     let trace = traced::Trace::new();
@@ -1231,6 +1243,10 @@ fn pattern_is_a_block_in_the_layout_of_the_original() {
 /// Damaged data gives no pattern and leaves no block behind. The blocks go
 /// back in the order of the original.
 #[test]
+#[cfg_attr(
+    not(all(target_pointer_width = "64", target_endian = "little")),
+    ignore = "the sizes and bytes are those of a 64-bit little-endian machine"
+)]
 fn damaged_serialized_data_is_refused_with_its_blocks_given_back() {
     const TABLES_END: usize = 16 + 1088;
     let trace = traced::Trace::new();
@@ -1303,6 +1319,10 @@ fn damaged_serialized_data_is_refused_with_its_blocks_given_back() {
 /// as no memory, and the block goes back at once. The tables of a pattern
 /// need no alignment.
 #[test]
+#[cfg_attr(
+    not(target_pointer_width = "64"),
+    ignore = "the sizes are those of the original with 64 bits"
+)]
 fn pattern_blocks_that_are_not_aligned_go_back_at_once() {
     let trace = traced::Trace::new();
     // SAFETY: every pointer is live where it is used, and each block is

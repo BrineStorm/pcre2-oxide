@@ -7,8 +7,9 @@ A dynamic library with the C interface of PCRE2 10.50, built from
 `libpcre2.so` on Linux and `libpcre2.dylib` on macOS. The one library has the functions of
 `libpcre2-8`, `libpcre2-16`, `libpcre2-32` and `libpcre2-posix`, so the source of a C program
 written for the original builds with it unchanged. The port has no JIT, and its JIT
-functions behave as in a build of PCRE2 without JIT. The interface follows the 64-bit build of
-the original, so the library builds for 64-bit little-endian targets only.
+functions behave as in a build of PCRE2 without JIT. The library
+builds for 32-bit and for big-endian targets too. Its sizes and serialized patterns follow the
+64-bit build of the original on each of them.
 
 Matching is fastest with link-time optimization and one unit of code generation, which a build
 of the downloaded crate gets with

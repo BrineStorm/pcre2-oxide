@@ -36,6 +36,9 @@ pub struct CodeBlock<U: CodeUnit> {
     pub tables: *const u8,
     /// The JIT code of the original, which the port leaves null.
     pub executable_jit: *mut c_void,
+    /// The library keeps the 64-bit layout on every target, so the five
+    /// pointers have the room of 64-bit ones.
+    unused: [u8; 40 - 5 * size_of::<usize>()],
     pub header: Header,
     units: PhantomData<U>,
 }
@@ -43,8 +46,8 @@ pub struct CodeBlock<U: CodeUnit> {
 // The layout of `pcre2_real_code` in pcre2_intmodedep.h.
 const _: () = assert!(
     size_of::<CodeBlock<u8>>() == 152
-        && offset_of!(CodeBlock<u8>, tables) == 24
-        && offset_of!(CodeBlock<u8>, executable_jit) == 32
+        && offset_of!(CodeBlock<u8>, tables) == 3 * size_of::<usize>()
+        && offset_of!(CodeBlock<u8>, executable_jit) == 4 * size_of::<usize>()
         && offset_of!(CodeBlock<u8>, header) == 40
 );
 
@@ -262,6 +265,7 @@ pub unsafe fn compile_pattern<U: CodeUnit>(
             memctl,
             tables,
             executable_jit: ptr::null_mut(),
+            unused: [0; _],
             header,
             units: PhantomData,
         });

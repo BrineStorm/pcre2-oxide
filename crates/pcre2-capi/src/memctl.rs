@@ -26,7 +26,12 @@ pub struct Memctl {
     pub data: *mut c_void,
 }
 
-const _: () = assert!(size_of::<Memctl>() == 24);
+const _: () = assert!(size_of::<Memctl>() == 3 * size_of::<usize>());
+
+// SAFETY: the data is only handed back to the functions of the caller.
+unsafe impl Send for Memctl {}
+// SAFETY: as above.
+unsafe impl Sync for Memctl {}
 
 impl Memctl {
     pub const DEFAULT: Memctl = Memctl {

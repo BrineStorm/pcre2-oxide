@@ -91,16 +91,17 @@ dependencies outside the standard library.
 
 ## Platforms
 
-CI tests the library on 64-bit Linux and Windows, on 32-bit x86 Linux
-(`i686-unknown-linux-musl`) and on WebAssembly (`wasm32-wasip1` under Node). The test files of
-PCRE2 10.50 pass on each of them for code units of 8, 16 and 32 bits. The test of a French
-locale runs on 64-bit targets alone. The crate also builds for `wasm32-unknown-unknown`, which
-shares that code and has no test run of its own.
+CI tests each change on 64-bit Linux and Windows, on 32-bit x86 Linux
+(`i686-unknown-linux-musl`) and on WebAssembly (`wasm32-wasip1` under Node). A weekly run adds
+macOS and Linux on ARM64, 64-bit Linux with musl, Windows with MSVC and big-endian Linux on
+s390x under QEMU. The test files of PCRE2 10.50 pass on each of them for code units of 8, 16
+and 32 bits. The test of a French locale runs where the system has that locale. The crate also
+builds for `wasm32-unknown-unknown`, which shares that code and has no test run of its own.
 
 Limits and memory sizes follow the 64-bit build of PCRE2 on every target, so a heap limit
-stops a search at the same point everywhere. Serialized patterns use the 64-bit little-endian
-format. The C interface and `pcre2grep` build for 64-bit little-endian targets alone.
-Big-endian targets are untested.
+stops a search at the same point everywhere. Patterns that the Rust interface serializes use the
+64-bit little-endian format on every target. The C interface and `pcre2grep` build for every
+target above except WebAssembly.
 
 ## Speed
 
