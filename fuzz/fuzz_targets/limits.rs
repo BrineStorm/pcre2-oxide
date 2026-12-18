@@ -53,9 +53,17 @@ fn check<U: CodeUnit>(input: &Input<'_>, mut run: impl FnMut(&MatchContext<U>) -
         PCRE2_ERROR_HEAPLIMIT,
         PCRE2_ERROR_WORKLIMIT,
     ];
+    if plain == remembered || limits.contains(&remembered.0) {
+        return;
+    }
+    // The memory went further than the limit. A search without it and with
+    // a higher limit has to give the same result.
+    let mut context = input.context();
+    context.set_match_limit(1_000_000);
+    let further = run(&context);
     assert!(
-        plain == remembered || limits.contains(&plain.0),
-        "{remembered:?} with {kibibytes} KiB, plain {plain:?}"
+        further == remembered || limits.contains(&further.0),
+        "{remembered:?} with {kibibytes} KiB, plain {plain:?}, further {further:?}"
     );
 }
 
