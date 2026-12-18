@@ -112,7 +112,9 @@ fn from_reader(regex: &Regex, subject: &[u8], seed: u8) -> Found {
             }
             Ok(None) => break,
             Err(error) => {
-                let inner = error.get_ref().and_then(|e| e.downcast_ref::<pcre2_oxide::Error>());
+                let inner = error
+                    .get_ref()
+                    .and_then(|e| e.downcast_ref::<pcre2_oxide::Error>());
                 return (found, Some(inner.map_or(0, |e| e.code())));
             }
         }
