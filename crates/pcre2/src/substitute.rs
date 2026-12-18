@@ -1724,6 +1724,7 @@ mod tests {
     use crate::compile::compile;
     use crate::compile::Code;
     use crate::r#match::match_pattern;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// The result of a substitution in a buffer of a size, or the error
     /// code with the length that is passed back.
@@ -2332,6 +2333,56 @@ mod tests {
             Err((PCRE2_ERROR_NOMEMORY, 16))
         );
         assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_needed_length_with_a_callout_counts_the_longer_matched_text() {
+        // Each replacement is shorter than its match, so after an overflow
+        // the length is enough for the matches that a callout could keep.
+        // The lengths are the ones of the original.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&calls);
+        let mut context = MatchContext::new();
+        context.set_substitute_callout(Some(Arc::new(move |_: &SubstituteCalloutBlock| {
+            count.fetch_add(1, Ordering::Relaxed);
+            0
+        })));
+        let overflow = GLOBAL | PCRE2_SUBSTITUTE_OVERFLOW_LENGTH;
+        for options in [overflow, overflow | PCRE2_SUBSTITUTE_REPLACEMENT_ONLY] {
+            for (size, length, called) in [(4, 7, 4), (2, 9, 2)] {
+                calls.store(0, Ordering::Relaxed);
+                assert_eq!(
+                    with_context(b"a(.)", b"abacadaeaf", options, b"$1", size, &context),
+                    Err((PCRE2_ERROR_NOMEMORY, length)),
+                    "size {size}, options {options:x}"
+                );
+                assert_eq!(calls.load(Ordering::Relaxed), called);
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_in_a_wide_replacement_ends_at_a_character_past_255() {
+        // Without UTF a character past 255 is no word character.
+        let pattern: Vec<u16> = "(?<a>x)".encode_utf16().collect();
+        let code = compile(&pattern, 0, None).unwrap();
+        let mut replacement: Vec<u16> = "\\g<a".encode_utf16().collect();
+        replacement.extend([0x100, u16::from(b'>')]);
+        let subject: Vec<u16> = "x".encode_utf16().collect();
+        let mut buffer = vec![0u16; 16];
+        let mut length = 0;
+        let rc = substitute(
+            &code,
+            &subject,
+            0,
+            EXTENDED,
+            None,
+            None,
+            &replacement,
+            &mut buffer,
+            &mut length,
+        );
+        assert_eq!((rc, length), (PCRE2_ERROR_BADREPESCAPE, 4));
     }
 
     /// What a substitution leaves behind.

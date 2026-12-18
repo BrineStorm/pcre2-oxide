@@ -70,6 +70,8 @@ PATTERNS = [
         [b"\xc3\xa9A1 \xc3\x9f\xc3\xbc \xc7\x86\xc7\x85"],
     ),
     (UCP | CASELESS, rb"([\xe0-\xff]+)(z)?", [b"a\xe9\xff\xb5\xc0 \xdfz"]),
+    (DUPNAMES, rb"(?<A>a)|(?<A>b)|(?<A>c)", [b"xcz b a"]),
+    (DUPNAMES, rb"(?<A>z)?(?:(?<B>q)|(?<B>r))?(?<C>c)", [b"c rc"]),
 ]
 
 EXTRA = [
@@ -85,6 +87,33 @@ EXTRA = [
     rb"${*MARK}\U${*MARK}",
     rb"$<n>$<A>\g<1>\g<n>",
     rb"\b\v\e\n\cA\o{101}\0\x41",
+    # Names of groups that repeat, at the limit of the length of a name
+    # and past it.
+    rb"<${A}|${B}>",
+    b"xx${" + b"a" * 127 + b"}",
+    b"${" + b"a" * 128 + b"}",
+    b"${" + b"a" * 129 + b"}",
+    # Texts of conditions with quoted parts, nested texts and an end in
+    # the middle of an escape.
+    rb"${1:+\Qa}b\E:c}",
+    rb"${1:+\Q\}x}",
+    b"${1:+\\Qa\\",
+    rb"${1:+a$",
+    b"${1:+a\\",
+    rb"${1:+<${2}>:no}",
+    rb"${1:-${2:-d}x}",
+    rb"${1:+\Lx:\Uy}z",
+    rb"${1:-",
+    rb"${1:+",
+    rb"${1:",
+    # Changes of case and \g at the end of the replacement.
+    rb"a\u\L",
+    rb"b\l\U",
+    rb"\l\Ux",
+    rb"\g",
+    rb"\gx",
+    rb"\g<1x>",
+    rb"\g<n",
 ]
 
 
@@ -152,6 +181,22 @@ def main():
                         line += f" {hexed(buffer.raw[: length.value])}"
                     lines.append(line)
                     count += 1
+                    # A buffer that the result just fills, with and without
+                    # room for the zero at its end.
+                    if run_options == GLOBAL | EXTENDED and rc >= 0:
+                        for exact in (length.value + 1, length.value):
+                            buffer = ctypes.create_string_buffer(max(exact, 1))
+                            given = ctypes.c_size_t(exact)
+                            rc2 = lib.pcre2_substitute_8(
+                                code, subject, len(subject), 0, run_options, None, None, text,
+                                len(text), buffer, ctypes.byref(given),
+                            )
+                            passed = "-" if given.value == UNSET else str(given.value)
+                            line = f"R {number} {run_options:x} {exact} {rc2} {passed}"
+                            if rc2 >= 0:
+                                line += f" {hexed(buffer.raw[: given.value])}"
+                            lines.append(line)
+                            count += 1
         lib.pcre2_code_free_8(code)
 
     output.write_text("\n".join(lines) + "\n", encoding="ascii", newline="\n")

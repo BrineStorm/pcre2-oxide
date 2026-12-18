@@ -1151,6 +1151,46 @@ mod tests {
     }
 
     #[test]
+    fn an_option_given_to_the_pattern_and_to_the_match_still_applies() {
+        // The return codes are the ones of the original.
+        let (start, end, hard) = (PCRE2_ANCHORED, PCRE2_ENDANCHORED, PCRE2_PARTIAL_HARD);
+        let (none, bad) = (PCRE2_ERROR_NOMATCH, PCRE2_ERROR_BADOPTION);
+        let utf = PCRE2_UTF | PCRE2_MATCH_INVALID_UTF;
+        let (lazy, first) = (PCRE2_NO_START_OPTIMIZE, PCRE2_FIRSTLINE);
+        // A pattern, its options, a subject, the options of the match and
+        // the return code.
+        type Case = (&'static [u8], u32, &'static [u8], u32, i32);
+        let cases: [Case; 12] = [
+            (b"b", start, b"ab", start, none),
+            (b"b", start, b"ab", 0, none),
+            (b"a", end, b"ab", end, none),
+            (b"a", end, b"ab", 0, none),
+            (b"a", end, b"a", hard | end, bad),
+            (b"a", end, b"a", hard, bad),
+            // A part of the subject before invalid UTF has no end of line,
+            // with PCRE2_NOTEOL or without it.
+            (b"a$", utf, b"xa\xffb", PCRE2_NOTEOL, none),
+            (b"a$", utf, b"xa\xffb", 0, none),
+            // Without the optimizations of the start (*COMMIT) is reached
+            // at the first position.
+            (b"(*COMMIT)b", lazy, b"ab", 0, none),
+            (b"(*COMMIT)b", 0, b"ab", 0, 1),
+            (b"b", first | lazy, b"a\nb", 0, none),
+            (b"b", first, b"a\nb", 0, none),
+        ];
+        for (pattern, copts, subject, options, expected) in cases {
+            let code = compile(pattern, copts, None).unwrap();
+            let mut data = MatchData::from_pattern(&code);
+            assert_eq!(
+                match_pattern(&code, subject, 0, options, &mut data, None),
+                expected,
+                "{:?} {copts:x} {options:x}",
+                String::from_utf8_lossy(pattern)
+            );
+        }
+    }
+
+    #[test]
     fn captures_of_the_first_frame_are_unset_for_any_count_of_groups() {
         // A match in a buffer that an earlier match left its offsets in.
         // A pattern of one branch runs in the first frame, which has them
