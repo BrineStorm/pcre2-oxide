@@ -442,7 +442,9 @@ impl<U: CodeUnit> MatchContext<U> {
     /// failed, in up to `limit` kibibytes, which the original does not have.
     /// A match that comes to such a place again goes back at once. Its
     /// result stays the same, and a match that would need more than its
-    /// match limit can come to its end. 0 turns the memory off.
+    /// match limit can come to its end. 0 turns the memory off, and so does
+    /// a limit below four bytes for each unit of the code and a few
+    /// kibibytes more.
     /// [`MatchData::leftchar()`](crate::raw::MatchData::leftchar) and
     /// [`MatchData::rightchar()`](crate::raw::MatchData::rightchar) tell the
     /// characters that the match looked at, which can be fewer.

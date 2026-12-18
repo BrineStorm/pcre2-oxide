@@ -239,8 +239,11 @@ impl RegexBuilder {
     /// memory off, which is the default.
     ///
     /// A search uses the memory after some thousands of steps of
-    /// backtracking at one start position, so others do not pay for it. When
-    /// the memory is full, it starts again empty.
+    /// backtracking at one start position, so others do not pay for it. The
+    /// memory needs four bytes for each unit of the compiled pattern and a
+    /// few kibibytes more, and a smaller limit turns it off. When it is full,
+    /// it starts again empty a few times and then keeps what it has, so the
+    /// search goes on as a plain one.
     ///
     /// The memory has no effect on a pattern with a back reference, a call
     /// of a group, a condition, a verb, a callout, a script run, `\K`, a

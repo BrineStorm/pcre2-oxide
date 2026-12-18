@@ -52,6 +52,11 @@ const PAGE_POSITIONS: usize = 4096;
 const PAGE_WORDS: usize = PAGE_POSITIONS / 64;
 const PAGE_BYTES: usize = PAGE_WORDS * 8;
 
+/// The times that a full memory forgets its places in one match. After them
+/// it keeps what it has, since a memory that forgets at each step costs
+/// more than it saves.
+const MOST_CLEARS: u32 = 4;
+
 /// The place of a frame in the pattern and in the subject.
 type Place = (usize, usize);
 
@@ -71,8 +76,12 @@ struct Places {
     /// The index of the row of a position in the code, plus one.
     row_of: Vec<u32>,
     rows: Vec<Vec<Option<Box<[u64; PAGE_WORDS]>>>>,
-    /// The size of the rows and of their pages.
+    /// The position in the code of each row.
+    ecodes: Vec<usize>,
+    /// The size of the index, of the rows and of their pages.
     bytes: usize,
+    /// The times that the memory forgot its places.
+    clears: u32,
 }
 
 impl Places {
@@ -90,6 +99,7 @@ impl Places {
     /// Adds a place. When the memory would have more than `limit` bytes, it
     /// forgets all places first.
     fn insert(&mut self, (ecode, eptr): Place, limit: usize) {
+        const INDEX: usize = size_of::<u32>();
         const ENTRY: usize = size_of::<Option<Box<[u64; PAGE_WORDS]>>>();
         let at = eptr / PAGE_POSITIONS;
         let Some(&row) = self.row_of.get(ecode) else {
@@ -104,17 +114,25 @@ impl Places {
             more += PAGE_BYTES;
         }
         if more != 0 && self.bytes + more > limit {
-            self.row_of.fill(0);
+            if self.clears == MOST_CLEARS {
+                return;
+            }
+            self.clears += 1;
+            for &ecode in &self.ecodes {
+                self.row_of[ecode] = 0;
+            }
             self.rows.clear();
-            self.bytes = 0;
+            self.ecodes.clear();
+            self.bytes = self.row_of.len() * INDEX;
             more = (at + 1) * ENTRY + PAGE_BYTES;
-            if more > limit {
+            if self.bytes + more > limit {
                 return;
             }
         }
         self.bytes += more;
         if self.row_of[ecode] == 0 {
             self.rows.push(Vec::new());
+            self.ecodes.push(ecode);
             // The code has less than 2^32 positions with a frame.
             self.row_of[ecode] = self.rows.len() as u32;
         }
@@ -196,12 +214,16 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         if failures.in_use || self.mb.match_call_count < failures.first {
             return;
         }
-        if !allowed(self.code, self.utf) {
+        // The index of the rows counts in the limit, which has to leave
+        // room for some pages too.
+        let index = self.code.len() * size_of::<u32>();
+        if index + 4 * PAGE_BYTES > failures.limit || !allowed(self.code, self.utf) {
             self.failures = None;
             return;
         }
         failures.in_use = true;
         failures.places.row_of = vec![0; self.code.len()];
+        failures.places.bytes = index;
         failures.look_below = self.mb.look_below;
         self.mb.look_below = usize::MAX;
     }
@@ -357,7 +379,7 @@ mod tests {
     #[test]
     fn a_small_memory_gives_the_same_result() {
         let subject = [&b"a".repeat(40)[..], b"-", &b"a".repeat(9_000), b"c"].concat();
-        for kibibytes in [2, 3, 4, 1024] {
+        for kibibytes in [3, 4, 5, 1024] {
             let found = run(br"(?:a|a)+c", 0, &subject, &at_once(kibibytes));
             assert_eq!(found, (1, vec![41, 9_042]), "{kibibytes}");
         }
@@ -435,15 +457,22 @@ mod tests {
             }
             let options = [0, PCRE2_UTF, PCRE2_NO_AUTO_POSSESS, PCRE2_ENDANCHORED][next(4)]
                 | [0, PCRE2_NO_START_OPTIMIZE][next(2)];
-            let length = 1 + next(14);
+            // Some texts are long enough for a small memory to be full.
+            let length = match next(8) {
+                0 => 200 + next(3_000),
+                _ => 1 + next(14),
+            };
             let subject: Vec<u8> = (0..length).map(|_| b"aaabbc"[next(6)]).collect();
-            let notempty = [0, 0, PCRE2_NOTEMPTY, PCRE2_NOTEMPTY_ATSTART][next(4)];
+            let offset = next(4).min(length);
+            let notempty = [0, 0, PCRE2_NOTEMPTY, PCRE2_NOTEMPTY_ATSTART][next(4)]
+                | [0, 0, PCRE2_NOTBOL, PCRE2_NOTEOL][next(4)];
+            let kibibytes = [3, 4, 64][next(3)];
             let Ok(code) = compile(pattern.as_bytes(), options, None) else {
                 continue;
             };
             let result = |context: &MatchContext| {
                 let mut data = MatchData::from_pattern(&code);
-                let rc = match_pattern(&code, &subject, 0, notempty, &mut data, Some(context));
+                let rc = match_pattern(&code, &subject, offset, notempty, &mut data, Some(context));
                 let pairs = usize::try_from(rc).unwrap_or(0);
                 (rc, data.ovector()[..2 * pairs].to_vec())
             };
@@ -455,9 +484,9 @@ mod tests {
             }
             let text = String::from_utf8_lossy(&subject);
             assert_eq!(
-                result(&at_once(64)),
+                result(&at_once(kibibytes)),
                 wanted,
-                "{pattern} {options:#x} {text}"
+                "{pattern} {options:#x} {offset} {notempty:#x} {kibibytes} {text}"
             );
             compared += 1;
             found += usize::from(wanted.0 > 0);
