@@ -2849,3 +2849,66 @@ No match
  0: z
     zz\=ph
  0: z
+
+/\p{L}+\x{44b}\x{435}|\p{L}+\x{2a6}/utf,allusedtext
+    \x{434}\x{43e}\x{431}\x{440}\x{44b}\x{439}
+No match
+    \x{434}\x{43e}\x{431}\x{440}\x{44b}\x{2a6}
+ 0: \x{434}\x{43e}\x{431}\x{440}\x{44b}\x{2a6}
+    \x{434}\x{43e}\x{431}\x{440}\x{44b}\x{439}\x{44b}
+No match
+    \x{434}\x{43e}\x{431}\x{440}\x{44b}\x{439}\x{44b}\=ph
+Partial match: \x{434}\x{43e}\x{431}\x{440}\x{44b}\x{439}\x{44b}
+    \x{434}\x{43e}\x{431}\x{440}\x{44b}\x{1d0}
+No match
+    \x{434}\x{43e}\x{431}\x{440}\xd1
+Failed: error -3: UTF-8 error: 1 byte missing at end at offset 8
+    \x{434}\x{43e}\x{431}\x{440}\x{44c}\x{44b}
+No match
+
+/c(?:\x{44b})?/utf,allusedtext
+    c\x{439}
+ 0: c\x{d0}
+     >>>>>>
+    c\x{44b}
+ 0: c\x{44b}
+    c\x{2a6}
+ 0: c\x{ca}
+     >>>>>>
+
+/c(?:\x{44b}|\x{2a6})?\x{430}?/utf,allusedtext
+    c\x{439}
+ 0: c\x{d0}
+     >>>>>>
+    c\x{2a7}
+ 0: c\x{2a7}
+     >>>>>>>
+    cb\x{431}
+ 0: cb
+     >
+
+/c(?=\x{44b})?/utf,allusedtext
+    c\x{439}
+ 0: c\x{d0}
+     >>>>>>
+    c\x{2a6}
+ 0: c\x{ca}
+     >>>>>>
+
+/c(?>\x{44b})?/utf,allusedtext
+    c\x{439}
+ 0: c\x{d0}
+     >>>>>>
+
+/c(?!\x{44b})/utf,allusedtext
+    c\x{439}
+ 0: c\x{d0}
+     >>>>>>
+
+/c\x{44b}|c/utf,allusedtext
+    c\x{439}
+ 0: c\x{d0}
+     >>>>>>
+    c\x{2a6}
+ 0: c\x{ca}
+     >>>>>>

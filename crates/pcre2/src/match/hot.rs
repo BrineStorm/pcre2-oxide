@@ -301,8 +301,16 @@ impl<'a, U: CodeUnit> Hot<'a, U> {
                 else {
                     return Simple::Other;
                 };
-                if self.utf && U::extra_units(want) != 0 {
-                    return self.wide_char(ecode, eptr, subject);
+                if self.utf {
+                    let extra = U::extra_units(want);
+                    if extra != 0 {
+                        // A first code unit that differs fails as the loop of
+                        // the original does, once the whole character fits.
+                        if want != have && extra < subject.len() - eptr {
+                            return Simple::Fail(eptr + 1);
+                        }
+                        return self.wide_char(ecode, eptr, subject);
+                    }
                 }
                 if want == have {
                     Simple::Pass(ecode + 2, eptr + 1)

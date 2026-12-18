@@ -1217,3 +1217,36 @@
     1c\=ph
     zz
     zz\=ph
+
+/\p{L}+\x{44b}\x{435}|\p{L}+\x{2a6}/utf,allusedtext
+    \x{434}\x{43e}\x{431}\x{440}\x{44b}\x{439}
+    \x{434}\x{43e}\x{431}\x{440}\x{44b}\x{2a6}
+    \x{434}\x{43e}\x{431}\x{440}\x{44b}\x{439}\x{44b}
+    \x{434}\x{43e}\x{431}\x{440}\x{44b}\x{439}\x{44b}\=ph
+    \x{434}\x{43e}\x{431}\x{440}\x{44b}\x{1d0}
+    \x{434}\x{43e}\x{431}\x{440}\xd1
+    \x{434}\x{43e}\x{431}\x{440}\x{44c}\x{44b}
+
+/c(?:\x{44b})?/utf,allusedtext
+    c\x{439}
+    c\x{44b}
+    c\x{2a6}
+
+/c(?:\x{44b}|\x{2a6})?\x{430}?/utf,allusedtext
+    c\x{439}
+    c\x{2a7}
+    cb\x{431}
+
+/c(?=\x{44b})?/utf,allusedtext
+    c\x{439}
+    c\x{2a6}
+
+/c(?>\x{44b})?/utf,allusedtext
+    c\x{439}
+
+/c(?!\x{44b})/utf,allusedtext
+    c\x{439}
+
+/c\x{44b}|c/utf,allusedtext
+    c\x{439}
+    c\x{2a6}
