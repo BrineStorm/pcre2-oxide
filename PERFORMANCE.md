@@ -81,3 +81,16 @@ Each compile case includes `pcre2_code_free()`.
   after the run. A start position that fails in the simple items at the start
   of the pattern makes no frame, and neither does a branch or a repeat that fails on its
   first character. The original makes a frame for each of them.
+
+## Memory
+
+`maint/memory.sh` runs the test program of PCRE2 on each of its test files in each width, once
+with the library of the original and once with the port in its place, under the DHAT tool of
+valgrind on Linux. The workflow `memory.yml` runs it on each push. Over the 90 runs with the
+same output, the port takes 1.00 of the peak heap of the original, 1.02 of its total heap and
+1.20 of its peak resident size, as geometric means. The resident size is larger since the
+library of the port is about twice the size of the original one.
+
+The total heap of `testinput8` is about twice that of the original in 8 and 16 bits. Its
+patterns with groups nested deeper than 256 levels take blocks of the heap in the code
+generator of the port, where the original uses its stack. The peak heap stays the same.
