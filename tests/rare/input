@@ -133,3 +133,1087 @@
     a\xffc\xff
     c\xffa
     a\xffc
+
+# Conditional texts with literal parts, nested texts and forced cases, names at
+# the end, numbers past the last group, and a change of case near the end of
+# the buffer.
+
+/(a)|(b)/replace=<${1:+\Q}x:\E:y}>,substitute_extended
+    a
+    b
+
+/(a)|(b)/replace=<${1:+\Qx}>,substitute_extended
+    a
+
+/(a)|(b)/replace=<${1:+${2:-n}:u${1}}>,substitute_extended
+    a
+    b
+
+/(a)|(b)/replace=<${1:+\ux\Q\E:\Ly}>,substitute_extended
+    a
+    b
+
+/(a)/replace=<${1:+\\}:\\}x>,substitute_extended
+    a
+
+/(a)/replace=<${1:-}${1:+}>,substitute_extended
+    a
+
+/(a)/replace=${1:-},substitute_extended
+    a
+
+/(a)/replace=${1:+},substitute_extended
+    a
+
+/(?<abc>a)/replace=x$abc
+    a
+
+/(?<abc>a)/replace=x$abc,utf
+    a
+
+/(a)/replace=<${nosuch}>
+    a
+
+/(a)/replace=<${nosuch}>,substitute_unknown_unset
+    a
+
+/(?<n>a)|(?<n>b)/dupnames,replace=<$n>
+    b
+    b\=ovector=2
+    a\=ovector=1
+
+/(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)/replace=<$10$1$100>,substitute_unknown_unset
+    abcdefghij
+
+/(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)/replace=<$10>
+    abcdefghij
+
+/(a)/replace=<$123x$1>,substitute_unknown_unset
+    a
+
+/(a)|(b)/replace=<$+>,substitute_extended
+    a
+    b
+    b\=ovector=1
+
+/a/replace=<$+>
+    a
+
+/a/replace=<$+>,substitute_unknown_unset
+    a
+
+/(abc)/replace=\l\U,substitute_extended
+    abc
+
+/(abc)/replace=x\u\L,substitute_extended
+    abc
+
+/(abc)/replace=x\l\U$1,substitute_extended
+    abc
+
+/(abc)/replace=a\g,substitute_extended
+    abc
+
+/(abc)/replace=a\g<,substitute_extended
+    abc
+
+/aaa/g,substitute_overflow_length,substitute_skip=1,replace=[2]X
+    aaaaaa
+
+/a/g,substitute_overflow_length,substitute_skip=1,replace=[2]XYZ
+    aaa
+
+/a/g,substitute_overflow_length,substitute_stop=2,replace=[2]XYZ
+    aaa
+
+/(abc)/substitute_extended,substitute_overflow_length,replace=[4]\U$1
+    abc
+    xabc
+
+/(abc)/substitute_extended,substitute_overflow_length,replace=[5]x\u$1
+    abc
+    xxabc
+
+/(abc)/substitute_extended,replace=[4]x\U$1
+    abc
+
+/(abc)/substitute_extended,substitute_overflow_length,replace=[6]\l\U$1$1
+    abc
+
+/(abc)/substitute_extended,substitute_overflow_length,replace=[3]\u\L$1
+    abc
+
+/(a)/replace=<${nosuch}>,substitute_unknown_unset,substitute_unset_empty
+    a
+
+/(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)/replace=<$10$1$100>,substitute_unknown_unset,substitute_unset_empty
+    abcdefghij
+
+/(a)/replace=<$123x$1>,substitute_unknown_unset,substitute_unset_empty
+    a
+
+/a/replace=<$+>,substitute_unknown_unset,substitute_unset_empty
+    a
+
+# Groups and lookaheads that fail at their first opcodes, with the last
+# character that the search looked at.
+
+/c(?:a+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:a+)*/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?=a+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?!a+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:a+?)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:a+?)*/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?=a+?)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?!a+?)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:a{2})?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:a{2})*/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?=a{2})?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?!a{2})?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:a{2,})?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:a{2,})*/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?=a{2,})?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?!a{2,})?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:[ab]+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:[ab]+)*/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?=[ab]+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?![ab]+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:[ab]{2,3})?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:[ab]{2,3})*/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?=[ab]{2,3})?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?![ab]{2,3})?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:[^z]+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:[^z]+)*/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?=[^z]+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?![^z]+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:\d+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:\d+)*/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?=\d+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?!\d+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:\d{2})?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:\d{2})*/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?=\d{2})?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?!\d{2})?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:\w+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:\w+)*/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?=\w+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?!\w+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:\W+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:\W+)*/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?=\W+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?!\W+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:\s+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:\s+)*/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?=\s+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?!\s+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:\S+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:\S+)*/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?=\S+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?!\S+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:\D+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:\D+)*/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?=\D+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?!\D+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:qa)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:qa)*/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?=qa)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?!qa)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:q[ab]+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:q[ab]+)*/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?=q[ab]+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?!q[ab]+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:(?i)qa+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:(?i)qa+)*/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?=(?i)qa+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?!(?i)qa+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:.a+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:.a+)*/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?=.a+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?!.a+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:\Na+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:\Na+)*/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?=\Na+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?!\Na+)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:[^c]a)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:[^c]a)*/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?=[^c]a)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?![^c]a)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:(?i)[^c]a)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:(?i)[^c]a)*/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?=(?i)[^c]a)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?!(?i)[^c]a)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:\da)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?:\da)*/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?=\da)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/c(?!\da)?/allusedtext
+    cz
+    cz\=ph
+    c%
+    c%\=ph
+    c1
+    c1\=ph
+    cqz
+    cqz\=ph
+
+/(?=ab)\w/allusedtext
+    aab
+    aab\=ph
+    abc
+    abc\=ph
+    1c
+    1c\=ph
+    zz
+    zz\=ph
+
+/(?!ab)\w/allusedtext
+    aab
+    aab\=ph
+    abc
+    abc\=ph
+    1c
+    1c\=ph
+    zz
+    zz\=ph
+
+/(?=a+b)\w/allusedtext
+    aab
+    aab\=ph
+    abc
+    abc\=ph
+    1c
+    1c\=ph
+    zz
+    zz\=ph
+
+/(?!a+b)\w/allusedtext
+    aab
+    aab\=ph
+    abc
+    abc\=ph
+    1c
+    1c\=ph
+    zz
+    zz\=ph
+
+/(?=[ab]+c)\w/allusedtext
+    aab
+    aab\=ph
+    abc
+    abc\=ph
+    1c
+    1c\=ph
+    zz
+    zz\=ph
+
+/(?!\d+c)\w/allusedtext
+    aab
+    aab\=ph
+    abc
+    abc\=ph
+    1c
+    1c\=ph
+    zz
+    zz\=ph
+
+/(?=x|ab)\w/allusedtext
+    aab
+    aab\=ph
+    abc
+    abc\=ph
+    1c
+    1c\=ph
+    zz
+    zz\=ph
+
+/(?!x|ab)\w/allusedtext
+    aab
+    aab\=ph
+    abc
+    abc\=ph
+    1c
+    1c\=ph
+    zz
+    zz\=ph

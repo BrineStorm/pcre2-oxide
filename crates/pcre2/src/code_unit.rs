@@ -90,8 +90,8 @@ pub trait CodeUnit:
     fn byte_of(units: &[Self], index: usize) -> Option<u8>;
     /// The units as bytes, for 8-bit units alone.
     fn as_bytes(units: &[Self]) -> Option<&[u8]>;
-    /// The code unit with an index in bytes that lie in the order of
-    /// memory, as the original writes the bitmap of a class.
+    /// The code unit with an index in bytes in little-endian order, as
+    /// the original writes the bitmap of a class.
     fn unit_of(bytes: &[u8], index: usize) -> Self;
     /// Writes the bitmap of a class at an index of the code, its bytes in
     /// little-endian order, as the original copies the map with

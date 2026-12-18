@@ -502,3 +502,2350 @@ No match
  0: c
     a\xffc
  0: c
+
+# Conditional texts with literal parts, nested texts and forced cases, names at
+# the end, numbers past the last group, and a change of case near the end of
+# the buffer.
+
+/(a)|(b)/replace=<${1:+\Q}x:\E:y}>,substitute_extended
+    a
+ 1: <}x:>
+    b
+ 1: <y>
+
+/(a)|(b)/replace=<${1:+\Qx}>,substitute_extended
+    a
+Failed: error -58 at offset 11 in replacement: expected closing curly bracket in replacement string
+        here: ...${1:+\Qx}> |<--|
+
+/(a)|(b)/replace=<${1:+${2:-n}:u${1}}>,substitute_extended
+    a
+ 1: <n>
+    b
+Failed: error -55 at offset 19 in replacement: requested value is not set
+        here: ...:-n}:u${1} |<--| }>
+
+/(a)|(b)/replace=<${1:+\ux\Q\E:\Ly}>,substitute_extended
+    a
+ 1: <X>
+    b
+ 1: <y>
+
+/(a)/replace=<${1:+\\}:\\}x>,substitute_extended
+    a
+ 1: <\:\}x>
+
+/(a)/replace=<${1:-}${1:+}>,substitute_extended
+    a
+ 1: <a>
+
+/(a)/replace=${1:-},substitute_extended
+    a
+ 1: a
+
+/(a)/replace=${1:+},substitute_extended
+    a
+ 1: 
+
+/(?<abc>a)/replace=x$abc
+    a
+ 1: xa
+
+/(?<abc>a)/replace=x$abc,utf
+    a
+ 1: xa
+
+/(a)/replace=<${nosuch}>
+    a
+Failed: error -49 at offset 10 in replacement: unknown substring
+        here: <${nosuch} |<--| >
+
+/(a)/replace=<${nosuch}>,substitute_unknown_unset
+    a
+Failed: error -55 at offset 10 in replacement: requested value is not set
+        here: <${nosuch} |<--| >
+
+/(?<n>a)|(?<n>b)/dupnames,replace=<$n>
+    b
+ 1: <b>
+    b\=ovector=2
+Failed: error -55 at offset 3 in replacement: requested value is not set
+        here: <$n |<--| >
+    a\=ovector=1
+Failed: error -54 at offset 3 in replacement: requested value is not available
+        here: <$n |<--| >
+
+/(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)/replace=<$10$1$100>,substitute_unknown_unset
+    abcdefghij
+Failed: error -55 at offset 10 in replacement: requested value is not set
+        here: <$10$1$100 |<--| >
+
+/(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)/replace=<$10>
+    abcdefghij
+ 1: <j>
+
+/(a)/replace=<$123x$1>,substitute_unknown_unset
+    a
+Failed: error -55 at offset 5 in replacement: requested value is not set
+        here: <$123 |<--| x$1>
+
+/(a)|(b)/replace=<$+>,substitute_extended
+    a
+ 1: <a>
+    b
+ 1: <b>
+    b\=ovector=1
+Failed: error -54 at offset 3 in replacement: requested value is not available
+        here: <$+ |<--| >
+
+/a/replace=<$+>
+    a
+Failed: error -49 at offset 3 in replacement: unknown substring
+        here: <$+ |<--| >
+
+/a/replace=<$+>,substitute_unknown_unset
+    a
+Failed: error -55 at offset 3 in replacement: requested value is not set
+        here: <$+ |<--| >
+
+/(abc)/replace=\l\U,substitute_extended
+    abc
+ 1: 
+
+/(abc)/replace=x\u\L,substitute_extended
+    abc
+ 1: x
+
+/(abc)/replace=x\l\U$1,substitute_extended
+    abc
+ 1: xaBC
+
+/(abc)/replace=a\g,substitute_extended
+    abc
+Failed: error -57 at offset 3 in replacement: bad escape sequence in replacement string
+        here: a\g |<--|
+
+/(abc)/replace=a\g<,substitute_extended
+    abc
+Failed: error -57 at offset 4 in replacement: bad escape sequence in replacement string
+        here: a\g< |<--|
+
+/aaa/g,substitute_overflow_length,substitute_skip=1,replace=[2]X
+    aaaaaa
+ 1(1) Old 0 3 "aaa" New 0 1 "X SKIPPED"
+Failed: error -48: no more memory: 7 code units are needed
+
+/a/g,substitute_overflow_length,substitute_skip=1,replace=[2]XYZ
+    aaa
+Failed: error -48: no more memory: 10 code units are needed
+
+/a/g,substitute_overflow_length,substitute_stop=2,replace=[2]XYZ
+    aaa
+Failed: error -48: no more memory: 10 code units are needed
+
+/(abc)/substitute_extended,substitute_overflow_length,replace=[4]\U$1
+    abc
+ 1: ABC
+    xabc
+Failed: error -48: no more memory: 5 code units are needed
+
+/(abc)/substitute_extended,substitute_overflow_length,replace=[5]x\u$1
+    abc
+ 1: xAbc
+    xxabc
+Failed: error -48: no more memory: 7 code units are needed
+
+/(abc)/substitute_extended,replace=[4]x\U$1
+    abc
+Failed: error -48: no more memory
+
+/(abc)/substitute_extended,substitute_overflow_length,replace=[6]\l\U$1$1
+    abc
+Failed: error -48: no more memory: 7 code units are needed
+
+/(abc)/substitute_extended,substitute_overflow_length,replace=[3]\u\L$1
+    abc
+Failed: error -48: no more memory: 4 code units are needed
+
+/(a)/replace=<${nosuch}>,substitute_unknown_unset,substitute_unset_empty
+    a
+ 1: <>
+
+/(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)/replace=<$10$1$100>,substitute_unknown_unset,substitute_unset_empty
+    abcdefghij
+ 1: <ja>
+
+/(a)/replace=<$123x$1>,substitute_unknown_unset,substitute_unset_empty
+    a
+ 1: <xa>
+
+/a/replace=<$+>,substitute_unknown_unset,substitute_unset_empty
+    a
+ 1: <>
+
+# Groups and lookaheads that fail at their first opcodes, with the last
+# character that the search looked at.
+
+/c(?:a+)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?:a+)*/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?=a+)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?!a+)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?:a+?)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?:a+?)*/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?=a+?)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?!a+?)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?:a{2})?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?:a{2})*/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?=a{2})?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?!a{2})?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?:a{2,})?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?:a{2,})*/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?=a{2,})?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?!a{2,})?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?:[ab]+)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?:[ab]+)*/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?=[ab]+)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?![ab]+)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?:[ab]{2,3})?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?:[ab]{2,3})*/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?=[ab]{2,3})?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?![ab]{2,3})?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?:[^z]+)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c1
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cq
+    cqz\=ph
+ 0: cq
+
+/c(?:[^z]+)*/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c1
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cqz
+      >
+    cqz\=ph
+ 0: cqz
+      >
+
+/c(?=[^z]+)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?![^z]+)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?:\d+)?/allusedtext
+    cz
+ 0: c
+    cz\=ph
+ 0: c
+    c%
+ 0: c
+    c%\=ph
+ 0: c
+    c1
+ 0: c1
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: c
+    cqz\=ph
+ 0: c
+
+/c(?:\d+)*/allusedtext
+    cz
+ 0: c
+    cz\=ph
+ 0: c
+    c%
+ 0: c
+    c%\=ph
+ 0: c
+    c1
+ 0: c1
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: c
+    cqz\=ph
+ 0: c
+
+/c(?=\d+)?/allusedtext
+    cz
+ 0: c
+    cz\=ph
+ 0: c
+    c%
+ 0: c
+    c%\=ph
+ 0: c
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: c
+    cqz\=ph
+ 0: c
+
+/c(?!\d+)?/allusedtext
+    cz
+ 0: c
+    cz\=ph
+ 0: c
+    c%
+ 0: c
+    c%\=ph
+ 0: c
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: c
+    cqz\=ph
+ 0: c
+
+/c(?:\d{2})?/allusedtext
+    cz
+ 0: c
+    cz\=ph
+ 0: c
+    c%
+ 0: c
+    c%\=ph
+ 0: c
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: c
+    cqz\=ph
+ 0: c
+
+/c(?:\d{2})*/allusedtext
+    cz
+ 0: c
+    cz\=ph
+ 0: c
+    c%
+ 0: c
+    c%\=ph
+ 0: c
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: c
+    cqz\=ph
+ 0: c
+
+/c(?=\d{2})?/allusedtext
+    cz
+ 0: c
+    cz\=ph
+ 0: c
+    c%
+ 0: c
+    c%\=ph
+ 0: c
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: c
+    cqz\=ph
+ 0: c
+
+/c(?!\d{2})?/allusedtext
+    cz
+ 0: c
+    cz\=ph
+ 0: c
+    c%
+ 0: c
+    c%\=ph
+ 0: c
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: c
+    cqz\=ph
+ 0: c
+
+/c(?:\w+)?/allusedtext
+    cz
+ 0: cz
+    cz\=ph
+Partial match: cz
+    c%
+ 0: c
+    c%\=ph
+ 0: c
+    c1
+ 0: c1
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cqz
+    cqz\=ph
+Partial match: cqz
+
+/c(?:\w+)*/allusedtext
+    cz
+ 0: cz
+    cz\=ph
+Partial match: cz
+    c%
+ 0: c
+    c%\=ph
+ 0: c
+    c1
+ 0: c1
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cqz
+    cqz\=ph
+Partial match: cqz
+
+/c(?=\w+)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+Partial match: cz
+    c%
+ 0: c
+    c%\=ph
+ 0: c
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cqz
+     >>
+    cqz\=ph
+Partial match: cqz
+
+/c(?!\w+)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+Partial match: cz
+    c%
+ 0: c
+    c%\=ph
+ 0: c
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cqz
+     >>
+    cqz\=ph
+Partial match: cqz
+
+/c(?:\W+)?/allusedtext
+    cz
+ 0: c
+    cz\=ph
+ 0: c
+    c%
+ 0: c%
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c
+    c1\=ph
+ 0: c
+    cqz
+ 0: c
+    cqz\=ph
+ 0: c
+
+/c(?:\W+)*/allusedtext
+    cz
+ 0: c
+    cz\=ph
+ 0: c
+    c%
+ 0: c%
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c
+    c1\=ph
+ 0: c
+    cqz
+ 0: c
+    cqz\=ph
+ 0: c
+
+/c(?=\W+)?/allusedtext
+    cz
+ 0: c
+    cz\=ph
+ 0: c
+    c%
+ 0: c%
+     >
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c
+    c1\=ph
+ 0: c
+    cqz
+ 0: c
+    cqz\=ph
+ 0: c
+
+/c(?!\W+)?/allusedtext
+    cz
+ 0: c
+    cz\=ph
+ 0: c
+    c%
+ 0: c%
+     >
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c
+    c1\=ph
+ 0: c
+    cqz
+ 0: c
+    cqz\=ph
+ 0: c
+
+/c(?:\s+)?/allusedtext
+    cz
+ 0: c
+    cz\=ph
+ 0: c
+    c%
+ 0: c
+    c%\=ph
+ 0: c
+    c1
+ 0: c
+    c1\=ph
+ 0: c
+    cqz
+ 0: c
+    cqz\=ph
+ 0: c
+
+/c(?:\s+)*/allusedtext
+    cz
+ 0: c
+    cz\=ph
+ 0: c
+    c%
+ 0: c
+    c%\=ph
+ 0: c
+    c1
+ 0: c
+    c1\=ph
+ 0: c
+    cqz
+ 0: c
+    cqz\=ph
+ 0: c
+
+/c(?=\s+)?/allusedtext
+    cz
+ 0: c
+    cz\=ph
+ 0: c
+    c%
+ 0: c
+    c%\=ph
+ 0: c
+    c1
+ 0: c
+    c1\=ph
+ 0: c
+    cqz
+ 0: c
+    cqz\=ph
+ 0: c
+
+/c(?!\s+)?/allusedtext
+    cz
+ 0: c
+    cz\=ph
+ 0: c
+    c%
+ 0: c
+    c%\=ph
+ 0: c
+    c1
+ 0: c
+    c1\=ph
+ 0: c
+    cqz
+ 0: c
+    cqz\=ph
+ 0: c
+
+/c(?:\S+)?/allusedtext
+    cz
+ 0: cz
+    cz\=ph
+Partial match: cz
+    c%
+ 0: c%
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c1
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cqz
+    cqz\=ph
+Partial match: cqz
+
+/c(?:\S+)*/allusedtext
+    cz
+ 0: cz
+    cz\=ph
+Partial match: cz
+    c%
+ 0: c%
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c1
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cqz
+    cqz\=ph
+Partial match: cqz
+
+/c(?=\S+)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+Partial match: cz
+    c%
+ 0: c%
+     >
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cqz
+     >>
+    cqz\=ph
+Partial match: cqz
+
+/c(?!\S+)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+Partial match: cz
+    c%
+ 0: c%
+     >
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cqz
+     >>
+    cqz\=ph
+Partial match: cqz
+
+/c(?:\D+)?/allusedtext
+    cz
+ 0: cz
+    cz\=ph
+Partial match: cz
+    c%
+ 0: c%
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c
+    c1\=ph
+ 0: c
+    cqz
+ 0: cqz
+    cqz\=ph
+Partial match: cqz
+
+/c(?:\D+)*/allusedtext
+    cz
+ 0: cz
+    cz\=ph
+Partial match: cz
+    c%
+ 0: c%
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c
+    c1\=ph
+ 0: c
+    cqz
+ 0: cqz
+    cqz\=ph
+Partial match: cqz
+
+/c(?=\D+)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+Partial match: cz
+    c%
+ 0: c%
+     >
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c
+    c1\=ph
+ 0: c
+    cqz
+ 0: cqz
+     >>
+    cqz\=ph
+Partial match: cqz
+
+/c(?!\D+)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+Partial match: cz
+    c%
+ 0: c%
+     >
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c
+    c1\=ph
+ 0: c
+    cqz
+ 0: cqz
+     >>
+    cqz\=ph
+Partial match: cqz
+
+/c(?:qa)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cqz
+     >>
+    cqz\=ph
+ 0: cqz
+     >>
+
+/c(?:qa)*/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cqz
+     >>
+    cqz\=ph
+ 0: cqz
+     >>
+
+/c(?=qa)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cqz
+     >>
+    cqz\=ph
+ 0: cqz
+     >>
+
+/c(?!qa)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cqz
+     >>
+    cqz\=ph
+ 0: cqz
+     >>
+
+/c(?:q[ab]+)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cqz
+     >>
+    cqz\=ph
+ 0: cqz
+     >>
+
+/c(?:q[ab]+)*/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cqz
+     >>
+    cqz\=ph
+ 0: cqz
+     >>
+
+/c(?=q[ab]+)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cqz
+     >>
+    cqz\=ph
+ 0: cqz
+     >>
+
+/c(?!q[ab]+)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+ 0: c1
+     >
+    cqz
+ 0: cqz
+     >>
+    cqz\=ph
+ 0: cqz
+     >>
+
+/c(?:(?i)qa+)?/allusedtext
+    cz
+ 0: c
+    cz\=ph
+ 0: c
+    c%
+ 0: c
+    c%\=ph
+ 0: c
+    c1
+ 0: c
+    c1\=ph
+ 0: c
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?:(?i)qa+)*/allusedtext
+    cz
+ 0: c
+    cz\=ph
+ 0: c
+    c%
+ 0: c
+    c%\=ph
+ 0: c
+    c1
+ 0: c
+    c1\=ph
+ 0: c
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?=(?i)qa+)?/allusedtext
+    cz
+ 0: c
+    cz\=ph
+ 0: c
+    c%
+ 0: c
+    c%\=ph
+ 0: c
+    c1
+ 0: c
+    c1\=ph
+ 0: c
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?!(?i)qa+)?/allusedtext
+    cz
+ 0: c
+    cz\=ph
+ 0: c
+    c%
+ 0: c
+    c%\=ph
+ 0: c
+    c1
+ 0: c
+    c1\=ph
+ 0: c
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?:.a+)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+Partial match: cz
+    c%
+ 0: c%
+     >
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cqz
+     >>
+    cqz\=ph
+ 0: cqz
+     >>
+
+/c(?:.a+)*/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+Partial match: cz
+    c%
+ 0: c%
+     >
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cqz
+     >>
+    cqz\=ph
+ 0: cqz
+     >>
+
+/c(?=.a+)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+Partial match: cz
+    c%
+ 0: c%
+     >
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cqz
+     >>
+    cqz\=ph
+ 0: cqz
+     >>
+
+/c(?!.a+)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+Partial match: cz
+    c%
+ 0: c%
+     >
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cqz
+     >>
+    cqz\=ph
+ 0: cqz
+     >>
+
+/c(?:\Na+)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+Partial match: cz
+    c%
+ 0: c%
+     >
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cqz
+     >>
+    cqz\=ph
+ 0: cqz
+     >>
+
+/c(?:\Na+)*/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+Partial match: cz
+    c%
+ 0: c%
+     >
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cqz
+     >>
+    cqz\=ph
+ 0: cqz
+     >>
+
+/c(?=\Na+)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+Partial match: cz
+    c%
+ 0: c%
+     >
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cqz
+     >>
+    cqz\=ph
+ 0: cqz
+     >>
+
+/c(?!\Na+)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+Partial match: cz
+    c%
+ 0: c%
+     >
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cqz
+     >>
+    cqz\=ph
+ 0: cqz
+     >>
+
+/c(?:[^c]a)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+Partial match: cz
+    c%
+ 0: c%
+     >
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cqz
+     >>
+    cqz\=ph
+ 0: cqz
+     >>
+
+/c(?:[^c]a)*/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+Partial match: cz
+    c%
+ 0: c%
+     >
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cqz
+     >>
+    cqz\=ph
+ 0: cqz
+     >>
+
+/c(?=[^c]a)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+Partial match: cz
+    c%
+ 0: c%
+     >
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cqz
+     >>
+    cqz\=ph
+ 0: cqz
+     >>
+
+/c(?![^c]a)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+Partial match: cz
+    c%
+ 0: c%
+     >
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cqz
+     >>
+    cqz\=ph
+ 0: cqz
+     >>
+
+/c(?:(?i)[^c]a)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+Partial match: cz
+    c%
+ 0: c%
+     >
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?:(?i)[^c]a)*/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+Partial match: cz
+    c%
+ 0: c%
+     >
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?=(?i)[^c]a)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+Partial match: cz
+    c%
+ 0: c%
+     >
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?!(?i)[^c]a)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+Partial match: cz
+    c%
+ 0: c%
+     >
+    c%\=ph
+Partial match: c%
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?:\da)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?:\da)*/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?=\da)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/c(?!\da)?/allusedtext
+    cz
+ 0: cz
+     >
+    cz\=ph
+ 0: cz
+     >
+    c%
+ 0: c%
+     >
+    c%\=ph
+ 0: c%
+     >
+    c1
+ 0: c1
+     >
+    c1\=ph
+Partial match: c1
+    cqz
+ 0: cq
+     >
+    cqz\=ph
+ 0: cq
+     >
+
+/(?=ab)\w/allusedtext
+    aab
+ 0: ab
+     >
+    aab\=ph
+ 0: ab
+     >
+    abc
+ 0: ab
+     >
+    abc\=ph
+ 0: ab
+     >
+    1c
+No match
+    1c\=ph
+No match
+    zz
+No match
+    zz\=ph
+No match
+
+/(?!ab)\w/allusedtext
+    aab
+ 0: aa
+     >
+    aab\=ph
+ 0: aa
+     >
+    abc
+ 0: b
+    abc\=ph
+ 0: b
+    1c
+ 0: 1
+    1c\=ph
+ 0: 1
+    zz
+ 0: z
+    zz\=ph
+ 0: z
+
+/(?=a+b)\w/allusedtext
+    aab
+ 0: aab
+     >>
+    aab\=ph
+ 0: aab
+     >>
+    abc
+ 0: ab
+     >
+    abc\=ph
+ 0: ab
+     >
+    1c
+No match
+    1c\=ph
+No match
+    zz
+No match
+    zz\=ph
+No match
+
+/(?!a+b)\w/allusedtext
+    aab
+ 0: b
+    aab\=ph
+ 0: b
+    abc
+ 0: b
+    abc\=ph
+ 0: b
+    1c
+ 0: 1
+    1c\=ph
+ 0: 1
+    zz
+ 0: z
+    zz\=ph
+ 0: z
+
+/(?=[ab]+c)\w/allusedtext
+    aab
+No match
+    aab\=ph
+Partial match: aab
+    abc
+ 0: abc
+     >>
+    abc\=ph
+ 0: abc
+     >>
+    1c
+No match
+    1c\=ph
+No match
+    zz
+No match
+    zz\=ph
+No match
+
+/(?!\d+c)\w/allusedtext
+    aab
+ 0: a
+    aab\=ph
+ 0: a
+    abc
+ 0: a
+    abc\=ph
+ 0: a
+    1c
+ 0: c
+    1c\=ph
+ 0: c
+    zz
+ 0: z
+    zz\=ph
+ 0: z
+
+/(?=x|ab)\w/allusedtext
+    aab
+ 0: ab
+     >
+    aab\=ph
+ 0: ab
+     >
+    abc
+ 0: ab
+     >
+    abc\=ph
+ 0: ab
+     >
+    1c
+No match
+    1c\=ph
+No match
+    zz
+No match
+    zz\=ph
+No match
+
+/(?!x|ab)\w/allusedtext
+    aab
+ 0: aa
+     >
+    aab\=ph
+ 0: aa
+     >
+    abc
+ 0: b
+    abc\=ph
+ 0: b
+    1c
+ 0: 1
+    1c\=ph
+ 0: 1
+    zz
+ 0: z
+    zz\=ph
+ 0: z
