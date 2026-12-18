@@ -37,8 +37,9 @@
 use pcre2_oxide::raw::posix::{regcomp, regexec, RegMatch, REG_STARTEND};
 use pcre2_oxide::raw::{
     compile, dfa_match, match_pattern, pattern_convert, CalloutBlock, Code, CodeUnit,
-    ConvertContext, MatchContext, MatchData, PCRE2_ERROR_CALLOUT, PCRE2_ERROR_NOMATCH,
-    PCRE2_ERROR_PARTIAL, PCRE2_ERROR_UTF32_ERR2, PCRE2_ERROR_UTF8_ERR1, PCRE2_UNSET,
+    CompileContext, ConvertContext, MatchContext, MatchData, PCRE2_ERROR_CALLOUT,
+    PCRE2_ERROR_NOMATCH, PCRE2_ERROR_PARTIAL, PCRE2_ERROR_UTF32_ERR2, PCRE2_ERROR_UTF8_ERR1,
+    PCRE2_UNSET,
 };
 use std::sync::{Arc, Mutex};
 
@@ -50,6 +51,10 @@ const LIMIT: u32 = 100_000;
 
 /// The limits of the rich cases, where deep recursion can make each step slow.
 const RICH_LIMIT: u32 = 10_000;
+/// The limit on the compiled size of a rich pattern, in bytes. Nested
+/// repeats can make a pattern of a few dozen characters take gigabytes, and
+/// the 32-bit original crashes on some of them.
+const RICH_COMPILED: usize = 1 << 22;
 /// The size of the workspace of a DFA match, in ints.
 const DFA_WORKSPACE: usize = 1000;
 
@@ -247,7 +252,9 @@ fn run_rich<U: CodeUnit>(fields: &[&str]) -> String {
     ) else {
         return "E bad field".to_string();
     };
-    let code: Code<U> = match compile(&pattern, copts, None) {
+    let mut ccontext = CompileContext::new();
+    ccontext.set_max_pattern_compiled_length(RICH_COMPILED);
+    let code: Code<U> = match compile(&pattern, copts, Some(&ccontext)) {
         Ok(code) => code,
         Err(error) => return format!("C {} {}", error.code, error.offset),
     };

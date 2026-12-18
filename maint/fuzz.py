@@ -72,6 +72,10 @@ SLOW = 1.0
 LIMIT = 100_000
 # The limits of the rich cases, where deep recursion can make each step slow.
 RICH_LIMIT = 10_000
+# The limit on the compiled size of a rich pattern, in bytes. Nested repeats
+# can make a short pattern take gigabytes, and the 32-bit original crashes on
+# some of them.
+RICH_COMPILED = 1 << 22
 DFA_WORKSPACE = 1000
 QUIET_HOURS = (0, 10)
 
@@ -492,6 +496,9 @@ class Wide:
         self.ovector = function("pcre2_get_ovector_pointer", ctypes.POINTER(sz), vp)
         self.ovector_count = function("pcre2_get_ovector_count", u32, vp)
         self.context, self.rich_context = context(LIMIT), context(RICH_LIMIT)
+        self.compile_context = function("pcre2_compile_context_create", vp, vp)(None)
+        function("pcre2_set_max_pattern_compiled_length", ctypes.c_int, vp, sz)(
+            self.compile_context, RICH_COMPILED)
         self.workspace = (ctypes.c_int * DFA_WORKSPACE)()
         self.width = width
         self.convert_context = function("pcre2_convert_context_create", vp, vp)
@@ -551,7 +558,7 @@ class Wide:
         text = (self.unit * max(len(subject), 1))(*subject)
         error, offset = ctypes.c_int(), ctypes.c_size_t()
         code = self.compile(units, len(pattern), copts, ctypes.byref(error),
-                            ctypes.byref(offset), None)
+                            ctypes.byref(offset), self.compile_context)
         if not code:
             return f"C {error.value} {offset.value}"
         context = self.rich_context
