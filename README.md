@@ -11,7 +11,7 @@
 [![Rust 1.97+](https://img.shields.io/badge/rust-1.97%2B-orange?logo=rust)](https://blog.rust-lang.org/)
 [![Licence](https://img.shields.io/badge/licence-BSD--3--Clause%20WITH%20PCRE2--exception-blue)](LICENCE.md)
 
-Every test file of PCRE2 passes · Same bytecode as the C library · 0.91× the time of the C library
+Every test file of PCRE2 10.50 passes in 8, 16 and 32 bits · Same bytecode and serialized data as the C library · 0.91× the time of the C library without its JIT
 
 [Documentation](https://docs.rs/pcre2-oxide) ·
 [Releases](https://github.com/BrineStorm/pcre2-oxide/releases) ·
@@ -78,7 +78,7 @@ dependencies outside the standard library.
   widths, as `RunTest` and `RunGrepTest` run them without JIT. `tests/PASSING.txt` records
   every passing test.
 - The compiled code of over 4000 patterns from the tests is the same as the code of the
-  library of the original.
+  library of the original, and their serialized data has the same bytes.
 - A fuzzer compares random patterns and subjects with the libraries of the original in all
   three widths, through both matchers, substitution, conversion and the POSIX functions.
 - ClusterFuzzLite runs libFuzzer each night and looks for panics, overflows and timeouts.
@@ -89,8 +89,20 @@ dependencies outside the standard library.
 - GNU grep, Git, PHP, GLib, nginx and Qt run over 15,000 of their own tests with the port in
   place of the original. Every test gives the same result with both.
 
-[STATUS.md](STATUS.md) lists the deliberate differences from the original, and
-[IMPROVEMENTS.md](IMPROVEMENTS.md) has what the port adds to it.
+## Differences from the original
+
+The port differs from PCRE2 in nine places, and [STATUS.md](STATUS.md) lists each of them with
+its test. Six are places where the original reads past its data or through a NULL pointer,
+trusts a damaged serialized pattern, grows its stack without a bound or leaves padding as the
+memory had it. Two concern `\C` in UTF, which the documentation of PCRE2 leaves undefined.
+One is a fault of PCRE2 in a hard partial match of invalid UTF with a scanned substring.
+Elsewhere the port gives the results, errors and offsets of the original. STATUS.md also
+lists a few gaps of the platforms, such as the heap limit on 32-bit targets, which counts as
+in the 64-bit original.
+
+The C interface answers a request for JIT as a build of the original
+without JIT does. [IMPROVEMENTS.md](IMPROVEMENTS.md) has what the port adds to the
+original.
 
 ## Platforms
 
