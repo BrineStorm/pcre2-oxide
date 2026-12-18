@@ -473,3 +473,112 @@ fn a_reader_is_searched_to_its_end() {
     assert_eq!(inner.unwrap().code(), PCRE2_ERROR_MATCHLIMIT);
     assert!(reader.next_match().unwrap().is_none());
 }
+
+/// The bytes that a stream keeps, from its debug output.
+fn kept(stream: &impl std::fmt::Debug) -> usize {
+    let state = format!("{stream:?}");
+    let kept = state.split("buffer_len: ").nth(1).unwrap();
+    kept.split([',', ' ']).next().unwrap().parse().unwrap()
+}
+
+#[test]
+fn lookbehinds_side_by_side_keep_the_text_of_the_longest() {
+    let siblings = "|(?<=x{1000})b".repeat(40);
+    let nested = "(?<=x{500}(?<=y{500}))b|(?<=z{300})c";
+    for (pattern, most) in [(format!("a{siblings}"), 1_100), (nested.to_string(), 1_100)] {
+        let regex = Regex::new(&pattern).unwrap();
+        let mut stream = regex.stream();
+        for _ in 0..100 {
+            stream.push(&[b'-'; 1_000]);
+            assert!(stream.next_match().unwrap().is_none());
+        }
+        assert!(kept(&stream) <= most + 1_000, "{pattern} {stream:?}");
+    }
+    // A group that a lookbehind calls can have lookbehinds of its own.
+    let regex = Regex::new(r"(?<=(?1)x)a|((?<=y{50})z{2})").unwrap();
+    let subject = [&b"-".repeat(60)[..], &b"y".repeat(50), b"zzxa"].concat();
+    for size in [1, 7, 30] {
+        let parts = subject.chunks(size);
+        assert_eq!(in_parts(&regex, parts), whole(&regex, &subject), "{size}");
+    }
+}
+
+#[test]
+fn a_row_of_flags_keeps_its_pairs() {
+    let regex = RegexBuilder::new().utf(true).build(r"\X").unwrap();
+    let flag = "\u{1F1E6}".as_bytes();
+    for flags in [1, 2, 7, 600] {
+        let subject = [b"a", &flag.repeat(flags)[..], b"b"].concat();
+        let wanted = whole(&regex, &subject);
+        for size in [1, 3, 4, 9, 64] {
+            let mut stream = regex.stream();
+            let mut found = Vec::new();
+            let mut most = 0;
+            for part in subject.chunks(size) {
+                stream.push(part);
+                assert_eq!(take(&mut stream, 1, &mut found), 0);
+                most = most.max(kept(&stream));
+            }
+            stream.finish();
+            assert_eq!(take(&mut stream, 1, &mut found), 0);
+            assert_eq!((found, 0), wanted, "{flags} {size}");
+            assert!(most <= 8 * size + 64, "{flags} {size} {most}");
+        }
+    }
+}
+
+#[test]
+fn a_part_after_the_end_has_no_effect() {
+    let regex = Regex::new("ab").unwrap();
+    let mut stream = regex.stream();
+    stream.push(b"a");
+    stream.finish();
+    stream.push(b"b");
+    assert!(stream.next_match().unwrap().is_none());
+    assert!(stream.is_done());
+}
+
+/// A reader that gives at most 4 KiB at a time.
+struct Pipe<'t> {
+    text: &'t [u8],
+    reads: usize,
+}
+
+impl std::fmt::Debug for Pipe<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Pipe {{ left: {}, reads: {} }}",
+            self.text.len(),
+            self.reads
+        )
+    }
+}
+
+impl Read for Pipe<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.reads += 1;
+        let length = buffer.len().min(4_096);
+        self.text.read(&mut buffer[..length])
+    }
+}
+
+/// A search after each read of 4 KiB would take time that grows with the
+/// square of the match.
+#[test]
+fn a_long_match_from_a_reader_takes_reads_of_its_size() {
+    let regex = Regex::new("(?s)a.*?b").unwrap();
+    let long = [b"--a", &b"-".repeat(3 << 20)[..], b"b"].concat();
+    let text = [&long[..], &b"-".repeat(1 << 19), b"ab"].concat();
+    let mut reader = regex.find_reader(Pipe {
+        text: &text,
+        reads: 0,
+    });
+    let first = reader.next_match().unwrap().unwrap().range();
+    assert_eq!(first, 2..long.len() as u64);
+    assert_eq!(
+        reader.next_match().unwrap().unwrap().range().end,
+        text.len() as u64
+    );
+    assert!(reader.next_match().unwrap().is_none());
+}

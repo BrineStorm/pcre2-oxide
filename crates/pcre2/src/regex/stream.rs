@@ -141,22 +141,32 @@ impl<'r> Stream<'r> {
         self
     }
 
-    /// Adds the next part of the text.
+    /// Adds the next part of the text. A part after
+    /// [`finish`](Stream::finish) has no effect.
     ///
     /// A match in progress is searched again from its start with each part.
     /// Parts of a few bytes make this slow when the matches are long.
-    ///
-    /// # Panics
-    ///
-    /// Panics after [`finish`](Stream::finish).
     pub fn push(&mut self, part: &[u8]) {
-        assert!(!self.finished, "a part after the end of the text");
-        if matches!(self.next, Next::Done) || part.is_empty() {
+        if self.finished || matches!(self.next, Next::Done) || part.is_empty() {
             return;
         }
         self.drop_searched();
         self.buffer.extend_from_slice(part);
         self.changed();
+    }
+
+    /// Reads the next part of the text into the buffer, up to `size` bytes.
+    fn read_from(&mut self, reader: &mut impl Read, size: usize) -> io::Result<usize> {
+        self.drop_searched();
+        let length = self.buffer.len();
+        self.buffer.resize(length.saturating_add(size), 0);
+        let read = reader.read(&mut self.buffer[length..]);
+        let read = read.map(|read| read.min(size));
+        self.buffer.truncate(length + *read.as_ref().unwrap_or(&0));
+        if read.as_ref().is_ok_and(|&read| read != 0) {
+            self.changed();
+        }
+        read
     }
 
     /// Marks the end of the text. The matches that waited for more text are
@@ -212,6 +222,10 @@ impl<'r> Stream<'r> {
             return;
         }
         self.buffer.drain(..keep);
+        // The room of a long match that has ended goes back.
+        if self.buffer.capacity() / 4 > self.buffer.len().max(READ_SIZE) {
+            self.buffer.shrink_to(2 * self.buffer.len().max(READ_SIZE));
+        }
         self.offset += keep as u64;
         match &mut self.next {
             Next::Search {
@@ -240,10 +254,18 @@ impl<'r> Stream<'r> {
 
     /// The place some characters before another one.
     fn back(&self, at: usize, count: usize) -> usize {
-        if !self.utf {
+        // Each character has at least one byte.
+        if !self.utf || at <= count {
             return at.saturating_sub(count);
         }
-        (0..count).fold(at, |at, _| self.step(at))
+        let mut at = at;
+        for _ in 0..count {
+            if at == 0 {
+                break;
+            }
+            at = self.step(at);
+        }
+        at
     }
 
     /// The place one character before another one, or six bytes where they
@@ -259,16 +281,28 @@ impl<'r> Stream<'r> {
 
     /// The first byte that a search from a place can look at. The flags of
     /// `\X` come in pairs, which are counted from the first of a row of them.
+    /// A pair before the place goes, so that the rest has the same count.
     fn before(&self, at: usize, count: usize) -> usize {
-        let mut at = self.back(at, count);
-        while self.clusters && at > 0 && at < self.buffer.len() {
+        let at = self.back(at, count);
+        let flag = |at: usize| {
             let (c, _) = get_char_len(&self.buffer, at, true);
-            if ucd_graphbreak(c) != UCP_GB_REGIONAL_INDICATOR {
+            ucd_graphbreak(c) == UCP_GB_REGIONAL_INDICATOR
+        };
+        if !self.clusters || at == 0 || at >= self.buffer.len() || !flag(at) {
+            return at;
+        }
+        let (mut first, mut flags) = (at, 0);
+        while first > 0 {
+            let back = self.step(first);
+            if !flag(back) {
                 break;
             }
-            at = self.step(at);
+            (first, flags) = (back, flags + 1);
         }
-        at
+        match flags % 2 {
+            0 => at,
+            _ => self.step(at),
+        }
     }
 
     /// The length of the text that a search can have. A character that has
@@ -499,23 +533,62 @@ impl fmt::Debug for Stream<'_> {
 }
 
 /// A bound on the characters before its start that a search can look at.
-/// The greatest step back of a lookbehind is none when lookbehinds are
-/// nested. Each of them can be active once, as a pattern whose lookbehind
-/// calls itself does not compile. One more character is for `\b`, and one
-/// keeps the start of the buffer out of sight, since it is not the start of
-/// the text. A newline can take the place of two characters.
+/// The greatest step back of a lookbehind, `max_lookbehind`, leaves out the
+/// lookbehinds inside others. One inside adds its step to the one of the
+/// branch around it, and lookbehinds side by side take the greatest. A
+/// lookbehind that calls a group, and one that scans a substring, which can
+/// be further back, can take the steps of all of them. Each of those is
+/// active once, as a pattern whose lookbehind calls itself does not compile. One more
+/// character is for `\b`, and one keeps the start of the buffer out of
+/// sight, since it is not the start of the text. A newline can take the
+/// place of two characters.
 ///
 /// Tells also whether the pattern has `\X`.
 fn look_back(re: RealCode<'_, u8>) -> (usize, bool) {
+    /// An open group, with the step back of the lookbehinds around it and
+    /// the one of its branch, which only a lookbehind has.
+    struct Open {
+        around: usize,
+        branch: usize,
+    }
     let utf = re.overall_options & PCRE2_UTF != 0;
-    let mut total = 3;
+    let (mut nested, mut all) = (0usize, 0usize);
+    let mut moved = false;
+    let mut open: Vec<Open> = Vec::new();
     let mut clusters = false;
     let mut at = 0;
     while op(re.code, at) != OP_END {
-        // The greatest length is the last number of both items.
+        let inside = open
+            .last()
+            .map_or(0, |it| it.around.saturating_add(it.branch));
         match op(re.code, at) {
-            OP_REVERSE => total += imm2(re.code, at + 1) as usize,
-            OP_VREVERSE => total += imm2(re.code, at + 3) as usize,
+            // The greatest length is the last number of both items. Each
+            // branch of a lookbehind starts with one.
+            reverse @ (OP_REVERSE | OP_VREVERSE) => {
+                let step = imm2(re.code, at + if reverse == OP_REVERSE { 1 } else { 3 });
+                let step = step as usize;
+                all = all.saturating_add(step);
+                if let Some(group) = open.last_mut() {
+                    group.branch = step;
+                    nested = nested.max(group.around.saturating_add(step));
+                }
+            }
+            group @ (OP_ASSERT..=OP_SCOND) => {
+                moved |= group == OP_ASSERT_SCS;
+                open.push(Open {
+                    around: inside,
+                    branch: 0,
+                });
+            }
+            OP_ALT => {
+                if let Some(group) = open.last_mut() {
+                    group.branch = 0;
+                }
+            }
+            OP_KET..=OP_KETRPOS => {
+                open.pop();
+            }
+            OP_RECURSE => moved |= inside != 0,
             OP_EXTUNI => clusters = true,
             OP_TYPEUPTO | OP_TYPEMINUPTO | OP_TYPEEXACT | OP_TYPEPOSUPTO => {
                 clusters |= op(re.code, at + 3) == OP_EXTUNI;
@@ -529,7 +602,9 @@ fn look_back(re: RealCode<'_, u8>) -> (usize, bool) {
         }
         at = next;
     }
-    (total.max(usize::from(re.max_lookbehind) + 3), clusters)
+    let steps = if moved { all } else { nested };
+    let steps = steps.max(usize::from(re.max_lookbehind));
+    (steps.saturating_add(3), clusters)
 }
 
 /// A match in a text that comes in parts. The offsets count from the start
@@ -607,16 +682,11 @@ impl fmt::Debug for StreamMatch<'_> {
 pub struct StreamReader<'r, R> {
     stream: Stream<'r>,
     reader: R,
-    part: Vec<u8>,
 }
 
 impl<'r, R: Read> StreamReader<'r, R> {
     pub(super) fn new(stream: Stream<'r>, reader: R) -> StreamReader<'r, R> {
-        StreamReader {
-            stream,
-            reader,
-            part: Vec::new(),
-        }
+        StreamReader { stream, reader }
     }
 
     /// Sets a limit on the bytes that wait for the rest of a match, as
@@ -629,6 +699,10 @@ impl<'r, R: Read> StreamReader<'r, R> {
     /// The next match, or `None` at the end of the text. It reads on as far
     /// as the search needs.
     ///
+    /// The search goes on after each read, so that a match is found as soon
+    /// as its text is there. When the text that it keeps is longer than 64
+    /// KiB, as for a long match in progress, it reads as much again first.
+    ///
     /// An error of the search comes as an [`io::Error`] with the [`Error`]
     /// inside, and the search ends with it. After an error of the reader the
     /// next call tries to read again.
@@ -640,19 +714,27 @@ impl<'r, R: Read> StreamReader<'r, R> {
             if self.stream.is_done() {
                 return Ok(None);
             }
-            // A long match in progress is searched again after each read, so
-            // the size of the reads grows with it. A reader that gives less is
-            // not asked again before the search, since it may wait for an
-            // answer to the match.
-            let size = READ_SIZE.max(self.stream.buffer.len());
-            if self.part.len() < size {
-                self.part.resize(size, 0);
-            }
-            match self.reader.read(&mut self.part) {
-                Ok(0) => self.stream.finish(),
-                Ok(length) => self.stream.push(&self.part[..length]),
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) => return Err(error),
+            // A match in progress is searched again from its start, so the
+            // text that comes before the next search grows with it. The
+            // limit of the buffer bounds the text read.
+            let kept = self.stream.buffer.len();
+            let mut wanted = match kept > READ_SIZE {
+                true => kept.min(self.stream.limit).max(1),
+                false => 1,
+            };
+            while wanted != 0 {
+                match self
+                    .stream
+                    .read_from(&mut self.reader, READ_SIZE.max(wanted))
+                {
+                    Ok(0) => {
+                        self.stream.finish();
+                        break;
+                    }
+                    Ok(length) => wanted = wanted.saturating_sub(length),
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                    Err(error) => return Err(error),
+                }
             }
         }
     }
