@@ -49,7 +49,9 @@ jobs:
       - run: cargo build --profile checked --bin pcre2fuzz
       # The original itself crashes on some patterns, which ends the script.
       # The run then goes on with a new seed, and original.txt keeps the
-      # seed and the batch, from which the script makes the case again.
+      # seed and the batch, from which the script makes the case again. The
+      # public log of the run shows no seeds, since with them anyone could
+      # make a case that crashes the original.
       - name: Fuzz
         run: |
           end=$((SECONDS + ${{ inputs.minutes || '150' }} * 60))
@@ -61,7 +63,7 @@ jobs:
             [ "$status" -lt 128 ] && exit "$status"
             seed=$(grep "start, seed" target/fuzz/log.txt | tail -n 1 | sed 's/.*seed \([0-9]*\).*/\1/')
             batch=$(tail -n 1 target/fuzz/log.txt | sed -n 's/.*batch \([0-9]*\):.*/\1/p')
-            echo "original crashed with status $status, seed $seed, batch $((batch + 1))" | tee -a target/fuzz/original.txt
+            echo "original crashed with status $status, seed $seed, batch $((batch + 1))" >> target/fuzz/original.txt
           done
       # The checks of overflows and the assertions end a run as a crash does.
       # A finding of the first fuzzer does not stop the others.
@@ -73,21 +75,26 @@ jobs:
           CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: true
       - name: Narrow fuzzers
         if: ${{ !cancelled() }}
-        run: python3 maint/narrow_fuzz.py original/libpcre2-8.so.0 target/release/libpcre2.so --minutes 20
-      - name: Summary
-        if: always()
         run: |
-          tail -n 3 target/fuzz/log.txt || true
-          cat target/fuzz/original.txt 2>/dev/null >> "$GITHUB_STEP_SUMMARY" || true
+          python3 maint/narrow_fuzz.py original/libpcre2-8.so.0 target/release/libpcre2.so --minutes 20 \
+            > target/fuzz/narrow-log.txt
+          tail -n 1 target/fuzz/narrow-log.txt
+      # The artifact of a public repository can be downloaded by anyone, so the
+      # findings and the crashes of the original go into it encrypted.
+      - name: Encrypt the results
+        if: always()
+        env:
+          FUZZ_KEY: ${{ secrets.FUZZ_KEY }}
+        run: |
+          test -n "$FUZZ_KEY" || exit 0
+          cd target/fuzz
+          tar czf - --ignore-failed-read findings.txt log.txt narrow.txt narrow-log.txt original.txt |
+            openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:FUZZ_KEY -out ../../fuzz.tar.gz.enc
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: fuzz-${{ github.run_id }}
-          path: |
-            target/fuzz/findings.txt
-            target/fuzz/log.txt
-            target/fuzz/narrow.txt
-            target/fuzz/original.txt
+          path: fuzz.tar.gz.enc
           if-no-files-found: ignore
       # A finding fails the run, so that GitHub sends a mail about it.
       - name: No findings
