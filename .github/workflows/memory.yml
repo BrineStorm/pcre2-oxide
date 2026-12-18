@@ -1,0 +1,36 @@
+name: Memory
+
+# Compares the memory of the test program of the original with its own
+# library and with the port, test file by test file.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  PCRE2_TAG: pcre2-10.50
+
+jobs:
+  memory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone the original
+        run: git clone --depth 1 --branch "$PCRE2_TAG" -c core.autocrlf=false https://github.com/PCRE2Project/pcre2 upstream
+      - name: Packages
+        run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends valgrind time
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Programs of the original with both libraries
+        run: sh maint/original_programs.sh
+      - name: Memory
+        if: always()
+        run: sh maint/memory.sh | tee target/original/memory.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: memory-${{ github.run_id }}
+          path: target/original/memory.md
+          if-no-files-found: ignore
