@@ -46,9 +46,9 @@ jobs:
           cmake --build build -j "$(nproc)"
           mkdir original
           cp -a build/libpcre2-*.so* original/
-      - run: cargo build --bin pcre2fuzz
+      - run: cargo build --profile checked --bin pcre2fuzz
       - name: Fuzz
-        run: python3 maint/fuzz.py original/libpcre2-8.so.0 --minutes "${{ inputs.minutes || '150' }}" --busy --always
+        run: python3 maint/fuzz.py original/libpcre2-8.so.0 --minutes "${{ inputs.minutes || '150' }}" --busy --always --profile checked
       # The checks of overflows and the assertions end a run as a crash does.
       # A finding of the first fuzzer does not stop the others.
       - name: Build the port as a library

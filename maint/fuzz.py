@@ -2,12 +2,13 @@
 """Compares the port with the original on random patterns and subjects.
 
 Usage: fuzz.py <libpcre2-8 shared library> [--batches N] [--minutes M] [--seed S]
-               [--now] [--always] [--busy]
+               [--now] [--always] [--busy] [--profile P]
 
 --now starts at once in quiet hours and keeps on until they end. Later quiet
 hours are kept. --always works through all quiet hours. --minutes stops
 after the first batch that ends past M minutes. --busy runs the batches one
-after another at normal priority, as on a machine of CI.
+after another at normal priority, as on a machine of CI. --profile takes
+pcre2fuzz from the build of the Cargo profile P, target/debug by default.
 
 The library is a DLL of Windows or a shared object of Linux, and the other
 libraries of the original lie next to it with the names of their system.
@@ -22,8 +23,14 @@ libpcre2-16 and libpcre2-32 lie there too, a share of the cases goes through
 them, with code units above 255 in the subjects. A share of the cases has the
 constructs, the options, the start offsets and the callouts that the plain
 cases lack, in all widths. The port does the same in the program pcre2fuzz, which the script copies from
-target/debug to target/fuzz first, so that a new build can replace the
+its build to target/fuzz first, so that a new build can replace the
 original file while the script runs.
+
+A case that takes the original more than SLOW seconds leaves the batch and
+counts in the log, since the port may well take longer than the time out
+of a batch there. Such patterns rerun from one start many times, as a
+(*SKIP) with a name that no mark has does, and the match limit counts each
+run anew.
 
 Differences, panics, crashes and cases that take too long go to
 target/fuzz/findings.txt, with the case in the input format of pcre2fuzz.
@@ -61,6 +68,7 @@ IDLE_PRIORITY = 0x00000040
 # Arguments of subprocess.run() for pcre2fuzz, the idle priority on Windows.
 PRIORITY = {}
 TIMEOUT = 120
+SLOW = 1.0
 LIMIT = 100_000
 # The limits of the rich cases, where deep recursion can make each step slow.
 RICH_LIMIT = 10_000
@@ -823,9 +831,13 @@ def refresh_program():
 
 
 def main():
+    global BUILT
     args = sys.argv[1:]
     if not args:
         sys.exit(__doc__)
+    if "--profile" in args:
+        profile = args[args.index("--profile") + 1]
+        BUILT = ROOT / "target" / ("debug" if profile == "dev" else profile) / f"pcre2fuzz{EXE}"
     busy = "--busy" in args
     if WINDOWS and not busy:
         kernel = ctypes.windll.kernel32
@@ -859,7 +871,15 @@ def main():
         refresh_program()
         number += 1
         cases = [random_case(rng, bool(library.wide)) for _ in range(BATCH)]
-        expected = [library.answer(case) for case in cases]
+        kept, expected = [], []
+        for case in cases:
+            begin = time.monotonic()
+            answer = library.answer(case)
+            if time.monotonic() - begin <= SLOW:
+                kept.append(case)
+                expected.append(answer)
+        slow = len(cases) - len(kept)
+        cases = kept
         answers = run_port(cases)
         found = 0
         if answers is None:
@@ -883,7 +903,8 @@ def main():
                                f"  theirs: {theirs}\n  ours:   {ours}\n")
                 found += 1
         findings.flush()
-        log(f"batch {number}: {len(cases)} cases, {found} findings")
+        log(f"batch {number}: {len(cases)} cases, {found} findings"
+            + (f", {slow} slow in the original" if slow else ""))
         if not busy:
             time.sleep(PAUSE)
 
