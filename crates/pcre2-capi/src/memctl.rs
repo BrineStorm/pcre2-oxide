@@ -105,6 +105,20 @@ pub fn new_string<U: Copy + Default>(memctl: &Memctl, units: &[U]) -> *mut U {
     block
 }
 
+/// A new block of `count` code units that are zero, for the strings that
+/// the caller frees with `free_with_memctl`.
+pub fn new_zeroed<U>(memctl: &Memctl, count: usize) -> *mut U {
+    let Some(size) = count.checked_mul(size_of::<U>()) else {
+        return ptr::null_mut();
+    };
+    let block = new_with_memctl(memctl, size);
+    if !block.is_null() {
+        // SAFETY: the block has room for `size` bytes.
+        unsafe { block.write_bytes(0, size) };
+    }
+    block.cast::<U>()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

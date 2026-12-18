@@ -1,11 +1,10 @@
 //! The conversion of glob and POSIX patterns into patterns of PCRE2. After
 //! pcre2_convert.c.
 //!
-//! A converter writes the new pattern into an output with an optional room.
-//! The room stands for the buffer that a caller of the original passes. A
-//! conversion without a buffer gets an output without a limit, which gives
-//! the same result as the two runs of the original, first for the length
-//! and then into memory of that length.
+//! A converter writes the new pattern into a `Text`, which is memory of its
+//! own, the buffer of a caller or only a count. A buffer is the room of the
+//! original. As the original, a caller without a buffer can count the
+//! length first and convert again into memory of that length.
 //!
 //! The pattern and the output have code units of any width. The strings
 //! that a converter writes are ASCII.
@@ -83,7 +82,21 @@ pub fn pattern_convert<U: CodeUnit>(
     options: u32,
     context: Option<&ConvertContext>,
 ) -> Result<Vec<U>, ConvertError> {
-    convert(pattern, options, None, context)
+    let mut converted = Vec::new();
+    let length = convert(pattern, options, &mut Text::Own(&mut converted), context)?;
+    converted.truncate(length);
+    Ok(converted)
+}
+
+/// The length of a converted pattern without its zero, the dummy run of
+/// `pcre2_pattern_convert()`. Nothing is written, so a caller can get
+/// memory of that length and convert into it.
+pub fn pattern_convert_length<U: CodeUnit>(
+    pattern: &[U],
+    options: u32,
+    context: Option<&ConvertContext>,
+) -> Result<usize, ConvertError> {
+    convert(pattern, options, &mut Text::Count(0), context)
 }
 
 /// Converts a pattern into a buffer and ends it with a zero.
@@ -96,19 +109,61 @@ pub fn pattern_convert_into<U: CodeUnit>(
     buffer: &mut [U],
     context: Option<&ConvertContext>,
 ) -> Result<usize, ConvertError> {
-    let converted = convert(pattern, options, Some(buffer.len()), context)?;
-    let length = converted.len();
-    buffer[..length].copy_from_slice(&converted);
+    let length = convert(pattern, options, &mut Text::Buffer(buffer, 0), context)?;
+    // A converter keeps a code unit of the room for the zero.
     buffer[length] = U::default();
     Ok(length)
 }
 
+/// Where a converter writes. A write past the end of a buffer is dropped,
+/// and the converters look at the room before they write.
+enum Text<'b, U> {
+    /// Memory of its own, without a limit.
+    Own(&'b mut Vec<U>),
+    /// A buffer of the caller and the count of units in it.
+    Buffer(&'b mut [U], usize),
+    /// Only the count of the units, for the length.
+    Count(usize),
+}
+
+impl<U: CodeUnit> Text<'_, U> {
+    fn len(&self) -> usize {
+        match self {
+            Text::Own(units) => units.len(),
+            Text::Buffer(_, count) | Text::Count(count) => *count,
+        }
+    }
+
+    /// The units that fit, `None` without a limit.
+    fn room(&self) -> Option<usize> {
+        match self {
+            Text::Buffer(buffer, _) => Some(buffer.len()),
+            _ => None,
+        }
+    }
+
+    fn push(&mut self, unit: U) {
+        match self {
+            Text::Own(units) => units.push(unit),
+            Text::Buffer(buffer, count) => {
+                if let Some(slot) = buffer.get_mut(*count) {
+                    *slot = unit;
+                    *count += 1;
+                }
+            }
+            Text::Count(count) => *count += 1,
+        }
+    }
+}
+
+/// Converts a pattern into a text and gives the length of the result
+/// without its zero.
 fn convert<U: CodeUnit>(
     pattern: &[U],
     options: u32,
-    room: Option<usize>,
+    text: &mut Text<'_, U>,
     context: Option<&ConvertContext>,
-) -> Result<Vec<U>, ConvertError> {
+) -> Result<usize, ConvertError> {
     let at_start = |code| ConvertError { code, offset: 0 };
     let utf = options & PCRE2_CONVERT_UTF != 0;
     let pattype = options & TYPE_OPTIONS;
@@ -128,20 +183,20 @@ fn convert<U: CodeUnit>(
     let default_context = ConvertContext::default();
     let context = context.unwrap_or(&default_context);
     if pattype == PCRE2_CONVERT_GLOB {
-        convert_glob(options & !PCRE2_CONVERT_GLOB, pattern, utf, room, context)
+        convert_glob(options & !PCRE2_CONVERT_GLOB, pattern, utf, text, context)
     } else {
-        convert_posix(pattype, pattern, utf, room)
+        convert_posix(pattype, pattern, utf, text)
     }
 }
 
 /// The output of a POSIX conversion. The room leaves a code unit for the
 /// zero at the end, and a write that does not fit fails at once.
-struct PosixOutput<U> {
-    text: Vec<U>,
+struct PosixOutput<'t, 'b, U> {
+    text: &'t mut Text<'b, U>,
     limit: Option<usize>,
 }
 
-impl<U: CodeUnit> PosixOutput<U> {
+impl<U: CodeUnit> PosixOutput<'_, '_, U> {
     fn fits(&self, length: usize) -> Result<(), i32> {
         if self
             .limit
@@ -155,14 +210,18 @@ impl<U: CodeUnit> PosixOutput<U> {
     /// Writes an ASCII string.
     fn put(&mut self, string: &[u8]) -> Result<(), i32> {
         self.fits(string.len())?;
-        self.text.extend(ascii_units::<U>(string));
+        for unit in ascii_units(string) {
+            self.text.push(unit);
+        }
         Ok(())
     }
 
     /// Copies code units of the pattern.
     fn put_units(&mut self, units: &[U]) -> Result<(), i32> {
         self.fits(units.len())?;
-        self.text.extend_from_slice(units);
+        for &unit in units {
+            self.text.push(unit);
+        }
         Ok(())
     }
 }
@@ -197,15 +256,15 @@ fn convert_posix<U: CodeUnit>(
     pattype: u32,
     pattern: &[U],
     utf: bool,
-    room: Option<usize>,
-) -> Result<Vec<U>, ConvertError> {
+    text: &mut Text<'_, U>,
+) -> Result<usize, ConvertError> {
     let error = |code| ConvertError {
         code,
         offset: pattern.len(),
     };
     let mut out = PosixOutput {
-        text: Vec::new(),
-        limit: room.map(|room| room.saturating_sub(1)),
+        limit: text.room().map(|room| room.saturating_sub(1)),
+        text,
     };
     let extended = pattype & PCRE2_CONVERT_POSIX_EXTENDED != 0;
     let mut bracount = 0u32;
@@ -349,19 +408,19 @@ fn convert_posix<U: CodeUnit>(
     if posix_state >= POSIX_CLASS_NOT_STARTED {
         return Err(error(PCRE2_ERROR_MISSING_SQUARE_BRACKET));
     }
-    Ok(out.text)
+    Ok(out.text.len())
 }
 
 /// The output of a glob conversion. `pcre2_output_context` of the original.
 /// The size counts every code unit, also the ones past the room, which are
 /// dropped.
-struct GlobOutput<U> {
-    text: Vec<U>,
+struct GlobOutput<'t, 'b, U> {
+    text: &'t mut Text<'b, U>,
     size: usize,
     room: Option<usize>,
 }
 
-impl<U: CodeUnit> GlobOutput<U> {
+impl<U: CodeUnit> GlobOutput<'_, '_, U> {
     /// `convert_glob_write()`, for one code unit.
     fn push(&mut self, unit: U) {
         self.size += 1;
@@ -638,9 +697,9 @@ fn convert_glob<U: CodeUnit>(
     options: u32,
     pattern: &[U],
     utf: bool,
-    room: Option<usize>,
+    text: &mut Text<'_, U>,
     context: &ConvertContext,
-) -> Result<Vec<U>, ConvertError> {
+) -> Result<usize, ConvertError> {
     let separator = context.glob_separator();
     let escape = context.glob_escape();
     let no_wildsep = options & PCRE2_CONVERT_GLOB_NO_WILD_SEPARATOR != 0;
@@ -665,8 +724,9 @@ fn convert_glob<U: CodeUnit>(
     let with_escape = glob.with_escape;
     let is = |c: U, value: u32| c.to_u32() == value;
     let end = pattern.len();
+    let room = text.room();
     let mut out = GlobOutput {
-        text: Vec::new(),
+        text,
         size: 0,
         room,
     };
@@ -829,8 +889,7 @@ fn convert_glob<U: CodeUnit>(
             offset: pos,
         });
     }
-    out.text.truncate(out.size - 1);
-    Ok(out.text)
+    Ok(out.size - 1)
 }
 
 #[cfg(test)]
@@ -976,6 +1035,15 @@ mod tests {
         let length = pattern_convert(b"abc", glob_options, Some(&context))
             .unwrap()
             .len();
+        assert_eq!(
+            pattern_convert_length(b"abc", glob_options, Some(&context)),
+            Ok(length)
+        );
+        assert_eq!(pattern_convert_length(b"abc", options, None), Ok(9));
+        assert_eq!(
+            pattern_convert_length(b"[a", glob_options, None),
+            pattern_convert(b"[a", glob_options, None).map(|text| text.len())
+        );
         let mut buffer = vec![0; length + 1];
         assert!(pattern_convert_into(b"abc", glob_options, &mut buffer, Some(&context)).is_ok());
         let short = &mut buffer[..length];

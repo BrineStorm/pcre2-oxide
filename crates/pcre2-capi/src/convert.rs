@@ -4,7 +4,7 @@
 use std::ffi::c_int;
 
 use pcre2_oxide::raw::{
-    pattern_convert, pattern_convert_into, CodeUnit, PCRE2_ERROR_NOMEMORY, PCRE2_ERROR_NULL,
+    pattern_convert_into, pattern_convert_length, CodeUnit, PCRE2_ERROR_NOMEMORY, PCRE2_ERROR_NULL,
 };
 
 use crate::context::ConvertContext;
@@ -49,13 +49,20 @@ pub unsafe fn convert<U: CodeUnit>(
             let buffer = unsafe { room(*buffer, *bufflen) };
             pattern_convert_into(pattern, options, buffer, inner)
         }
-        _ => pattern_convert(pattern, options, inner).map(|converted| {
-            let length = converted.len();
-            if let Some(buffer) = buffer {
-                let memctl = context.map_or(Memctl::DEFAULT, |context| context.memctl);
-                *buffer = memctl::new_string(&memctl, &converted);
+        // As the original, a first run gives the length and a second one
+        // writes into memory of that length.
+        _ => pattern_convert_length(pattern, options, inner).and_then(|length| {
+            let Some(buffer) = buffer else {
+                return Ok(length);
+            };
+            let memctl = context.map_or(Memctl::DEFAULT, |context| context.memctl);
+            *buffer = memctl::new_zeroed::<U>(&memctl, length + 1);
+            if buffer.is_null() {
+                return Ok(length);
             }
-            length
+            // SAFETY: the new block has room for the length and the zero.
+            let room = unsafe { room(*buffer, length + 1) };
+            pattern_convert_into(pattern, options, room, inner)
         }),
     };
     match result {

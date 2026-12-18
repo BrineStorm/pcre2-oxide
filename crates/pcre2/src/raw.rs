@@ -95,7 +95,7 @@ pub use crate::compile::compile_parts;
 #[doc(hidden)]
 pub use crate::context::{CompileParts, MatchSettings};
 #[doc(hidden)]
-pub use crate::convert::pattern_convert_into;
+pub use crate::convert::{pattern_convert_into, pattern_convert_length};
 #[doc(hidden)]
 pub use crate::dfa_match::dfa_match_in;
 #[doc(hidden)]
