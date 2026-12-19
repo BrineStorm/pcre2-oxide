@@ -499,4 +499,91 @@ mod tests {
 
     /// The patterns that the test of random ones makes.
     const ROUNDS: usize = 3_000;
+
+    /// The memory starts after the frames that its setting tells, and only
+    /// when its limit has room for the index of the code and four pages.
+    #[test]
+    fn the_memory_starts_when_its_settings_let_it() {
+        let subject = [&b"a".repeat(500)[..], b"-b"].concat();
+        // About 600 code units, whose index is 2.4 KiB.
+        let pattern = [&b"(?:a|a)+b"[..], &[b'c'; 300]].concat();
+        let result = |kibibytes: u32, first: u32| {
+            let mut context = at_once(kibibytes);
+            context.set_failure_memory_start(first);
+            context.set_match_limit(200_000);
+            run(&pattern, PCRE2_NO_START_OPTIMIZE, &subject, &context).0
+        };
+        assert_eq!(result(5, 0), PCRE2_ERROR_NOMATCH);
+        assert_eq!(result(4, 0), PCRE2_ERROR_MATCHLIMIT);
+        assert_eq!(result(5, 1_000), PCRE2_ERROR_NOMATCH);
+        assert_eq!(result(5, 1_000_000), PCRE2_ERROR_MATCHLIMIT);
+    }
+
+    /// The memory counts the index, each entry of a row and each page in
+    /// its size. A place that needs more than the limit makes it forget
+    /// all places, a few times in one match at most.
+    #[test]
+    fn places_count_their_bytes_against_the_limit() {
+        use super::{Places, MOST_CLEARS, PAGE_BYTES, PAGE_POSITIONS};
+        const ENTRY: usize = 8;
+        const INDEX: usize = 10 * 4;
+        assert_eq!(PAGE_BYTES, 512);
+        let mut places = Places {
+            row_of: vec![0; 10],
+            bytes: INDEX,
+            ..Places::default()
+        };
+        let far = usize::MAX;
+        // A new row with its first page.
+        places.insert((3, 5), far);
+        assert_eq!(places.bytes, INDEX + ENTRY + PAGE_BYTES);
+        assert!(places.contains((3, 5)));
+        assert!(!places.contains((3, 6)) && !places.contains((4, 5)));
+        // The same page.
+        places.insert((3, 6), far);
+        assert_eq!(places.bytes, INDEX + ENTRY + PAGE_BYTES);
+        // A longer row with a page at its end, then one in a gap.
+        places.insert((3, 2 * PAGE_POSITIONS + 1), far);
+        assert_eq!(places.bytes, INDEX + 3 * ENTRY + 2 * PAGE_BYTES);
+        places.insert((3, PAGE_POSITIONS), far);
+        let full = INDEX + 3 * ENTRY + 3 * PAGE_BYTES;
+        assert_eq!(places.bytes, full);
+        assert!(places.contains((3, PAGE_POSITIONS)));
+        // A limit that the new place just fits in.
+        places.insert((5, 0), full + ENTRY + PAGE_BYTES);
+        assert_eq!(
+            (places.bytes, places.clears),
+            (full + ENTRY + PAGE_BYTES, 0)
+        );
+        // One byte less forgets the others first.
+        let limit = full + 2 * ENTRY + 2 * PAGE_BYTES - 1;
+        places.insert((7, 0), limit);
+        assert_eq!(
+            (places.bytes, places.clears),
+            (INDEX + ENTRY + PAGE_BYTES, 1)
+        );
+        assert!(places.contains((7, 0)) && !places.contains((3, 5)));
+        // A place that just fits in an empty memory.
+        let two = INDEX + 2 * ENTRY + PAGE_BYTES;
+        places.insert((8, PAGE_POSITIONS), two);
+        assert_eq!((places.bytes, places.clears), (two, 2));
+        assert!(places.contains((8, PAGE_POSITIONS)));
+        // A place too far for the limit even in an empty memory is left.
+        places.insert((8, 1000 * PAGE_POSITIONS), limit);
+        assert_eq!((places.bytes, places.clears), (INDEX, 3));
+        assert!(!places.contains((8, 1000 * PAGE_POSITIONS)) && !places.contains((7, 0)));
+        // After the last time it forgets, the memory keeps what it has.
+        for clears in 4..=MOST_CLEARS {
+            places.insert((9, 0), INDEX + ENTRY + PAGE_BYTES);
+            places.insert((9, PAGE_POSITIONS), INDEX + ENTRY + PAGE_BYTES);
+            assert_eq!(places.clears, clears);
+        }
+        places.insert((9, 0), INDEX + ENTRY + PAGE_BYTES);
+        places.insert((9, PAGE_POSITIONS), INDEX + ENTRY + PAGE_BYTES);
+        assert_eq!(
+            (places.bytes, places.clears),
+            (INDEX + ENTRY + PAGE_BYTES, MOST_CLEARS)
+        );
+        assert!(places.contains((9, 0)) && !places.contains((9, PAGE_POSITIONS)));
+    }
 }

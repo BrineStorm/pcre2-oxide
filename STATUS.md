@@ -119,7 +119,9 @@ Version 0.1.4 of `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and
 `pcre2-oxide-sys-cdylib` is on crates.io, with the tag `v0.1.4` and a release archive of
 `pcre2.dll` and `pcre2grep.exe` on GitHub. It follows PCRE2 10.50.
 
-Tests for the changes that the first run of `mutants.yml` lists as missed come next.
+Of the changes that the first run of `mutants.yml` lists as missed, two in the frames of a
+pattern with (*ACCEPT) and one in the condition on a group still have no test. Each other one
+has a test or changes no result.
 
 Every step ends with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
 `cargo test` and `maint/original_memory.py --check` on the release build of `pcre2.dll`, and

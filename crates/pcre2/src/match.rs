@@ -1789,6 +1789,104 @@ mod tests {
     }
 
     #[test]
+    fn simple_opcodes_fail_at_once_like_the_original() {
+        // The opcodes at the start of a branch run without a frame when
+        // they fail at once. The answers stay the ones of the full code,
+        // which the original runs. These are the match, the rightmost code
+        // unit looked at and the least match limit and depth limit. A
+        // character of several code units fails at its first unit only
+        // when the whole character fits in the rest of the subject. The
+        // character 7 in a branch is the code of \d, which a branch after
+        // it must not run.
+        const UTF: u32 = PCRE2_UTF;
+        const NSO: u32 = PCRE2_NO_START_OPTIMIZE;
+        type Answer = (i32, usize, usize, usize, usize);
+        type Row = (&'static [u8], u32, &'static [u8], Answer, (u32, u32));
+        #[rustfmt::skip]
+        let rows: &[Row] = &[
+            (br"a\x{e9}|a", UTF, b"az", (1, 0, 1, 0, 1), (3, 2)),
+            (br"a\x{20ac}|a", UTF, b"az", (1, 0, 1, 0, 1), (3, 2)),
+            (br"a\x{20ac}|a", UTF, b"azz", (1, 0, 1, 0, 1), (3, 2)),
+            (br"(?=a\x{e9})|a", UTF, b"az", (1, 0, 1, 0, 1), (4, 3)),
+            (br"(?!a\x{20ac})z|a", UTF, b"az", (1, 0, 1, 0, 1), (4, 3)),
+            (br"a*?\x{e9}|a", UTF, b"aaz", (1, 0, 1, 0, 2), (3, 2)),
+            (br"(?i)\x{e9}x|c", UTF, b"\xc3\x89c", (1, 2, 3, 2, 3), (3, 2)),
+            (b"[ab]{0,2}c", 0, b"c", (1, 0, 1, 0, 1), (2, 2)),
+            (b"[^ab]{0,2}c", 0, b"c", (1, 0, 1, 0, 1), (4, 3)),
+            (b"[ab]{0,2}?c", 0, b"xc", (1, 1, 2, 1, 2), (2, 2)),
+            (b"[ab]{0,2}+c", 0, b"c", (1, 0, 1, 0, 1), (2, 2)),
+            (b"x[ab]{0,2}c", 0, b"xc", (1, 0, 2, 0, 2), (2, 2)),
+            (b"x[ab]{2,3}c|x", 0, b"xc", (1, 0, 1, 0, 2), (3, 2)),
+            (b"x[ab]+c|x", 0, b"xd", (1, 0, 1, 0, 2), (3, 2)),
+            (b"x[ab]*c|x", 0, b"xd", (1, 0, 1, 0, 2), (3, 2)),
+            (b"x[ab]?c|x", 0, b"xd", (1, 0, 1, 0, 2), (3, 2)),
+            (b"xa{2}c|x", 0, b"xb", (1, 0, 1, 0, 2), (3, 2)),
+            (b"xa+c|x", 0, b"xb", (1, 0, 1, 0, 2), (3, 2)),
+            (br"x\d+c|x", 0, b"xb", (1, 0, 1, 0, 1), (3, 2)),
+            (br"x\D+c|x", 0, b"x1", (1, 0, 1, 0, 1), (3, 2)),
+            (br"x\d{2}|x", 0, b"xa", (1, 0, 1, 0, 1), (3, 2)),
+            (br"x\s+|x\S+|x", 0, b"x", (1, 0, 1, 0, 1), (4, 2)),
+            (b"abc|b", 0, b"abd", (1, 1, 2, 1, 2), (3, 2)),
+            (b"abc|b", NSO, b"abd", (1, 1, 2, 1, 2), (3, 2)),
+            (b"ab|cd|ef", 0, b"xxxxef", (1, 4, 6, 4, 6), (4, 2)),
+            (b"ab|cd|ef", NSO, b"xxxxef", (1, 4, 6, 4, 6), (4, 2)),
+            (b"ab|cd", NSO, b"xxxx", (-1, 0, 0, 0, 0), (3, 2)),
+            (br"\d|\s", NSO, b"xxxx", (-1, 0, 0, 0, 0), (3, 2)),
+            (b"(?=ab)|(?!cd)x", 0, b"cdx", (1, 2, 3, 2, 3), (5, 3)),
+            (b"(?=ab|cd)c", 0, b"acd", (1, 1, 2, 1, 3), (4, 3)),
+            (b"(?!ab)a|b", 0, b"abb", (1, 1, 2, 1, 2), (4, 3)),
+            (b"(?!a)|b", 0, b"ab", (1, 1, 1, 1, 2), (4, 3)),
+            (b"a(?=bc)|ab", 0, b"abd", (1, 0, 2, 0, 3), (4, 3)),
+            (b"(a)|b", 0, b"xb", (1, 1, 2, 1, 2), (4, 3)),
+            (b"(a)|b", NSO, b"xb", (1, 1, 2, 1, 2), (4, 3)),
+            (b"(?:ab|ac)d|a", 0, b"ae", (1, 0, 1, 0, 2), (4, 3)),
+            (b"[^a]b|c", 0, b"xc", (1, 1, 2, 1, 2), (3, 2)),
+            (b"(?i)[^a]b|c", 0, b"Ac", (1, 1, 2, 1, 2), (3, 2)),
+            (b"(?i)ab|c", 0, b"Axc", (1, 2, 3, 2, 3), (3, 2)),
+            (b"a*?bc|a", 0, b"aabd", (1, 0, 1, 0, 4), (3, 2)),
+            (b"a+?b|x", 0, b"aaax", (1, 3, 4, 3, 4), (3, 2)),
+            (br"\d*?x|a", 0, b"12a", (1, 2, 3, 2, 3), (3, 2)),
+            (b"a*?(?=bc)|x", 0, b"aabx", (1, 3, 4, 3, 4), (9, 4)),
+            (b"a\x07|b", 0, b"b", (1, 0, 1, 0, 1), (3, 2)),
+            (b"a\x07|b", NSO, b"xb", (1, 1, 2, 1, 2), (3, 2)),
+            (b"ca\x07|cb", 0, b"cb", (1, 0, 2, 0, 2), (3, 2)),
+        ];
+        for &(pattern, options, subject, answer, (matches, depth)) in rows {
+            let name = format!("{} on {}", pattern.escape_ascii(), subject.escape_ascii());
+            let code = compile(pattern, options, None).unwrap();
+            let run = |context: Option<&MatchContext>| {
+                let mut data = MatchData::from_pattern(&code);
+                let rc = match_pattern(&code, subject, 0, 0, &mut data, context);
+                let pair = data.ovector();
+                match rc {
+                    1.. => (rc, pair[0], pair[1], data.leftchar(), data.rightchar()),
+                    _ => (rc, 0, 0, 0, 0),
+                }
+            };
+            assert_eq!(run(None), answer, "{name}");
+            for (kind, least, error) in [
+                (0, matches, PCRE2_ERROR_MATCHLIMIT),
+                (1, depth, PCRE2_ERROR_DEPTHLIMIT),
+            ] {
+                for (limit, want) in [(least, answer.0), (least - 1, error)] {
+                    let mut context = MatchContext::new();
+                    match kind {
+                        0 => context.set_match_limit(limit),
+                        _ => context.set_depth_limit(limit),
+                    };
+                    assert_eq!(run(Some(&context)).0, want, "{name} with {limit}");
+                }
+            }
+        }
+        // A second branch of 1803 code units has a link whose first unit
+        // is the code of \d, which a branch must not run in its place.
+        let pattern = [&b"a|b"[..], &[b'c'; 899]].concat();
+        let subject = [&b"b"[..], &[b'c'; 899]].concat();
+        let (rc, pairs, used) = found(&pattern, &subject);
+        assert_eq!((rc, &pairs[..2], used), (1, &[0, 900][..], (0, 900)));
+    }
+
+    #[test]
     fn lookaheads_that_fail_at_once_match_like_the_original() {
         // A lookahead whose first branch fails or matches in the simple
         // opcodes at its start has no frame for the branch, and none for
@@ -2480,6 +2578,180 @@ mod tests {
             data.ovector()[..2 * pairs].to_vec(),
             (data.leftchar(), data.rightchar()),
         )
+    }
+
+    #[test]
+    fn a_lazy_newline_repeat_takes_a_crlf_whole() {
+        // The results are the ones of the original.
+        let found = found_as(br"a\R{0,1}?(?=b)", 0, b"a\r\nb", 0);
+        assert_eq!(found, (1, vec![0, 3], (0, 4)));
+        let found = found_as(br"a\R{0,1}?(?=b)", 0, b"a\n\nb", 0);
+        assert_eq!(found.0, PCRE2_ERROR_NOMATCH);
+    }
+
+    #[test]
+    fn a_repeat_that_just_reaches_the_end_is_complete() {
+        // The results are the ones of the original.
+        for pattern in [&br"a\C{0,2}"[..], b"(?s)a.{0,2}"] {
+            let found = found_as(pattern, 0, b"abc", PCRE2_PARTIAL_HARD);
+            assert_eq!(found, (1, vec![0, 3], (0, 3)), "{}", pattern.escape_ascii());
+        }
+        let found = found_as(br"a\C{0,3}", 0, b"abc", PCRE2_PARTIAL_HARD);
+        assert_eq!(found, (PCRE2_ERROR_PARTIAL, vec![0, 3], (0, 3)));
+    }
+
+    #[test]
+    fn many_failed_starts_skip_only_what_cannot_match() {
+        // The results are the ones of the original. A run of word
+        // characters is skipped after a few tries, which must not skip the
+        // `x!` of another branch.
+        let found = found_as(br"\w+-|x!", 0, b"a.a.a.a.a.a.a.a.a.a.aax!", 0);
+        assert_eq!(found, (1, vec![22, 24], (22, 24)));
+        let subject = b"a-".repeat(13);
+        let soft = PCRE2_PARTIAL_SOFT;
+        let found = found_as(br"\w+!", 0, &[&subject[..], b"b!"].concat(), soft);
+        assert_eq!(found, (1, vec![26, 28], (26, 28)));
+        let found = found_as(br"\w+!", 0, &[&subject[..], b"b"].concat(), soft);
+        assert_eq!(found, (PCRE2_ERROR_PARTIAL, vec![26, 27], (26, 27)));
+    }
+
+    #[test]
+    fn conditions_on_names_and_failed_scans_match_like_the_original() {
+        let nomatch = PCRE2_ERROR_NOMATCH;
+        for (pattern, subject, rc, pairs) in [
+            // A failed scan of a substring puts back the end of the subject.
+            (
+                &br"(a)(?:(*scs:(1)x)|)b$"[..],
+                &b"abc"[..],
+                nomatch,
+                &[][..],
+            ),
+            (br"(a)(?:(*scs:(1)x)|)b\z", b"abc", nomatch, &[]),
+            (br"(a)(?:(*scs:(1)x)|)b$", b"ab", 2, &[0, 2]),
+            // A name of two groups looks at its own groups alone.
+            (
+                br"(?J)(?<n>a)?(?<n>b)?(?<z>c)(?(<n>)x|y)",
+                b"cy",
+                4,
+                &[0, 2],
+            ),
+            (
+                br"(?J)(?<n>a)?(?<n>b)?(?<z>c)(?(<n>)x|y)",
+                b"bcx",
+                4,
+                &[0, 3],
+            ),
+            (br"(?J)(?<n>a)(?<n>b)?(?(R&n)x|y)", b"ay", 2, &[0, 2]),
+            (
+                br"(?J)(?:(?<n>a)|(?<n>b))?(c(?(R&n)x|y))(?3)",
+                b"cycy",
+                4,
+                &[0, 4],
+            ),
+            (
+                br"(?J)(?:(?<n>a)|(?<n>b))?(c(?(R&n)x|y))(?3)",
+                b"cycx",
+                nomatch,
+                &[],
+            ),
+        ] {
+            let found = found_as(pattern, 0, subject, 0);
+            let name = pattern.escape_ascii();
+            assert_eq!(found.0, rc, "{name}");
+            if rc > 0 {
+                assert_eq!(found.1[..2], pairs[..], "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn characters_and_references_keep_to_their_case() {
+        // The results are the ones of the original. Without UTF the default
+        // tables have no other case above 127.
+        let nomatch = PCRE2_ERROR_NOMATCH;
+        for (pattern, options, subject, rc, pairs) in [
+            (
+                &b"\xc3\xa9+"[..],
+                PCRE2_UTF,
+                &b"\xc3\xa9\xc3\x89"[..],
+                1,
+                &[0, 2][..],
+            ),
+            (
+                b"(\xc3\xa9{1,3}?)\xc3\x89",
+                PCRE2_UTF,
+                b"\xc3\xa9\xc3\x89",
+                2,
+                &[0, 4],
+            ),
+            (
+                b"(\xc3\xa9{1,3})$",
+                PCRE2_UTF,
+                b"\xc3\xa9\xc3\x89",
+                nomatch,
+                &[],
+            ),
+            (b"(?i)\xe9+", 0, b"\xe9\xc9", 1, &[0, 1]),
+            (b"(?i)(\xe9{1,3}?)$", 0, b"\xe9\xc9", nomatch, &[]),
+            (b"(?i)(\xe9{1,3})$", 0, b"\xe9\xc9", nomatch, &[]),
+            (br"(?i)(\xe9)\1", 0, b"\xe9\xc9", nomatch, &[]),
+            (br"(?i)(\xe9)\1", 0, b"\xe9\xe9", 2, &[0, 2]),
+            (br"(?i)(a)\1", 0, b"aA", 2, &[0, 2]),
+        ] {
+            let found = found_as(pattern, options, subject, 0);
+            let name = pattern.escape_ascii();
+            assert_eq!(found.0, rc, "{name}");
+            if rc > 0 {
+                assert_eq!(found.1[..2], pairs[..], "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_call_gives_back_the_groups_of_its_list_alone() {
+        // The results are the ones of the original.
+        let define = br"^(?1(2,3))(?(DEFINE)(a(x)?b(y)?c))";
+        assert_eq!(found_as(define, 0, b"abc", 0), (1, vec![0, 3], (0, 3)));
+        assert_eq!(
+            found_as(define, 0, b"axbc", 0),
+            (3, vec![0, 4, U, U, 1, 2], (0, 4))
+        );
+        let found = found_as(br"^((.)(.))(?1(2))", 0, b"abcd", 0);
+        assert_eq!(found, (4, vec![0, 4, 0, 2, 2, 3, 1, 2], (0, 4)));
+    }
+
+    #[test]
+    fn groups_that_a_match_left_unset_are_unset_in_a_reused_block() {
+        let code = compile(b"(a)(b)?|(c)", 0, None).unwrap();
+        let mut data = MatchData::from_pattern(&code);
+        assert_eq!(match_pattern(&code, b"ab", 0, 0, &mut data, None), 3);
+        assert_eq!(match_pattern(&code, b"a", 0, 0, &mut data, None), 2);
+        assert_eq!(data.ovector()[2..], [0, 1, U, U, U, U]);
+        assert_eq!(match_pattern(&code, b"c", 0, 0, &mut data, None), 4);
+        assert_eq!(match_pattern(&code, b"ab", 0, 0, &mut data, None), 3);
+        assert_eq!(data.ovector()[..], [0, 2, 0, 1, 1, 2, U, U]);
+    }
+
+    #[test]
+    fn edges_of_fragments_and_lines_match_like_the_original() {
+        // A fragment between two invalid characters has neither the start
+        // nor the end of the subject. A start of a line after a CR at the
+        // end of the subject is no start. The results are the ones of the
+        // original.
+        let invalid = PCRE2_UTF | PCRE2_MATCH_INVALID_UTF;
+        for pattern in [&b"^a"[..], b"a$", b"(?m)^a", b"(?m)a$", br"a\z", br"\Aa"] {
+            let found = found_as(pattern, invalid, b"\xffa\xffb", 0);
+            assert_eq!(found.0, PCRE2_ERROR_NOMATCH, "{}", pattern.escape_ascii());
+        }
+        for (pattern, subject) in [
+            (&b"(*ANYCRLF)(?m)^x?"[..], &b"\r"[..]),
+            (b"(*ANYCRLF)(?m)^x?", b"a\r"),
+            (b"(*ANY)(?m)^x?", b"\r"),
+            (b"(*ANYCRLF)(?m)^x?", b"\r\n"),
+        ] {
+            let found = found_as(pattern, 0, subject, PCRE2_NOTBOL);
+            assert_eq!(found.0, PCRE2_ERROR_NOMATCH, "{}", pattern.escape_ascii());
+        }
     }
 
     #[test]

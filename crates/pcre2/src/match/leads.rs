@@ -375,6 +375,7 @@ mod tests {
         let wide = compile(&b"[a-c]+!".map(u32::from), 0, None).unwrap();
         let leads = Leads::of(wide.real_code(), false).unwrap();
         assert_eq!(leads.next_start(&[97u32, 98, 0x161, 97], 0), 3);
+        assert_eq!(leads.next_start(&[97u32, 0x100, 97], 0), 2);
     }
 
     /// Compares a search with one of the same pattern that tries each place.

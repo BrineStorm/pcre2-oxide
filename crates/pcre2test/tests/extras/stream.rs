@@ -228,6 +228,7 @@ fn the_end_of_a_part_is_not_the_end_of_the_text() {
         (r"a\R?", 0, b"a\r\nb", 1),
         (r"a\R??b", 0, b"a\r\nb", 1),
         (r"\R{2}", 0, b"\n\r\nb", 1),
+        (r"a\R{0,1}?(?<=\r)", 0, b"a\r\nb a\rb", 1),
         (r"\R+", 0, b"\r\r\nb", 1),
         (r"\R++", PCRE2_UTF, b"\r\r\nb\r", 2),
         (r"a\C{3}", PCRE2_UTF, b"abcd", 1),

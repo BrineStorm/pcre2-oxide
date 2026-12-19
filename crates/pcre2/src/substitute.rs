@@ -1887,6 +1887,42 @@ mod tests {
     }
 
     #[test]
+    fn edge_cases_give_what_the_original_gives() {
+        // An unknown name is an error unless it may stand for an unset group.
+        assert_eq!(
+            sub(b"(?<a>x)", b"x", 0, b"${b}"),
+            Err((PCRE2_ERROR_NOSUBSTRING, 4))
+        );
+        // \g takes a name in angle brackets only.
+        assert_eq!(
+            sub(b"(?<a>x)", b"x", EXTENDED, b"\\g'a'"),
+            Err((PCRE2_ERROR_BADREPESCAPE, 2))
+        );
+        // PCRE2_NOTEMPTY_ATSTART of the caller applies to every match, and
+        // so to the one after an empty match too.
+        let at_start = GLOBAL | PCRE2_NOTEMPTY_ATSTART;
+        assert_eq!(sub(b"a*", b"ab", at_start, b"X"), done(2, b"XbX"));
+        assert_eq!(sub(b"a*", b"bab", at_start, b"X"), done(2, b"bXbX"));
+        assert_eq!(sub(b"x?", b"ab", at_start, b"X"), done(2, b"aXbX"));
+        // A text in a forced case that just fits leaves room for the zero.
+        assert_eq!(
+            sized(b"(a+)", b"aaa", EXTENDED, b"\\U$1", 4),
+            done(1, b"AAA")
+        );
+        let overflow = EXTENDED | PCRE2_SUBSTITUTE_OVERFLOW_LENGTH;
+        for size in [2, 3] {
+            assert_eq!(
+                sized(b"(a+)", b"aaa", EXTENDED, b"\\U$1", size),
+                Err((PCRE2_ERROR_NOMEMORY, PCRE2_UNSET))
+            );
+            assert_eq!(
+                sized(b"(a+)", b"aaa", overflow, b"\\U$1", size),
+                Err((PCRE2_ERROR_NOMEMORY, 4))
+            );
+        }
+    }
+
+    #[test]
     fn a_buffer_that_is_too_small_can_give_the_needed_length() {
         let small = |options| sized(b"a", b"banana", options, b"long", 4).unwrap_err();
         assert_eq!(small(0), (PCRE2_ERROR_NOMEMORY, PCRE2_UNSET));
