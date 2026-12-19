@@ -34,6 +34,14 @@ jobs:
             packages: zlib1g-dev
           - program: qt
             packages: qt6-base-dev
+          - program: zsh
+            packages: autoconf libncurses-dev
+          - program: lighttpd
+            packages: ninja-build zlib1g-dev
+          - program: ugrep
+            packages: ""
+          - program: varnish
+            packages: autoconf automake libtool python3-docutils python3-sphinx libedit-dev libncurses-dev
     name: ${{ matrix.program }}
     steps:
       - uses: actions/checkout@v4
@@ -44,7 +52,7 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends ${{ matrix.packages }}
       # GLib needs a newer version than the one of the system.
       - name: Meson
-        if: matrix.program == 'glib'
+        if: matrix.program == 'glib' || matrix.program == 'lighttpd'
         run: pipx install meson==1.9.1
       - uses: dtolnay/rust-toolchain@stable
       - name: Tests with the original and with the port

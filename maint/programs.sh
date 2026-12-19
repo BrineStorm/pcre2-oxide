@@ -5,7 +5,8 @@
 # result with the port.
 #
 # Usage: maint/programs.sh PROGRAM [FOLDER]
-# PROGRAM is grep, git, php, glib, nginx or qt. The builds go to
+# PROGRAM is grep, git, php, glib, nginx, qt, zsh, lighttpd, ugrep or
+# varnish. The builds go to
 # target/programs without a folder. The workflow programs.yml installs the
 # packages that each program needs.
 
@@ -136,6 +137,65 @@ build_qt() {
 }
 linked_qt() { echo "$PWD/regular"; }
 test_qt() { ./regular -v1 2>> "$log" | grep '^\(PASS\|FAIL\|XFAIL\|XPASS\|SKIP\|BFAIL\)' || true; }
+
+build_zsh() {
+  fetch https://github.com/zsh-users/zsh zsh-5.9.3
+  ./Util/preconfig > preconfig.log
+  ./configure --enable-pcre --disable-gdbm > configure.log
+  make -j"$jobs" -C Src > make.log 2>&1
+}
+linked_zsh() { echo "$out/zsh/Src/Modules/pcre.so"; }
+test_zsh() {
+  ZTST_verbose=1 make -C Test check TESTNUM=V07 2>> "$log" |
+    grep -E '^Running test:|failed|successful|skipped' || true
+}
+
+build_lighttpd() {
+  fetch https://github.com/lighttpd/lighttpd1.4 lighttpd-1.4.85
+  meson setup build --wrap-mode=nodownload -Dwith_pcre2=true > configure.log ||
+    { tail -5 configure.log; exit 1; }
+  ninja -C build > make.log
+}
+linked_lighttpd() { echo "$out/lighttpd/build/src/lighttpd"; }
+test_lighttpd() {
+  meson test -C build --print-errorlogs 2>&1 | tee -a "$log" |
+    sed -n 's#^ *[0-9]*/[0-9]* \(.*[^ ]\) *\(OK\|FAIL\|SKIP\|ERROR\|TIMEOUT\|EXPECTEDFAIL\|UNEXPECTEDPASS\) .*#\1 \2#p' |
+    sort
+  # The scripts in Perl print a line for each of their checks. One of them
+  # numbers its checks in another order each time.
+  sed -n 's/^\(not \)*ok [0-9]* /\1ok /p' build/meson-logs/testlog.txt | sort
+}
+
+# A clone gives the files of autoconf other times than in the release, and
+# make then wants to remake them.
+build_ugrep() {
+  if [ ! -d "$out/ugrep" ]; then
+    curl -sSfL https://github.com/Genivia/ugrep/archive/refs/tags/v7.8.5.tar.gz | tar -xz -C "$out"
+    mv "$out/ugrep-7.8.5" "$out/ugrep"
+  fi
+  cd "$out/ugrep"
+  ./configure --with-pcre2="$original" > configure.log
+  make -j"$jobs" > make.log 2>&1
+}
+linked_ugrep() { echo "$out/ugrep/src/ugrep"; }
+# The script of the tests stops at the first difference and prints it.
+test_ugrep() { make test 2>> "$log" | grep -E 'libpcre2|Error|PASSED|FAILED' || true; }
+
+# The tests of varnishtest whose VCL or expectations use a regular
+# expression.
+build_varnish() {
+  fetch https://github.com/varnishcache/varnish-cache varnish-8.0.0
+  git submodule -q update --init --depth 1
+  ./autogen.sh > autogen.log 2>&1
+  ./configure --disable-dependency-tracking LDFLAGS="-Wl,-rpath-link,$original/lib" > configure.log
+  make -j"$jobs" > make.log 2>&1
+}
+linked_varnish() { echo "$out/varnish/bin/varnishd/varnishd"; }
+test_varnish() {
+  cd bin/varnishtest
+  ./varnishtest -i -k -j"$jobs" $(grep -lE '~|regsub|regex' tests/*.vtc) 2>> "$log" |
+    sed -n 's/^# *top *TEST \([^ ]*\) \(passed\|FAILED\|skipped\).*/\1 \2/p' | sort
+}
 
 "build_$program"
 linked=$("linked_$program")
