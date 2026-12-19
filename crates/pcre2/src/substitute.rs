@@ -2222,8 +2222,8 @@ mod tests {
         assert_eq!(forced(b"x\\l\\Ua"), done(1, b"xa"));
     }
 
-    /// A case callout for the letters of ASCII. An upper case `s` takes
-    /// two letters, so that a text can grow.
+    /// A case callout for the letters of ASCII. An upper case `s` and a
+    /// lower case `K` take two letters, so that a text can grow.
     fn ascii_case_callout() -> SubstituteCaseCallout {
         Arc::new(|text: CaseText<'_, u8>, output: &mut [u8], to_case: i32| {
             let input = match text {
@@ -2240,6 +2240,8 @@ mod tests {
                     result.extend(b"SS");
                 } else if upper {
                     result.push(c.to_ascii_uppercase());
+                } else if c == b'K' {
+                    result.extend(b"kk");
                 } else {
                     result.push(c.to_ascii_lowercase());
                 }
@@ -2324,6 +2326,27 @@ mod tests {
         assert_eq!(
             called(overflow, b"\\Uyes", 2),
             Err((PCRE2_ERROR_NOMEMORY, 14))
+        );
+
+        // A first character that grows fits when the rest just fits
+        // behind it. The answers are the ones of the original.
+        assert_eq!(called(only, b"\\usay", 5), done(1, b"SSay"));
+        assert_eq!(
+            called(only, b"\\usay", 4),
+            Err((PCRE2_ERROR_NOMEMORY, PCRE2_UNSET))
+        );
+        // When the first character does not fit, the rest is still
+        // counted in full as it grows.
+        assert_eq!(called(only, b"\\l\\UKss", 64), done(1, b"kkSSSS"));
+        for size in [3, 4, 5] {
+            assert_eq!(
+                called(overflow, b"\\l\\UKss", size),
+                Err((PCRE2_ERROR_NOMEMORY, 7))
+            );
+        }
+        assert_eq!(
+            called(overflow, b"\\l\\UKab", 4),
+            Err((PCRE2_ERROR_NOMEMORY, 5))
         );
     }
 

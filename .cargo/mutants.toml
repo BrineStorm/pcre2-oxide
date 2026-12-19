@@ -1,9 +1,12 @@
 # Fast paths of the matcher give up and leave the work to the general
 # path when they cannot tell the result. A mutant that always gives up
-# changes the speed alone, so it is never caught.
+# changes the speed alone, so it is never caught. A replayed
+# substitution that finds no room copies character by character, with
+# the same result.
 exclude_re = [
     'Hot<.*>::lookahead -> Option<\(bool, usize\)> with None',
     'Hot<.*>::lookahead_rest -> Option<\(bool, usize\)> with None',
     'Hot<.*>::repeat_fails -> Option<usize> with None',
     'lookahead_start -> Result<bool, i32> with Ok\(false\)',
+    'Output<.*>::has_room',
 ]
