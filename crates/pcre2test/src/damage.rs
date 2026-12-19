@@ -35,6 +35,10 @@ const HEADER_FIELDS: std::ops::Range<usize> = 88..152;
 /// The place of the last panic, which the panic hook writes.
 static LOCATION: Mutex<String> = Mutex::new(String::new());
 
+/// Held while a panic hook of a run is set. Two runs at once, as in the
+/// tests, would put back each other's hook and lose the notes.
+static HOOK: Mutex<()> = Mutex::new(());
+
 /// The name of the threads that run the cases. The panic hook of a run
 /// notes the panics of these threads and passes the others on.
 const CASE_THREAD: &str = "damage case";
@@ -378,6 +382,7 @@ pub fn run(settings: &Settings, corpus: &str) -> Report {
 /// panic of a case in `LOCATION` and passes the panics of other threads to
 /// the hook before.
 fn with_panic_notes<T>(f: impl FnOnce() -> T) -> T {
+    let _one_run = HOOK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     type Hook = dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync;
     let previous: Arc<Hook> = Arc::from(std::panic::take_hook());
     let others = Arc::clone(&previous);

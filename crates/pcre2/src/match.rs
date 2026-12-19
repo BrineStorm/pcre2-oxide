@@ -1755,6 +1755,40 @@ mod tests {
     }
 
     #[test]
+    fn a_wide_character_keeps_its_case_without_utf() {
+        // The tables of cases cover the characters below 256, so 0x100
+        // has no other case and never matches 0x00. The answers are the
+        // ones of the 16-bit original. Without the start optimization the
+        // search for 0x100 does not answer before the engine runs.
+        let cases: [(&str, &[u16], i32, usize); 13] = [
+            (r"(\x{100})\1", &[0x100, 0], -1, 0),
+            (r"(\x{100})\1", &[0x100, 0x100], 2, 0),
+            (r"\x{100}", &[0], -1, 0),
+            (r"\x{100}", &[0x100], 1, 0),
+            (r"\x{100}+", &[0, 0x100], 1, 1),
+            (r"[\x{100}]", &[0], -1, 0),
+            (r"\x{100}{2}", &[0x100, 0], -1, 0),
+            (r"(.)\1", &[0, 0x100], -1, 0),
+            (r"(.)\1", &[0x100, 0], -1, 0),
+            (r"[^\x{100}]", &[0], 1, 0),
+            (r"[^\x{100}]{2}", &[0, 0], 1, 0),
+            (r"[^\x{100}]+", &[0], 1, 0),
+            (r"[^\x{100}]*?\x{100}", &[0, 0x100], 1, 0),
+        ];
+        for (pattern, subject, expected, start) in cases {
+            let units: Vec<u16> = pattern.bytes().map(u16::from).collect();
+            let options = PCRE2_CASELESS | PCRE2_NO_START_OPTIMIZE;
+            let code = compile(&units, options, None).unwrap();
+            let mut data = MatchData::from_pattern(&code);
+            let rc = match_pattern(&code, subject, 0, 0, &mut data, None);
+            assert_eq!(rc, expected, "{pattern} on {subject:x?}");
+            if rc > 0 {
+                assert_eq!(data.ovector()[0], start, "{pattern} on {subject:x?}");
+            }
+        }
+    }
+
+    #[test]
     fn lookaheads_that_fail_at_once_match_like_the_original() {
         // A lookahead whose first branch fails or matches in the simple
         // opcodes at its start has no frame for the branch, and none for
@@ -1864,6 +1898,14 @@ mod tests {
         assert_eq!(found(b"(?(?!a)cd|ab)", b"ab"), (1, vec![0, 2], (0, 2)));
         assert_eq!(found(b"(?=a(*ACCEPT)b)a", b"ac"), (1, vec![0, 1], (0, 1)));
         assert_eq!(found(b"(?*ab)a", b"ab"), (1, vec![0, 1], (0, 2)));
+        // (*ACCEPT) in a lookahead moves the rightmost character past
+        // the match (pcre2_match.c, OP_ASSERT_ACCEPT).
+        assert_eq!(found(b"(?=ab(*ACCEPT))", b"abc"), (1, vec![0, 0], (0, 2)));
+        assert_eq!(found(b"a(?=bc(*ACCEPT))", b"abcd"), (1, vec![0, 1], (0, 3)));
+        assert_eq!(
+            found(b"(?<=(?=ab(*ACCEPT))a)", b"abc"),
+            (1, vec![1, 1], (0, 2))
+        );
     }
 
     #[test]
@@ -2346,6 +2388,12 @@ mod tests {
             (PCRE2_ERROR_HEAPLIMIT, 670_208)
         );
         assert_eq!(limited(&groups, &subject, 1000, 1000, 655), (201, 671_232));
+        // The first vector has room for ten frames, unless the heap limit
+        // is less than its size in whole KiB (pcre2_match.c, heap_limit).
+        // Here ten frames of 2056 bytes are 20.08 KiB.
+        let groups = [&b"(a)(?(DEFINE)"[..], &b"()".repeat(120), b")"].concat();
+        assert_eq!(limited(&groups, b"a", 100, 100, 19), (2, 19_456));
+        assert_eq!(limited(&groups, b"a", 100, 100, 20), (2, 20_560));
     }
 
     #[test]
