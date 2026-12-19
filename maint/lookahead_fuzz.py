@@ -109,8 +109,8 @@ def limits(counts):
 
 
 def accept(counts):
-    # The branch gives its groups to what follows, and a repeat before the lookahead writes
-    # over the frame of the (*ACCEPT) with each try.
+    # The branch gives its groups to what follows, also after a repeat before the lookahead
+    # that tries it again.
     for head, form, body, rest in itertools.product(HEADS, LOOKS, ACCEPTS, ["", "b", r"\1", r"(?(1)b|1)", "(?C1)|a"]):
         pattern = (head + look(form, body) + rest).encode()
         for options, subject, answers in itertools.product(

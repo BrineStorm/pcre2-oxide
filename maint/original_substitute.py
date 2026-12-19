@@ -28,6 +28,8 @@ import re
 import sys
 
 sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import original_code  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TESTDATA = ROOT / "upstream" / "testdata"
@@ -138,6 +140,7 @@ def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     lib = ctypes.CDLL(sys.argv[1])
+    original_code.check_version(lib)
     output = (
         pathlib.Path(sys.argv[2])
         if len(sys.argv) > 2

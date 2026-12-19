@@ -486,7 +486,6 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         Some(prepared) => (prepared.first_look, prepared.one_branch),
         None => first_look(re.code),
     };
-    let first_in_place = one_branch;
 
     // The captures of the first frame are unset, which the frames after
     // it start with. A first frame that runs the one branch of the pattern
@@ -495,7 +494,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         .extend(READY_STEP.max(frame_words))
         .get_mut(..frame_words)
     {
-        Some(_) if first_in_place => {}
+        Some(_) if one_branch => {}
         Some(first) => unset_captures(&mut first[HEADER_WORDS..]),
         None => {
             data.put(frames, heapframes_size);
@@ -569,7 +568,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         frames_ready: 0,
         assert_accept_frame: None,
         jump_to: 0,
-        first_in_place,
+        first_in_place: one_branch,
         branch_end: None,
         rmatch: Default::default(),
         callout: settings.callout,
@@ -1470,7 +1469,7 @@ mod tests {
             (b"(?:(a)(b))+?(c)x|abab", b"ababcx", 4, &[0, 6, 2, 3, 3, 4, 4, 5], (0, 6)),
             (b"(?:(a)(b))+?(c)x|abab", b"abcx", 4, &[0, 4, 0, 1, 1, 2, 2, 3], (0, 4)),
             (b"(?:(a)(b))+?(c)x|abab", b"abab", 1, &[0, 4], (0, 4)),
-            // A pattern with (*ACCEPT) has a frame for each group.
+            // (*ACCEPT) inside groups sets the groups that it ends.
             (b"(a)(b(*ACCEPT)c)(d)|x", b"ab", 3, &[0, 2, 0, 1, 1, 2], (0, 2)),
             (b"(a)(b(*ACCEPT)c)(d)|x", b"abcd", 3, &[0, 2, 0, 1, 1, 2], (0, 2)),
             (b"(a)(b(*ACCEPT)c)(d)|x", b"x", 1, &[0, 1], (0, 1)),
@@ -1541,7 +1540,7 @@ mod tests {
         // A pattern, its options, a subject, the heap limit that runs out
         // and the result one KiB above it.
         type Edge<'a> = (&'a [u8], u32, Vec<u8>, u32, i32);
-        let cases: [Edge; 5] = [
+        let cases: [Edge; 8] = [
             // A group that runs in place.
             (b"^(?:b|c){125}(a)", 0, b(125, b"a"), 17, 2),
             // A branch that fails at once.
@@ -1562,6 +1561,11 @@ mod tests {
                 -1,
             ),
             (br"^(?:b|c){125}(?=d)a(z)?", 0, b(125, b"a"), 17, -1),
+            // An (*ACCEPT) after a group, in a lookahead and in its second
+            // branch.
+            (b"^(?:b|c){125}(a)(*ACCEPT)", 0, b(125, b"a"), 17, 2),
+            (b"^(?:b|c){124}(?=(a)(*ACCEPT))", 0, b(124, b"a"), 17, 2),
+            (b"^(?:b|c){124}(?=d|(a)(*ACCEPT))", 0, b(124, b"a"), 17, 2),
         ];
         for (pattern, options, subject, edge, rc) in cases {
             let code = compile(pattern, options, None).unwrap();
@@ -1574,6 +1578,14 @@ mod tests {
                 assert_eq!(got, want, "{name} with {limit}");
             }
         }
+        // The first branch of the lookahead matches without a frame, so the
+        // same limit is enough.
+        let code = compile(br"^(?:b|c){124}(?=d|(a)(*ACCEPT))", 0, None).unwrap();
+        let mut context = MatchContext::new();
+        context.set_heap_limit(17);
+        let mut data = MatchData::from_pattern(&code);
+        let got = match_pattern(&code, &b(124, b"d"), 0, 0, &mut data, Some(&context));
+        assert_eq!(got, 1);
     }
 
     /// Checks that each limit of a case gives its result and that one
@@ -1886,9 +1898,8 @@ mod tests {
         // itself after a repeat that backs off or steps forward. The
         // subjects fail the branch on its first opcode, on its last one
         // and at the end of the subject, where a partial match shows. A
-        // lookahead with more branches and one in a pattern with
-        // (*ACCEPT) have their frames. The answers are the ones of the
-        // original, as maint/lookahead_fuzz.py prints them.
+        // lookahead with more branches has its frames. The answers are the
+        // ones of the original, as maint/lookahead_fuzz.py prints them.
         #[rustfmt::skip]
         let rows: &[RepeatRow] = &[
             (r"\w+(?=\d)", 0x4000, "ab", [(1, 0, 0, 2), (-2, 0, 2, 2), (-2, 0, 2, 2)]),

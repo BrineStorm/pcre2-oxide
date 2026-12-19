@@ -34,7 +34,9 @@ run anew.
 
 Differences, panics, crashes and cases that take too long go to
 target/fuzz/findings.txt, with the case in the input format of pcre2fuzz.
-A summary of each batch goes to target/fuzz/log.txt.
+A summary of each batch goes to target/fuzz/log.txt. Before the original
+gets a case, the case goes to target/fuzz/current.txt, so that a case on
+which the original crashes can be made again without the whole run.
 
 Without --always the script does not work from midnight to 10 in the
 morning. In that time it waits.
@@ -858,6 +860,14 @@ def main():
     rng = random.Random(seed)
     OUT.mkdir(parents=True, exist_ok=True)
     findings = (OUT / "findings.txt").open("a", encoding="utf-8")
+    current = (OUT / "current.txt").open("w", encoding="utf-8")
+
+    def note(case):
+        # The process may die inside the original, so each case is flushed.
+        current.seek(0)
+        current.write(line_of(case) + "\n")
+        current.truncate()
+        current.flush()
 
     def log(text):
         with (OUT / "log.txt").open("a", encoding="utf-8") as f:
@@ -880,6 +890,7 @@ def main():
         cases = [random_case(rng, bool(library.wide)) for _ in range(BATCH)]
         kept, expected = [], []
         for case in cases:
+            note(case)
             begin = time.monotonic()
             answer = library.answer(case)
             if time.monotonic() - begin <= SLOW:

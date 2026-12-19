@@ -136,6 +136,7 @@ def subject_of(line, utf=False):
 class Library:
     def __init__(self, path):
         lib = ctypes.CDLL(path)
+        original_code.check_version(lib)
         vp, sz, u32 = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32
         lib.pcre2_compile_8.restype = vp
         lib.pcre2_compile_8.argtypes = [

@@ -34,6 +34,9 @@ import pathlib
 import struct
 import sys
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import original_code  # noqa: E402
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CODE_CORPUS = ROOT / "tests" / "original_code.txt"
 
@@ -568,6 +571,7 @@ def main(args):
     ]
     for width in (8, 16, 32):
         lib = ctypes.CDLL(str((oracle / f"libpcre2-{width}-0.dll").resolve()))
+        original_code.check_version(lib, width)
         lines += trace(lib, width, True)
     output.write_text("\n".join(lines) + "\n", newline="\n")
     print(f"{len(lines) - 2} cases written to {output}")

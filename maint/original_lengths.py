@@ -16,6 +16,9 @@ import ctypes
 import pathlib
 import sys
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import original_code  # noqa: E402
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CORPUS = ROOT / "tests" / "original_code.txt"
 OUTPUT = ROOT / "tests" / "original_lengths.txt"
@@ -32,6 +35,7 @@ class Library:
 
     def __init__(self, folder, width):
         lib = ctypes.CDLL(str(pathlib.Path(folder) / f"libpcre2-{width}-0.dll"))
+        original_code.check_version(lib, width)
         self.width = width
         self.unit = {8: ctypes.c_uint8, 16: ctypes.c_uint16, 32: ctypes.c_uint32}[width]
 

@@ -35,6 +35,22 @@ PCRE2_CONFIG_LINKSIZE = 3
 PCRE2_CONFIG_VERSION = 11
 VERSION = "10.50"
 
+
+def check_version(lib, width=8):
+    """Stops the script when the library is another version than the corpus.
+
+    The corpora in tests/ come from the version of upstream/. A library of
+    another version gives other answers, and a corpus made with it would make
+    the tests fail or push the port towards that version.
+    """
+    config = getattr(lib, f"pcre2_config_{width}")
+    config.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+    version = ctypes.create_string_buffer(64)
+    config(PCRE2_CONFIG_VERSION, version)
+    text = version.value.decode()
+    if not text.startswith(VERSION):
+        sys.exit(f"the library has version {text}, the corpus needs {VERSION}")
+
 # The header of a compiled pattern, pcre2_real_code of pcre2_intmodedep.h,
 # without the padding at its end.
 HEADER = struct.Struct("<24sQQ32sQQIIIIIIIIIIHHHHHHHHI")

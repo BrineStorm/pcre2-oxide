@@ -48,23 +48,29 @@ jobs:
           cp -a build/libpcre2-*.so* original/
       - run: cargo build --profile checked --bin pcre2fuzz
       # The original itself crashes on some patterns, which ends the script.
-      # The run then goes on with a new seed, and original.txt keeps the
-      # seed and the batch, from which the script makes the case again. The
-      # public log of the run shows no seeds, since with them anyone could
-      # make a case that crashes the original.
+      # The run then goes on with a new seed, and original.txt keeps the case
+      # that crashed it. The public log and the summary of the run show only
+      # the count, since with the case anyone could crash the original. The
+      # step fails when no batch finishes, as when the script dies at start.
       - name: Fuzz
         run: |
           end=$((SECONDS + ${{ inputs.minutes || '150' }} * 60))
+          crashes=0
           while [ "$SECONDS" -lt "$end" ]; do
             status=0
             python3 maint/fuzz.py original/libpcre2-8.so.0 --minutes "$(( (end - SECONDS + 59) / 60 ))" \
               --busy --always --profile checked || status=$?
             [ "$status" -eq 0 ] && break
             [ "$status" -lt 128 ] && exit "$status"
-            seed=$(grep "start, seed" target/fuzz/log.txt | tail -n 1 | sed 's/.*seed \([0-9]*\).*/\1/')
-            batch=$(tail -n 1 target/fuzz/log.txt | sed -n 's/.*batch \([0-9]*\):.*/\1/p')
-            echo "original crashed with status $status, seed $seed, batch $((batch + 1))" >> target/fuzz/original.txt
+            crashes=$((crashes + 1))
+            { echo "original crashed with status $status on"; cat target/fuzz/current.txt; } >> target/fuzz/original.txt
+            [ "$crashes" -ge 50 ] && break
           done
+          if [ "$crashes" -gt 0 ]; then
+            echo "::warning::The original crashed $crashes times"
+            echo "The original crashed $crashes times." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          grep -q " batch [0-9]*:" target/fuzz/log.txt || { echo "::error::No batch finished"; exit 1; }
       # The checks of overflows and the assertions end a run as a crash does.
       # A finding of the first fuzzer does not stop the others.
       - name: Build the port as a library
