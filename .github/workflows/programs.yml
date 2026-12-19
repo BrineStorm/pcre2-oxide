@@ -44,6 +44,8 @@ jobs:
             packages: autoconf automake libtool python3-docutils python3-sphinx libedit-dev libncurses-dev
           - program: haproxy
             packages: ""
+          - program: suricata
+            packages: libpcap-dev libyaml-dev libjansson-dev libnet1-dev libcap-ng-dev libmagic-dev zlib1g-dev liblz4-dev python3-yaml
     name: ${{ matrix.program }}
     steps:
       - uses: actions/checkout@v4

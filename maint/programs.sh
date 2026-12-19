@@ -5,8 +5,8 @@
 # result with the port.
 #
 # Usage: maint/programs.sh PROGRAM [FOLDER]
-# PROGRAM is grep, git, php, glib, nginx, qt, zsh, lighttpd, ugrep, varnish
-# or haproxy. The builds go to
+# PROGRAM is grep, git, php, glib, nginx, qt, zsh, lighttpd, ugrep, varnish,
+# haproxy or suricata. The builds go to
 # target/programs without a folder. The workflow programs.yml installs the
 # packages that each program needs.
 
@@ -214,6 +214,25 @@ test_haproxy() {
   VTEST_PROGRAM=$out/haproxy/vtest/vtest scripts/run-regtests.sh --v \
     --type default,bug,devel 2>> "$log" |
     sed -n 's/^# *top *TEST \([^ ]*\) \(passed\|FAILED\|skipped\).*/\1 \2/p' | sort
+}
+
+# The release has the crates of Rust that a clone would download, and
+# suricata-verify runs rules with the keyword pcre on recorded traffic.
+build_suricata() {
+  if [ ! -d "$out/suricata" ]; then
+    curl -sSfL https://www.openinfosecfoundation.org/download/suricata-8.0.9.tar.gz | tar -xz -C "$out"
+    mv "$out/suricata-8.0.9" "$out/suricata"
+  fi
+  cd "$out/suricata"
+  [ -d suricata-verify ] ||
+    git clone -q --depth 1 --branch suricata-8.0.9 https://github.com/OISF/suricata-verify
+  ./configure LDFLAGS="-Wl,-rpath-link,$original/lib" > configure.log
+  make -j"$jobs" > make.log 2>&1
+}
+linked_suricata() { echo "$out/suricata/src/suricata"; }
+test_suricata() {
+  python3 suricata-verify/run.py -j"$jobs" 2>> "$log" |
+    sed -n 's/^===> \([^:]*\): \(OK\|FAILED\|SKIPPED\).*/\1 \2/p' | sort
 }
 
 "build_$program"
