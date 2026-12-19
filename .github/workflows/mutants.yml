@@ -24,9 +24,9 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      max-parallel: 16
+      max-parallel: 20
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
     steps:
       - uses: actions/checkout@v4
       - name: Clone the original
@@ -44,7 +44,7 @@ jobs:
           files=
           for file in $FILES; do files="$files --file $file"; done
           status=0
-          timeout 330m cargo mutants --in-place --no-shuffle $files --shard ${{ matrix.shard }}/16 \
+          timeout 330m cargo mutants --in-place --no-shuffle $files --shard ${{ matrix.shard }}/32 \
             --test-package pcre2-oxide,pcre2test --timeout 400 --minimum-test-timeout 120 \
             -- --lib --tests || status=$?
           # 2 and 3 stand for changes that no test noticed and for timeouts.
