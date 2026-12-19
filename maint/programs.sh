@@ -6,7 +6,7 @@
 #
 # Usage: maint/programs.sh PROGRAM [FOLDER]
 # PROGRAM is grep, git, php, glib, nginx, qt, zsh, lighttpd, ugrep, varnish,
-# haproxy, suricata or ripgrep. The builds go to
+# haproxy, suricata, ripgrep or fish. The builds go to
 # target/programs without a folder. The workflow programs.yml installs the
 # packages that each program needs.
 
@@ -245,6 +245,23 @@ linked_ripgrep() { echo "$out/ripgrep/target/debug/rg"; }
 test_ripgrep() {
   PCRE2_SYS_STATIC=0 cargo test --workspace --features pcre2 2>> "$log" |
     sed -n 's/^test \(.*\) \.\.\. \(ok\|FAILED\|ignored\)$/\1 \2/p' | sort
+}
+
+# The regular expressions of fish go through the library of 32 bits.
+build_fish() {
+  fetch https://github.com/fish-shell/fish-shell 4.9.3
+  PCRE2_SYS_STATIC=0 cargo test -q --workspace --no-run > make.log 2>&1
+  PCRE2_SYS_STATIC=0 cargo build -q --workspace >> make.log 2>&1
+}
+linked_fish() { echo "$out/fish/target/debug/fish"; }
+test_fish() {
+  PCRE2_SYS_STATIC=0 cargo test --workspace 2>> "$log" |
+    sed -n 's/^test \(.*\) \.\.\. \(ok\|FAILED\|ignored\)$/\1 \2/p' | sort
+  # The checks through tmux wait for the terminal by time, and some of them
+  # fail now and then with either library.
+  python3 tests/test_driver.py target/debug $(ls tests/checks/*.fish | grep -v /tmux-) 2>> "$log" |
+    sed 's/\x1b\[[0-9;]*m//g' |
+    sed -n 's/^\([^ ]*\) *\(PASSED\|FAILED\|SKIPPED\).*/\1 \2/p' | sort
 }
 
 "build_$program"

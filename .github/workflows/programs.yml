@@ -48,6 +48,8 @@ jobs:
             packages: libpcap-dev libyaml-dev libjansson-dev libnet1-dev libcap-ng-dev libmagic-dev zlib1g-dev liblz4-dev python3-yaml
           - program: ripgrep
             packages: ""
+          - program: fish
+            packages: ""
     name: ${{ matrix.program }}
     steps:
       - uses: actions/checkout@v4
