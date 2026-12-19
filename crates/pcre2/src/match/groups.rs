@@ -223,10 +223,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     #[inline(never)]
     fn bra_frames(&mut self, st: &mut Stack<'_>) -> Flow {
         let ecode = st.fr().ecode();
-        if self.in_place
-            && self.op(ecode + self.link(ecode + 1)) != OP_ALT
-            && self.open_in_place(st, 0)?
-        {
+        if self.op(ecode + self.link(ecode + 1)) != OP_ALT && self.open_in_place(st, 0)? {
             st.fm().set_ecode(ecode + 1 + U::LINK_SIZE);
             return Ok(());
         }
@@ -312,8 +309,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let number = reader::imm2(operands, U::LINK_SIZE);
         // The first branch starts after the operands.
         let branch = ecode + 1 + U::LINK_SIZE + U::IMM2_SIZE;
-        if self.in_place
-            && self.op(ecode + link) != OP_ALT
+        if self.op(ecode + link) != OP_ALT
             && st.fr().current_recurse() != number
             && self.open_in_place(st, GF_CAPTURE | number)?
         {

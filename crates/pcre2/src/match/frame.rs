@@ -582,10 +582,7 @@ impl<'b> Stack<'b> {
     }
 
     /// The frame of an (*ACCEPT) in an assertion, after the current one as
-    /// a rule. A callout that returns the code of an (*ACCEPT) leaves the
-    /// frame of an earlier (*ACCEPT), which may be anywhere in the buffer.
-    /// The original reads what that frame has now, and so does this.
-    /// Nothing when the offset is outside the ready words.
+    /// a rule. Nothing when the offset is outside the ready words.
     pub(crate) fn accepted_frame(&self, at: usize) -> Option<FrameRef<'_>> {
         let f = self.below.len();
         let frame = if at < f {

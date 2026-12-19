@@ -486,8 +486,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         Some(prepared) => (prepared.first_look, prepared.one_branch),
         None => first_look(re.code),
     };
-    let in_place = re.flags & PCRE2_HASACCEPT == 0;
-    let first_in_place = in_place && one_branch;
+    let first_in_place = one_branch;
 
     // The captures of the first frame are unset, which the frames after
     // it start with. A first frame that runs the one branch of the pattern
@@ -570,12 +569,6 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         frames_ready: 0,
         assert_accept_frame: None,
         jump_to: 0,
-        in_place,
-        virtual_words: if in_place {
-            frame_words
-        } else {
-            usize::MAX / 2
-        },
         first_in_place,
         branch_end: None,
         rmatch: Default::default(),

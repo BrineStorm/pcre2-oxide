@@ -670,11 +670,10 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
 
     /// Tells whether a frame after the current one can be counted without
     /// being made. The buffer must have the room for it and the places of
-    /// the groups that the current frame runs in place. Never in a pattern
-    /// with (*ACCEPT), as `virtual_words` tells.
+    /// the groups that the current frame runs in place.
     #[inline(always)]
     fn room_after(&self, st: &Stack<'_>) -> bool {
-        st.f() + self.virtual_words + (st.fr().extra() as usize) < self.frames_ready
+        st.f() + self.frame_words + (st.fr().extra() as usize) < self.frames_ready
     }
 
     /// The part of the subject that the match may use.
@@ -721,13 +720,10 @@ impl<'a, U: CodeUnit, D: Frames + Results<U>> Matcher<'a, U, D> {
     }
 
     /// Tells whether a lookahead starts at `ecode` whose frames can be
-    /// counted without being made. Not in a pattern with (*ACCEPT), which
-    /// has every frame of a lookahead as in the original. After a callout
-    /// that returns the code of an (*ACCEPT) the match reads the frame of
-    /// an earlier one, which a frame that is made there writes over.
+    /// counted without being made.
     #[inline(always)]
     pub(super) fn is_lookahead(&self, ecode: usize) -> bool {
-        matches!(self.op(ecode), OP_ASSERT | OP_ASSERT_NOT) && self.in_place
+        matches!(self.op(ecode), OP_ASSERT | OP_ASSERT_NOT)
     }
 
     /// Tells whether a look at the branch of a group at `ecode` can pay.

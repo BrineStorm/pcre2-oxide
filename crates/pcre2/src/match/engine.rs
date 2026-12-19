@@ -293,19 +293,8 @@ pub(crate) struct Matcher<'a, U: CodeUnit, D: Frames + Results<U>> {
     pub assert_accept_frame: Option<usize>,
     /// The frame that goes on after `Stop::Jump`.
     pub jump_to: usize,
-    /// A capture group of one branch runs in the frame that opens it. Not
-    /// in a pattern with (*ACCEPT), which has a frame for each group as in
-    /// the original: after a callout that returns the code of an (*ACCEPT)
-    /// the match reads the frame of an earlier one, wherever it is.
-    pub in_place: bool,
-    /// `frame_words` for the room of a frame that is counted without being
-    /// made, and more than any buffer in a pattern with (*ACCEPT). After a
-    /// callout that returns the code of an (*ACCEPT) the match reads the
-    /// frame of an earlier one, and the original writes over it with each
-    /// frame that it makes there.
-    pub virtual_words: usize,
     /// The pattern has one branch, which the first frame of a try runs in
-    /// place as a group does. It is `in_place` for the whole pattern.
+    /// place as a capture group of one branch does.
     pub first_in_place: bool,
     /// The end of the branch before the closing of a group.
     pub branch_end: Option<usize>,
