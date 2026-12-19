@@ -100,8 +100,8 @@ those of a build for Windows, and the sizes of match contexts there are those of
   the original for it, with the same names and versions of symbols. RunTest, RunGrepTest and
   `pcre2posix_test` pass in full, and CI runs them with `maint/abi_check.py`.
 - `maint/programs.sh` builds GNU grep, Git, PHP, GLib, nginx, Qt, zsh, lighttpd, ugrep,
-  Varnish, HAProxy and Suricata with the original, runs the parts of their tests around PCRE2
-  with the original and with the port in its place, and compares the results of each test.
+  Varnish, HAProxy, Suricata and ripgrep with the original, runs the parts of their tests around
+  PCRE2 with the original and with the port in its place, and compares the results of each test.
   `programs.yml` does it once a week, and all are the same.
 - `mutants.yml`, started by hand, changes the matcher and substitution in one place at a time
   and lists the changes that no test notices.

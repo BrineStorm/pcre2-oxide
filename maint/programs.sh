@@ -6,7 +6,7 @@
 #
 # Usage: maint/programs.sh PROGRAM [FOLDER]
 # PROGRAM is grep, git, php, glib, nginx, qt, zsh, lighttpd, ugrep, varnish,
-# haproxy or suricata. The builds go to
+# haproxy, suricata or ripgrep. The builds go to
 # target/programs without a folder. The workflow programs.yml installs the
 # packages that each program needs.
 
@@ -233,6 +233,18 @@ linked_suricata() { echo "$out/suricata/src/suricata"; }
 test_suricata() {
   python3 suricata-verify/run.py -j"$jobs" 2>> "$log" |
     sed -n 's/^===> \([^:]*\): \(OK\|FAILED\|SKIPPED\).*/\1 \2/p' | sort
+}
+
+# PCRE2_SYS_STATIC=0 makes the crate pcre2-sys link the library that
+# pkg-config finds in place of the copy of PCRE2 that it has inside.
+build_ripgrep() {
+  fetch https://github.com/BurntSushi/ripgrep 16.0.0
+  PCRE2_SYS_STATIC=0 cargo test -q --workspace --features pcre2 --no-run > make.log 2>&1
+}
+linked_ripgrep() { echo "$out/ripgrep/target/debug/rg"; }
+test_ripgrep() {
+  PCRE2_SYS_STATIC=0 cargo test --workspace --features pcre2 2>> "$log" |
+    sed -n 's/^test \(.*\) \.\.\. \(ok\|FAILED\|ignored\)$/\1 \2/p' | sort
 }
 
 "build_$program"
