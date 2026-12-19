@@ -525,7 +525,8 @@ mod tests {
     #[test]
     fn places_count_their_bytes_against_the_limit() {
         use super::{Places, MOST_CLEARS, PAGE_BYTES, PAGE_POSITIONS};
-        const ENTRY: usize = 8;
+        // An entry is a pointer to a page, 4 bytes on 32-bit targets.
+        const ENTRY: usize = size_of::<usize>();
         const INDEX: usize = 10 * 4;
         assert_eq!(PAGE_BYTES, 512);
         let mut places = Places {
