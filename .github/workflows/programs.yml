@@ -42,6 +42,8 @@ jobs:
             packages: ""
           - program: varnish
             packages: autoconf automake libtool python3-docutils python3-sphinx libedit-dev libncurses-dev
+          - program: haproxy
+            packages: ""
     name: ${{ matrix.program }}
     steps:
       - uses: actions/checkout@v4

@@ -5,8 +5,8 @@
 # result with the port.
 #
 # Usage: maint/programs.sh PROGRAM [FOLDER]
-# PROGRAM is grep, git, php, glib, nginx, qt, zsh, lighttpd, ugrep or
-# varnish. The builds go to
+# PROGRAM is grep, git, php, glib, nginx, qt, zsh, lighttpd, ugrep, varnish
+# or haproxy. The builds go to
 # target/programs without a folder. The workflow programs.yml installs the
 # packages that each program needs.
 
@@ -194,6 +194,25 @@ linked_varnish() { echo "$out/varnish/bin/varnishd/varnishd"; }
 test_varnish() {
   cd bin/varnishtest
   ./varnishtest -i -k -j"$jobs" $(grep -lE '~|regsub|regex' tests/*.vtc) 2>> "$log" |
+    sed -n 's/^# *top *TEST \([^ ]*\) \(passed\|FAILED\|skipped\).*/\1 \2/p' | sort
+}
+
+# VTest, which runs the tests of HAProxy, checks answers with PCRE2 too, so
+# both programs use the library under test. VTest has no releases.
+build_haproxy() {
+  fetch https://github.com/haproxy/haproxy v3.5.0
+  make -j"$jobs" TARGET=linux-glibc USE_PCRE2=1 > make.log 2>&1
+  if [ ! -x vtest/vtest ]; then
+    git clone -q https://github.com/haproxytech/VTest2 vtest
+    git -C vtest checkout -q b392f137c857e25a7e4a103b353219a702c8e450
+    (cd vtest && C_INCLUDE_PATH=$original/include LIBRARY_PATH=$original/lib \
+      make -j"$jobs" FLAGS="-O2 -s -Wall") > vtest.log 2>&1
+  fi
+}
+linked_haproxy() { echo "$out/haproxy/haproxy"; }
+test_haproxy() {
+  VTEST_PROGRAM=$out/haproxy/vtest/vtest scripts/run-regtests.sh --v \
+    --type default,bug,devel 2>> "$log" |
     sed -n 's/^# *top *TEST \([^ ]*\) \(passed\|FAILED\|skipped\).*/\1 \2/p' | sort
 }
 
