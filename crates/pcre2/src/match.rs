@@ -1537,10 +1537,13 @@ mod tests {
         // the original, and one KiB more lets it finish.
         let b = |n: usize, tail: &[u8]| [vec![b'b'; n], tail.to_vec()].concat();
         let qs = [b"ab|cd".as_slice(), "(q)".repeat(25).as_bytes()].concat();
+        // Frames of 1288 bytes: the last growth to 161 KiB gives room for
+        // exactly one more frame, and the match needs it.
+        let wide = [b"^(?:b|c){125}(a)|".as_slice(), "(q)".repeat(72).as_bytes()].concat();
         // A pattern, its options, a subject, the heap limit that runs out
         // and the result one KiB above it.
         type Edge<'a> = (&'a [u8], u32, Vec<u8>, u32, i32);
-        let cases: [Edge; 8] = [
+        let cases: [Edge; 9] = [
             // A group that runs in place.
             (b"^(?:b|c){125}(a)", 0, b(125, b"a"), 17, 2),
             // A branch that fails at once.
@@ -1566,6 +1569,7 @@ mod tests {
             (b"^(?:b|c){125}(a)(*ACCEPT)", 0, b(125, b"a"), 17, 2),
             (b"^(?:b|c){124}(?=(a)(*ACCEPT))", 0, b(124, b"a"), 17, 2),
             (b"^(?:b|c){124}(?=d|(a)(*ACCEPT))", 0, b(124, b"a"), 17, 2),
+            (&wide, 0, b(125, b"a"), 160, 2),
         ];
         for (pattern, options, subject, edge, rc) in cases {
             let code = compile(pattern, options, None).unwrap();
@@ -2646,6 +2650,26 @@ mod tests {
                 &[0, 3],
             ),
             (br"(?J)(?<n>a)(?<n>b)?(?(R&n)x|y)", b"ay", 2, &[0, 2]),
+            // So does a reference to it, with and without case.
+            (
+                br"(?J)(?:(?<n>a)|(?<n>b))?(?<z>c)\k<n>",
+                b"cc",
+                nomatch,
+                &[],
+            ),
+            (
+                br"(?iJ)(?:(?<n>a)|(?<n>b))?(?<z>c)\k<n>",
+                b"cc",
+                nomatch,
+                &[],
+            ),
+            (br"(?J)(?:(?<n>a)|(?<n>b))?(?<z>c)\k<n>", b"bcb", 4, &[0, 3]),
+            (
+                br"(?iJ)(?:(?<n>a)|(?<n>b))?(?<z>c)\k<n>",
+                b"bcB",
+                4,
+                &[0, 3],
+            ),
             (
                 br"(?J)(?:(?<n>a)|(?<n>b))?(c(?(R&n)x|y))(?3)",
                 b"cycy",
@@ -2665,6 +2689,21 @@ mod tests {
             if rc > 0 {
                 assert_eq!(found.1[..2], pairs[..], "{name}");
             }
+        }
+    }
+
+    #[test]
+    fn utf_classes_of_a_bitmap_stop_at_their_greatest_count() {
+        // The results are the ones of the original.
+        for (pattern, subject, end) in [
+            (&br"^[ab]{1,3}+"[..], &b"aaaaa"[..], 3),
+            (br"^[ab]{1,3}", b"aaaaa", 3),
+            (br"^[^c]{2,4}+", b"aaaaa", 4),
+            (br"^[^c]{2,4}+", b"ab\xc3\xa9ab", 5),
+        ] {
+            let found = found_as(pattern, PCRE2_UTF, subject, 0);
+            assert_eq!(found.0, 1, "{}", pattern.escape_ascii());
+            assert_eq!(found.1, [0, end], "{}", pattern.escape_ascii());
         }
     }
 
