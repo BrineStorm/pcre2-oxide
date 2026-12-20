@@ -146,11 +146,11 @@ Native code for the common patterns of 8 bits, in the crate `pcre2-oxide-jit` on
    and without native code.
 9. Done. Native code goes from one start position to the next by itself, skips the ones
    whose first code unit cannot start a match and the runs of a leading repeat. On the
-   geometric mean of the patterns of `jit_race` a match takes 0.60 of the time of the
-   interpreter, and repeated groups take 0.2 to 0.4. Patterns that match at their first
-   start are up to 1.2 times slower, as the call into native code costs more than the try.
-   The JIT of the original is about two times faster. A pattern takes 0.3 to 1.3 ms to
-   compile, most of it in Cranelift.
+   geometric mean of the patterns of `jit_race` a match takes 0.32 of the time of the
+   interpreter. The JIT of the original is 1.2 times faster on that mean and about two
+   times faster on the large sets of patterns. A pattern takes 0.2 to 0.7 ms to compile,
+   most of it in Cranelift, and `jit_when_hot()` makes native code only for a pattern
+   whose searches looked at enough text.
 
 Every step ends with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
 `cargo deny check`, `cargo test` and `maint/original_memory.py --check` on the release build of `pcre2.dll`, and

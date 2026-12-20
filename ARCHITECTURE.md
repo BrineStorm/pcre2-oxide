@@ -93,7 +93,7 @@ or a partial match.
 | The call into the code, executable memory | crates/pcre2-jit/src/call.rs, exec.rs |
 
 `jit()` compiles at once, as pcre2_jit_compile() does. `jit_when_hot()` waits until the
-searches of the pattern have looked at 64 KiB of text.
+searches of the pattern have looked at 64 KiB of text, and more for a large pattern.
 
 ## Files of the original
 

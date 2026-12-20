@@ -1,4 +1,4 @@
-//! A probe of another scheme of backtracking. A failed test jumps straight
+//! The second scheme of backtracking. A failed test jumps straight
 //! to the place that goes on, the state of a repeat lives in variables and
 //! only repeated groups use the stack. The code counts at least as many
 //! frames as the interpreter and turns back when a limit or the room ends.
@@ -20,7 +20,8 @@ use pcre2_oxide::raw::internal::{
 use super::{Emitter, Entry, Newline, Place, Vars, NEAR_STARTS};
 use crate::call::{off, Needs, BAIL, CALL_BYTES, F_EMPTY_FAILS, F_END_ANCHORED, ROOM};
 
-const MAX_INSTS: usize = 80;
+/// The longest program that the second scheme takes.
+const MOST_INSTS: usize = 80;
 /// The starts that the wide search looks at one by one first.
 const NEAR: i64 = 4;
 
@@ -60,7 +61,6 @@ struct Two<'p, 'f> {
     /// the pattern has one, as the text that a match used.
     used: Option<(Variable, Variable)>,
     one_branch: bool,
-    wide: bool,
     /// The frames that the interpreter has here at most, finished iterations
     /// aside, and the most of them anywhere.
     live: usize,
@@ -79,7 +79,7 @@ pub(crate) fn second(
     tables: &[u8],
 ) -> Option<Second> {
     let insts = prog.insts();
-    if insts.len() > MAX_INSTS || insts.len() < 3 || isa.pointer_type() != I64 {
+    if insts.len() > MOST_INSTS || insts.len() < 3 || isa.pointer_type() != I64 {
         return None;
     }
     let mut kets = vec![usize::MAX; insts.len()];
@@ -188,7 +188,6 @@ pub(crate) fn second(
         leads: Vec::new(),
         used,
         one_branch: false,
-        wide: true,
         live: 0,
         most: 0,
         low: 0,
@@ -327,6 +326,10 @@ impl<'p> Two<'p, '_> {
     fn push(&mut self, words: &[Value]) {
         self.pushed = true;
         let sp = self.get(self.sp);
+        // A debug build checks that the room test of the iteration left
+        // enough words for the pushes after it.
+        self.em
+            .check_inside(sp, 8 * words.len() as i64, self.stack_end);
         for (k, &word) in words.iter().enumerate() {
             self.store(word, sp, 8 * k as i32);
         }
@@ -499,7 +502,7 @@ impl<'p> Two<'p, '_> {
             FirstUnits::Map(bits) => Some(std::array::from_fn(|c| bits[c / 8] >> (c % 8) & 1 != 0)),
         };
         let list = set.as_ref().map(ranges).unwrap_or_default();
-        let wide = self.wide && (1..=4).contains(&list.len());
+        let wide = (1..=4).contains(&list.len());
         let last = if matches!(first, FirstUnits::Unit(..)) && !wide {
             // The search outside is faster over a long way.
             let near = self.add(done, NEAR_STARTS);
@@ -550,6 +553,8 @@ impl<'p> Two<'p, '_> {
         self.br(over, tail, body);
 
         self.at(body);
+        let len = self.em.e.len;
+        self.em.check_inside(s, 16, len);
         let addr = self.em.b.ins().iadd(self.em.e.subject, s);
         let units = self
             .em
@@ -684,6 +689,7 @@ impl<'p> Two<'p, '_> {
         let after = self.add(e, text.len() as i64);
         let ok = self.cmp(IntCC::UnsignedLessThanOrEqual, after, len);
         self.need(ok, fail);
+        self.em.check_inside(e, text.len() as i64, len);
         let addr = self.em.b.ins().iadd(self.em.e.subject, e);
         let flags = MemFlagsData::new().with_notrap();
         let mut k = 0;
