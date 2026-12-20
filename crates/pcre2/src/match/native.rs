@@ -14,6 +14,7 @@
 //! limit, the depth limit and the heap limit stop it where they stop the
 //! original.
 
+use super::direct::Direct;
 use super::engine::{Frames, Matcher, Results, READY_STEP};
 use super::program::{Fit, Program};
 use crate::code_unit::CodeUnit;
@@ -46,6 +47,8 @@ pub trait Native: Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSa
 pub struct NativeCode {
     fit: Fit,
     skips_runs: bool,
+    /// The plan of the direct way, which the pattern gives it.
+    direct: Option<Direct>,
     native: Box<dyn Native>,
 }
 
@@ -55,8 +58,26 @@ impl NativeCode {
         NativeCode {
             fit: program.fit(),
             skips_runs: program.skips_runs(),
+            direct: None,
             native,
         }
+    }
+
+    /// Works out the plan of the direct way for the pattern of the code.
+    pub(crate) fn plan<U: CodeUnit>(&mut self, re: RealCode<'_, U>) {
+        self.direct = Direct::of(re, self.skips_runs);
+    }
+
+    /// The plan of the direct way, if the matches of the pattern can take it.
+    #[inline]
+    pub(crate) fn direct(&self) -> Option<&Direct> {
+        self.direct.as_ref()
+    }
+
+    /// A try of the native code.
+    #[inline]
+    pub(crate) fn attempt(&self, at: &mut Attempt<'_>) -> i32 {
+        self.native.attempt(at)
     }
 
     /// Whether the native code still fits the pattern.

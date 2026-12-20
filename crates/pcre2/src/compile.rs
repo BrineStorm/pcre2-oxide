@@ -380,8 +380,13 @@ impl<U: CodeUnit, M: Memory> Code<U, M> {
     /// first native code that it gets, and a copy has none, as with JIT
     /// code of the original. Returns whether the pattern has this code.
     #[doc(hidden)]
-    pub fn set_native(&self, native: NativeCode) -> bool {
-        native.fits(&self.real_code()) && self.native.set(native).is_ok()
+    pub fn set_native(&self, mut native: NativeCode) -> bool {
+        let re = self.real_code();
+        if !native.fits(&re) {
+            return false;
+        }
+        native.plan(re);
+        self.native.set(native).is_ok()
     }
 
     /// Whether the pattern has native code.

@@ -4,6 +4,7 @@
 
 mod assert;
 pub(crate) mod callout;
+mod direct;
 pub(crate) mod engine;
 pub(crate) mod failures;
 mod frame;
@@ -326,6 +327,26 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     scan: &mut GlobalSearch,
 ) -> Result<i32, i32> {
     let re = code.real_code();
+    // A plain match with native code takes the direct way, and goes on
+    // here when that way gives it back.
+    if let Some(native) = code.native().or(prepared.and_then(|p| p.native)) {
+        if let Some(plan) = native.direct() {
+            let way = direct::run(
+                &re,
+                native,
+                plan,
+                subject,
+                start_offset,
+                options,
+                settings,
+                data,
+                scan,
+            );
+            if let Some(rc) = way {
+                return Ok(rc);
+            }
+        }
+    }
     let original_options = options;
     let mut options = options;
     if options & !PUBLIC_MATCH_OPTIONS != 0 {

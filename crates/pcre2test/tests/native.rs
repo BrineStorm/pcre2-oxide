@@ -12,9 +12,10 @@ use pcre2_oxide::raw::internal::{
     Attempt, Inst, Item, Native, NativeCode, Program, NATIVE_MATCH, NATIVE_NOMATCH, NONE,
 };
 use pcre2_oxide::raw::{
-    compile, match_pattern, Code, MatchContext, MatchData, PCRE2_ANCHORED, PCRE2_ERROR_HEAPLIMIT,
-    PCRE2_ERROR_MATCHLIMIT, PCRE2_ERROR_NOMATCH, PCRE2_ERROR_PARTIAL, PCRE2_FIRSTLINE,
-    PCRE2_NOTEMPTY_ATSTART, PCRE2_NO_JIT, PCRE2_NO_START_OPTIMIZE, PCRE2_PARTIAL_HARD, PCRE2_UNSET,
+    compile, match_pattern, Code, MatchContext, MatchData, PCRE2_ANCHORED, PCRE2_CASELESS,
+    PCRE2_ERROR_HEAPLIMIT, PCRE2_ERROR_MATCHLIMIT, PCRE2_ERROR_NOMATCH, PCRE2_ERROR_PARTIAL,
+    PCRE2_FIRSTLINE, PCRE2_NOTEMPTY_ATSTART, PCRE2_NO_JIT, PCRE2_NO_START_OPTIMIZE,
+    PCRE2_PARTIAL_HARD, PCRE2_UNSET,
 };
 
 use crate::matching::bytes;
@@ -140,6 +141,26 @@ fn a_match_runs_its_tries_in_the_native_code() {
         match_pattern(&code, b"zz", 0, 0, &mut data, None),
         PCRE2_ERROR_NOMATCH
     );
+}
+
+#[test]
+fn a_plain_match_calls_the_native_code_where_the_pattern_starts() {
+    // The starts at "za" and "zo" fail on the characters of the pattern.
+    let (code, calls) = with_literal("zeb", 0, "zeb", 0);
+    let mut data = MatchData::from_pattern(&code);
+    let rc = match_pattern(&code, b"zazozeb", 0, 0, &mut data, None);
+    assert_eq!((rc, calls.load(Ordering::Relaxed)), (1, 1));
+    assert_eq!(data.ovector()[..2], [4, 7]);
+    // A caseless character matches its other case.
+    let (code, calls) = with_literal("zeb", PCRE2_CASELESS, "ZEB", 0);
+    let rc = match_pattern(&code, b"zaZEB", 0, 0, &mut data, None);
+    assert_eq!((rc, calls.load(Ordering::Relaxed)), (1, 1));
+    // Under a match limit of one each start goes to the native code.
+    let (code, calls) = with_literal("zeb", 0, "zeb", 0);
+    let mut context = MatchContext::new();
+    context.set_match_limit(1);
+    let rc = match_pattern(&code, b"zazozeb", 0, 0, &mut data, Some(&context));
+    assert_eq!((rc, calls.load(Ordering::Relaxed)), (1, 3));
 }
 
 /// Notes the starts that each call may try, and tries none of them.
