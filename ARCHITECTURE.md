@@ -5,8 +5,8 @@ from a new version of PCRE2 goes into the module with the same name.
 
 ## Main differences
 
-In the port column green is the same as the original, yellow gives the same results with
-another design inside, and red is missing.
+In the port column green is the same as the original, and yellow gives the same results with
+another design inside.
 
 ```mermaid
 flowchart LR
@@ -26,7 +26,7 @@ flowchart LR
     p4["One generic implementation over U: CodeUnit"]
     p5["Regex, and the API of the pcre2 crate 0.2.11"]
     p6["The driver runs as a function inside the test process"]
-    p7["Missing. The port behaves like the original built without JIT"]
+    p7["Cranelift compiles a pattern to machine code in pcre2-oxide-jit"]
   end
   o1 -- "compiled code" --> p1
   o2 -- "limits" --> p2
@@ -38,11 +38,9 @@ flowchart LR
   classDef c fill:#e8edff,stroke:#3d5bd9,color:#1b2230
   classDef same fill:#e2f4e9,stroke:#1f8a4c,color:#1b2230
   classDef other fill:#fbf0d6,stroke:#9a6a00,color:#1b2230
-  classDef gone fill:#fbe6e4,stroke:#b4372f,color:#1b2230,stroke-dasharray:5 4
   class o1,o2,o3,o4,o5,o6,o7 c
   class p1,p2 same
-  class p3,p4,p5,p6 other
-  class p7 gone
+  class p3,p4,p5,p6,p7 other
 ```
 
 ## Crates
@@ -52,7 +50,8 @@ flowchart LR
 | pcre2-oxide | crates/pcre2 | The core. Regex for Rust, the functions of pcre2.h in module raw |
 | pcre2-oxide-compat | crates/pcre2-compat | The API of the pcre2 crate 0.2.11 |
 | pcre2 (patch) | crates/pcre2-patch | The compat crate under the name pcre2 for [patch.crates-io] |
-| pcre2-oxide-sys | crates/pcre2-capi | The C ABI of pcre2.h and pcre2posix.h, the only crate with unsafe |
+| pcre2-oxide-jit | crates/pcre2-jit | Native code for patterns, made with Cranelift, not on crates.io yet |
+| pcre2-oxide-sys | crates/pcre2-capi | The C ABI of pcre2.h and pcre2posix.h, with unsafe like pcre2-oxide-jit |
 | pcre2-oxide-sys-cdylib | crates/pcre2-dll | Builds the C ABI as pcre2.dll or libpcre2.so |
 | pcre2test | crates/pcre2test | The test driver and the fuzzer |
 | pcre2grep | crates/pcre2grep | pcre2grep with its own gzip and bzip2 decoders |
@@ -76,6 +75,26 @@ engine in match/engine.rs keeps the backtracking frames of the original in a hea
 the same layout, so the three limits trigger where they do in the original. The opcodes are
 split into files by group, such as repeat_char.rs, assert.rs and recurse.rs.
 
+## Native code
+
+The crate pcre2-oxide-jit turns a compiled pattern into machine code with Cranelift, where the
+original uses sljit. The core makes a program of the opcodes, and the code generator emits one
+function from it. A match runs each try in that function and keeps the start positions, the
+limits and the vector of offsets of the interpreter, so it returns the same results. A pattern
+or a match that the code does not cover runs in the interpreter, such as a back reference, UTF
+or a partial match.
+
+| Part | File |
+|---|---|
+| The hook for native code and the short call | crates/pcre2/src/match/native.rs, direct.rs |
+| The program of a pattern | crates/pcre2/src/match/program.rs |
+| Code for each group of opcodes | crates/pcre2-jit/src/emit/ |
+| Backtracking in the code | crates/pcre2-jit/src/emit/two.rs |
+| The call into the code, executable memory | crates/pcre2-jit/src/call.rs, exec.rs |
+
+`jit()` compiles at once, as pcre2_jit_compile() does. `jit_when_hot()` waits until the
+searches of the pattern have looked at 64 KiB of text.
+
 ## Files of the original
 
 | Original, src/ | Port, crates/pcre2/src/ |
@@ -96,7 +115,7 @@ split into files by group, such as repeat_char.rs, assert.rs and recurse.rs.
 | pcre2_valid_utf.c, pcre2_ord2utf.c | utf.rs, code_unit.rs |
 | pcre2_newline.c, pcre2_find_bracket.c, pcre2_error.c | newline.rs, find_bracket.rs, error.rs |
 | pcre2posix.c | posix.rs |
-| pcre2_jit_compile.c, sljit | out of scope |
+| pcre2_jit_compile.c, sljit | the crate pcre2-oxide-jit, made another way |
 | pcre2test.c, pcre2grep.c | the crates pcre2test and pcre2grep |
 | | regex.rs and regex/ with the Regex type, only in the port |
 
