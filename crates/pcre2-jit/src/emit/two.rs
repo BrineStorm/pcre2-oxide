@@ -5,10 +5,12 @@
 
 use std::collections::HashMap;
 
+use cranelift_codegen::entity::EntityRef;
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::types::{I16, I32, I64, I8, I8X16};
 use cranelift_codegen::ir::{
-    AbiParam, Block, BlockArg, Function, InstBuilder, MemFlagsData, Signature, UserFuncName, Value,
+    AbiParam, Block, BlockArg, Function, InstBuilder, MemFlagsData, Signature, StackSlot,
+    StackSlotData, StackSlotKind, UserFuncName, Value,
 };
 use cranelift_codegen::isa::OwnedTargetIsa;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
@@ -22,6 +24,11 @@ use crate::call::{off, Needs, BAIL, CALL_BYTES, F_EMPTY_FAILS, F_END_ANCHORED, R
 
 /// The longest program that the second scheme takes.
 const MOST_INSTS: usize = 80;
+
+/// The variables of the state of constructs that stay in registers. The
+/// state of the others lives in slots of the frame, which keeps the work
+/// of the register allocator on a long program down.
+const IN_REGISTERS: usize = 6;
 /// The starts that the wide search looks at one by one first.
 const NEAR: i64 = 4;
 
@@ -61,6 +68,9 @@ struct Two<'p, 'f> {
     /// the pattern has one, as the text that a match used.
     used: Option<(Variable, Variable)>,
     one_branch: bool,
+    /// The slots of the variables past `IN_REGISTERS`.
+    slots: HashMap<usize, StackSlot>,
+    made: usize,
     /// The frames that the interpreter has here at most, finished iterations
     /// aside, and the most of them anywhere.
     live: usize,
@@ -188,6 +198,8 @@ pub(crate) fn second(
         leads: Vec::new(),
         used,
         one_branch: false,
+        slots: HashMap::new(),
+        made: 0,
         live: 0,
         most: 0,
         low: 0,
@@ -243,7 +255,14 @@ impl<'p> Two<'p, '_> {
     }
 
     fn var(&mut self) -> Variable {
-        self.em.b.declare_var(I64)
+        let var = self.em.b.declare_var(I64);
+        if self.made >= IN_REGISTERS {
+            let data = StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3);
+            let slot = self.em.b.create_sized_stack_slot(data);
+            self.slots.insert(var.index(), slot);
+        }
+        self.made += 1;
+        var
     }
 
     fn at(&mut self, block: Block) {
@@ -251,11 +270,19 @@ impl<'p> Two<'p, '_> {
     }
 
     fn get(&mut self, var: Variable) -> Value {
-        self.em.b.use_var(var)
+        match self.slots.get(&var.index()) {
+            Some(&slot) => self.em.b.ins().stack_load(I64, I64, slot, 0),
+            None => self.em.b.use_var(var),
+        }
     }
 
     fn set(&mut self, var: Variable, value: Value) {
-        self.em.b.def_var(var, value);
+        match self.slots.get(&var.index()) {
+            Some(&slot) => {
+                self.em.b.ins().stack_store(I64, value, slot, 0);
+            }
+            None => self.em.b.def_var(var, value),
+        }
     }
 
     fn jump(&mut self, to: Block) {
