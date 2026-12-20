@@ -296,6 +296,28 @@ mod tests {
     use crate::r#match::match_pattern;
     use std::sync::Mutex;
 
+    /// Both kinds of vector report their length, print their offsets and
+    /// give the address of their first word to a C program.
+    #[test]
+    fn an_offset_vector_of_a_frame_or_of_results_reads_alike() {
+        let mut words = [Word::UNSET; 2];
+        words[0].set_whole(3);
+        let frame = OffsetVector::of_frame(&words);
+        let cells = [Cell::new(3), Cell::new(PCRE2_UNSET)];
+        let results = OffsetVector::from(&cells[..]);
+        for vector in [frame, results] {
+            assert!(!vector.is_empty());
+            assert_eq!(format!("{vector:?}"), format!("[3, {PCRE2_UNSET}]"));
+        }
+        assert!(OffsetVector::of_frame(&[]).is_empty());
+        assert!(OffsetVector::from(&cells[..0]).is_empty());
+        #[cfg(target_pointer_width = "64")]
+        {
+            assert_eq!(frame.as_ptr(), words.as_ptr().cast());
+            assert_eq!(results.as_ptr(), cells.as_ptr().cast());
+        }
+    }
+
     #[test]
     fn a_callout_sees_the_captures_so_far_and_why_it_runs() {
         let seen = Arc::new(Mutex::new(Vec::new()));
