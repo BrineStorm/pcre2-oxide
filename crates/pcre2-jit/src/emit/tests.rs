@@ -280,6 +280,9 @@ const LATE: &[&str] = &[
     r"\G[a-c]+9",
     "[^a]*9",
     r"\s*9",
+    r"[a-c]+9|\d+z",
+    "[ab]*c|z",
+    r"[a-c]+\d|z+",
 ];
 
 const LATE_SUBJECTS: &[&[u8]] = &[

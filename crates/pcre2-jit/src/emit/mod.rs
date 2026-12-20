@@ -606,6 +606,7 @@ impl Emitter<'_, '_> {
             let near = self.b.ins().iadd_imm_s(done, NEAR_STARTS);
             last = self.b.ins().umin(last, near);
         }
+        let done = self.skip_run(done, last);
         let (look, begin) = (self.b.create_block(), self.b.create_block());
         self.b.append_block_param(look, I64);
         self.b.ins().jump(look, &[BlockArg::Value(done)]);
@@ -661,6 +662,84 @@ impl Emitter<'_, '_> {
         self.set(self.v.group, none);
         self.b.ins().jump(*self.blocks.first()?, &[]);
         Some(())
+    }
+
+    /// The last start that a run of the first item of a branch rules out
+    /// after a failed try at `done`, up to `last`. A later start in the run
+    /// reaches nothing that the try at `done` did not, as `Leads` in the
+    /// core has it, so that a search in native code skips as one without.
+    fn skip_run(&mut self, done: Value, last: Value) -> Value {
+        let (maps, single) = self.prog.runs();
+        if maps.is_empty() {
+            return done;
+        }
+        let count = maps.len();
+        let base = self.prog.classes().len()
+            + usize::from(matches!(self.prog.first(), FirstUnits::Map(_)));
+        let out = self.b.create_block();
+        self.b.append_block_param(out, I64);
+        let check = self.b.create_block();
+        let inside = self.b.ins().icmp(IntCC::UnsignedLessThan, done, self.e.len);
+        self.b
+            .ins()
+            .brif(inside, check, &[], out, &[BlockArg::Value(done)]);
+        self.b.switch_to_block(check);
+        let unit = self.unit(done);
+        let after = self.b.ins().iadd_imm_s(done, 1);
+        for k in 0..count {
+            let (scan, ends, other) = (
+                self.b.create_block(),
+                self.b.create_block(),
+                self.b.create_block(),
+            );
+            self.b.append_block_param(scan, I64);
+            self.b.append_block_param(ends, I64);
+            let is = self.in_map(base + k, unit);
+            self.b
+                .ins()
+                .brif(is, scan, &[BlockArg::Value(after)], other, &[]);
+
+            // The run goes on up to the first code unit outside the map.
+            self.b.switch_to_block(scan);
+            let p = self.b.block_params(scan)[0];
+            let more = self.b.create_block();
+            let at_end = self
+                .b
+                .ins()
+                .icmp(IntCC::UnsignedGreaterThanOrEqual, p, self.e.len);
+            self.b
+                .ins()
+                .brif(at_end, ends, &[BlockArg::Value(p)], more, &[]);
+            self.b.switch_to_block(more);
+            let u = self.unit(p);
+            let still = self.in_map(base + k, u);
+            let next = self.b.ins().iadd_imm_s(p, 1);
+            self.b.ins().brif(
+                still,
+                scan,
+                &[BlockArg::Value(next)],
+                ends,
+                &[BlockArg::Value(p)],
+            );
+
+            // A run longer than the first try reaches is not skipped, as
+            // `MAX_RUN` in the core.
+            self.b.switch_to_block(ends);
+            let p = self.b.block_params(ends)[0];
+            let run = self.b.ins().isub(p, done);
+            let long =
+                self.b
+                    .ins()
+                    .icmp_imm_u(IntCC::UnsignedGreaterThan, run, i64::from(u32::MAX));
+            let skip = self.b.ins().iadd_imm_s(p, i64::from(single) - 1);
+            let skip = self.b.ins().umin(skip, last);
+            let skip = self.b.ins().select(long, done, skip);
+            self.b.ins().jump(out, &[BlockArg::Value(skip)]);
+            self.b.switch_to_block(other);
+        }
+        self.b.ins().jump(out, &[BlockArg::Value(done)]);
+        self.b.switch_to_block(out);
+        self.b.block_params(out)[0]
     }
 
     /// The body of a block of resumption.

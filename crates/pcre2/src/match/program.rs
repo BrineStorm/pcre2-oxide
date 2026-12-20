@@ -183,9 +183,14 @@ pub struct Program {
     insts: Vec<Inst>,
     classes: Vec<[u8; 32]>,
     fit: Fit,
-    /// A search skips runs at the start of the pattern, which the native
-    /// code does not do when it tries the starts by itself.
+    /// A search skips runs of a property at the start of the pattern,
+    /// which the native code does not do when it tries the starts by
+    /// itself.
     skips_runs: bool,
+    /// The maps of the items whose runs the native code skips after a
+    /// failed try, and whether a start right after a run fails as well.
+    runs: Vec<[u8; 32]>,
+    run_single: bool,
 }
 
 /// What a program takes from its pattern, which the pattern must still
@@ -260,13 +265,19 @@ impl Program {
             target(reader::group_end(code, pos)? + 1 + U::LINK_SIZE)
         };
 
+        let runs = super::leads::native_runs(re);
         let mut prog = Program {
             first: StartUnits::of(*re, false, false).program(re.header),
             insts: Vec::with_capacity(starts.len()),
             classes: Vec::new(),
             fit,
-            skips_runs: super::leads::skips_runs(re, false),
+            skips_runs: runs.is_err(),
+            runs: Vec::new(),
+            run_single: false,
         };
+        if let Ok((maps, single)) = runs {
+            (prog.runs, prog.run_single) = (maps, single);
+        }
         for &p in &starts {
             let op = reader::op(code, p);
             let inst = match op {
@@ -384,9 +395,16 @@ impl Program {
         self.fit
     }
 
-    /// Whether a search skips runs at the start of the pattern.
+    /// Whether a search skips runs at the start of the pattern that the
+    /// native code does not skip.
     pub(crate) fn skips_runs(&self) -> bool {
         self.skips_runs
+    }
+
+    /// The maps of the items whose runs a search skips after a failed try
+    /// at their start, and whether a start right after a run fails too.
+    pub fn runs(&self) -> (&[[u8; 32]], bool) {
+        (&self.runs, self.run_single)
     }
 }
 

@@ -65,8 +65,9 @@ impl NativeCode {
         self.fit.fits(re)
     }
 
-    /// Whether a search skips runs at the start of the pattern. The native
-    /// code then tries one start at a time, so that the search can skip.
+    /// Whether a search skips runs that the native code does not. The
+    /// native code then tries one start at a time, so that the search can
+    /// skip.
     #[inline]
     pub(crate) fn skips_runs(&self) -> bool {
         self.skips_runs

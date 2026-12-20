@@ -176,12 +176,8 @@ fn the_native_code_gets_the_starts_that_it_may_try_by_itself() {
     // The required code unit, after the first one or at the start.
     assert_eq!(starts(r"a\w*9", 0, b"aaa9aa", 0), [(0, 2)]);
     assert_eq!(starts(r"\w9", 0, b"aaa9aa", 0), [(0, 3)]);
-    // A search that skips runs at the start of the pattern tries one start
-    // at a time, so that it can skip.
-    assert_eq!(
-        starts(r"\w*9", 0, b"aaa9aa", 0),
-        [(0, 0), (1, 1), (2, 2), (3, 3)]
-    );
+    // The native code skips runs at the start of the pattern by itself.
+    assert_eq!(starts(r"\w*9", 0, b"aaa9aa", 0), [(0, 3)]);
     // One start at a time.
     assert_eq!(
         starts(r"\w+\d", PCRE2_FIRSTLINE, b"abc", 0),

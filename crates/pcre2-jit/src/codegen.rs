@@ -75,8 +75,10 @@ pub(crate) fn compile<M: Memory>(code: &Code<u8, M>, program: &Program) -> Resul
     if let FirstUnits::Map(map) = program.first() {
         maps.push(map);
     }
-    // SAFETY: the emitter made the code from `program`. Its classes and the
-    // map of the first code units after them are the maps of the code.
+    maps.extend_from_slice(program.runs().0);
+    // SAFETY: the emitter made the code from `program`. Its classes, the
+    // map of the first code units and those of the runs after them are the
+    // maps of the code.
     let native = unsafe { JitCode::new(mem, maps.into()) };
     // Another thread may have given the pattern its code first, which is
     // as good as this one.
