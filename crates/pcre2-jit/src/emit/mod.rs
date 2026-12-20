@@ -145,6 +145,10 @@ struct Emitter<'p, 'f> {
     /// The blocks that give back the characters of a greedy repeat, by
     /// its instruction.
     backoffs: HashMap<u32, Block>,
+    /// The blocks that enter a branch of the whole pattern, by its `Alt`,
+    /// and those whose body is still to make.
+    outer_blocks: HashMap<u32, Block>,
+    outer_pending: Vec<(u32, Block)>,
 }
 
 /// The function of a try of `prog`, or `None` when it is too large.
@@ -220,6 +224,8 @@ pub(crate) fn function(isa: &OwnedTargetIsa, prog: &Program, newline: Newline) -
         numbers: HashMap::new(),
         room,
         backoffs: HashMap::new(),
+        outer_blocks: HashMap::new(),
+        outer_pending: Vec::new(),
     };
     em.entry()?;
     for i in 0..insts.len() {
@@ -544,11 +550,23 @@ impl Emitter<'_, '_> {
         self.b.append_block_param(dispatch, I32);
         self.b.ins().jump(dispatch, &[BlockArg::Value(number)]);
 
+        // A resumption may need the entry of a branch, whose point may need
+        // a new resumption.
         let mut n = 0;
-        while let Some(&(at, block)) = self.resumes.get(n) {
+        loop {
+            while let Some(&(at, block)) = self.resumes.get(n) {
+                self.b.switch_to_block(block);
+                self.resumption(at)?;
+                n += 1;
+            }
+            let Some((alt, block)) = self.outer_pending.pop() else {
+                break;
+            };
             self.b.switch_to_block(block);
-            self.resumption(at)?;
-            n += 1;
+            let Inst::Alt { next, .. } = *self.prog.insts().get(alt as usize)? else {
+                return None;
+            };
+            self.outer_entry(alt as usize + 1, next)?;
         }
 
         let internal = self.b.create_block();

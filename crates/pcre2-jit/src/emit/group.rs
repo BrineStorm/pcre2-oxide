@@ -9,10 +9,11 @@
 
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::types::I64;
-use cranelift_codegen::ir::{BlockArg, InstBuilder, MemFlagsData, Value};
+use cranelift_codegen::ir::{Block, BlockArg, InstBuilder, MemFlagsData, Value};
 use pcre2_oxide::raw::internal::{Inst, NONE, OP_KET, OP_KETRMIN};
 use pcre2_oxide::raw::PCRE2_ERROR_INTERNAL;
 
+use super::char::advance_one;
 use super::{Emitter, Resume};
 use crate::call::{off, REC};
 
@@ -36,9 +37,7 @@ impl Emitter<'_, '_> {
         let mut to = self.next(i);
         match inst {
             // A frame for each branch, `GROUPLOOP` at depth 0.
-            Inst::OuterBra { next } => {
-                self.push(next_or_fail(next, Resume::OuterNext), eptr, zero, group);
-            }
+            Inst::OuterBra { next } => return self.outer_entry(i + 1, next),
             // The last branch runs in place.
             Inst::Bra { next } => {
                 if next != NONE {
@@ -68,6 +67,92 @@ impl Emitter<'_, '_> {
             _ => return None,
         }
         self.b.ins().jump(to?, &[]);
+        Some(())
+    }
+
+    /// The block that enters the branch of the whole pattern after the
+    /// `Alt` at `alt`.
+    fn outer_block(&mut self, alt: u32) -> Block {
+        if let Some(&block) = self.outer_blocks.get(&alt) {
+            return block;
+        }
+        let block = self.b.create_block();
+        self.outer_blocks.insert(alt, block);
+        self.outer_pending.push((alt, block));
+        block
+    }
+
+    /// Enters the branch of the whole pattern whose first instruction is at
+    /// `first`, with the `Alt` of the branch after it. A branch that fails
+    /// at its first character costs what the frame that the original makes
+    /// for it and leaves at once costs, and the next branch follows without
+    /// a point. A frame that needs `room` or passes the match limit takes
+    /// the general way, which stops where the original stops.
+    pub(super) fn outer_entry(&mut self, first: usize, next: u32) -> Option<()> {
+        let eptr = self.get(self.v.eptr);
+        let group = self.get(self.v.group);
+        let zero = self.int(0);
+        let target = *self.blocks.get(first)?;
+        let point = next_or_fail(next, Resume::OuterNext);
+        let Some(&Inst::One(item)) = self.prog.insts().get(first) else {
+            self.push(point, eptr, zero, group);
+            self.b.ins().jump(target, &[]);
+            return Some(());
+        };
+        let (real, miss, test) = (
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+        );
+        self.b.append_block_param(miss, I64);
+        let at_end = self
+            .b
+            .ins()
+            .icmp(IntCC::UnsignedGreaterThanOrEqual, eptr, self.e.len);
+        self.b
+            .ins()
+            .brif(at_end, miss, &[BlockArg::Value(eptr)], test, &[]);
+        self.b.switch_to_block(test);
+        let unit = self.unit(eptr);
+        let ok = self.test_one(item, unit, eptr)?;
+        let fold = self.b.ins().iadd_imm_s(eptr, advance_one(item));
+        self.b
+            .ins()
+            .brif(ok, real, &[], miss, &[BlockArg::Value(fold)]);
+
+        self.b.switch_to_block(miss);
+        let fold = self.b.block_params(miss)[0];
+        let depth = self.get(self.v.depth);
+        let depth = self.b.ins().iadd_imm_s(depth, 1);
+        // The depth here is 0, and a depth limit of 1 stops the first try
+        // in the core, but the check keeps the frame exact for any limit.
+        let hot_limit = self.get(self.v.hot_limit);
+        let deep = self
+            .b
+            .ins()
+            .icmp(IntCC::UnsignedGreaterThanOrEqual, depth, hot_limit);
+        self.branch_if(deep, real, &[]);
+        let calls = self.get(self.v.calls);
+        let over = self
+            .b
+            .ins()
+            .icmp(IntCC::UnsignedGreaterThanOrEqual, calls, self.e.match_limit);
+        self.branch_if(over, real, &[]);
+        let calls = self.b.ins().iadd_imm_s(calls, 1);
+        self.set(self.v.calls, calls);
+        if next == NONE {
+            self.b.ins().jump(self.fail, &[BlockArg::Value(fold)]);
+        } else {
+            let last_used = self.get(self.v.last_used);
+            let last_used = self.b.ins().umax(last_used, fold);
+            self.set(self.v.last_used, last_used);
+            let block = self.outer_block(next);
+            self.b.ins().jump(block, &[]);
+        }
+
+        self.b.switch_to_block(real);
+        self.push(point, eptr, zero, group);
+        self.b.ins().jump(target, &[]);
         Some(())
     }
 
@@ -199,26 +284,30 @@ impl Emitter<'_, '_> {
         let zero = self.int(0);
         self.set(self.v.eptr, e);
         self.set(self.v.group, group);
+        if let Resume::OuterNext(alt) = resume {
+            let block = self.outer_block(alt);
+            self.b.ins().jump(block, &[]);
+            return Some(());
+        }
         let to = match resume {
             Resume::Goto(at) => self.blocks.get(at as usize).copied(),
-            Resume::BraNext(alt) | Resume::GroupNext(alt) | Resume::OuterNext(alt) => {
+            // The last branch runs in place.
+            Resume::BraNext(alt) => {
                 let Inst::Alt { next, .. } = *self.prog.insts().get(alt as usize)? else {
                     return None;
                 };
-                match resume {
-                    // The last branch runs in place.
-                    Resume::BraNext(_) => {
-                        if next != NONE {
-                            self.push(Resume::BraNext(next), e, zero, group);
-                        }
-                    }
-                    Resume::GroupNext(_) => {
-                        let at = self.get(self.v.top);
-                        self.push(next_or_fail(next, Resume::GroupNext), e, zero, group);
-                        self.set(self.v.group, at);
-                    }
-                    _ => self.push(next_or_fail(next, Resume::OuterNext), e, zero, group),
+                if next != NONE {
+                    self.push(Resume::BraNext(next), e, zero, group);
                 }
+                self.next(alt as usize)
+            }
+            Resume::GroupNext(alt) => {
+                let Inst::Alt { next, .. } = *self.prog.insts().get(alt as usize)? else {
+                    return None;
+                };
+                let at = self.get(self.v.top);
+                self.push(next_or_fail(next, Resume::GroupNext), e, zero, group);
+                self.set(self.v.group, at);
                 self.next(alt as usize)
             }
             _ => None,
