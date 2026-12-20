@@ -81,6 +81,10 @@ pub fn compare(
         return Ok(false);
     }
     let mut random = Random(seed(&[pattern, subject]));
+    // The blocks serve all the rounds, as a program reuses them, and the
+    // short one has fewer pairs than the pattern may set.
+    let mut full = MatchData::from_pattern(code);
+    let mut short = MatchData::new(1 + random.low(3));
     for round in 0..ROUNDS {
         // The first two rounds are the plain match at both pages.
         let plain = round < 2;
@@ -101,8 +105,13 @@ pub fn compare(
         context.set_depth_limit(limits[1]);
         context.set_heap_limit(limits[2]);
         let placed = subjects.place(subject, round % 2 == 0);
-        let (native, used) = outcome(code, placed, start, options, &context);
-        let (interpreter, all) = outcome(code, placed, start, options | PCRE2_NO_JIT, &context);
+        let data = match plain || !random.next().is_multiple_of(3) {
+            true => &mut full,
+            false => &mut short,
+        };
+        let (native, used) = outcome(code, placed, start, options, &context, data);
+        let interpreter_options = options | PCRE2_NO_JIT;
+        let (interpreter, all) = outcome(code, placed, start, interpreter_options, &context, data);
         if native != interpreter || !crate::within(used, all) {
             return Err(format!(
                 "start {start}, match, depth and heap limits {limits:?}, \
@@ -120,9 +129,9 @@ fn outcome(
     start: usize,
     options: u32,
     context: &MatchContext,
+    data: &mut MatchData,
 ) -> (String, (usize, usize)) {
-    let mut data = MatchData::from_pattern(code);
-    let rc = match_pattern(code, subject, start, options, &mut data, Some(context));
+    let rc = match_pattern(code, subject, start, options, data, Some(context));
     let used = (data.leftchar(), data.rightchar());
     let Ok(pairs @ 1..) = usize::try_from(rc) else {
         return (rc.to_string(), (0, 0));
