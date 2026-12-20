@@ -15,6 +15,8 @@
 - A search for a class such as `[0-9]{4}` passes text without it in blocks of 32 bytes
 - A search that fails in a long word, number or run of a Unicode property goes on after it,
   which takes a quarter of the time or less for patterns such as `\w+@`
+- The check of a UTF-8 subject takes about half the time, which makes short UTF searches faster
+  than in PCRE2
 - A back reference in `(*scan_substring:)` to a group that ends after the substring matches as
   in PCRE2
 

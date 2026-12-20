@@ -57,7 +57,19 @@ const BAD_BYTE: [i32; 3] = [
 /// the surrogates, as RFC 3629 asks. A first byte of the older characters
 /// of five and six bytes is refused by itself.
 pub fn valid_utf(string: &[u8]) -> Result<(), UtfError> {
-    let mut p = 0;
+    // The check of the standard library takes the same strings and runs
+    // faster, over whole words of ASCII. The bytes before the first bad
+    // character end at a character, and the error comes from there.
+    match std::str::from_utf8(string) {
+        Ok(_) => Ok(()),
+        Err(bad) => first_error(string, bad.valid_up_to()),
+    }
+}
+
+/// The error of the first bad character at or after a position that starts
+/// a character, after `PRIV(valid_utf)`.
+fn first_error(string: &[u8], from: usize) -> Result<(), UtfError> {
+    let mut p = from;
     while p < string.len() {
         let offset = p;
         let error = |code| Err(UtfError { code, offset });
@@ -275,6 +287,47 @@ mod tests {
 
     fn error(code: i32, offset: usize) -> Result<(), UtfError> {
         Err(UtfError { code, offset })
+    }
+
+    #[test]
+    fn the_fast_check_gives_the_errors_of_the_full_one() {
+        // Every string of up to three bytes from a set that has each kind
+        // of byte, alone and after a valid start, and the same with
+        // pseudo-random bytes up to six.
+        let kinds = [
+            0x00, 0x7f, 0x80, 0x8f, 0x90, 0x9f, 0xa0, 0xbf, 0xc0, 0xc1, 0xc2, 0xdf, 0xe0, 0xe1,
+            0xed, 0xee, 0xef, 0xf0, 0xf1, 0xf4, 0xf5, 0xf7, 0xf8, 0xfb, 0xfc, 0xfe, 0xff,
+        ];
+        let mut strings = Vec::new();
+        for &a in &kinds {
+            strings.push(vec![a]);
+            for &b in &kinds {
+                strings.push(vec![a, b]);
+                for &c in &kinds {
+                    strings.push(vec![a, b, c]);
+                }
+            }
+        }
+        let mut seed = 0x2545_f491_u32;
+        for _ in 0..50_000 {
+            let len = (seed >> 29) as usize % 6 + 1;
+            strings.push(
+                (0..len)
+                    .map(|_| {
+                        seed ^= seed << 13;
+                        seed ^= seed >> 17;
+                        seed ^= seed << 5;
+                        kinds[(seed >> 8) as usize % kinds.len()] | (seed as u8 & 0x0f)
+                    })
+                    .collect(),
+            );
+        }
+        for tail in strings {
+            for head in [&b""[..], "aé€😀".as_bytes()] {
+                let string = [head, &tail].concat();
+                assert_eq!(valid_utf(&string), first_error(&string, 0), "{string:x?}");
+            }
+        }
     }
 
     #[test]

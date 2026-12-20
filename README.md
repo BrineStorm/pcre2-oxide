@@ -11,7 +11,7 @@
 [![Rust 1.97+](https://img.shields.io/badge/rust-1.97%2B-orange?logo=rust)](https://blog.rust-lang.org/)
 [![Licence](https://img.shields.io/badge/licence-BSD--3--Clause%20WITH%20PCRE2--exception-blue)](LICENCE.md)
 
-Every test file of PCRE2 10.50 passes in 8, 16 and 32 bits · Same bytecode and serialized data as the C library · 0.91× the time of the C library without its JIT
+Every test file of PCRE2 10.50 passes in 8, 16 and 32 bits · Same bytecode and serialized data as the C library · 0.74× the time of the C library without its JIT
 
 [Documentation](https://docs.rs/pcre2-oxide) ·
 [Releases](https://github.com/BrineStorm/pcre2-oxide/releases) ·
@@ -121,7 +121,7 @@ target above except WebAssembly.
 
 ## Speed
 
-Through the C interface the port takes 0.91 of the time of the original with its JIT off,
+Through the C interface the port takes 0.74 of the time of the original with its JIT off,
 as a geometric mean over the cases of [PERFORMANCE.md](PERFORMANCE.md). The engine relies on
 inlining across crates, so a program that needs the speed sets `lto = true` and
 `codegen-units = 1` in its release profile.
