@@ -552,7 +552,9 @@ impl<'p> Two<'p, '_> {
                 let near = self.em.b.ins().umin(last, near);
                 self.scan(from, near, set.as_ref(), found)
             };
-            let tail = self.wide_scan(s, last, &list, found);
+            let second = self.second_units().map(|set| ranges(&set));
+            let second = second.filter(|list| list.len() <= 4).unwrap_or_default();
+            let tail = self.wide_scan(s, last, &list, &second, found);
             self.scan(tail, last, set.as_ref(), found);
         } else {
             self.scan(from, last, set.as_ref(), found);
@@ -567,19 +569,61 @@ impl<'p> Two<'p, '_> {
         self.jump(begin);
     }
 
-    /// Looks at the starts from `from` up to `last` in blocks of 16. Goes
-    /// on at the first start that no whole block covers.
-    fn wide_scan(&mut self, from: Value, last: Value, list: &[(u8, u8)], found: Block) -> Value {
+    /// The code units that every match has right after its first one, when
+    /// each branch starts with two characters.
+    fn second_units(&self) -> Option<Set> {
+        let ket = *self.kets.first()?;
+        let insts = self.insts();
+        let mut all = [false; 256];
+        for (from, _) in self.branches(0, ket)? {
+            let Inst::One(_) = *insts.get(from)? else {
+                return None;
+            };
+            let set = match *insts.get(from + 1)? {
+                Inst::One(item) => self.set_of(item, false)?,
+                Inst::Rep { item, min, .. } if min > 0 => self.set_of(item, true)?,
+                _ => return None,
+            };
+            for (one, on) in all.iter_mut().zip(set) {
+                *one |= on;
+            }
+        }
+        Some(all)
+    }
+
+    /// Looks at the starts from `from` up to `last` in blocks of 16, by the
+    /// ranges of the first unit and of the one after it, when `second` has
+    /// any. Goes on at the first start that no whole block covers.
+    fn wide_scan(
+        &mut self,
+        from: Value,
+        last: Value,
+        list: &[(u8, u8)],
+        second: &[(u8, u8)],
+        found: Block,
+    ) -> Value {
         // Constant vectors load from memory in the loop, which costs less
         // than a register for each of them.
         let mut vector = |byte: u8| {
             let handle = self.em.b.func.dfg.constants.insert(vec![byte; 16].into());
             self.em.b.ins().vconst(I8X16, handle)
         };
-        let tests: Vec<_> = list
-            .iter()
-            .map(|&(lo, hi)| (vector(lo), (hi > lo).then(|| vector(hi - lo))))
-            .collect();
+        let mut tests = |list: &[(u8, u8)]| -> Vec<_> {
+            list.iter()
+                .map(|&(lo, hi)| (vector(lo), (hi > lo).then(|| vector(hi - lo))))
+                .collect()
+        };
+        let (firsts, seconds) = (tests(list), tests(second));
+        let len = self.em.e.len;
+        let last = if seconds.is_empty() {
+            last
+        } else {
+            // The units after a block end before the subject does.
+            let two = self.em.b.ins().iconst(I64, 2);
+            let room = self.em.b.ins().umax(len, two);
+            let room = self.em.b.ins().isub(room, two);
+            self.em.b.ins().umin(last, room)
+        };
         let (head, body, hit, tail) = (self.with_param(), self.block(), self.block(), self.block());
         self.jump_with(head, from);
         self.at(head);
@@ -589,29 +633,16 @@ impl<'p> Two<'p, '_> {
         self.br(over, tail, body);
 
         self.at(body);
-        let len = self.em.e.len;
-        self.em.check_inside(s, 16, len);
+        let wide = if seconds.is_empty() { 16 } else { 17 };
+        self.em.check_inside(s, wide, len);
         let addr = self.em.b.ins().iadd(self.em.e.subject, s);
-        let units = self
-            .em
-            .b
-            .ins()
-            .load(I8X16, MemFlagsData::new().with_notrap(), addr, 0);
-        let mut hits = None;
-        for (low, span) in tests {
-            let one = match span {
-                None => self.cmp(IntCC::Equal, units, low),
-                Some(span) => {
-                    let above = self.em.b.ins().isub(units, low);
-                    self.cmp(IntCC::UnsignedLessThanOrEqual, above, span)
-                }
-            };
-            hits = Some(match hits {
-                None => one,
-                Some(hits) => self.em.b.ins().bor(hits, one),
-            });
-        }
-        let hits = hits.expect("a range");
+        let hits = self.block_hits(addr, 0, &firsts);
+        let hits = if seconds.is_empty() {
+            hits
+        } else {
+            let next = self.block_hits(addr, 1, &seconds);
+            self.em.b.ins().band(hits, next)
+        };
         let bits = self.em.b.ins().vhigh_bits(I32, hits);
         let next = self.add(s, 16);
         self.em
@@ -626,6 +657,31 @@ impl<'p> Two<'p, '_> {
         self.jump_with(found, at);
         self.at(tail);
         s
+    }
+
+    /// The lanes of the 16 units at `addr + offset` that are in one of the
+    /// ranges of `tests`.
+    fn block_hits(&mut self, addr: Value, offset: i32, tests: &[(Value, Option<Value>)]) -> Value {
+        let units = self
+            .em
+            .b
+            .ins()
+            .load(I8X16, MemFlagsData::new().with_notrap(), addr, offset);
+        let mut hits = None;
+        for &(low, span) in tests {
+            let one = match span {
+                None => self.cmp(IntCC::Equal, units, low),
+                Some(span) => {
+                    let above = self.em.b.ins().isub(units, low);
+                    self.cmp(IntCC::UnsignedLessThanOrEqual, above, span)
+                }
+            };
+            hits = Some(match hits {
+                None => one,
+                Some(hits) => self.em.b.ins().bor(hits, one),
+            });
+        }
+        hits.expect("a range")
     }
 
     /// Looks at the starts up to `last` one by one. Goes on after them with

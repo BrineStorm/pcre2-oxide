@@ -658,6 +658,35 @@ fn a_test_of_the_place_before_a_leading_run_keeps_the_matches() {
 }
 
 #[test]
+fn the_search_by_two_units_finds_each_start() {
+    // The wide search looks at the unit after each first one too, up to
+    // the end of the subject.
+    let mut guard = Guard::new(128).unwrap();
+    let mc = MatchContext::new();
+    let patterns = ["zebra|giraffe|elephant", "(?i)ab|cd", "ab+c|x[yz]", "ab|ba"];
+    for pattern in patterns {
+        let code = code(pattern.as_bytes(), 0, 2);
+        for found in [
+            &b"zebra"[..],
+            b"elephant",
+            b"AB",
+            b"cD",
+            b"abbbc",
+            b"xz",
+            b"ba",
+        ] {
+            for at in (0..=60).step_by(7).chain(60..=64) {
+                let mut subject = b"eeaeceaxeazeb".repeat(5)[..at].to_vec();
+                subject.extend_from_slice(found);
+                same_in(&mut guard, &code, &subject, 0, 0, &mc, pattern);
+                subject.push(b'e');
+                same_in(&mut guard, &code, &subject, 0, 0, &mc, pattern);
+            }
+        }
+    }
+}
+
+#[test]
 fn substitutions_match_as_in_the_interpreter() {
     let mc = MatchContext::new();
     for pattern in LATE.iter().chain(PATTERNS) {
