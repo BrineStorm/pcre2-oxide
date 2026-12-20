@@ -13,8 +13,8 @@
 - The C interface and `pcre2grep` run on 32-bit and on big-endian targets
 - Serialized patterns from `raw` work on machines of either byte order
 - A search for a class such as `[0-9]{4}` passes text without it in blocks of 32 bytes
-- A search that fails in a long word or number goes on after it, which takes a quarter of the
-  time or less for patterns such as `\w+@`
+- A search that fails in a long word, number or run of a Unicode property goes on after it,
+  which takes a quarter of the time or less for patterns such as `\w+@`
 - A back reference in `(*scan_substring:)` to a group that ends after the substring matches as
   in PCRE2
 
