@@ -11,3 +11,6 @@ keywords = ["regex", "pcre", "pcre2", "perl", "regexp"]
 categories = ["text-processing"]
 exclude = ["examples/bench.rs"]
 
+# The proofs of the Kani model checker are compiled with cfg(kani).
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }

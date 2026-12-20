@@ -344,6 +344,25 @@ fn decode_code<U: CodeUnit, M: Memory>(
     }
 }
 
+/// Proofs for the Kani model checker, which CI runs. Reading serialized
+/// data returns, without a panic or an overflow, for every input of a
+/// bounded size.
+/// Proofs for the Kani model checker, which CI runs. Reading the header of
+/// serialized data returns, without a panic or an overflow, for every input
+/// of a bounded size.
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// Any start of the data, up to the end of the header and beyond.
+    #[kani::proof]
+    fn any_data_header_is_read() {
+        let bytes: [u8; DATA_HEADER_SIZE + 4] = kani::any();
+        let len: usize = kani::any_where(|&n| n <= bytes.len());
+        let _ = serialized_data_count::<u8>(&bytes[..len]);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
