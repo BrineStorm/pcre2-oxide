@@ -513,9 +513,18 @@ impl<'p> Two<'p, '_> {
         let found = self.with_param();
         let from = self.add(done, 1);
         if wide {
-            let near = self.add(done, NEAR);
-            let near = self.em.b.ins().umin(last, near);
-            let s = self.scan(from, near, set.as_ref(), found);
+            // A few code units are rare in text, and the wide search starts
+            // at once. More of them are often near.
+            let few = set
+                .as_ref()
+                .is_some_and(|set| set.iter().filter(|on| **on).count() <= 8);
+            let s = if few {
+                from
+            } else {
+                let near = self.add(done, NEAR);
+                let near = self.em.b.ins().umin(last, near);
+                self.scan(from, near, set.as_ref(), found)
+            };
             let tail = self.wide_scan(s, last, &list, found);
             self.scan(tail, last, set.as_ref(), found);
         } else {
@@ -534,16 +543,16 @@ impl<'p> Two<'p, '_> {
     /// Looks at the starts from `from` up to `last` in blocks of 16. Goes
     /// on at the first start that no whole block covers.
     fn wide_scan(&mut self, from: Value, last: Value, list: &[(u8, u8)], found: Block) -> Value {
-        let mut tests = Vec::new();
-        for &(lo, hi) in list {
-            let low = self.em.b.ins().iconst(I8, i64::from(lo));
-            let low = self.em.b.ins().splat(I8X16, low);
-            let span = (hi > lo).then(|| {
-                let span = self.em.b.ins().iconst(I8, i64::from(hi - lo));
-                self.em.b.ins().splat(I8X16, span)
-            });
-            tests.push((low, span));
-        }
+        // Constant vectors load from memory in the loop, which costs less
+        // than a register for each of them.
+        let mut vector = |byte: u8| {
+            let handle = self.em.b.func.dfg.constants.insert(vec![byte; 16].into());
+            self.em.b.ins().vconst(I8X16, handle)
+        };
+        let tests: Vec<_> = list
+            .iter()
+            .map(|&(lo, hi)| (vector(lo), (hi > lo).then(|| vector(hi - lo))))
+            .collect();
         let (head, body, hit, tail) = (self.with_param(), self.block(), self.block(), self.block());
         self.jump_with(head, from);
         self.at(head);
