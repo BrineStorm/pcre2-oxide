@@ -304,6 +304,103 @@ const LATE_SUBJECTS: &[&[u8]] = &[
     b"\xff\xffabc\xff9",
 ];
 
+/// Whether the code of `code` runs by the short call, without a stack.
+fn stackless(code: &Code) -> bool {
+    use pcre2_oxide::raw::internal::Program;
+    let program = Program::build(&code.real_code()).unwrap();
+    let convention = u32::from(code.real_code().header.newline_convention);
+    let newline = super::Newline::of_convention(convention).unwrap();
+    let tables = &code.real_code().tables[..];
+    super::second(crate::codegen::isa().unwrap(), &program, newline, tables)
+        .is_some_and(|two| two.needs.stackless)
+}
+
+#[test]
+fn code_without_a_stack_matches_as_in_the_interpreter() {
+    // The short call gives the code only the captures and the subject, and
+    // the core finds the starts, the limits and the result around it.
+    // Patterns that match the empty string show the options of an empty
+    // match, and those with options of their own show that they reach the
+    // code.
+    const SHORT: &[(&str, u32)] = &[
+        ("ab", 0),
+        ("a|b|cd", 0),
+        ("^ab", 0),
+        ("ab$", 0),
+        ("ab$", PCRE2_DOLLAR_ENDONLY),
+        ("b", PCRE2_ENDANCHORED),
+        (r"\bab\b", 0),
+        ("a.c", 0),
+        ("[ab]c", 0),
+        ("a(b)c", 0),
+        ("(a)|(b)", 0),
+        ("(a)(b)(c)(d)(e)(f)(g)", 0),
+        ("(a)(b)(c)(d)(e)(f)(g)(h)", 0),
+        (r"\d+-\w", 0),
+        ("x*ab", 0),
+        (".*c", 0),
+        ("a?", 0),
+        ("x*", 0),
+        ("(a)?$", 0),
+    ];
+    for &(pattern, compiled) in SHORT {
+        let code = code(pattern.as_bytes(), compiled, 2);
+        assert!(stackless(&code), "{pattern}");
+        for subject in SUBJECTS.iter().chain([&&b"xab xcd ab-a1-b"[..]]) {
+            for offset in 0..=subject.len().min(3) {
+                for options in [
+                    0,
+                    PCRE2_NOTBOL,
+                    PCRE2_NOTEOL,
+                    PCRE2_NOTEMPTY,
+                    PCRE2_NOTEMPTY_ATSTART,
+                    PCRE2_ANCHORED,
+                    PCRE2_ENDANCHORED,
+                ] {
+                    same(
+                        &code,
+                        subject,
+                        offset,
+                        options,
+                        &MatchContext::new(),
+                        pattern,
+                    );
+                }
+            }
+            for limit in 0..6 {
+                let mut mc = MatchContext::new();
+                mc.set_match_limit(limit);
+                same(&code, subject, 0, 0, &mc, pattern);
+                let mut mc = MatchContext::new();
+                mc.set_depth_limit(limit);
+                same(&code, subject, 0, 0, &mc, pattern);
+            }
+        }
+        // The short call leaves the buffer of the frames alone, as the
+        // interpreter does on a match that stays shallow, and a small
+        // buffer sends the match the full way.
+        for mut data in [MatchData::from_pattern(&code), MatchData::new(1)] {
+            let mut interp = MatchData::new(data.ovector().len() as u32 / 2);
+            for subject in [&b"xxab"[..], b"cd", b"zz"] {
+                let a = match_pattern(&code, subject, 0, 0, &mut data, None);
+                let b = match_pattern(&code, subject, 0, PCRE2_NO_JIT, &mut interp, None);
+                assert_eq!(a, b, "{pattern}");
+                assert_eq!(data.ovector(), interp.ovector(), "{pattern}");
+                assert_eq!(
+                    data.heapframes_size(),
+                    interp.heapframes_size(),
+                    "{pattern}"
+                );
+            }
+        }
+    }
+    // Code that backtracks keeps the full call.
+    for pattern in ["(?:a|ab)+c", "(a*)+?c"] {
+        let code = code(pattern.as_bytes(), PCRE2_NO_AUTO_POSSESS, 2);
+        assert!(!stackless(&code), "{pattern}");
+    }
+}
+
 #[test]
 fn the_starts_after_a_failed_try_match_as_in_the_interpreter() {
     let mc = MatchContext::new();

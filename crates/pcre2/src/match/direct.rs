@@ -10,7 +10,7 @@
 
 use super::engine::{Frames, Results, MATCH_MATCH, MATCH_NOMATCH, READY_STEP, START_FRAMES_SIZE};
 use super::frame::{unset_captures, HEADER_WORDS};
-use super::native::{Attempt, FrameStack, NativeCode};
+use super::native::{Attempt, Call, FrameStack, NativeCode};
 use super::{GlobalSearch, StartSubject, StartUnits};
 use crate::code_unit::CodeUnit;
 use crate::compile::RealCode;
@@ -35,7 +35,10 @@ const OPTIONS: u32 = PCRE2_ANCHORED
 /// What `Stack::room()` answers when the buffer would grow. The native code
 /// passes it back, and the match takes the full way, which grows the
 /// buffer and checks the heap limit.
-const GROW: i32 = i32::MIN;
+const GROW: i32 = super::native::NATIVE_BAIL;
+
+/// The words of captures that a match of code without a stack has room for.
+const CAPTURES: usize = 16;
 
 /// What a match on the direct way takes from its pattern.
 #[derive(Debug)]
@@ -210,6 +213,70 @@ pub(super) fn run<U: CodeUnit, D: Frames + Results<U>>(
     data.release_subject();
     data.set_startchar(0);
     let size = data.size();
+    let grow_depth = size
+        .div_ceil(plan.frame_words * WORD_BYTES)
+        .saturating_sub(1);
+    let match_limit = settings.match_limit.min(re.limit_match);
+    let depth_limit = settings.depth_limit.min(re.limit_depth);
+    let starts = Starts {
+        units: StartUnits {
+            first: plan.first,
+            start_bits: plan.mapped.then_some(&re.header.start_bitmap),
+            required: plan.required,
+            startline: plan.startline,
+        },
+        at: StartSubject {
+            re: re.header,
+            subject,
+            end_subject: end,
+            check_subject: 0,
+            utf: false,
+            partial: 0,
+            newline: plan.newline,
+        },
+        plan,
+        bytes,
+        start_offset,
+        options,
+        anchored: (re.overall_options | options) & PCRE2_ANCHORED != 0,
+        look: !plan.prefix.is_empty() && match_limit > 1 && depth_limit > 1,
+    };
+
+    // Code that needs no stack takes all that it reads in one structure,
+    // and the buffer of the frames stays as it is. It reaches no depth at
+    // which the interpreter would make the buffer larger.
+    if native.stackless().is_some_and(|most| most < grow_depth) && plan.ovec_len <= CAPTURES {
+        let mut words = [Word::UNSET; CAPTURES];
+        let mut call = Call::new(bytes, start_offset, re.tables, &mut words[..plan.ovec_len]);
+        let limit = match_limit.min(depth_limit);
+        let (rc, start) = starts.run(|first, last| {
+            call.begin(first, last, (options, re.overall_options), limit);
+            (native.quick(&mut call), call.start())
+        });
+        if rc == GROW {
+            return None;
+        }
+        let (eptr, start_used, last_used) = call.ends();
+        let captures = &words[..plan.ovec_len];
+        let otop = (0..plan.ovec_len / 2)
+            .rev()
+            .find(|&c| captures[2 * c + 1] != Word::UNSET)
+            .map_or(0, |c| 2 * c + 2);
+        let ends = (eptr, otop, (start_used, last_used.max(eptr)));
+        let outcome = finish(
+            re,
+            plan,
+            data,
+            (subject, start_offset, original_options),
+            rc,
+            start,
+            ends,
+            captures,
+        );
+        data.set(&outcome);
+        return Some(outcome.rc);
+    }
+
     let mut frames = data.take()?;
     if let Some(captures) = frames
         .extend(READY_STEP.max(plan.frame_words))
@@ -217,28 +284,9 @@ pub(super) fn run<U: CodeUnit, D: Frames + Results<U>>(
     {
         unset_captures(captures);
     }
-
-    let units = StartUnits {
-        first: plan.first,
-        start_bits: plan.mapped.then_some(&re.header.start_bitmap),
-        required: plan.required,
-        startline: plan.startline,
-    };
-    let at = StartSubject {
-        re: re.header,
-        subject,
-        end_subject: end,
-        check_subject: 0,
-        utf: false,
-        partial: 0,
-        newline: plan.newline,
-    };
-    let anchored = (re.overall_options | options) & PCRE2_ANCHORED != 0;
     let mut stack = Stack {
         frames: &mut frames,
-        grow_depth: size
-            .div_ceil(plan.frame_words * WORD_BYTES)
-            .saturating_sub(1),
+        grow_depth,
     };
     let mut attempt = Attempt {
         subject: bytes,
@@ -252,8 +300,8 @@ pub(super) fn run<U: CodeUnit, D: Frames + Results<U>>(
         nltype: plan.newline.nltype,
         nllen: plan.newline.nllen,
         nl: plan.newline.nl,
-        match_limit: settings.match_limit.min(re.limit_match),
-        depth_limit: settings.depth_limit.min(re.limit_depth),
+        match_limit,
+        depth_limit,
         calls: 0,
         last_used: start_offset,
         start_used: start_offset,
@@ -262,63 +310,122 @@ pub(super) fn run<U: CodeUnit, D: Frames + Results<U>>(
         base: plan.ovec_len,
         frames: &mut stack,
     };
-
-    // The loop of the starts of `run_match()`, for a match that its
-    // conditions above leave plain.
-    let look = !plan.prefix.is_empty() && attempt.match_limit > 1 && attempt.depth_limit > 1;
-    let mut req_cu_ptr = None;
-    let mut start = start_offset;
-    let rc = loop {
-        match units.skip(&at, start, start_offset, anchored, end, &mut req_cu_ptr) {
-            Some(next) => start = next,
-            None => break MATCH_NOMATCH,
-        }
-        if !units.may_match(&at, start, anchored, &mut req_cu_ptr) {
-            break MATCH_NOMATCH;
-        }
-        let single = anchored || options & PCRE2_NOTEMPTY_ATSTART != 0 && start == start_offset;
-        attempt.start = start;
-        attempt.last_start = if single {
-            start
-        } else {
-            units.same_until(&at, start, req_cu_ptr)
-        };
+    let (rc, start) = starts.run(|first, last| {
+        attempt.start = first;
+        attempt.last_start = last;
         attempt.calls = 0;
-        attempt.last_used = start;
-        attempt.start_used = start;
-        // A start where the characters of the pattern are not is left
-        // without a call of the native code, as `fails_at_once()` does.
-        // The original fails there in its first frame, under any limit
-        // of two or more.
-        if !look || plan.starts_at(bytes, start) {
-            // A failed try may rule out the starts after the last one
-            // that it may try, up to the end of a run it passed.
-            let rc = native.attempt(&mut attempt);
-            if attempt.start < start || attempt.start > end {
-                break PCRE2_ERROR_INTERNAL;
-            }
-            start = attempt.start;
-            if rc != MATCH_NOMATCH {
-                break rc;
-            }
-        }
-        start += 1;
-        if anchored || start > end {
-            break MATCH_NOMATCH;
-        }
-    };
+        attempt.last_used = first;
+        attempt.start_used = first;
+        (native.attempt(&mut attempt), attempt.start)
+    });
     let (eptr, otop) = (attempt.end, attempt.otop);
     let used = (attempt.start_used, attempt.last_used.max(eptr));
     if rc == GROW {
         data.put(frames, size);
         return None;
     }
+    let captures = frames.ready().get(..plan.ovec_len).unwrap_or_default();
+    let outcome = finish(
+        re,
+        plan,
+        data,
+        (subject, start_offset, original_options),
+        rc,
+        start,
+        (eptr, otop, used),
+        captures,
+    );
+    data.put(frames, size);
+    data.set(&outcome);
+    Some(outcome.rc)
+}
 
+/// The loop of the starts of `run_match()`, for a match that the
+/// conditions of `run()` leave plain.
+struct Starts<'s, U: CodeUnit> {
+    units: StartUnits<'s>,
+    at: StartSubject<'s, U>,
+    plan: &'s Direct,
+    bytes: &'s [u8],
+    start_offset: usize,
+    options: u32,
+    anchored: bool,
+    look: bool,
+}
+
+impl<U: CodeUnit> Starts<'_, U> {
+    /// Calls `tries` with each start that the optimizations of the start
+    /// leave and the last start that it may try by itself. `tries` gives
+    /// its result and the last start that it is done with. Gives the result
+    /// and the start of the last try.
+    #[inline(always)]
+    fn run(&self, mut tries: impl FnMut(usize, usize) -> (i32, usize)) -> (i32, usize) {
+        let (units, at) = (&self.units, &self.at);
+        let (start_offset, anchored) = (self.start_offset, self.anchored);
+        let end = self.bytes.len();
+        let mut req_cu_ptr = None;
+        let mut start = start_offset;
+        let rc = loop {
+            match units.skip(at, start, start_offset, anchored, end, &mut req_cu_ptr) {
+                Some(next) => start = next,
+                None => break MATCH_NOMATCH,
+            }
+            if !units.may_match(at, start, anchored, &mut req_cu_ptr) {
+                break MATCH_NOMATCH;
+            }
+            let single =
+                anchored || self.options & PCRE2_NOTEMPTY_ATSTART != 0 && start == start_offset;
+            let last = if single {
+                start
+            } else {
+                units.same_until(at, start, req_cu_ptr)
+            };
+            // A start where the characters of the pattern are not is left
+            // without a call of the native code, as `fails_at_once()` does.
+            // The original fails there in its first frame, under any limit
+            // of two or more.
+            if !self.look || self.plan.starts_at(self.bytes, start) {
+                // A failed try may rule out the starts after the last one
+                // that it may try, up to the end of a run it passed.
+                let (rc, done) = tries(start, last);
+                if done < start || done > end {
+                    break PCRE2_ERROR_INTERNAL;
+                }
+                start = done;
+                if rc != MATCH_NOMATCH {
+                    break rc;
+                }
+            }
+            start += 1;
+            if anchored || start > end {
+                break MATCH_NOMATCH;
+            }
+        };
+        (rc, start)
+    }
+}
+
+/// The result of a match on the direct way, as at the end of
+/// `run_match()`, with the end of the match, the words of its captures that
+/// are set and the positions that it looked at in `ends`.
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn finish<'s, U: CodeUnit, D: Results<U>>(
+    re: &RealCode<'_, U>,
+    plan: &Direct,
+    data: &mut D,
+    (subject, start_offset, options): (&'s [U], usize, u32),
+    rc: i32,
+    start: usize,
+    (eptr, otop, used): (usize, usize, (usize, usize)),
+    captures: &[Word],
+) -> Outcome<'s, U> {
+    let end = subject.len();
     let mut outcome = Outcome {
         rc,
         code_id: re.id(),
         mark: None,
-        options: original_options,
+        options,
         subject,
         start_offset,
         startchar: 0,
@@ -338,7 +445,6 @@ pub(super) fn run<U: CodeUnit, D: Frames + Results<U>>(
             };
             outcome.startchar = start;
             outcome.used = Some(used);
-            let captures = frames.ready().get(..plan.ovec_len).unwrap_or_default();
             for (to, from) in ovector.iter().skip(2).zip(captures) {
                 to.set(from.whole());
             }
@@ -354,7 +460,5 @@ pub(super) fn run<U: CodeUnit, D: Frames + Results<U>>(
     } else if rc == MATCH_NOMATCH {
         outcome.rc = PCRE2_ERROR_NOMATCH;
     }
-    data.put(frames, size);
-    data.set(&outcome);
-    Some(outcome.rc)
+    outcome
 }

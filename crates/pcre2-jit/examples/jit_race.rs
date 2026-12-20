@@ -7,6 +7,9 @@
 //! The environment variable `CORE` pins the process to one logical core.
 //! Each line gives the best time in microseconds. The first table is the
 //! time of the matches, the second one the time of the compilation.
+//! With the environment variable `TRACE` set, each line gives instead the
+//! instructions of one search, counted by single steps, so that the numbers
+//! do not depend on the load of the machine.
 
 #[cfg(windows)]
 fn main() {
@@ -75,6 +78,7 @@ mod windows {
         data_free: Free,
         ovector: Ovector,
         matcher: Match,
+        base: usize,
         /// A match context with a stack for the native code. The 32 KiB
         /// that it has by default are too few for some cases.
         context: *mut c_void,
@@ -123,6 +127,7 @@ mod windows {
                     "pcre2_get_ovector_pointer_8",
                 )),
                 matcher: std::mem::transmute::<*mut c_void, Match>(symbol("pcre2_match_8")),
+                base: module as usize,
             }
         }
     }
@@ -240,6 +245,125 @@ mod windows {
         (count, ends)
     }
 
+    mod steps {
+        use std::ffi::c_void;
+        use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering::Relaxed};
+
+        extern "system" {
+            fn AddVectoredExceptionHandler(
+                first: u32,
+                handler: unsafe extern "system" fn(*mut Pointers) -> i32,
+            ) -> *mut c_void;
+            fn GetModuleHandleA(name: *const i8) -> *mut c_void;
+        }
+
+        #[repr(C)]
+        pub struct Pointers {
+            record: *const u32,
+            context: *mut u8,
+        }
+
+        const SINGLE_STEP: u32 = 0x8000_0004;
+        const RIP: usize = 0xF8;
+        const EFLAGS: usize = 0x44;
+        const TRAP: u32 = 0x100;
+
+        static ON: AtomicBool = AtomicBool::new(false);
+        /// The native code, the program and the library.
+        static BASE: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
+        static SIZE: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
+        static COUNTS: [AtomicPtr<u32>; 3] = [const { AtomicPtr::new(std::ptr::null_mut()) }; 3];
+        static TOTAL: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+        unsafe extern "system" fn step(info: *mut Pointers) -> i32 {
+            let (record, context) = ((*info).record, (*info).context);
+            if *record != SINGLE_STEP {
+                return 0;
+            }
+            if !ON.load(Relaxed) {
+                return -1;
+            }
+            let rip = (context.add(RIP) as *const u64).read_unaligned() as usize;
+            let mut place = 3;
+            for k in 0..3 {
+                let offset = rip.wrapping_sub(BASE[k].load(Relaxed));
+                if offset < SIZE[k].load(Relaxed) {
+                    *COUNTS[k].load(Relaxed).add(offset) += 1;
+                    place = k;
+                    break;
+                }
+            }
+            TOTAL[place].fetch_add(1, Relaxed);
+            let flags = context.add(EFLAGS) as *mut u32;
+            flags.write_unaligned(flags.read_unaligned() | TRAP);
+            -1
+        }
+
+        #[inline(never)]
+        fn start() {
+            ON.store(true, Relaxed);
+            unsafe {
+                std::arch::asm!("pushfq", "or dword ptr [rsp], 0x100", "popfq");
+            }
+        }
+
+        fn image(base: usize) -> usize {
+            unsafe {
+                let pe = ((base + 0x3C) as *const u32).read_unaligned() as usize;
+                ((base + pe + 24 + 56) as *const u32).read_unaligned() as usize
+            }
+        }
+
+        pub struct Counted {
+            pub total: [u64; 4],
+        }
+
+        /// Counts the instructions of `call` in the native code at `code`,
+        /// in this program, in the library at `library` and elsewhere.
+        pub fn count(code: (usize, usize), library: usize, call: impl FnOnce()) -> Counted {
+            static INSTALLED: AtomicBool = AtomicBool::new(false);
+            let exe = unsafe { GetModuleHandleA(std::ptr::null()) } as usize;
+            let places = [code, (exe, image(exe)), (library, image(library))];
+            let mut counts = places.map(|(_, size)| vec![0u32; size]);
+            for k in 0..3 {
+                BASE[k].store(places[k].0, Relaxed);
+                SIZE[k].store(places[k].1, Relaxed);
+                COUNTS[k].store(counts[k].as_mut_ptr(), Relaxed);
+            }
+            for t in &TOTAL {
+                t.store(0, Relaxed);
+            }
+            if !INSTALLED.swap(true, Relaxed) {
+                unsafe {
+                    AddVectoredExceptionHandler(1, step);
+                }
+            }
+            start();
+            call();
+            ON.store(false, Relaxed);
+            Counted {
+                total: [0, 1, 2, 3].map(|k| TOTAL[k].load(Relaxed)),
+            }
+        }
+    }
+
+    /// The instructions of one call of each.
+    fn count<const N: usize>(library: usize, runs: &mut [&mut dyn FnMut(); N]) -> [f64; N] {
+        runs.each_mut().map(|run| {
+            run();
+            let counted = steps::count((0, 0), library, run);
+            counted.total.iter().sum::<u64>() as f64
+        })
+    }
+
+    fn count_all(_: f64, library: usize, runs: &mut [&mut dyn FnMut(); 4]) -> [f64; 4] {
+        count(library, runs)
+    }
+
+    fn race_all(seconds: f64, _: usize, runs: &mut [&mut dyn FnMut(); 4]) -> [f64; 4] {
+        race(seconds, runs)
+    }
+
     /// The best time of a call of each, in microseconds, measured in turn.
     fn race<const N: usize>(seconds: f64, runs: &mut [&mut dyn FnMut(); N]) -> [f64; N] {
         let mut best = [f64::MAX; N];
@@ -350,6 +474,7 @@ mod windows {
             .into_iter()
             .filter(|case| case.name.contains(filter))
             .collect();
+        let trace = std::env::var_os("TRACE").is_some();
         let head = "port   port jit   original  orig. jit   gain   jit/jit";
         println!("{:15}       {head}", "matches");
         for case in &cases {
@@ -375,8 +500,10 @@ mod windows {
                 "{found:?} on {}",
                 case.name
             );
-            let times = race(
+            let measure = if trace { count_all } else { race_all };
+            let times = measure(
                 seconds,
+                library.base,
                 &mut [
                     &mut || {
                         black_box(search(all, len, |at| interpreted.find(subject, at, NO_JIT)));
@@ -393,6 +520,9 @@ mod windows {
                 ],
             );
             line(case.name, times);
+        }
+        if trace {
+            return;
         }
         println!("\n{:15}       {head}", "compilation");
         for case in &cases {

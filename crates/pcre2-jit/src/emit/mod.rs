@@ -151,6 +151,9 @@ struct Emitter<'p, 'f> {
     /// and those whose body is still to make.
     outer_blocks: HashMap<u32, Block>,
     outer_pending: Vec<(u32, Block)>,
+    /// The end of the furthest field of the `Ctx` that the code reads or
+    /// writes after its entry.
+    reach: i32,
 }
 
 /// The function of a try of `prog`, or `None` when it is too large.
@@ -228,6 +231,7 @@ pub(crate) fn function(isa: &OwnedTargetIsa, prog: &Program, newline: Newline) -
         backoffs: HashMap::new(),
         outer_blocks: HashMap::new(),
         outer_pending: Vec::new(),
+        reach: 0,
     };
     em.entry()?;
     for i in 0..insts.len() {
@@ -259,12 +263,14 @@ impl Emitter<'_, '_> {
     }
 
     fn ctx_load(&mut self, at: i32) -> Value {
+        self.reach = self.reach.max(at + 8);
         self.b
             .ins()
             .load(I64, MemFlagsData::trusted(), self.e.ctx, at)
     }
 
     fn ctx_store(&mut self, value: Value, at: i32) {
+        self.reach = self.reach.max(at + 8);
         self.b
             .ins()
             .store(MemFlagsData::trusted(), value, self.e.ctx, at);

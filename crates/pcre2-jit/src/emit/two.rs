@@ -18,7 +18,7 @@ use pcre2_oxide::raw::internal::{
 };
 
 use super::{Emitter, Entry, Newline, Place, Vars, NEAR_STARTS};
-use crate::call::{off, Needs, BAIL, F_EMPTY_FAILS, F_END_ANCHORED, ROOM};
+use crate::call::{off, Needs, BAIL, CALL_BYTES, F_EMPTY_FAILS, F_END_ANCHORED, ROOM};
 
 const MAX_INSTS: usize = 80;
 /// The starts that the wide search looks at one by one first.
@@ -164,6 +164,7 @@ pub(crate) fn second(
         backoffs: HashMap::new(),
         outer_blocks: HashMap::new(),
         outer_pending: Vec::new(),
+        reach: 0,
     };
     let mut two = Two {
         em,
@@ -207,6 +208,7 @@ pub(crate) fn second(
         reserve,
         depth: two.most,
         iteration: two.iteration,
+        stackless: !two.pushed && !two.room_used && two.em.reach <= CALL_BYTES,
     };
     two.em.b.seal_all_blocks();
     two.em.b.finalize(isa.frontend_config());

@@ -30,6 +30,10 @@ pub const NATIVE_MATCH: i32 = super::engine::MATCH_MATCH;
 /// The result of a try that failed.
 pub const NATIVE_NOMATCH: i32 = super::engine::MATCH_NOMATCH;
 
+/// The result of tries that leave the match to the interpreter, which
+/// takes it from its beginning.
+pub const NATIVE_BAIL: i32 = i32::MIN;
+
 /// Native code of a pattern. A pattern stays shareable between threads and
 /// safe across a panic with it, as it is without.
 pub trait Native: Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSafe {
@@ -47,6 +51,21 @@ pub trait Native: Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSa
     fn short_only(&self) -> bool {
         false
     }
+
+    /// The most backtracking points that a try of the code has at once,
+    /// when the code needs no stack of its own and runs by `quick()`.
+    fn stackless(&self) -> Option<usize> {
+        None
+    }
+
+    /// The tries of `attempt()` for code that needs no stack, with all
+    /// that they read in `call`. Returns `NATIVE_MATCH` with the end of the
+    /// match and the captures in `call`, `NATIVE_NOMATCH`, `NATIVE_BAIL`,
+    /// or a negative error code.
+    fn quick(&self, call: &mut Call<'_>) -> i32 {
+        let _ = call;
+        NATIVE_BAIL
+    }
 }
 
 /// Native code with what it takes from its pattern.
@@ -54,6 +73,7 @@ pub struct NativeCode {
     fit: Fit,
     skips_runs: bool,
     short_only: bool,
+    stackless: Option<usize>,
     /// The plan of the direct way, which the pattern gives it.
     direct: Option<Direct>,
     native: Box<dyn Native>,
@@ -66,6 +86,7 @@ impl NativeCode {
             fit: program.fit(),
             skips_runs: program.skips_runs(),
             short_only: native.short_only(),
+            stackless: native.stackless(),
             direct: None,
             native,
         }
@@ -86,6 +107,18 @@ impl NativeCode {
     #[inline]
     pub(crate) fn attempt(&self, at: &mut Attempt<'_>) -> i32 {
         self.native.attempt(at)
+    }
+
+    /// The most points of a try of code that runs by `quick()`.
+    #[inline]
+    pub(crate) fn stackless(&self) -> Option<usize> {
+        self.stackless
+    }
+
+    /// Tries of code that needs no stack.
+    #[inline]
+    pub(crate) fn quick(&self, call: &mut Call<'_>) -> i32 {
+        self.native.quick(call)
     }
 
     /// Whether the native code still fits the pattern.
@@ -169,6 +202,174 @@ pub struct Attempt<'a> {
     pub base: usize,
     /// The buffer of the frames.
     pub frames: &'a mut dyn FrameStack,
+}
+
+/// What tries of native code that needs no stack read and write. Each
+/// field is a word, in the order of the start of the structure that the
+/// native code reads, `CALL_FIELDS`. The pointers come from the slices
+/// that `new()` takes, and the fields stay closed, so that the code can
+/// trust them.
+#[repr(C)]
+pub struct Call<'a> {
+    subject: *const u8,
+    len: usize,
+    true_end: usize,
+    start: usize,
+    last_start: usize,
+    start_offset: usize,
+    tables: *const u8,
+    classes: *const u8,
+    buf: *mut Word,
+    base: usize,
+    match_limit: u64,
+    depth_limit: u64,
+    flags: u64,
+    end: usize,
+    start_used: usize,
+    last_used: usize,
+    stack: usize,
+    stack_end: usize,
+    life: std::marker::PhantomData<&'a mut [Word]>,
+}
+
+/// The offsets of the fields of `Call`, for the code generator to check
+/// against its own structure.
+pub const CALL_FIELDS: [usize; 18] = {
+    use std::mem::offset_of;
+    type C = Call<'static>;
+    [
+        offset_of!(C, subject),
+        offset_of!(C, len),
+        offset_of!(C, true_end),
+        offset_of!(C, start),
+        offset_of!(C, last_start),
+        offset_of!(C, start_offset),
+        offset_of!(C, tables),
+        offset_of!(C, classes),
+        offset_of!(C, buf),
+        offset_of!(C, base),
+        offset_of!(C, match_limit),
+        offset_of!(C, depth_limit),
+        offset_of!(C, flags),
+        offset_of!(C, end),
+        offset_of!(C, start_used),
+        offset_of!(C, last_used),
+        offset_of!(C, stack),
+        offset_of!(C, stack_end),
+    ]
+};
+
+impl<'a> Call<'a> {
+    /// The call for a match in `subject` with the captures in `captures`.
+    pub(crate) fn new(
+        subject: &'a [u8],
+        start_offset: usize,
+        tables: &'a [u8; TABLES_LENGTH],
+        captures: &'a mut [Word],
+    ) -> Call<'a> {
+        Call {
+            subject: subject.as_ptr(),
+            len: subject.len(),
+            true_end: subject.len(),
+            start: start_offset,
+            last_start: start_offset,
+            start_offset,
+            tables: tables.as_ptr(),
+            classes: std::ptr::null(),
+            buf: captures.as_mut_ptr(),
+            base: captures.len(),
+            match_limit: 0,
+            depth_limit: 0,
+            flags: 0,
+            end: start_offset,
+            start_used: start_offset,
+            last_used: start_offset,
+            stack: 0,
+            stack_end: 0,
+            life: std::marker::PhantomData,
+        }
+    }
+
+    /// Sets the starts of the next tries, the options of the match and of
+    /// the pattern, and the lower of the match limit and the depth limit.
+    #[inline]
+    pub(crate) fn begin(
+        &mut self,
+        start: usize,
+        last_start: usize,
+        options: (u32, u32),
+        limit: u32,
+    ) {
+        self.start = start;
+        self.last_start = last_start;
+        self.flags = u64::from(options.0) | u64::from(options.1) << 32;
+        self.match_limit = u64::from(limit);
+    }
+
+    /// The end of the match, and the earliest and the furthest positions
+    /// that the try looked at.
+    #[inline]
+    pub(crate) fn ends(&self) -> (usize, usize, usize) {
+        (self.end, self.start_used, self.last_used)
+    }
+
+    /// The first start of the tries, and after them the last start that is
+    /// done with.
+    #[inline]
+    pub fn start(&self) -> usize {
+        self.start
+    }
+
+    /// The last start that the tries may take.
+    #[inline]
+    pub fn last_start(&self) -> usize {
+        self.last_start
+    }
+
+    /// The length of the subject.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether the subject is empty.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The start offset of the match.
+    #[inline]
+    pub fn start_offset(&self) -> usize {
+        self.start_offset
+    }
+
+    /// The options of the match and of the pattern, as `begin()` set them.
+    #[inline]
+    pub fn options(&self) -> (u32, u32) {
+        (self.flags as u32, (self.flags >> 32) as u32)
+    }
+
+    /// The lower of the match limit and the depth limit, as `begin()` set it.
+    #[inline]
+    pub fn limit(&self) -> u64 {
+        self.match_limit
+    }
+
+    /// Gives the native code what it reads besides: its own data, its
+    /// own bits of the options and its own limit.
+    #[inline]
+    pub fn prepare(&mut self, classes: *const u8, flags: u64, limit: u64) {
+        self.classes = classes;
+        self.flags = flags;
+        self.match_limit = limit;
+    }
+
+    /// The pointer that the native code takes.
+    #[inline]
+    pub fn as_mut_ptr(&mut self) -> *mut std::ffi::c_void {
+        std::ptr::from_mut(self).cast()
+    }
 }
 
 /// The buffer of the frames, for the points of the native code.

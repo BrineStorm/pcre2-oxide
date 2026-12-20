@@ -8,7 +8,7 @@ use std::ffi::c_void;
 use std::mem::offset_of;
 use std::ptr;
 
-use pcre2_oxide::raw::internal::{Attempt, Native, NATIVE_MATCH};
+use pcre2_oxide::raw::internal::{Attempt, Call, Native, CALL_FIELDS, NATIVE_BAIL, NATIVE_MATCH};
 use pcre2_oxide::raw::{
     PCRE2_DOLLAR_ENDONLY, PCRE2_ENDANCHORED, PCRE2_ERROR_INTERNAL, PCRE2_NOTBOL, PCRE2_NOTEMPTY,
     PCRE2_NOTEMPTY_ATSTART, PCRE2_NOTEOL,
@@ -20,7 +20,7 @@ use crate::exec::ExecMemory;
 
 /// The code of the second scheme turns back, and the match runs in the
 /// interpreter.
-pub(crate) const BAIL: i32 = i32::MIN;
+pub(crate) const BAIL: i32 = NATIVE_BAIL;
 /// The code of the second scheme needs a longer stack.
 pub(crate) const ROOM: i32 = i32::MIN + 1;
 
@@ -46,7 +46,9 @@ pub(crate) type Room = extern "C" fn(*mut Ctx, usize, usize) -> i32;
 
 /// What a call passes to the native code, and the state of its try that the
 /// code rarely needs, which leaves the registers to the rest. Every field is a word, so the
-/// offsets are the same on every target.
+/// offsets are the same on every target. The fields up to `stack_end` are
+/// those of a `Call`, in its order, which is all that code without a stack
+/// reads and writes.
 #[repr(C)]
 pub(crate) struct Ctx {
     /// The subject up to its end, which a scan of a substring may put
@@ -65,26 +67,32 @@ pub(crate) struct Ctx {
     /// The bitmaps of the classes, 32 bytes each, and after them the one of
     /// the first code units.
     pub classes: *const u8,
-    /// The buffer of the frames and its ready words. The code reads both
-    /// again after each call of `room`.
+    /// The buffer of the frames. The code reads it again after each call
+    /// of `room`.
     pub buf: *mut u64,
-    pub cap: usize,
-    /// The depth of points at which the next one calls `room`, the lower
-    /// of the depth of growth and the depth limit.
-    pub hot_limit: usize,
     /// The words of the captures at the start of the buffer.
     pub base: usize,
     pub match_limit: u64,
     pub depth_limit: u64,
     /// The `F_` bits.
     pub flags: u64,
+    /// The end of a match.
+    pub end: usize,
+    /// The earliest and the furthest positions that the try looked at.
+    pub start_used: usize,
+    pub last_used: usize,
+    /// The stack of the second scheme and its end.
+    pub stack: usize,
+    pub stack_end: usize,
+    /// The ready words of the buffer, which the code reads again after
+    /// each call of `room`.
+    pub cap: usize,
+    /// The depth of points at which the next one calls `room`, the lower
+    /// of the depth of growth and the depth limit.
+    pub hot_limit: usize,
     /// The frames counted against the match limit.
     pub calls: u64,
-    /// The furthest and the earliest positions that the try looked at.
-    pub last_used: usize,
-    pub start_used: usize,
-    /// The end of a match and the words of its captures that are set.
-    pub end: usize,
+    /// The words of the captures of a match that are set.
     pub otop: usize,
     /// The points on the buffer.
     pub depth: usize,
@@ -97,10 +105,39 @@ pub(crate) struct Ctx {
     pub room: Room,
     /// The `Attempt` of the try, for `room`.
     pub attempt: *mut c_void,
-    /// The stack of the second scheme and its end.
-    pub stack: usize,
-    pub stack_end: usize,
 }
+
+/// The bytes of the fields that code without a stack reads and writes.
+pub(crate) const CALL_BYTES: i32 = (CALL_FIELDS[CALL_FIELDS.len() - 1] + 8) as i32;
+
+// The native code reads a `Call` as the start of a `Ctx`.
+const _: () = {
+    let ctx = [
+        offset_of!(Ctx, subject),
+        offset_of!(Ctx, len),
+        offset_of!(Ctx, true_end),
+        offset_of!(Ctx, start),
+        offset_of!(Ctx, last_start),
+        offset_of!(Ctx, start_offset),
+        offset_of!(Ctx, tables),
+        offset_of!(Ctx, classes),
+        offset_of!(Ctx, buf),
+        offset_of!(Ctx, base),
+        offset_of!(Ctx, match_limit),
+        offset_of!(Ctx, depth_limit),
+        offset_of!(Ctx, flags),
+        offset_of!(Ctx, end),
+        offset_of!(Ctx, start_used),
+        offset_of!(Ctx, last_used),
+        offset_of!(Ctx, stack),
+        offset_of!(Ctx, stack_end),
+    ];
+    let mut k = 0;
+    while k < ctx.len() {
+        assert!(ctx[k] == CALL_FIELDS[k] && ctx[k] == 8 * k);
+        k += 1;
+    }
+};
 
 /// The offsets of the fields of `Ctx` for the code generator.
 pub(crate) mod off {
@@ -152,6 +189,9 @@ pub(crate) struct Needs {
     /// The most frames of a finished iteration and the least words that it
     /// leaves on the stack, for the group with the most frames to a word.
     pub iteration: (usize, usize),
+    /// Whether the code pushes nothing and reads and writes only the fields
+    /// of a `Call`, so that it runs by `quick()`.
+    pub stackless: bool,
 }
 
 /// The native code of a pattern and the data that it reads.
@@ -276,15 +316,21 @@ impl JitCode {
 
 /// The `F_` bits of a match.
 fn flags(at: &Attempt<'_>) -> u64 {
-    let empty_fails = at.moptions & PCRE2_NOTEMPTY != 0
-        || (at.moptions & PCRE2_NOTEMPTY_ATSTART != 0 && at.start == at.start_offset);
+    bits(at.moptions, at.poptions, at.start == at.start_offset)
+}
+
+/// The `F_` bits of the options of a match and of its pattern, for a try
+/// at the start offset or after it.
+fn bits(moptions: u32, poptions: u32, at_offset: bool) -> u64 {
+    let empty_fails =
+        moptions & PCRE2_NOTEMPTY != 0 || (moptions & PCRE2_NOTEMPTY_ATSTART != 0 && at_offset);
     let bits = [
-        (at.moptions & PCRE2_NOTBOL != 0, F_NOTBOL),
-        (at.moptions & PCRE2_NOTEOL != 0, F_NOTEOL),
-        (at.poptions & PCRE2_DOLLAR_ENDONLY != 0, F_DOLLAR_ENDONLY),
+        (moptions & PCRE2_NOTBOL != 0, F_NOTBOL),
+        (moptions & PCRE2_NOTEOL != 0, F_NOTEOL),
+        (poptions & PCRE2_DOLLAR_ENDONLY != 0, F_DOLLAR_ENDONLY),
         (empty_fails, F_EMPTY_FAILS),
         (
-            (at.moptions | at.poptions) & PCRE2_ENDANCHORED != 0,
+            (moptions | poptions) & PCRE2_ENDANCHORED != 0,
             F_END_ANCHORED,
         ),
     ];
@@ -294,6 +340,45 @@ fn flags(at: &Attempt<'_>) -> u64 {
 impl Native for JitCode {
     fn short_only(&self) -> bool {
         self.second.is_some()
+    }
+
+    fn stackless(&self) -> Option<usize> {
+        self.second
+            .as_ref()
+            .and_then(|needs| needs.stackless.then_some(needs.depth))
+    }
+
+    fn quick(&self, call: &mut Call<'_>) -> i32 {
+        let Some(needs) = self.second.as_ref().filter(|needs| needs.stackless) else {
+            return BAIL;
+        };
+        // The code tries starts up to the last one without checks of its
+        // own in release builds.
+        if call.start() > call.last_start() || call.last_start() > call.len() {
+            return PCRE2_ERROR_INTERNAL;
+        }
+        // Any limit turns back, as in `attempt2()`.
+        let limit = call.limit();
+        if limit <= u64::from(needs.spare) {
+            return BAIL;
+        }
+        let (moptions, poptions) = call.options();
+        let flags = bits(moptions, poptions, call.start() == call.start_offset());
+        call.prepare(
+            self.classes.as_ptr().cast(),
+            flags,
+            limit - u64::from(needs.spare) - 1,
+        );
+        // SAFETY: the memory has the code of such a function, as `new`
+        // requires.
+        let entry: unsafe extern "C" fn(*mut Ctx) -> i32 =
+            unsafe { std::mem::transmute(self.mem.addr()) };
+        // SAFETY: code without a stack reads and writes only the fields of
+        // a `Call`, the start of a `Ctx`, as the emitter checked. Their
+        // pointers are those of the slices that made the `Call`, with
+        // their lengths, and of the classes of this code. The starts are
+        // checked above.
+        unsafe { entry(call.as_mut_ptr().cast()) }
     }
 
     fn attempt(&self, at: &mut Attempt<'_>) -> i32 {
