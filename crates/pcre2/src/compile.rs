@@ -46,7 +46,7 @@ use crate::internal::{
 };
 use crate::memory::{Block, Heap, Memory};
 use crate::newline::Newline;
-use crate::r#match::native::NativeCode;
+use crate::r#match::native::{Hot, NativeCode};
 use crate::reader;
 use crate::tables::{Tables, DEFAULT_TABLES};
 use crate::ucd::ucd_othercase;
@@ -204,6 +204,8 @@ pub struct Code<U: CodeUnit = u8, M: Memory = Heap> {
     /// The native code of the pattern, which a match runs in place of the
     /// engine of the frames where it covers the match.
     native: OnceLock<NativeCode>,
+    /// The native code that the pattern gets once it is hot.
+    hot: OnceLock<Hot<U>>,
 }
 
 // A pattern in the memory of Rust can go to another thread and be shared
@@ -320,6 +322,7 @@ impl<U: CodeUnit, M: Memory> Code<U, M> {
             memory: memory.clone(),
             layout,
             native: OnceLock::new(),
+            hot: OnceLock::new(),
         })
     }
 
@@ -354,6 +357,7 @@ impl<U: CodeUnit, M: Memory> Code<U, M> {
             memory: self.memory.clone(),
             layout: self.layout,
             native: OnceLock::new(),
+            hot: OnceLock::new(),
         })
     }
 
@@ -387,6 +391,30 @@ impl<U: CodeUnit, M: Memory> Code<U, M> {
         }
         native.plan(re);
         self.native.set(native).is_ok()
+    }
+
+    /// Promises the pattern native code from `make` for when its searches
+    /// have looked at `HOT_TEXT` code units. A copy has no promise. Returns
+    /// whether the pattern has this promise.
+    #[doc(hidden)]
+    pub fn set_hot(&self, make: fn(RealCode<'_, U>) -> Option<NativeCode>) -> bool {
+        self.hot.set(Hot::new(make)).is_ok()
+    }
+
+    /// Counts a search of `len` code units and gives the pattern the code
+    /// that it was promised once it is hot. Out of line, as even the check
+    /// for a promise inlined into the matcher slows down its loops. A call
+    /// costs a search about 16 instructions.
+    #[inline(never)]
+    fn warm(&self, len: usize) -> Option<&NativeCode> {
+        let hot = self.hot.get()?;
+        if !hot.add(len) {
+            return None;
+        }
+        if let Some(native) = hot.make(self.real_code()) {
+            self.set_native(native);
+        }
+        self.native.get()
     }
 
     /// Whether the pattern has native code.
@@ -488,6 +516,7 @@ impl<U: CodeUnit> Code<U> {
             memory: Heap,
             layout,
             native: OnceLock::new(),
+            hot: OnceLock::new(),
         }
     }
 }
@@ -642,6 +671,14 @@ pub trait Compiled<U: CodeUnit> {
     fn native(&self) -> Option<&NativeCode> {
         None
     }
+
+    /// Counts a search of `len` code units of a pattern without native
+    /// code. Gives the code that it was promised once it is hot.
+    #[doc(hidden)]
+    #[inline]
+    fn warm(&self, _len: usize) -> Option<&NativeCode> {
+        None
+    }
 }
 
 impl<U: CodeUnit, M: Memory> Compiled<U> for Code<U, M> {
@@ -653,6 +690,11 @@ impl<U: CodeUnit, M: Memory> Compiled<U> for Code<U, M> {
     #[inline]
     fn native(&self) -> Option<&NativeCode> {
         self.native.get()
+    }
+
+    #[inline]
+    fn warm(&self, len: usize) -> Option<&NativeCode> {
+        Code::warm(self, len)
     }
 }
 
@@ -675,6 +717,11 @@ macro_rules! compiled_through {
             #[inline]
             fn native(&self) -> Option<&NativeCode> {
                 (**self).native()
+            }
+
+            #[inline]
+            fn warm(&self, len: usize) -> Option<&NativeCode> {
+                (**self).warm(len)
             }
         }
     )*};

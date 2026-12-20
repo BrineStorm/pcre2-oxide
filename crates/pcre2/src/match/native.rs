@@ -34,6 +34,47 @@ pub const NATIVE_NOMATCH: i32 = super::engine::MATCH_NOMATCH;
 /// takes it from its beginning.
 pub const NATIVE_BAIL: i32 = i32::MIN;
 
+/// The text, in code units, that the searches of a pattern look at before
+/// it gets native code that it was promised. Native code costs about as
+/// much time to make as the interpreter takes for this much text, so a
+/// pattern that sees less of it is faster without.
+pub const HOT_TEXT: usize = 64 * 1024;
+
+/// Native code that a pattern gets once its searches have looked at
+/// `HOT_TEXT` code units.
+pub struct Hot<U: CodeUnit> {
+    make: fn(RealCode<'_, U>) -> Option<NativeCode>,
+    seen: std::sync::atomic::AtomicUsize,
+}
+
+impl<U: CodeUnit> Hot<U> {
+    pub(crate) fn new(make: fn(RealCode<'_, U>) -> Option<NativeCode>) -> Hot<U> {
+        Hot {
+            make,
+            seen: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// Counts a search of `len` code units. True for the one search that
+    /// makes the pattern hot, also when other threads count at once. A
+    /// pattern that is past it, also for code that failed, pays one read.
+    #[inline]
+    pub(crate) fn add(&self, len: usize) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.seen.load(Relaxed) >= HOT_TEXT {
+            return false;
+        }
+        let len = len.min(HOT_TEXT);
+        let before = self.seen.fetch_add(len, Relaxed);
+        before < HOT_TEXT && before + len >= HOT_TEXT
+    }
+
+    /// The native code for `re`.
+    pub(crate) fn make(&self, re: RealCode<'_, U>) -> Option<NativeCode> {
+        (self.make)(re)
+    }
+}
+
 /// Native code of a pattern. A pattern stays shareable between threads and
 /// safe across a panic with it, as it is without.
 pub trait Native: Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSafe {

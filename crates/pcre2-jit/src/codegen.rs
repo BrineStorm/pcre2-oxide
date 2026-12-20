@@ -8,9 +8,7 @@ use cranelift_codegen::ir::Function;
 use cranelift_codegen::isa::OwnedTargetIsa;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_codegen::Context;
-use pcre2_oxide::raw::internal::{FirstUnits, NativeCode, Program};
-use pcre2_oxide::raw::memory::Memory;
-use pcre2_oxide::raw::Code;
+use pcre2_oxide::raw::internal::{FirstUnits, NativeCode, Program, RealCode};
 
 use crate::call::JitCode;
 use crate::emit::{self, Newline};
@@ -62,14 +60,14 @@ pub(crate) fn assemble(isa: &OwnedTargetIsa, func: Function) -> Result<ExecMemor
     ExecMemory::new(&bytes).ok_or(JitError::Memory)
 }
 
-/// Gives `code` the native code of `program`. A program with an
+/// The native code of `program`, made from `re`. A program with an
 /// instruction that the emitter does not cover stays on the interpreter.
 #[allow(unsafe_code)]
-pub(crate) fn compile<M: Memory>(code: &Code<u8, M>, program: &Program) -> Result<(), JitError> {
+pub(crate) fn compile(re: RealCode<'_, u8>, program: &Program) -> Result<NativeCode, JitError> {
     let isa = isa().ok_or(JitError::Unsupported)?;
-    let convention = u32::from(code.real_code().header.newline_convention);
+    let convention = u32::from(re.header.newline_convention);
     let newline = Newline::of_convention(convention).ok_or(JitError::Unsupported)?;
-    let tables = &code.real_code().tables[..];
+    let tables = &re.tables[..];
     let (func, second) = match emit::second(isa, program, newline, tables) {
         Some(two) => (two.func, Some(two.needs)),
         None => {
@@ -87,10 +85,7 @@ pub(crate) fn compile<M: Memory>(code: &Code<u8, M>, program: &Program) -> Resul
     // map of the first code units and those of the runs after them are the
     // maps of the code.
     let native = unsafe { JitCode::new(mem, maps.into(), second) };
-    // Another thread may have given the pattern its code first, which is
-    // as good as this one.
-    code.set_native(NativeCode::new(program, Box::new(native)));
-    Ok(())
+    Ok(NativeCode::new(program, Box::new(native)))
 }
 
 #[cfg(test)]

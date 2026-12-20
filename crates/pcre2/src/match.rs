@@ -329,7 +329,9 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     let re = code.real_code();
     // A plain match with native code takes the direct way, and goes on
     // here when that way gives it back.
-    if let Some(native) = code.native().or(prepared.and_then(|p| p.native)) {
+    let native = code.native().or(prepared.and_then(|p| p.native));
+    let native = native.or_else(|| code.warm(subject.len().saturating_sub(start_offset)));
+    if let Some(native) = native {
         if let Some(plan) = native.direct() {
             let way = direct::run(
                 &re,
