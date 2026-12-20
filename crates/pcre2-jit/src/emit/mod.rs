@@ -142,6 +142,9 @@ struct Emitter<'p, 'f> {
     resumes: Vec<(Resume, Block)>,
     numbers: HashMap<Resume, usize>,
     room: SigRef,
+    /// The blocks that give back the characters of a greedy repeat, by
+    /// its instruction.
+    backoffs: HashMap<u32, Block>,
 }
 
 /// The function of a try of `prog`, or `None` when it is too large.
@@ -216,6 +219,7 @@ pub(crate) fn function(isa: &OwnedTargetIsa, prog: &Program, newline: Newline) -
         resumes: Vec::new(),
         numbers: HashMap::new(),
         room,
+        backoffs: HashMap::new(),
     };
     em.entry()?;
     for i in 0..insts.len() {

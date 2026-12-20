@@ -375,6 +375,8 @@ fn long_subjects_grow_the_buffer_as_in_the_interpreter() {
         "((a)(b))*x",
         "(?:(a)(b)?)+?x",
         "(a|b)*+y",
+        "(?:a.?b)*x",
+        "(?:a.{0,3}b)*x",
     ] {
         let Some(code) = try_code(pattern.as_bytes(), 0, 2) else {
             continue;

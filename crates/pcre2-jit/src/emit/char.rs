@@ -49,7 +49,7 @@ impl Newline {
 
 /// The positions after a failed test of an item that the original has
 /// passed when it fails, which `RRETURN` notes as the last one used.
-fn advance_one(item: Item) -> i64 {
+pub(super) fn advance_one(item: Item) -> i64 {
     i64::from(matches!(
         item,
         Item::Char(_) | Item::Not(_) | Item::NotI(_) | Item::Ctype(..) | Item::Class(_)

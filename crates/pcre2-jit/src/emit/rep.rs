@@ -11,6 +11,7 @@ use cranelift_codegen::ir::types::I64;
 use cranelift_codegen::ir::{Block, BlockArg, InstBuilder, Value};
 use pcre2_oxide::raw::internal::{Inst, Item, RepMode, FCC_OFFSET};
 
+use super::char::advance_one;
 use super::{Emitter, Resume};
 
 /// The positions after a failed test in the least count of a repeat that
@@ -81,6 +82,18 @@ impl Emitter<'_, '_> {
             self.run(item, from, stop)?
         };
         self.set(self.v.eptr, eptr);
+        if mode == RepMode::Max {
+            if let Some(&Inst::One(after)) = self.prog.insts().get(i + 1) {
+                let block = self.b.create_block();
+                self.b.append_block_param(block, I64);
+                self.b.append_block_param(block, I64);
+                self.backoffs.insert(at, block);
+                self.b
+                    .ins()
+                    .jump(block, &[BlockArg::Value(eptr), BlockArg::Value(from)]);
+                return self.backoff(block, at, after, next);
+            }
+        }
         match mode {
             RepMode::Max => {
                 let took = self.b.ins().icmp(IntCC::UnsignedGreaterThan, eptr, from);
@@ -185,6 +198,82 @@ impl Emitter<'_, '_> {
         Some(self.b.block_params(done)[0])
     }
 
+    /// The block `bo` that gives back the characters of the greedy repeat
+    /// at `at`, from the position down to the start of its run, its two
+    /// parameters, until the character `after` it passes. A position where
+    /// `after` fails costs what the frame that the original makes there and
+    /// leaves at once costs, `RMATCH` and `RRETURN`. A frame that needs
+    /// `room` or passes the match limit takes the general way, which makes
+    /// the point and stops where the original stops.
+    fn backoff(&mut self, bo: Block, at: u32, after: Item, next: Block) -> Option<()> {
+        let (miss, hit, test) = (
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+        );
+        self.b.append_block_param(miss, I64);
+        self.b.switch_to_block(bo);
+        let p = self.b.block_params(bo)[0];
+        let from = self.b.block_params(bo)[1];
+        let at_end = self
+            .b
+            .ins()
+            .icmp(IntCC::UnsignedGreaterThanOrEqual, p, self.e.len);
+        self.b
+            .ins()
+            .brif(at_end, miss, &[BlockArg::Value(p)], test, &[]);
+        self.b.switch_to_block(test);
+        let unit = self.unit(p);
+        let ok = self.test_one(after, unit, p)?;
+        let fold = self.b.ins().iadd_imm_s(p, advance_one(after));
+        self.b
+            .ins()
+            .brif(ok, hit, &[], miss, &[BlockArg::Value(fold)]);
+
+        self.b.switch_to_block(miss);
+        let fold = self.b.block_params(miss)[0];
+        let first = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, p, from);
+        self.fail_if(first, fold);
+        let depth = self.get(self.v.depth);
+        let depth = self.b.ins().iadd_imm_s(depth, 1);
+        let hot_limit = self.get(self.v.hot_limit);
+        let deep = self
+            .b
+            .ins()
+            .icmp(IntCC::UnsignedGreaterThanOrEqual, depth, hot_limit);
+        self.branch_if(deep, hit, &[]);
+        let calls = self.get(self.v.calls);
+        let over = self
+            .b
+            .ins()
+            .icmp(IntCC::UnsignedGreaterThanOrEqual, calls, self.e.match_limit);
+        self.branch_if(over, hit, &[]);
+        let calls = self.b.ins().iadd_imm_s(calls, 1);
+        self.set(self.v.calls, calls);
+        let last_used = self.get(self.v.last_used);
+        let last_used = self.b.ins().umax(last_used, fold);
+        self.set(self.v.last_used, last_used);
+        let lower = self.b.ins().iadd_imm_s(p, -1);
+        self.b
+            .ins()
+            .jump(bo, &[BlockArg::Value(lower), BlockArg::Value(from)]);
+
+        // The point at the position, as the repeat makes it without this
+        // block.
+        self.b.switch_to_block(hit);
+        self.set(self.v.eptr, p);
+        let took = self.b.ins().icmp(IntCC::UnsignedGreaterThan, p, from);
+        let (point, done) = (self.b.create_block(), self.b.create_block());
+        self.b.ins().brif(took, point, &[], done, &[]);
+        self.b.switch_to_block(point);
+        let group = self.get(self.v.group);
+        self.push(Resume::RepMax(at), p, from, group);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(done);
+        self.b.ins().jump(next, &[]);
+        Some(())
+    }
+
     /// The point of a repeat at `at` that backtracking reached, at the
     /// position `rec_eptr` with the word `rec_aux`.
     pub(super) fn rep_resumption(&mut self, resume: Resume) -> Option<()> {
@@ -224,6 +313,17 @@ impl Emitter<'_, '_> {
                 let count = self.b.ins().iadd_imm_s(aux, 1);
                 self.push(resume, eptr, count, group);
                 eptr
+            }
+            // One character back, in the block that gives the run back
+            // where the repeat has one.
+            Resume::RepMax(_) if self.backoffs.contains_key(&at) => {
+                let block = *self.backoffs.get(&at)?;
+                let eptr = self.b.ins().iadd_imm_s(e, -1);
+                self.set(self.v.group, group);
+                self.b
+                    .ins()
+                    .jump(block, &[BlockArg::Value(eptr), BlockArg::Value(aux)]);
+                return Some(());
             }
             // One character back, with a point for the next one while
             // the run has more.
