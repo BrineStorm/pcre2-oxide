@@ -41,12 +41,19 @@ pub trait Native: Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSa
     /// captures are unset at the start of a try, and a try that fails
     /// leaves them unset. The counters of `at` are those of its last try.
     fn attempt(&self, at: &mut Attempt<'_>) -> i32;
+
+    /// Whether the code runs only on the direct way, where it can turn
+    /// back to the interpreter.
+    fn short_only(&self) -> bool {
+        false
+    }
 }
 
 /// Native code with what it takes from its pattern.
 pub struct NativeCode {
     fit: Fit,
     skips_runs: bool,
+    short_only: bool,
     /// The plan of the direct way, which the pattern gives it.
     direct: Option<Direct>,
     native: Box<dyn Native>,
@@ -58,6 +65,7 @@ impl NativeCode {
         NativeCode {
             fit: program.fit(),
             skips_runs: program.skips_runs(),
+            short_only: native.short_only(),
             direct: None,
             native,
         }
@@ -92,6 +100,12 @@ impl NativeCode {
     #[inline]
     pub(crate) fn skips_runs(&self) -> bool {
         self.skips_runs
+    }
+
+    /// Whether the long way leaves the code to the interpreter.
+    #[inline]
+    pub(crate) fn short_only(&self) -> bool {
+        self.short_only
     }
 }
 

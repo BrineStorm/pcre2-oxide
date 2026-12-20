@@ -35,7 +35,7 @@ fn try_code(pattern: &[u8], options: u32, newline: u32) -> Option<Code> {
     }
 }
 
-/// The return code and the ovector of a match, with the text that the
+/// The return code and the ovector of a match, and the text that the
 /// match looked at, as `allusedtext` of pcre2test shows it.
 fn run(
     code: &Code,
@@ -43,17 +43,17 @@ fn run(
     offset: usize,
     options: u32,
     mc: &MatchContext,
-) -> (i32, String) {
+) -> (i32, String, (usize, usize)) {
     let mut data = MatchData::from_pattern(code);
     let rc = match_pattern(code, subject, offset, options, &mut data, Some(mc));
     let ov = data.ovector();
     let used = (data.leftchar(), data.rightchar());
     let text = if rc > 0 {
-        format!("{rc} {:?} used {used:?}", &ov[..2 * rc as usize])
+        format!("{rc} {:?}", &ov[..2 * rc as usize])
     } else {
         format!("{rc}")
     };
-    (rc, text)
+    (rc, text, used)
 }
 
 thread_local! {
@@ -77,10 +77,10 @@ fn same_in(
     what: &str,
 ) {
     let guarded = guard.fill(subject, false).unwrap();
-    let at_start = run(code, guarded, offset, options, mc).1;
+    let (_, at_start, start_used) = run(code, guarded, offset, options, mc);
     let guarded = guard.fill(subject, true).unwrap();
-    let (rc, native) = run(code, guarded, offset, options, mc);
-    let (_, interp) = run(code, subject, offset, options | PCRE2_NO_JIT, mc);
+    let (rc, native, used) = run(code, guarded, offset, options, mc);
+    let (_, interp, interp_used) = run(code, subject, offset, options | PCRE2_NO_JIT, mc);
     let case = format!(
         "{what} on {:?} at {offset} with {options:#x}",
         String::from_utf8_lossy(subject)
@@ -92,6 +92,13 @@ fn same_in(
     );
     assert_eq!(native, interp, "{case}");
     assert_eq!(at_start, interp, "{case}");
+    if rc > 0 {
+        assert_eq!(start_used, used, "{case}");
+        assert!(
+            crate::within(used, interp_used),
+            "{case} used {used:?} of {interp_used:?}"
+        );
+    }
 }
 
 const SUBJECTS: &[&[u8]] = &[
@@ -393,6 +400,74 @@ fn long_subjects_grow_the_buffer_as_in_the_interpreter() {
             let mut mc = MatchContext::new();
             mc.set_depth_limit(depth);
             same(&code, &subject, 0, 0, &mc, pattern);
+        }
+    }
+}
+
+#[test]
+fn one_match_data_keeps_its_buffer_and_its_answers_as_in_the_interpreter() {
+    // The buffer of frames stays in the match data, and the heap limit is
+    // checked only when it grows (`pcre2_match.c`, heap limit). So each
+    // match of native code leaves the buffer as the interpreter leaves it,
+    // and a later match with a low limit finds what the interpreter finds.
+    const DEEP: &[&str] = &[
+        r"(?:[a-c][a-c])+\d",
+        r"(\w)+\d",
+        r"^(\w)+x",
+        r"(?:a|b|c)+7",
+        r"(a|bc|b|c)+ ",
+        r"^(?:a+b?|c)+1",
+        r"((a|b)|(c))+x",
+        r"(?:(a)|(b)|(c))+",
+        r"^(?:\w\w?)+?x",
+        r"^(a|b|c)+?1",
+        r"^(?:(\w)(\w))*\w\d",
+        r"(?:\w{2}){2,}\d",
+    ];
+    // Nested groups need a fixed depth of frames that can pass the depth
+    // where the first buffer grows.
+    let nested: Vec<String> = [10, 20, 26, 30, 36]
+        .iter()
+        .map(|&n| format!("{}a{}", "(".repeat(n), ")".repeat(n)))
+        .collect();
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    for pattern in DEEP
+        .iter()
+        .copied()
+        .chain(nested.iter().map(String::as_str))
+    {
+        let Some(code) = try_code(pattern.as_bytes(), 0, 2) else {
+            continue;
+        };
+        let mut native = MatchData::from_pattern(&code);
+        let mut interp = MatchData::from_pattern(&code);
+        for _ in 0..16 {
+            // A new block of match data starts with a small buffer.
+            if rng.next().is_multiple_of(4) {
+                native = MatchData::new(1);
+                interp = MatchData::new(1);
+            }
+            let length = rng.next() % 600;
+            let mut subject: Vec<u8> = (0..length).map(|_| *rng.pick(b"abc")).collect();
+            if rng.next().is_multiple_of(2) {
+                subject.push(*rng.pick(b"17x "));
+            }
+            let mut mc = MatchContext::new();
+            if rng.next().is_multiple_of(2) {
+                mc.set_heap_limit((rng.next() % 100) as u32);
+            }
+            let a = match_pattern(&code, &subject, 0, 0, &mut native, Some(&mc));
+            let b = match_pattern(&code, &subject, 0, PCRE2_NO_JIT, &mut interp, Some(&mc));
+            let case = format!(
+                "{pattern} on {} units with heap {}",
+                subject.len(),
+                mc.heap_limit()
+            );
+            assert_eq!(a, b, "{case}");
+            if a > 0 {
+                assert_eq!(native.ovector(), interp.ovector(), "{case}");
+            }
+            assert_eq!(native.heapframes_size(), interp.heapframes_size(), "{case}");
         }
     }
 }

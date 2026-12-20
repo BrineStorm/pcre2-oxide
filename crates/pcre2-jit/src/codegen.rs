@@ -69,7 +69,14 @@ pub(crate) fn compile<M: Memory>(code: &Code<u8, M>, program: &Program) -> Resul
     let isa = isa().ok_or(JitError::Unsupported)?;
     let convention = u32::from(code.real_code().header.newline_convention);
     let newline = Newline::of_convention(convention).ok_or(JitError::Unsupported)?;
-    let func = emit::function(isa, program, newline).ok_or(JitError::Unsupported)?;
+    let tables = &code.real_code().tables[..];
+    let (func, second) = match emit::second(isa, program, newline, tables) {
+        Some(two) => (two.func, Some(two.needs)),
+        None => {
+            let func = emit::function(isa, program, newline).ok_or(JitError::Unsupported)?;
+            (func, None)
+        }
+    };
     let mem = assemble(isa, func)?;
     let mut maps = program.classes().to_vec();
     if let FirstUnits::Map(map) = program.first() {
@@ -79,7 +86,7 @@ pub(crate) fn compile<M: Memory>(code: &Code<u8, M>, program: &Program) -> Resul
     // SAFETY: the emitter made the code from `program`. Its classes, the
     // map of the first code units and those of the runs after them are the
     // maps of the code.
-    let native = unsafe { JitCode::new(mem, maps.into()) };
+    let native = unsafe { JitCode::new(mem, maps.into(), second) };
     // Another thread may have given the pattern its code first, which is
     // as good as this one.
     code.set_native(NativeCode::new(program, Box::new(native)));

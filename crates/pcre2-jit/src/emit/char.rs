@@ -65,7 +65,7 @@ impl Emitter<'_, '_> {
     }
 
     /// A byte of the character tables for a code unit.
-    fn table(&mut self, offset: usize, unit: Value) -> Value {
+    pub(super) fn table(&mut self, offset: usize, unit: Value) -> Value {
         let addr = self.b.ins().iadd(self.e.tables, unit);
         self.b
             .ins()

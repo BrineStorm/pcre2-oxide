@@ -22,6 +22,7 @@ mod group;
 mod rep;
 #[cfg(test)]
 mod tests;
+mod two;
 
 use std::collections::HashMap;
 
@@ -39,6 +40,7 @@ use pcre2_oxide::raw::internal::{
 use pcre2_oxide::raw::{PCRE2_ERROR_DEPTHLIMIT, PCRE2_ERROR_INTERNAL, PCRE2_ERROR_MATCHLIMIT};
 
 pub(crate) use self::char::Newline;
+pub(crate) use self::two::second;
 use crate::call::{off, F_EMPTY_FAILS, F_END_ANCHORED, REC};
 
 /// The trap of an access outside the subject or the buffer.

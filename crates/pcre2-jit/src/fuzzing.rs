@@ -101,38 +101,35 @@ pub fn compare(
         context.set_depth_limit(limits[1]);
         context.set_heap_limit(limits[2]);
         let placed = subjects.place(subject, round % 2 == 0);
-        let native = outcome(code, placed, start, options, &context);
-        let interpreter = outcome(code, placed, start, options | PCRE2_NO_JIT, &context);
-        if native != interpreter {
+        let (native, used) = outcome(code, placed, start, options, &context);
+        let (interpreter, all) = outcome(code, placed, start, options | PCRE2_NO_JIT, &context);
+        if native != interpreter || !crate::within(used, all) {
             return Err(format!(
                 "start {start}, match, depth and heap limits {limits:?}, \
-                 native {native}, interpreter {interpreter}"
+                 native {native} used {used:?}, interpreter {interpreter} used {all:?}"
             ));
         }
     }
     Ok(true)
 }
 
-/// What a match returns, as text.
+/// What a match returns, as text, and the text that it looked at.
 fn outcome(
     code: &Code,
     subject: &[u8],
     start: usize,
     options: u32,
     context: &MatchContext,
-) -> String {
+) -> (String, (usize, usize)) {
     let mut data = MatchData::from_pattern(code);
     let rc = match_pattern(code, subject, start, options, &mut data, Some(context));
+    let used = (data.leftchar(), data.rightchar());
     let Ok(pairs @ 1..) = usize::try_from(rc) else {
-        return rc.to_string();
+        return (rc.to_string(), (0, 0));
     };
     let ovector = data.ovector();
-    format!(
-        "{rc} {:?} used {}..{}",
-        ovector.get(..2 * pairs).unwrap_or(ovector),
-        data.leftchar(),
-        data.rightchar()
-    )
+    let text = format!("{rc} {:?}", ovector.get(..2 * pairs).unwrap_or(ovector));
+    (text, used)
 }
 
 #[cfg(test)]

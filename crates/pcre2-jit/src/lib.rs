@@ -7,6 +7,11 @@
 //! interpreter. So does a partial match, and a match with a budget of
 //! work, a function that stops it or a memory of failures.
 //!
+//! After a match in native code, `MatchData::leftchar()` and
+//! `MatchData::rightchar()` can tell fewer characters than the interpreter
+//! looked at. They always cover the match. The original has no such text
+//! after a match in its JIT.
+//!
 //! ```
 //! use pcre2_oxide::Regex;
 //! use pcre2_oxide_jit::{JitError, JitExt};
@@ -194,6 +199,13 @@ fn native<M: Memory>(code: &Code<u8, M>, program: &Program) -> Result<(), JitErr
 )))]
 fn native<M: Memory>(_code: &Code<u8, M>, _program: &Program) -> Result<(), JitError> {
     Err(JitError::Unsupported)
+}
+
+/// Whether the text that native code says a match looked at lies inside
+/// the text that the interpreter looked at.
+#[cfg(any(test, feature = "fuzzing"))]
+fn within(native: (usize, usize), interpreter: (usize, usize)) -> bool {
+    interpreter.0 <= native.0 && native.1 <= interpreter.1
 }
 
 #[cfg(test)]

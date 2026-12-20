@@ -526,13 +526,18 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     // match. It keeps the captures at the start of the buffer. It counts
     // neither the budget of work nor the failures, and never calls the
     // function that stops a match, so such a match stays on the
-    // interpreter.
+    // interpreter. So does a match that the code of the second scheme
+    // turned back on the direct way.
     let plain = settings.work_limit == u64::MAX
         && settings.interrupt.is_none()
         && settings.failure_memory.kibibytes == 0;
     let native = match code.native().or(prepared.and_then(|p| p.native)) {
         Some(native)
-            if plain && partial == 0 && options & native::NOT_NATIVE == 0 && native.fits(&re) =>
+            if plain
+                && partial == 0
+                && options & native::NOT_NATIVE == 0
+                && !native.short_only()
+                && native.fits(&re) =>
         {
             Some(native)
         }

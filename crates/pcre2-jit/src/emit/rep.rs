@@ -36,7 +36,7 @@ impl Emitter<'_, '_> {
     /// A repeat of a caseless character takes the character and its other
     /// case, where a single one compares lower cases, pcre2_match.c,
     /// `OP_STARI`.
-    fn test_rep(&mut self, item: Item, unit: Value, eptr: Value) -> Option<Value> {
+    pub(super) fn test_rep(&mut self, item: Item, unit: Value, eptr: Value) -> Option<Value> {
         let ok = match item {
             Item::CharI(c) => {
                 let other = self.table_at(FCC_OFFSET + usize::from(c));

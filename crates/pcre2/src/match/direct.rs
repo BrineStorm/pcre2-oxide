@@ -286,14 +286,15 @@ pub(super) fn run<U: CodeUnit, D: Frames + Results<U>>(
         attempt.calls = 0;
         attempt.last_used = start;
         attempt.start_used = start;
-        let last = attempt.last_start;
         // A start where the characters of the pattern are not is left
         // without a call of the native code, as `fails_at_once()` does.
         // The original fails there in its first frame, under any limit
         // of two or more.
         if !look || plan.starts_at(bytes, start) {
+            // A failed try may rule out the starts after the last one
+            // that it may try, up to the end of a run it passed.
             let rc = native.attempt(&mut attempt);
-            if attempt.start < start || attempt.start > last {
+            if attempt.start < start || attempt.start > end {
                 break PCRE2_ERROR_INTERNAL;
             }
             start = attempt.start;

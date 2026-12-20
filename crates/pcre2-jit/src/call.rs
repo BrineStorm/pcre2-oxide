@@ -8,13 +8,21 @@ use std::ffi::c_void;
 use std::mem::offset_of;
 use std::ptr;
 
-use pcre2_oxide::raw::internal::{Attempt, Native};
+use pcre2_oxide::raw::internal::{Attempt, Native, NATIVE_MATCH};
 use pcre2_oxide::raw::{
     PCRE2_DOLLAR_ENDONLY, PCRE2_ENDANCHORED, PCRE2_ERROR_INTERNAL, PCRE2_NOTBOL, PCRE2_NOTEMPTY,
     PCRE2_NOTEMPTY_ATSTART, PCRE2_NOTEOL,
 };
 
+use pcre2_oxide::raw::match_data::Word;
+
 use crate::exec::ExecMemory;
+
+/// The code of the second scheme turns back, and the match runs in the
+/// interpreter.
+pub(crate) const BAIL: i32 = i32::MIN;
+/// The code of the second scheme needs a longer stack.
+pub(crate) const ROOM: i32 = i32::MIN + 1;
 
 /// The words of a backtracking point in the buffer of the frames.
 pub(crate) const REC: usize = 4;
@@ -89,6 +97,9 @@ pub(crate) struct Ctx {
     pub room: Room,
     /// The `Attempt` of the try, for `room`.
     pub attempt: *mut c_void,
+    /// The stack of the second scheme and its end.
+    pub stack: usize,
+    pub stack_end: usize,
 }
 
 /// The offsets of the fields of `Ctx` for the code generator.
@@ -125,12 +136,31 @@ pub(crate) mod off {
     pub const REC_AUX: i32 = at(offset_of!(Ctx, rec_aux));
     pub const REC_GROUP: i32 = at(offset_of!(Ctx, rec_group));
     pub const ROOM: i32 = at(offset_of!(Ctx, room));
+    pub const STACK: i32 = at(offset_of!(Ctx, stack));
+    pub const STACK_END: i32 = at(offset_of!(Ctx, stack_end));
+}
+
+/// What the code of the second scheme needs of its caller.
+pub(crate) struct Needs {
+    /// The frames that the code leaves below the limit of a match.
+    pub spare: u32,
+    /// The words that the stack has to have free at the start of a try.
+    pub reserve: usize,
+    /// The most frames that the interpreter has at once, those of finished
+    /// iterations aside.
+    pub depth: usize,
+    /// The most frames of a finished iteration and the least words that it
+    /// leaves on the stack, for the group with the most frames to a word.
+    pub iteration: (usize, usize),
 }
 
 /// The native code of a pattern and the data that it reads.
 pub(crate) struct JitCode {
     mem: ExecMemory,
     classes: Box<[[u8; 32]]>,
+    /// What the code of the second scheme needs, or `None` for the code
+    /// of the first one.
+    second: Option<Needs>,
 }
 
 impl JitCode {
@@ -139,43 +169,151 @@ impl JitCode {
     /// `mem` has the code of a function `extern "C" fn(*mut Ctx) -> i32`
     /// that the emitter made from a program with `classes`. The code reads
     /// and writes only through the pointers of its `Ctx`, inside the
-    /// lengths that the `Ctx` gives.
-    pub(crate) unsafe fn new(mem: ExecMemory, classes: Box<[[u8; 32]]>) -> JitCode {
-        JitCode { mem, classes }
+    /// lengths that the `Ctx` gives. The code of the second scheme writes
+    /// its stack only between `stack` and `stack_end`.
+    pub(crate) unsafe fn new(
+        mem: ExecMemory,
+        classes: Box<[[u8; 32]]>,
+        second: Option<Needs>,
+    ) -> JitCode {
+        JitCode {
+            mem,
+            classes,
+            second,
+        }
+    }
+
+    /// The tries of the second scheme. Any limit turns back, so that the
+    /// interpreter gives the error of the limit.
+    fn attempt2(&self, at: &mut Attempt<'_>, needs: &Needs) -> i32 {
+        let limit = at.match_limit.min(at.depth_limit);
+        let limit = u64::from(limit.saturating_sub(needs.spare));
+        // The interpreter makes the buffer larger at a depth of frames, and
+        // the heap limit of a later match meets the buffer that is left. So
+        // a match that could go that deep is for the interpreter. The words
+        // on the stack tell how many iterations are finished.
+        let grow = at.frames.grow_depth();
+        if limit == 0 || grow <= needs.depth {
+            return BAIL;
+        }
+        let need = at.base + needs.reserve;
+        let most = match needs.iteration {
+            (0, _) => usize::MAX,
+            (frames, words) => need + (grow - 1 - needs.depth) * words / frames,
+        };
+        if at.frames.words().len() < need && at.frames.room(0, need, REC).is_err() {
+            return BAIL;
+        }
+        let flags = flags(at);
+        let mut start = at.start;
+        loop {
+            let words = at.frames.words();
+            let (buf, cap) = (words.as_mut_ptr().cast::<u64>(), words.len());
+            let mut ctx = Ctx {
+                subject: at.subject.as_ptr(),
+                len: at.subject.len(),
+                true_end: at.true_end,
+                start,
+                last_start: at.last_start,
+                start_offset: at.start_offset,
+                tables: at.tables.as_ptr(),
+                classes: self.classes.as_ptr().cast(),
+                buf,
+                cap,
+                hot_limit: 0,
+                base: at.base,
+                match_limit: limit - 1,
+                depth_limit: 0,
+                flags,
+                calls: 0,
+                last_used: 0,
+                start_used: 0,
+                end: start,
+                otop: 0,
+                depth: 0,
+                group: usize::MAX,
+                rec_eptr: 0,
+                rec_aux: 0,
+                rec_group: 0,
+                room,
+                attempt: ptr::null_mut(),
+                stack: buf as usize + 8 * at.base,
+                stack_end: buf as usize + 8 * cap.min(most),
+            };
+            // SAFETY: the memory has the code of such a function, as `new`
+            // requires.
+            let entry: unsafe extern "C" fn(*mut Ctx) -> i32 =
+                unsafe { std::mem::transmute(self.mem.addr()) };
+            // SAFETY: the code reads and writes only through the `Ctx`, whose
+            // pointers and lengths are those of live slices. It never calls
+            // `room`, so the null `attempt` is never read.
+            let rc = unsafe { entry(&mut ctx) };
+            if rc == ROOM {
+                start = ctx.start;
+                // A try that ran out of stack may have set captures.
+                at.frames.words()[..at.base].fill(Word::UNSET);
+                if cap >= most || at.frames.room(0, most.min(cap * 2), REC).is_err() {
+                    return BAIL;
+                }
+                continue;
+            }
+            at.start = ctx.start;
+            at.end = ctx.end;
+            at.last_used = ctx.last_used;
+            at.start_used = ctx.start_used;
+            at.calls = 0;
+            if rc == NATIVE_MATCH {
+                let caps = &at.frames.words()[..at.base];
+                at.otop = (0..at.base / 2)
+                    .rev()
+                    .find(|&c| caps[2 * c + 1] != Word::UNSET)
+                    .map_or(0, |c| 2 * c + 2);
+            }
+            return rc;
+        }
     }
 }
 
+/// The `F_` bits of a match.
+fn flags(at: &Attempt<'_>) -> u64 {
+    let empty_fails = at.moptions & PCRE2_NOTEMPTY != 0
+        || (at.moptions & PCRE2_NOTEMPTY_ATSTART != 0 && at.start == at.start_offset);
+    let bits = [
+        (at.moptions & PCRE2_NOTBOL != 0, F_NOTBOL),
+        (at.moptions & PCRE2_NOTEOL != 0, F_NOTEOL),
+        (at.poptions & PCRE2_DOLLAR_ENDONLY != 0, F_DOLLAR_ENDONLY),
+        (empty_fails, F_EMPTY_FAILS),
+        (
+            (at.moptions | at.poptions) & PCRE2_ENDANCHORED != 0,
+            F_END_ANCHORED,
+        ),
+    ];
+    bits.iter().filter(|(on, _)| *on).fold(0, |f, (_, b)| f | b)
+}
+
 impl Native for JitCode {
+    fn short_only(&self) -> bool {
+        self.second.is_some()
+    }
+
     fn attempt(&self, at: &mut Attempt<'_>) -> i32 {
-        let depth_limit = at.depth_limit as usize;
-        let hot_limit = at.frames.grow_depth().min(depth_limit);
         // The code reads the subject up to the true end and tries starts
         // up to the last one without checks of its own in release builds.
         if at.start > at.last_start
             || at.last_start > at.subject.len()
             || at.true_end > at.subject.len()
+            || at.frames.words().len() < at.base
         {
             return PCRE2_ERROR_INTERNAL;
         }
-        let words = at.frames.words();
-        if words.len() < at.base {
-            return PCRE2_ERROR_INTERNAL;
+        if let Some(needs) = &self.second {
+            return self.attempt2(at, needs);
         }
+        let depth_limit = at.depth_limit as usize;
+        let hot_limit = at.frames.grow_depth().min(depth_limit);
+        let words = at.frames.words();
         let (buf, cap) = (words.as_mut_ptr().cast::<u64>(), words.len());
-
-        let empty_fails = at.moptions & PCRE2_NOTEMPTY != 0
-            || (at.moptions & PCRE2_NOTEMPTY_ATSTART != 0 && at.start == at.start_offset);
-        let bits = [
-            (at.moptions & PCRE2_NOTBOL != 0, F_NOTBOL),
-            (at.moptions & PCRE2_NOTEOL != 0, F_NOTEOL),
-            (at.poptions & PCRE2_DOLLAR_ENDONLY != 0, F_DOLLAR_ENDONLY),
-            (empty_fails, F_EMPTY_FAILS),
-            (
-                (at.moptions | at.poptions) & PCRE2_ENDANCHORED != 0,
-                F_END_ANCHORED,
-            ),
-        ];
-        let flags = bits.iter().filter(|(on, _)| *on).fold(0, |f, (_, b)| f | b);
+        let flags = flags(at);
 
         let mut ctx = Ctx {
             subject: at.subject.as_ptr(),
@@ -205,6 +343,8 @@ impl Native for JitCode {
             rec_group: 0,
             room,
             attempt: ptr::from_mut(at).cast(),
+            stack: 0,
+            stack_end: 0,
         };
         // SAFETY: the memory has the code of such a function, as `new`
         // requires.
