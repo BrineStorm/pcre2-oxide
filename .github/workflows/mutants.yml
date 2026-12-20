@@ -2,13 +2,20 @@ name: Mutants
 
 # Changes the code of the matcher and of substitution in one place at a time
 # and runs the tests. The artifact of each shard lists the changes that no
-# test noticed. The run is started by hand.
+# test noticed. The run is started by hand. A part that ran out of time can
+# run again as two parts of a split into twice as many.
 on:
   workflow_dispatch:
     inputs:
       files:
         description: The files to change, as globs with a space between them
         default: crates/pcre2/src/match.rs crates/pcre2/src/match/*.rs crates/pcre2/src/substitute.rs crates/pcre2/src/substitute/*.rs
+      parts:
+        description: The count of parts that the changes are split into, in order
+        default: "32"
+      shards:
+        description: The parts to run, as numbers from 0 with a space between them, or all of them when empty
+        default: ""
 
 permissions:
   contents: read
@@ -19,14 +26,35 @@ env:
   FILES: ${{ inputs.files || 'crates/pcre2/src/match.rs crates/pcre2/src/match/*.rs crates/pcre2/src/substitute.rs crates/pcre2/src/substitute/*.rs' }}
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.list.outputs.shards }}
+    steps:
+      - id: list
+        env:
+          PARTS: ${{ inputs.parts || '32' }}
+          SHARDS: ${{ inputs.shards }}
+        run: |
+          case $PARTS in '' | *[!0-9]* | 0) echo "parts is not a count"; exit 1 ;; esac
+          [ -n "$SHARDS" ] || SHARDS=$(seq 0 $((PARTS - 1)))
+          list=
+          for shard in $SHARDS; do
+            case $shard in *[!0-9]*) echo "$shard is not a number"; exit 1 ;; esac
+            [ "$shard" -lt "$PARTS" ] || { echo "$shard is not below $PARTS"; exit 1; }
+            list="$list${list:+,}$shard"
+          done
+          echo "shards=[$list]" >> "$GITHUB_OUTPUT"
+
   mutants:
+    needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
       fail-fast: false
       max-parallel: 20
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     steps:
       - uses: actions/checkout@v4
       - name: Clone the original
@@ -36,6 +64,8 @@ jobs:
         with:
           tool: cargo-mutants
       - name: Change and test
+        env:
+          PARTS: ${{ inputs.parts || '32' }}
         run: |
           set -f
           # A change that asks for memory without end fails its test instead of
@@ -44,7 +74,7 @@ jobs:
           files=
           for file in $FILES; do files="$files --file $file"; done
           status=0
-          timeout 330m cargo mutants --in-place --no-shuffle $files --shard ${{ matrix.shard }}/32 \
+          timeout 330m cargo mutants --in-place --no-shuffle $files --shard ${{ matrix.shard }}/$PARTS \
             --test-package pcre2-oxide,pcre2test --timeout 400 --minimum-test-timeout 120 \
             -- --lib --tests || status=$?
           # 2 and 3 stand for changes that no test noticed and for timeouts.
