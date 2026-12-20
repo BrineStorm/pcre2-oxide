@@ -1475,6 +1475,12 @@ impl<'p> Two<'p, '_> {
                     _ => break,
                 }
             }
+            // A try that reaches the repeat has passed the test of its place,
+            // so a match from a later start in the run gives one from this
+            // start too.
+            while let Some(Inst::WordBoundary(_)) = insts.get(i) {
+                i += 1;
+            }
             let (set, lead) = match *insts.get(i)? {
                 Inst::One(item) => (self.set_of(item, false), false),
                 Inst::Rep { item, min, max, .. } => {

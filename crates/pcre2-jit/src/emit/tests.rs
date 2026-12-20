@@ -633,6 +633,31 @@ fn a_long_run_at_the_start_is_skipped_as_in_the_interpreter() {
 }
 
 #[test]
+fn a_test_of_the_place_before_a_leading_run_keeps_the_matches() {
+    // The native code skips the run after a failed try, also when the run
+    // has characters of both kinds around a word boundary.
+    let mut guard = Guard::new(64).unwrap();
+    let mc = MatchContext::new();
+    let patterns = [
+        r"\b\w+\d",
+        r"\B\w+\d",
+        r"\b[a ]+1",
+        r"\B[a ]*b|\d",
+        r"\b\B\w+x|y",
+        r"\b\w+x|\Wy",
+    ];
+    for pattern in patterns {
+        let code = code(pattern.as_bytes(), 0, 2);
+        for head in [&b""[..], b" ", b"a ", b" a"] {
+            for tail in [&b""[..], b" 1", b"b", b"1", b" a1", b"a b", b"x", b" y"] {
+                let subject = [head, b"aa a aaa", tail].concat();
+                same_in(&mut guard, &code, &subject, 0, 0, &mc, pattern);
+            }
+        }
+    }
+}
+
+#[test]
 fn substitutions_match_as_in_the_interpreter() {
     let mc = MatchContext::new();
     for pattern in LATE.iter().chain(PATTERNS) {
