@@ -30,13 +30,21 @@ those of a build for Windows, and the sizes of match contexts there are those of
 - The passes of the compiler run in loops with lists of their own, so a deep pattern
   compiles on a small stack.
 - The speed against the original is in `PERFORMANCE.md`.
+- `match/leads.rs` passes the rest of a run, also of a Unicode property, after a failed try, which the original does not do.
+  `pcre2_dfa_match` tries each start, because its match limit counts over all of them.
 - The core crate is `pcre2-oxide`. The interface of the C library is in its module `raw`,
   and the workspace needs Rust 1.97 or newer. `Error` gives the number, the offset and the
   message of the original, with `Display` and `std::error::Error`. `Regex` and `RegexBuilder`
   compile with options and limits, find the first match from any offset and give its groups
-  by number and by name. `RegexBuilder::callout` sets a callout function for all searches of the pattern. `find_iter` and `captures_iter` give the matches of a global search
-  of the original. `replace` and `replace_all` give the subject itself when nothing matches,
-  and `substitute` takes the raw options.
+  by number and by name. `RegexBuilder::callout` sets a callout function for all searches of
+  the pattern. `RegexBuilder::timeout`, `RegexBuilder::work_limit` and `Regex::until` end a
+  long search. `RegexBuilder::failure_memory` remembers failed places, see `match/failures.rs`.
+  `Regex::work` measures a search in the units of that limit. `find_iter` and
+  `captures_iter` give the matches of a global search of the original, and `split` gives the
+  parts between them. `stream` and `find_reader` find the same matches in a text that comes in
+  parts. Patterns can be bytes that are no UTF-8, and a function can make the replacement.
+  `replace` and `replace_all` give the subject itself when nothing matches, and `substitute`
+  takes the raw options.
 - The documentation of the core has examples on its front page, on `raw` and on the methods
   of `Regex`, and the doctests of both crates run. `examples/basic.rs` shows a search with
   named groups and a replacement.
@@ -46,14 +54,15 @@ those of a build for Windows, and the sizes of match contexts there are those of
 - The core and the compat crate contain copies of `LICENCE.md` and `AUTHORS.md`. The core names
   the licence of Unicode for its tables, and `pcre2grep` the licences of zlib and bzip2 for
   its decoders.
-- `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and `pcre2-oxide-sys-cdylib` 0.1.3
-  are ready to package. The tests that read the original and its corpora do nothing in an
+- `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and `pcre2-oxide-sys-cdylib` 0.1.4
+  are packaged. The tests that read the original and its corpora do nothing in an
   unpacked package. `pcre2grep` and `pcre2test` stay out of crates.io.
 - CI runs fmt, clippy, the tests on Linux and Windows, a build with Rust 1.97, Miri for the C
   interface and `cargo package`. On Linux with the French locale `testinput3` passes in full.
-- The core, the compat crate and `pcre2test` run on 32-bit targets and on wasm. On
-  `i686-unknown-linux-musl` and `wasm32-wasip1` every test file passes in full in the three
-  widths, and CI runs both. Wasm has no threads, so the tests of threads and of small stacks
+- The workspace runs on 32-bit and on big-endian targets, and the core, the compat crate and
+  `pcre2test` run on wasm. On `i686-unknown-linux-musl` and `wasm32-wasip1` every test file
+  passes in full in the three widths, and CI runs both. `platforms.yml` runs the tests once a
+  week on macOS and Linux with ARM64, with musl, with MSVC and on s390x. Wasm has no threads, so the tests of threads and of small stacks
   are skipped there. The core and the compat crate build for `wasm32-unknown-unknown`.
 
 ## Checks
@@ -66,12 +75,38 @@ those of a build for Windows, and the sizes of match contexts there are those of
   `maint/original_driver.py`, checks the other options against the test program of the
   original.
 - `maint/fuzz.py` compares random cases with the libraries of the original in the three
-  widths, and the workflow `fuzz.yml` does it on Linux for three hours every six hours. `tests/regressions.txt`, written by `maint/regressions.py`, collects the cases of
-  reviews and fuzzing.
-- `fuzz/` has libFuzzer targets for compilation, both matchers, substitution and native
-  code, and the workflow `cflite.yml` runs them each night through ClusterFuzzLite.
+  widths, and the workflow `fuzz.yml` does it on Linux for three hours every six hours. The
+  cases also have start offsets, callouts, marks and subjects with broken UTF.
+  `tests/regressions.txt`, written by `maint/regressions.py`, collects the cases of reviews
+  and fuzzing.
+- `maint/narrow_fuzz.py` runs the six fuzzers of `maint/` that each cover one part of the
+  matcher, such as the repeats of one character and the lookaheads. `fuzz.yml` runs it after
+  the random cases.
+- `coverage.yml` measures once a week which lines and branches the tests reach.
+- `crates/pcre2test/tests/extras/` tests what the port adds to PCRE2. On the patterns and
+  subjects of the original, a search with a work limit or a function that stops it gives the
+  plain result or its own error, in every width, and the memory of failures changes no match.
+  The port is also compared with itself there.
+  A pattern finds the same with and without its optimizations, and the iterators give the
+  matches of a loop of searches.
+- `fuzz/` has libFuzzer targets for compilation, both matchers, substitution, stopped
+  searches, searches of a text in parts, damaged serialized patterns, the conversion of
+  globs and native code, in every width and with callouts. The workflow `cflite.yml` runs them each night through ClusterFuzzLite.
+  `fuzz/seeds.py` makes their first corpus from the test files of the original.
 - `maint/abi_check.py` compares the C interface through ctypes with the libraries of the
   original.
+- `maint/original_programs.sh` runs the C programs of the original on Linux with the port as
+  their library. `maint/shared_libraries.sh` builds the port as the four shared libraries of
+  the original for it, with the same names and versions of symbols. RunTest, RunGrepTest and
+  `pcre2posix_test` pass in full, and CI runs them with `maint/abi_check.py`.
+- `maint/programs.sh` builds GNU grep, Git, PHP, GLib, nginx, Qt, zsh, fish, lighttpd, ugrep,
+  Varnish, HAProxy, Suricata and ripgrep with the original, runs the parts of their tests around
+  PCRE2 with the original and with the port in its place, and compares the results of each test.
+  `programs.yml` does it once a week, and all are the same.
+- `mutants.yml`, started by hand, changes the matcher and substitution in one place at a time
+  and lists the changes that no test notices.
+- `tests/rare/` has patterns for code that the test files do not reach, with the output of a
+  live 10.50 in the three widths.
 - The tests of the C interface pass under Miri with both borrow models, with
   `cargo +nightly miri test -p pcre2-oxide-sys -p pcre2-oxide-sys-cdylib` and `MIRIFLAGS=-Zmiri-tree-borrows`.
 - `maint/driver_check.sh` runs every test file through the test program of the original and
@@ -81,10 +116,12 @@ those of a build for Windows, and the sizes of match contexts there are those of
 
 ## Next
 
-Version 0.1.2 of `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and
-`pcre2-oxide-sys-cdylib` is on crates.io, with the tag `v0.1.2` and a release archive of
-`pcre2.dll` and `pcre2grep.exe` on GitHub. It follows PCRE2 10.49, and the next version
-is 0.1.3, which follows 10.50.
+Version 0.1.4 of `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and
+`pcre2-oxide-sys-cdylib` is on crates.io, with the tag `v0.1.4` and a release archive of
+`pcre2.dll` and `pcre2grep.exe` on GitHub. It follows PCRE2 10.50.
+
+Each change that the first run of `mutants.yml` lists as missed has a test or changes no
+result.
 
 Native code for the common patterns of 8 bits, in the crate `pcre2-oxide-jit` on Cranelift:
 
@@ -150,6 +187,10 @@ check the fixes.
   original leaves them as the memory had them.
 - With `PCRE2_NO_UTF_CHECK` on a subject that is not valid UTF, a character that runs past
   the end of the subject stops there. The original reads on past it.
+- With `PCRE2_MATCH_INVALID_UTF` and a hard partial match, the original can keep the end of a
+  scanned substring as the end of the subject after a fragment of valid UTF. In a later
+  fragment `\z` and `$` then match before the end, and `/(?:(a)(*scs:(1)ax)|c)\z/` gives a
+  partial match in `a\xffcd`. The port gives no match there.
 - `pcre2_get_ovector_count()`, `pcre2_get_ovector_pointer()`, `pcre2_get_startchar()`,
   `pcre2_get_match_data_heapframes_size()` and `pcre2_next_match()` of the C interface
   accept a NULL match data and return zero or NULL. The original reads through the
@@ -172,9 +213,10 @@ check the fixes.
   on one subject checks it again at each call.
 - The frames of a match keep the layout of the 64-bit original on every target. On a
   32-bit target a frame and the counts of the heap limit are larger than in the 32-bit
-  original, and the tests of memory sizes run on 64-bit targets alone. The C interface and
-  `pcre2grep` follow the 64-bit little-endian build of the original. On other targets
-  `pcre2test` knows only the C locale and has no `-unittest` or `-S`.
+  original, and the tests of memory sizes run on 64-bit targets alone. The C interface reports
+  the sizes of the 64-bit original there too, and a callout gets a copy of the offsets.
+- `pcre2test` has no `-S` on 32-bit targets. On wasm, which has no C interface, it also knows
+  only the C locale and has no `-unittest`.
 - With `\=memory` the driver models the addresses that the heap of C gives, so that a
   request after a return that was not shown finds the stale entry of `my_malloc()` as the
   original does. The heap reuses an address depending on its history, so even a short file

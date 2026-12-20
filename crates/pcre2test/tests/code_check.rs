@@ -71,6 +71,7 @@ fn code_of_code_line(result: &str) -> Option<Code> {
 }
 
 #[test]
+#[cfg_attr(target_endian = "big", ignore = "the record has little-endian code")]
 fn code_of_the_original_passes() {
     let mut count = 0;
     let mut refused = Vec::new();

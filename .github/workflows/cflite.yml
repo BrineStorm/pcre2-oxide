@@ -9,7 +9,7 @@ on:
     inputs:
       seconds:
         description: Seconds of fuzzing
-        default: "1200"
+        default: "2000"
 
 permissions: read-all
 
@@ -20,7 +20,8 @@ concurrency:
 jobs:
   batch:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # A target without a corpus runs all its seeds before the time counts.
+    timeout-minutes: 120
     steps:
       # The action clones the repository without a token, which fails for a
       # private one, so it builds from this checkout.
@@ -37,6 +38,6 @@ jobs:
         uses: google/clusterfuzzlite/actions/run_fuzzers@v1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          fuzz-seconds: ${{ inputs.seconds || '1200' }}
+          fuzz-seconds: ${{ inputs.seconds || '2000' }}
           mode: batch
           sanitizer: address

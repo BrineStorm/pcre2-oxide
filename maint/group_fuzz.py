@@ -225,6 +225,7 @@ def main():
             print(f"... {number + 1} cases, {differences} differences", flush=True)
     print(f"{count} cases, {compiled} compiled, {matched} matched, {limited} hit a limit, "
           f"{called} with callouts, {differences} differences")
+    sys.exit(1 if differences else 0)
 
 
 main()

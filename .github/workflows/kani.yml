@@ -1,0 +1,27 @@
+name: Kani
+
+# Proves with the Kani model checker that reading the header of serialized
+# data returns without a panic or an overflow for every input of a bounded
+# size. The proofs are in the modules they cover.
+on:
+  push:
+    paths:
+      - crates/pcre2/src/serialize.rs
+      - .github/workflows/kani.yml
+  schedule:
+    - cron: "17 2 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  proofs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: model-checking/kani-github-action@v1
+        with:
+          working-directory: crates/pcre2
+          args: --output-format terse

@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/pcre2", "crates/pcre2-capi", "crates/pcre2-compat", "crates/pcre2-dll", "crates/pcre2-jit", "crates/pcre2-patch", "crates/pcre2grep", "crates/pcre2test"]
+exclude = ["target"]
 
 [workspace.package]
 edition = "2021"
@@ -22,3 +23,12 @@ opt-level = 1
 [profile.release]
 codegen-units = 1
 lto = true
+
+# The fuzzer of CI runs an optimized build that still panics on overflow and
+# on a failed debug assertion, at a speed close to the release build.
+[profile.checked]
+inherits = "release"
+codegen-units = 16
+lto = false
+debug-assertions = true
+overflow-checks = true

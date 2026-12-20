@@ -108,6 +108,7 @@ def main():
             if differ <= 10:
                 print("DIFF", args, a, b)
     print(f"{ran} substitutions, {errors} with an error, {differ} differ")
+    sys.exit(1 if differ else 0)
 
 
 main()

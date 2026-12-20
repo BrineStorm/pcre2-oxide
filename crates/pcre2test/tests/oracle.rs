@@ -90,14 +90,16 @@ const LOCALE_OUTPUTS: &str =
 /// locale with the code page ISO 8859-1 of the expected outputs.
 const FRENCH_LOCALES: &[&str] = &["French_France.28591", "fr_FR", "fr_CA", "fr", "french"];
 
-/// The first French locale that the C library has.
+/// The first French locale that the C library has. The C library musl takes
+/// any name and knows no letters outside ASCII, so the lower case table must
+/// have the small letter for an E with an acute accent.
 fn french_locale() -> Option<&'static str> {
     static LOCALE: OnceLock<Option<&str>> = OnceLock::new();
     *LOCALE.get_or_init(|| {
-        FRENCH_LOCALES
-            .iter()
-            .copied()
-            .find(|name| pcre2test::sys::tables_for_locale(name.as_bytes()).is_some())
+        FRENCH_LOCALES.iter().copied().find(|name| {
+            pcre2test::sys::tables_for_locale(name.as_bytes())
+                .is_some_and(|tables| tables[0xC9] == 0xE9)
+        })
     })
 }
 

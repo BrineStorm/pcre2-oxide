@@ -581,20 +581,11 @@ impl<'b> Stack<'b> {
         at.wrapping_sub(self.below.len() + HEADER_WORDS + self.ovec.len())
     }
 
-    /// The frame of an (*ACCEPT) in an assertion, after the current one as
-    /// a rule. A callout that returns the code of an (*ACCEPT) leaves the
-    /// frame of an earlier (*ACCEPT), which may be anywhere in the buffer.
-    /// The original reads what that frame has now, and so does this.
-    /// Nothing when the offset is outside the ready words.
+    /// The frame of an (*ACCEPT) in an assertion. The match comes back to
+    /// the assertion by going down from it, so it is always after the
+    /// current one. Nothing for an offset outside the ready words after it.
     pub(crate) fn accepted_frame(&self, at: usize) -> Option<FrameRef<'_>> {
-        let f = self.below.len();
-        let frame = if at < f {
-            self.below.get(at..)?.first_chunk()?
-        } else if at == f {
-            &*self.head
-        } else {
-            self.above.get(self.index_above(at)..)?.first_chunk()?
-        };
+        let frame = self.above.get(self.index_above(at)..)?.first_chunk()?;
         Some(View(frame))
     }
 
@@ -681,16 +672,9 @@ impl<'b> Stack<'b> {
     }
 
     /// Copies the offsets in `range` from the vector of the frame of an
-    /// (*ACCEPT), wherever it is, to the same places in the vector of the
-    /// current one.
+    /// (*ACCEPT), which is after the current one, to the same places in the
+    /// vector of the current one.
     pub(crate) fn take_accepted_offsets(&mut self, from: usize, range: Range<usize>) {
-        let f = self.below.len();
-        if from < f {
-            return self.take_offsets(from, range);
-        }
-        if from == f {
-            return;
-        }
         let vector = self
             .above
             .get(self.index_above(from).saturating_add(HEADER_WORDS)..)
@@ -879,24 +863,21 @@ mod tests {
     }
 
     #[test]
-    fn the_frame_of_an_accept_is_read_wherever_it_is() {
+    fn the_frame_of_an_accept_is_read_after_the_current_one() {
         let (mut buffer, words) = three_frames();
         let mut st = Stack::at(&mut buffer, words, words).unwrap();
-        for (at, top) in [(0, 0), (words, 1), (2 * words, 2)] {
-            assert_eq!(st.accepted_frame(at).unwrap().offset_top(), top);
-            assert_eq!(st.frame(at).offset_top(), top);
+        assert_eq!(st.accepted_frame(2 * words).unwrap().offset_top(), 2);
+        for at in [0, words, 3 * words, usize::MAX] {
+            assert!(st.accepted_frame(at).is_none(), "{at}");
         }
-        assert!(st.accepted_frame(3 * words).is_none());
-        assert!(st.accepted_frame(usize::MAX).is_none());
         st.take_accepted_offsets(2 * words, 1..3);
         assert_eq!(offsets(&st), [10, 21, 22, 13]);
-        st.take_accepted_offsets(0, 0..1);
-        assert_eq!(offsets(&st), [0, 21, 22, 13]);
-        // The current frame and places outside change nothing.
-        st.take_accepted_offsets(words, 0..4);
-        st.take_accepted_offsets(usize::MAX, 0..4);
+        // The frames up to the current one and places outside change nothing.
+        for from in [0, words, usize::MAX] {
+            st.take_accepted_offsets(from, 0..4);
+        }
         st.take_accepted_offsets(2 * words, 3..9);
-        assert_eq!(offsets(&st), [0, 21, 22, 13]);
+        assert_eq!(offsets(&st), [10, 21, 22, 13]);
     }
 
     #[test]

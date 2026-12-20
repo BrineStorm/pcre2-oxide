@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+- `Regex::split` and `Regex::splitn` give the parts of a subject between the matches
+- `Regex::replace_with` and `Regex::replace_all_with` take the replacement from a function
+- `Regex::from_bytes` and `RegexBuilder::build_bytes` compile patterns that are no UTF-8
+- `Regex::work` measures a search in the units of `RegexBuilder::work_limit`
+- `Regex::find_reader` searches a file that is larger than memory, and `Regex::stream` a text
+  that comes in parts
+- `RegexBuilder::failure_memory` lets patterns such as `(?:a|a)+b` fail in time that no longer
+  doubles with each character
+- The C interface and `pcre2grep` run on 32-bit and on big-endian targets
+- Serialized patterns from `raw` work on machines of either byte order
+- A search for a class such as `[0-9]{4}` passes text without it in blocks of 32 bytes
+- A search that fails in a long word, number or run of a Unicode property goes on after it,
+  which takes a quarter of the time or less for patterns such as `\w+@`
+- A back reference in `(*scan_substring:)` to a group that ends after the substring matches as
+  in PCRE2
+
+## 0.1.4
+
+- `RegexBuilder::timeout` limits the time of each search
+- `RegexBuilder::work_limit` limits the steps of each search with the same result on any
+  machine
+- `Regex::until` runs searches that another thread or a deadline can stop
+- `raw::MatchContext` has `set_work_limit` and `set_interrupt` for the same in all widths
+- Fixed a rare panic in UTF searches
+
 ## 0.1.3
 
 - The port follows PCRE2 10.50 and passes its test files in the 8-, 16- and 32-bit libraries

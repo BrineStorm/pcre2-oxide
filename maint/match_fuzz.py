@@ -1,5 +1,7 @@
 """match_fuzz.py <original dll> <port dll> [seed] [count]: random patterns that start with
-simple opcodes, matched with random options and limits in both libraries. The return code,
+simple opcodes or with a repeat, matched with random options and limits in both libraries.
+The subjects of the second kind are long runs of one kind of character, as the port skips
+the starts inside a run whose first one failed. The return code,
 the offsets and the fields of the match data from the start of the match on must be equal."""
 import ctypes
 import random
@@ -65,8 +67,36 @@ class Library:
         return tuple(results)
 
 
+def random_runs(rng):
+    """A pattern whose branches start with repeats and a subject of long runs."""
+    leads = ["\\w+", "\\w*", "\\d+", "\\s+", "\\s*", "[a-c]+", "[a-c]*", "[^x]+", "[^1]+", "\\w++", "\\d*+", "[ab]+?",
+             "\\W+", "\\D+", "\\S*?", "(\\w+)", "((?:[a-z]+))", "(?:\\d+1)", "(\\s+\\w)", "[\\w-]+", "[^\\x80-\\xff]+",
+             "[\\xe0-\\xff]+", "(\\d+)", "(?i)[A-C]+", "\\w+(*SKIP)", "(?>\\w+)", "\\R+", "\\h+", "\\N+", "(\\w+)+", "(a|\\d+)",
+             "\\p{L}+", "\\p{L}*", "\\P{L}+", "\\p{Lu}+", "\\pN+", "\\p{Greek}+", "\\P{Nd}*?", "\\p{L}++",
+             "\\p{Xwd}+", "(\\p{L}+)", "\\p{L}{2,}", "\\p{Ll}+?", "\\P{Xsp}+"]
+    others = ["x", "a", "1", "\\d", "\\d{2}", "\\sx", "[x-z]", "[1-3]{2,4}", "[12]?", "-", "", "é", "\\s{3}a", "(b)", "(a|x)"]
+    tails = ["x", "\\d", "-", "=", "!", "\\b!", "$", "\\z", "(?=!)", "(?!.)", "(?<=ab)!", "(?<!a)1", "(?<=^.{3})x", "\\Kx", "\\K",
+             "(?:!|=)", "(-|=)+", "\\G!", "\\s+!", "\\w*!", "[^a]!", "(a)\\1", "(?(1)!|=)", "(?1)!", "(*ACCEPT)", "(*PRUNE)!",
+             "(?C1)!", "(*sr:\\w!)", "(*scs:(1)a)", "(\\w+!)", "(?<=(?=!).)", "\\r?\\n!", "é"]
+    branches = [rng.choice(leads) + rng.choice(tails)]
+    for _ in range(rng.choice([0, 0, 0, 1, 1, 2, 3])):
+        branches.append(rng.choice(leads if rng.random() < 0.4 else others) + rng.choice(tails))
+    rng.shuffle(branches)
+    pattern = "|".join(branches)
+    if rng.random() < 0.1:
+        pattern = "(" + pattern + ")" + rng.choice(["", "", "+", "!"])
+    newline = rng.choice([""] * 6 + ["(*CRLF)", "(*ANY)", "(*ANYCRLF)", "(*CR)"])
+    runs = ["abc", "a", "ab1", "123", "1", " ", "  \t", "x", "xyz", "-", "\r\n", "\n", "é", "aé", "ж",
+            "αβγ", "ΑΒγ", "жд", "\u0661\u0662", "é1", "aΩ "]
+    ends = ["", "", "", "!", "=", "x", "1", "-", "\r\n!", "aa", "é", " !"]
+    subject = ""
+    for _ in range(rng.randint(1, 6)):
+        letters = rng.choice(runs)
+        subject += "".join(rng.choice(letters) for _ in range(rng.choice([1, 2, 5, 12, 40]))) + rng.choice(ends)
+    return newline + pattern, subject
+
+
 def random_case(rng):
-    letters = "abcx"
     starts = ["a", "ab", "abc", "b", "x", ".", "\\w", "\\d", "\\s", "\\W", "\\D", "\\S", "[ab]", "[^a]", "a+", "\\w+",
               "[ab]+", "a{2}", "\\d{2,}", "(?i)A", "(?i)aB", ".a", "\\wb", "a\\w", "\\N", "é", "aé", "[^b]+", "a*", "a?b",
               "\\C", "\\R", "\\h", "(*MARK:m)a", "a(*MARK:n)b", "(*COMMIT)a", "a(*SKIP)b", "a(*PRUNE)b", "a(*THEN)b"]
@@ -78,15 +108,20 @@ def random_case(rng):
     pattern = "|".join(branches)
     if rng.random() < 0.15:
         pattern = "^" + pattern if rng.random() < 0.5 else "(" + pattern + ")" + rng.choice(["", "+", "c"])
+    runs = rng.random() < 0.4
+    if runs:
+        pattern, subject = random_runs(rng)
     options = 0
-    for flag, share in ((CASELESS, 0.2), (DOTALL, 0.2), (MULTILINE, 0.15), (UTF, 0.3), (NO_START_OPTIMIZE, 0.4),
+    for flag, share in ((CASELESS, 0.2), (DOTALL, 0.2), (MULTILINE, 0.15), (UTF, 0.3),
+                        (NO_START_OPTIMIZE, 0.05 if runs else 0.4),
                         (FIRSTLINE, 0.05), (ANCHORED, 0.05)):
         if rng.random() < share:
             options |= flag
-    alphabet = "aabbcx1 \n" + ("éж" if options & UTF else "")
-    subject = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 24)))
-    if rng.random() < 0.1:
-        subject = subject * 20
+    if not runs:
+        alphabet = "aabbcx1 \n" + ("éж" if options & UTF else "")
+        subject = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 24)))
+        if rng.random() < 0.1:
+            subject = subject * 20
     subject = subject.encode()
     moptions = 0
     for flag, share in ((NOTBOL, 0.05), (NOTEOL, 0.05), (NOTEMPTY, 0.1), (NOTEMPTY_ATSTART, 0.1),
@@ -96,7 +131,7 @@ def random_case(rng):
     if moptions & PARTIAL_SOFT and moptions & PARTIAL_HARD:
         moptions &= ~PARTIAL_SOFT
     limits = (
-        rng.choice([None] * 12 + [0, 1, 2, 3, 4, 5, 8, 20, 100]),
+        rng.choice([None] * 12 + [0, 1, 2, 3, 4, 5, 8, 20, 100] + [15, 30, 50] * runs),
         rng.choice([None] * 12 + [0, 1, 2, 3, 5]),
         rng.choice([None] * 20 + [0, 1]),
     )
@@ -128,6 +163,7 @@ def main():
                 print("  original", a)
                 print("  port    ", b)
     print(f"{count} cases, {compiled} compiled, {matched} matched, {limited} hit a limit, {differences} differences")
+    sys.exit(1 if differences else 0)
 
 
 if __name__ == "__main__":

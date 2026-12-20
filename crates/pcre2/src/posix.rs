@@ -428,11 +428,13 @@ mod tests {
         );
         assert_eq!(pmatch[0], RegMatch { rm_so: 1, rm_eo: 2 });
         assert_eq!(regexec(&regex, b"abc", 0, None, REG_STARTEND), REG_INVARG);
-        let mut outside = [RegMatch { rm_so: 2, rm_eo: 9 }];
-        assert_eq!(
-            regexec(&regex, b"abc", 1, Some(&mut outside), REG_STARTEND),
-            REG_INVARG
-        );
+        for (rm_so, rm_eo) in [(2, 9), (-1, 2), (0, -1), (2, 1)] {
+            let mut outside = [RegMatch { rm_so, rm_eo }];
+            assert_eq!(
+                regexec(&regex, b"abc", 1, Some(&mut outside), REG_STARTEND),
+                REG_INVARG
+            );
+        }
     }
 
     #[test]

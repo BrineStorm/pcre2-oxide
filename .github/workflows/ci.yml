@@ -26,6 +26,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The fuzz targets are a workspace of their own.
+      - run: cargo fmt --manifest-path fuzz/Cargo.toml --check
+      - run: cargo clippy --manifest-path fuzz/Cargo.toml -- -D warnings
       - run: cargo doc --no-deps -p pcre2-oxide -p pcre2-oxide-compat -p pcre2-oxide-sys
         env:
           RUSTDOCFLAGS: -D warnings
@@ -52,6 +55,26 @@ jobs:
       # check counts lines.
       - name: The list of passing tests lost no line
         run: test "$(wc -l < tests/PASSING.txt)" -ge "$(git show HEAD:tests/PASSING.txt | wc -l)"
+
+  # The C programs of the original with the port as their library.
+  test-c-programs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone the original
+        run: git clone --depth 1 --branch "$PCRE2_TAG" -c core.autocrlf=false https://github.com/PCRE2Project/pcre2 upstream
+      - name: Locales
+        run: |
+          sudo localedef -i fr_FR -f ISO-8859-1 fr_FR
+          sudo localedef -i ru_RU -f KOI8-R ru_RU.KOI8-R
+          sudo localedef -i el_GR -f ISO-8859-7 el_GR.ISO-8859-7
+          sudo localedef -i pl_PL -f ISO-8859-2 pl_PL.ISO-8859-2
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sh maint/original_programs.sh
+      - run: cargo build --release -p pcre2grep -p pcre2test
+      - name: RunGrepTest with the programs of the port
+        run: sh maint/grep_test.sh release
 
   # Windows runs on pushes to main alone, as its minutes count double.
   test-windows:
@@ -81,8 +104,7 @@ jobs:
           cargo build --release -p pcre2-oxide-sys-cdylib
           python -I maint/original_memory.py --check target/release/pcre2.dll --failures --kinds compile,context,convert,copy,dfa,match,matchdata,pattern,serialize,substitute,substring,tables
 
-  # The library, the compat crate and the driver on a 32-bit target. The C
-  # interface follows the 64-bit build of the original and stays out.
+  # The workspace on a 32-bit target.
   test-i686:
     runs-on: ubuntu-latest
     env:
@@ -99,7 +121,7 @@ jobs:
         with:
           targets: i686-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --release --target i686-unknown-linux-musl -p pcre2-oxide -p pcre2-oxide-compat -p pcre2test
+      - run: cargo test --release --target i686-unknown-linux-musl --workspace
 
   # Wasm has no threads and no processes, so the driver skips the tests that
   # start them.

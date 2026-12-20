@@ -7,6 +7,7 @@ mod code_check;
 mod deep;
 mod dfa;
 mod driver;
+mod extras;
 mod header;
 mod info;
 mod internals;

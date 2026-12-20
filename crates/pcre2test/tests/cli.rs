@@ -152,6 +152,31 @@ fn output_of(args: &[&str], stdin: &[u8]) -> Vec<u8> {
     streams.stdout
 }
 
+/// The paths that the test files of the original leave out, with the
+/// outputs of its test program in `tests/rare`.
+#[test]
+fn rare_paths_give_the_answers_of_the_original() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/rare");
+    // Git can check the files out with the newlines of Windows.
+    let read = |name: &str| {
+        let text = std::fs::read(dir.join(name)).unwrap();
+        String::from_utf8_lossy(&text).replace("\r\n", "\n")
+    };
+    for (width, input, output) in [
+        ("-8", "input", "output-8"),
+        ("-16", "input", "output-16"),
+        ("-32", "input", "output-32"),
+        ("-32", "input-wide", "output-wide"),
+    ] {
+        let got = output_of(&["-q", width], read(input).as_bytes());
+        let got = String::from_utf8_lossy(&got).replace("\r\n", "\n");
+        for (number, (got, wanted)) in got.lines().zip(read(output).lines()).enumerate() {
+            assert_eq!(got, wanted, "line {} of {output}", number + 1);
+        }
+        assert_eq!(got, read(output), "{output}");
+    }
+}
+
 #[test]
 fn echo_writes_the_arguments_after_it() {
     assert_eq!(
@@ -232,11 +257,10 @@ fn terminal_gets_prompts_and_no_echo() {
 
 /// `-S` sets the limit of the stack where the system has `setrlimit()`, and
 /// the program goes on with the arguments after the number. The C interface
-/// that calls it is built for 64-bit little-endian targets.
+/// calls it on 64-bit systems, whose `struct rlimit` it knows.
 #[cfg(all(
     target_os = "linux",
     target_pointer_width = "64",
-    target_endian = "little",
     not(target_arch = "mips64")
 ))]
 #[test]
@@ -273,7 +297,9 @@ fn stack_size_is_set_or_too_big() {
         let fields: Vec<&str> = line.split_whitespace().collect();
         (fields[3].parse::<u64>().ok(), fields[4].parse::<u64>().ok())
     };
-    if let (Some(soft), hard) = stack() {
+    // The emulator of another processor leaves the limit of the stack alone.
+    let emulated = std::env::var_os("QEMU_LD_PREFIX").is_some();
+    if let (Some(soft), hard, false) = (stack().0, stack().1, emulated) {
         let mib = soft / (1024 * 1024) + 1;
         if mib <= 2047 && hard.is_none_or(|hard| mib * 1024 * 1024 <= hard) {
             let (exit_code, _, stderr) = run(&["-S", &mib.to_string(), "-q"]);
@@ -287,7 +313,6 @@ fn stack_size_is_set_or_too_big() {
 #[cfg(all(
     target_os = "linux",
     target_pointer_width = "64",
-    target_endian = "little",
     not(target_arch = "mips64")
 ))]
 #[test]

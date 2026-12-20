@@ -19,15 +19,43 @@ pcre2-oxide-jit = { path = "../crates/pcre2-jit", features = ["fuzzing"] }
 members = ["."]
 
 [[bin]]
-name = "compile_match"
-path = "fuzz_targets/compile_match.rs"
+name = "search"
+path = "fuzz_targets/search.rs"
 test = false
 doc = false
 bench = false
 
 [[bin]]
-name = "substitute"
-path = "fuzz_targets/substitute.rs"
+name = "replace"
+path = "fuzz_targets/replace.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "limits"
+path = "fuzz_targets/limits.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stream"
+path = "fuzz_targets/stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "serialize"
+path = "fuzz_targets/serialize.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "convert"
+path = "fuzz_targets/convert.rs"
 test = false
 doc = false
 bench = false

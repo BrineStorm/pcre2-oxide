@@ -3,8 +3,8 @@ lookaheads whose branch starts with simple opcodes. The lookahead stands after a
 backs off or steps forward, at the start of the pattern, after a character and in a group.
 The families: `places` runs each place with each kind of lookahead and each branch, with
 partial matching and automatic callouts. `after` adds what follows the lookahead and
-callouts that fail. `limits` runs with small limits. `accept` returns the code of (*ACCEPT)
-from a callout, which makes the match read the frame of an earlier (*ACCEPT). `room` puts
+callouts that fail. `limits` runs with small limits. `accept` ends the branch with
+(*ACCEPT) in and out of groups, followed by more of the branch and of the pattern. `room` puts
 the frames near the end of their buffer. The return code, the offsets, the fields of the
 match data with the last character looked at, the mark, the size of the frames and what the
 callouts saw must be equal in both libraries.
@@ -33,6 +33,8 @@ LOOKS = ["(?=%s)", "(?!%s)", "(?=%s|9)", "(?!%s|9)", "(*napla:%s)", "(?=(%s))", 
 BODIES = [r"\d", "b", "bc", "b1", "[b1]", "[^b]", ".", r"\D", r"\w\d", "(?i)B", "b+", r"\d+1", "b{2}", "b?", "",
           r"\d$", r"b\b", "(?C5)b", "b(?C5)", "(*MARK:m)b", "b(*MARK:m)", "b(*ACCEPT)", "b(*COMMIT)1", r"\x{e9}",
           "..", r"\s", "[^1]+b"]
+ACCEPTS = ["(b)(*ACCEPT)", "(b(*ACCEPT))1", "(b(*ACCEPT)1)", "(?:(b)|a(*ACCEPT))1", "(a)?b(*ACCEPT)z",
+           "(?:(b)(*ACCEPT)z|1)", "(?=(b)(*ACCEPT))z|(b)"]
 AFTERS = ["", "b", r"\d", "(?C7)", "(*MARK:n)", ".", "(b)"]
 TAILS = ["|", "", "|a"]
 SUBJECTS = [b"ab", b"a1", b"aab1", b"ab1", b"abb", b"aa", b"a", b"b", b"1", b"aaa1b", b"abc1", b"", b"aB",
@@ -71,6 +73,9 @@ class Counts:
         print(f"{name}: {self.cases} cases, {self.matched} matched, {self.limited} stopped by a limit, "
               f"{self.differences} differences", flush=True)
         self.total += self.differences
+        if not self.matched:
+            print(f"{name}: no case matched, so the family checks nothing")
+            self.total += 1
         self.start()
 
 
@@ -104,20 +109,12 @@ def limits(counts):
 
 
 def accept(counts):
-    # The frame of the (*ACCEPT) is the fifth one. The frame of the branch of the lookahead
-    # after the group is the fifth one too, and the original writes it over the other. The
-    # heads are the ones without a group.
-    for head, form, body in itertools.product(HEADS[:16], LOOKS[:4], BODIES[:9]):
-        pattern = ("(?:(?:(?=(a)(*ACCEPT))zz|(?:a|x)" + head + look(form, body) + "|q)|a)(?=(?C1)x)").encode()
+    # The branch gives its groups to what follows, also after a repeat before the lookahead
+    # that tries it again.
+    for head, form, body, rest in itertools.product(HEADS, LOOKS, ACCEPTS, ["", "b", r"\1", r"(?(1)b|1)", "(?C1)|a"]):
+        pattern = (head + look(form, body) + rest).encode()
         for options, subject, answers in itertools.product(
-                OPTIONS[:2], [b"aac", b"aab1", b"aa1", b"a1", b"aaab", b"ab"], [(-999,), (0, -999)]):
-            counts.run(pattern, options, subject, 0, NO_LIMITS, answers)
-    # A repeat that backs off before a simple opcode writes over the frame of the (*ACCEPT)
-    # with each try, and so does a group whose branch fails in its simple opcodes.
-    for rest in ["a*b", "a+?b", "[ab]*b", "[ab]+?1", r"\w*b", r"\w{1,3}?b", "a*(?:b|1)", "(?:b|a1)"]:
-        pattern = ("(?:(?:(?=(a)(*ACCEPT))zz|(?:a|x)" + rest + "|q)|a)(?=(?C1)x)").encode()
-        for options, subject, answers in itertools.product(
-                OPTIONS[:2], [b"aac", b"aab1", b"aa1", b"a1", b"aaab", b"ab"], [(-999,), (0, -999)]):
+                OPTIONS[:2], [b"aac", b"aab1", b"abb", b"a1", b"aaab", b"aa"], [(0,), (0, 1)]):
             counts.run(pattern, options, subject, 0, NO_LIMITS, answers)
 
 

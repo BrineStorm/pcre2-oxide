@@ -138,6 +138,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 has == negated
             })
             .unwrap_or(room);
+        self.passed(run);
         let mut frame = st.fm();
         frame.set_eptr(start + run);
         // The run ends before the greatest count, so a run as long as the
@@ -175,6 +176,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             let eptr = st.fr().eptr();
             if min as usize > end.saturating_sub(eptr) {
                 if utf {
+                    self.part_end()?;
                     return FAIL;
                 }
                 self.scheck_partial(st)?;
@@ -187,71 +189,81 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         // The least count in UTF mode looks at the first code unit for the
         // types of the tables and gives a type to the ones below 128 only.
         let limit = if utf { 128 } else { 256 };
-        for _ in 0..min {
-            let eptr = st.fr().eptr();
-            if eptr >= end {
-                self.scheck_partial(st)?;
-                return FAIL;
+        self.least_count(st, min, |m, st| m.type_min_step(st, ctype, limit))
+    }
+
+    /// One character of the least count of a type repeat. A type of the
+    /// tables takes only code units below `limit`.
+    #[inline(always)]
+    fn type_min_step(&mut self, st: &mut Stack<'_>, ctype: u8, limit: u32) -> Flow {
+        let end = self.mb.end_subject;
+        let utf = self.utf;
+        let eptr = st.fr().eptr();
+        if eptr >= end {
+            self.scheck_partial(st)?;
+            return FAIL;
+        }
+        let cc = self.subject[eptr].to_u32();
+        let in_table = cc < limit && self.ctypes(cc) & type_bit(ctype) != 0;
+        match ctype {
+            // `OP_ALLANY` comes here in UTF mode only.
+            OP_ANY | OP_ALLANY => {
+                if ctype == OP_ANY {
+                    if self.is_newline(eptr) {
+                        return FAIL;
+                    }
+                    if let Err(rc) = self.partial_crlf(eptr) {
+                        return Err(Stop::Exit(rc));
+                    }
+                }
+                let after = self.after_any(eptr);
+                st.fm().set_eptr(after);
             }
-            let cc = self.subject[eptr].to_u32();
-            let in_table = cc < limit && self.ctypes(cc) & type_bit(ctype) != 0;
-            match ctype {
-                // `OP_ALLANY` comes here in UTF mode only.
-                OP_ANY | OP_ALLANY => {
-                    if ctype == OP_ANY {
-                        if self.is_newline(eptr) {
-                            return FAIL;
-                        }
-                        if let Err(rc) = self.partial_crlf(eptr) {
-                            return Err(Stop::Exit(rc));
-                        }
-                    }
-                    let after = self.after_any(eptr);
-                    st.fm().set_eptr(after);
+            OP_ANYNL => {
+                let fc = self.next_char(st);
+                if !self.is_anynl(fc) {
+                    return FAIL;
                 }
-                OP_ANYNL => {
-                    let fc = self.next_char(st);
-                    if !self.is_anynl(fc) {
-                        return FAIL;
-                    }
-                    let after = st.fr().eptr();
-                    if fc == 0x0d && after < end && self.subject[after].to_u32() == 0x0a {
-                        st.fm().set_eptr(after + 1);
-                    }
+                let after = st.fr().eptr();
+                if fc == 0x0d && after >= end {
+                    self.part_end()?;
                 }
-                // The spaces look at the character after moving past it.
-                OP_NOT_HSPACE..=OP_VSPACE => {
-                    let fc = self.next_char(st);
-                    if self.has_type(ctype, fc) != Some(true) {
-                        return FAIL;
-                    }
+                if fc == 0x0d && after < end && self.subject[after].to_u32() == 0x0a {
+                    st.fm().set_eptr(after + 1);
                 }
-                // In UTF mode `\D` reads its character before the test, so
-                // a digit leaves the position after it.
-                OP_NOT_DIGIT => {
-                    if in_table {
-                        if utf {
-                            st.fm().set_eptr(eptr + 1);
-                        }
-                        return FAIL;
-                    }
-                    self.next_char(st);
-                }
-                OP_NOT_WHITESPACE | OP_NOT_WORDCHAR => {
-                    if in_table {
-                        return FAIL;
-                    }
-                    let after = self.after_any(eptr);
-                    st.fm().set_eptr(after);
-                }
-                OP_DIGIT | OP_WHITESPACE | OP_WORDCHAR => {
-                    if !in_table {
-                        return FAIL;
-                    }
-                    st.fm().set_eptr(eptr + 1);
-                }
-                _ => return Err(Stop::Exit(PCRE2_ERROR_INTERNAL)),
             }
+            // The spaces look at the character after moving past it.
+            OP_NOT_HSPACE..=OP_VSPACE => {
+                let fc = self.next_char(st);
+                if self.has_type(ctype, fc) != Some(true) {
+                    return FAIL;
+                }
+            }
+            // In UTF mode `\D` reads its character before the test, so
+            // a digit leaves the position after it.
+            OP_NOT_DIGIT => {
+                if in_table {
+                    if utf {
+                        st.fm().set_eptr(eptr + 1);
+                    }
+                    return FAIL;
+                }
+                self.next_char(st);
+            }
+            OP_NOT_WHITESPACE | OP_NOT_WORDCHAR => {
+                if in_table {
+                    return FAIL;
+                }
+                let after = self.after_any(eptr);
+                st.fm().set_eptr(after);
+            }
+            OP_DIGIT | OP_WHITESPACE | OP_WORDCHAR => {
+                if !in_table {
+                    return FAIL;
+                }
+                st.fm().set_eptr(eptr + 1);
+            }
+            _ => return Err(Stop::Exit(PCRE2_ERROR_INTERNAL)),
         }
         Ok(())
     }
@@ -324,6 +336,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             }
             OP_ALLANY => true,
             OP_ANYNL => {
+                if fc == 0x0d && after >= end {
+                    self.part_end()?;
+                }
                 if fc == 0x0d && after < end && self.subject[after].to_u32() == 0x0a {
                     st.fm().set_eptr(after + 1);
                 }
@@ -373,7 +388,8 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         if ctype == OP_ANY && !utf && self.mb.partial == 0 {
             let newline = self.mb.newline;
             let subject = &self.subject[..end];
-            let mut eptr = st.fr().eptr();
+            let start = st.fr().eptr();
+            let mut eptr = start;
             let stop = end.min(eptr.saturating_add(count as usize));
             while eptr < stop && newline.at(subject, eptr, false).is_none() {
                 eptr += 1;
@@ -382,12 +398,14 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 self.is_newline(eptr);
             }
             st.fm().set_eptr(eptr);
+            self.passed(eptr - start);
             return Ok(());
         }
 
         // The position lives in a local, and the frame gets it before each
         // test that reads it there and at the end.
-        let mut eptr = st.fr().eptr();
+        let start = st.fr().eptr();
+        let mut eptr = start;
         for _ in 0..count {
             if eptr >= end {
                 st.fm().set_eptr(eptr);
@@ -414,6 +432,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                         let cr = eptr;
                         eptr += 1;
                         if cr + 1 >= end {
+                            self.part_end()?;
                             break;
                         }
                         if self.subject[cr + 1].to_u32() == 0x0a {
@@ -436,6 +455,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             }
         }
         st.fm().set_eptr(eptr);
+        self.passed(eptr - start);
         Ok(())
     }
 

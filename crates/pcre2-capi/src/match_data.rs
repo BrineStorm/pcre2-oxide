@@ -58,6 +58,7 @@ pub struct MatchDataBlock<U: CodeUnit> {
     ready: u32,
 }
 
+#[cfg(target_pointer_width = "64")]
 const _: () = assert!(size_of::<MatchDataBlock<u8>>() == 120);
 
 impl<U: CodeUnit> MatchDataBlock<U> {
@@ -361,10 +362,15 @@ impl<U: CodeUnit> Frames for View<'_, U> {
     }
 
     fn grown(&self, bytes: usize) {
-        // A callout sees the new size, `match()`.
+        // A callout sees the new size, `match()`. A callout that matched with
+        // this block has left its buffer here, whose size has to stay.
         // SAFETY: the creator of the view promises the block, and no
-        // reference to the field is alive.
-        unsafe { (*self.block).heapframes_size = bytes };
+        // reference to the fields is alive.
+        unsafe {
+            if (*self.block).heapframes.is_null() {
+                (*self.block).heapframes_size = bytes;
+            }
+        }
     }
 
     fn clear(&mut self) {

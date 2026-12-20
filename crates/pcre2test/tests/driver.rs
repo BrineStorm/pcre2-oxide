@@ -463,6 +463,8 @@ fn character_tables_are_checked() {
         pattern_messages("/a/locale=C,tables=1"),
         "** 'Locale' and 'tables' must not both be set\n"
     );
+    // The C library musl takes any name.
+    #[cfg(not(target_env = "musl"))]
     assert_eq!(
         pattern_messages("/a/locale=xx_NOWHERE"),
         "** Failed to set locale \"xx_NOWHERE\"\n"

@@ -9,10 +9,18 @@
 
 use super::engine::*;
 use super::repeat_char::{REPTYPE_MAX, REPTYPE_MIN, REPTYPE_POS, REP_MAX, REP_MIN, REP_TYP};
+use super::work::UNITS_PER_WORK;
 use crate::code_unit::CodeUnit;
 use crate::code_unit::{back_char_to, get_char_len};
 use crate::internal::*;
 use crate::xclass::class_matches;
+
+/// The code units of the subject that the test of one character in the
+/// extended class of the current frame counts as. The test can go through
+/// all of the class, which can have thousands of items.
+fn class_units(st: &Stack<'_>) -> usize {
+    1 + st.fr().class_repeat().length() / UNITS_PER_WORK
+}
 
 impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Tells whether a character is in the class of the current frame,
@@ -124,6 +132,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             self.scheck_partial(st)?;
             return FAIL;
         }
+        if !matches!(st.fr().op(), OP_CLASS | OP_NCLASS) {
+            self.passed_in_repeat(class_units(st))?;
+        }
         let fc = self.next_char(st);
         if !self.in_class(st, fc) {
             return FAIL;
@@ -179,8 +190,11 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         repeat.set_min(min);
         repeat.set_max(max);
 
-        for _ in 0..min {
-            self.class_step(st)?;
+        let mapped = matches!(op, OP_CLASS | OP_NCLASS);
+        if mapped {
+            self.least_count(st, min, Self::class_step)?;
+        } else {
+            (0..min).try_for_each(|_| self.class_step(st))?;
         }
         if min == max {
             return Ok(());
@@ -192,8 +206,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
         let start = st.fr().eptr();
         st.fm().class_repeat().set_start_eptr(start);
-        if matches!(st.fr().op(), OP_CLASS | OP_NCLASS) {
+        if mapped {
             self.map_class_max(st, data, max - min)?;
+            self.passed(st.fr().eptr() - start);
         } else {
             for _ in min..max {
                 let eptr = st.fr().eptr();
@@ -201,6 +216,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                     self.scheck_partial(st)?;
                     break;
                 }
+                self.passed_in_repeat(class_units(st))?;
                 let (fc, length) = get_char_len(self.subject, eptr, self.utf);
                 if !self.in_class(st, fc) {
                     break;

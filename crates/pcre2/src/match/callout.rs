@@ -223,7 +223,11 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             pattern_code: self.code,
             callout_flags: self.mb.callout_flags,
         };
-        let rc = crate::internal::callout_result(callout(&block));
+        let mut rc = crate::internal::callout_result(callout(&block));
+        // The function can take any time.
+        if let (0, Some(work)) = (rc, &mut self.work) {
+            rc = work.look().err().unwrap_or(0);
+        }
         self.mb.callout_flags = 0;
         if let Some(pair) = vector.first_chunk_mut() {
             *pair = saved;

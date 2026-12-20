@@ -5,9 +5,11 @@
 mod assert;
 pub(crate) mod callout;
 pub(crate) mod engine;
+pub(crate) mod failures;
 mod frame;
 mod groups;
 mod hot;
+mod leads;
 pub(crate) mod native;
 pub(crate) mod program;
 pub(crate) mod property;
@@ -19,22 +21,26 @@ mod repeat_prop;
 mod repeat_type;
 mod single;
 mod verb;
+pub(crate) mod work;
 
 use crate::code_unit::CodeUnit;
 use crate::code_unit::{back_char, skip_continuation};
 use crate::compile::{Compiled, RealCode};
 use crate::consts::*;
 use crate::context::{MatchContext, MatchSettings};
-use crate::find::find_unit;
+use crate::find::{find_in_map, find_unit, in_map};
 use crate::internal::*;
 use crate::match_data::{MatchData, Outcome, WORD_BYTES};
 use crate::memory::{Block, Memory};
 use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF};
 use crate::utf::UtfError;
 use engine::*;
+use failures::Failures;
 use frame::unset_captures;
 use hot::{first_look, FirstLook};
+use leads::Advance;
 use program::FirstUnits;
+use work::{Tally, Work};
 
 /// The options that a match accepts, `PUBLIC_MATCH_OPTIONS`.
 pub const PUBLIC_MATCH_OPTIONS: u32 = PCRE2_ANCHORED
@@ -77,7 +83,7 @@ pub fn match_in<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     settings: &MatchSettings<'_, U>,
     data: &mut D,
 ) -> i32 {
-    let scan = &mut UtfScan::default();
+    let scan = &mut GlobalSearch::default();
     match_with(
         code,
         None,
@@ -99,7 +105,7 @@ pub(crate) fn match_scan<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Resul
     options: u32,
     settings: &MatchSettings<'_, U>,
     data: &mut D,
-    scan: &mut UtfScan,
+    scan: &mut GlobalSearch,
 ) -> i32 {
     match_with(
         code,
@@ -123,7 +129,7 @@ pub(crate) fn match_prepared<U: CodeUnit, D: Frames + Results<U>>(
     options: u32,
     settings: &MatchSettings<'_, U>,
     data: &mut D,
-    scan: &mut UtfScan,
+    scan: &mut GlobalSearch,
 ) -> i32 {
     match_with(
         prepared.re,
@@ -149,7 +155,7 @@ fn match_with<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     options: u32,
     settings: &MatchSettings<'_, U>,
     data: &mut D,
-    scan: &mut UtfScan,
+    scan: &mut GlobalSearch,
 ) -> i32 {
     match run_match(
         code,
@@ -169,24 +175,55 @@ fn match_with<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     }
 }
 
-/// What a check of a UTF subject found from an offset to its end. A global
-/// search keeps it over the subject that it borrows, so that a match with
-/// `PCRE2_MATCH_INVALID_UTF`, which is always checked, does not check the
-/// rest of the subject again. The original does at each call of
-/// `pcre2_match()`, and the time of a global search grows with the square
-/// of the subject. Not part of the API and outside semver.
+/// What the matches of a global search keep for the ones after them. Not
+/// part of the API and outside semver.
+///
+/// One part is what a check of a UTF subject found from an offset to its
+/// end. A global search keeps it over the subject that it borrows, so that
+/// a match with `PCRE2_MATCH_INVALID_UTF`, which is always checked, does
+/// not check the rest of the subject again. The original does at each call
+/// of `pcre2_match()`, and the time of a global search grows with the
+/// square of the subject.
+///
+/// The other part is the work of the matches, so that a substitution has
+/// one budget for all of its matches.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, Default)]
-pub struct UtfScan {
+pub struct GlobalSearch {
     /// The address and the length of the subject of the last check, and
     /// the offset where it started.
     from: Option<(usize, usize, usize)>,
     /// The first bad character from that offset, by its offset in the
     /// subject.
     error: Option<UtfError>,
+    /// The work so far.
+    pub(crate) tally: Tally,
+    /// The subject is the part of a stream that came so far. Then
+    /// `PCRE2_PARTIAL_HARD` gives `PCRE2_ERROR_PARTIAL` wherever the text
+    /// after the end could change the result.
+    pub(crate) stream: Option<StreamPart>,
+    /// A search of a part of a stream had no match for the reason that no
+    /// later start can have one either, whatever the rest of the stream is.
+    pub(crate) over: bool,
+    /// A search had no match and the subject ended with invalid UTF.
+    pub(crate) bad_end: bool,
 }
 
-impl UtfScan {
+/// The place of a search in the part of a stream that is its subject.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StreamPart {
+    /// Where the search began, which is before the start offset after a
+    /// search of a shorter part. It is zero for a place before the subject.
+    pub origin: usize,
+    /// The search came to the start offset through a valid character.
+    /// Invalid UTF there ends the text of that character, which can match at
+    /// its end.
+    pub goes_on: bool,
+    /// The first character that a lookbehind may look at.
+    pub check_from: usize,
+}
+
+impl GlobalSearch {
     /// `valid_utf()` of the subject from `at`, with the offset of a bad
     /// character in the whole subject. A check from a character between
     /// the start of the last one and its first bad character finds that
@@ -204,6 +241,8 @@ impl UtfScan {
             offset: at + error.offset,
             ..error
         });
+        let end = result.map_or_else(|error| error.offset + 1, |()| subject.len());
+        self.tally.passed(end - at);
         self.from = Some((key.0, key.1, at));
         self.error = result.err();
         result
@@ -272,7 +311,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     options: u32,
     settings: &MatchSettings<'_, U>,
     data: &mut D,
-    scan: &mut UtfScan,
+    scan: &mut GlobalSearch,
 ) -> Result<i32, i32> {
     let re = code.real_code();
     let original_options = options;
@@ -300,14 +339,24 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     let allow_invalid = re.overall_options & PCRE2_MATCH_INVALID_UTF != 0;
     let ucp = re.overall_options & PCRE2_UCP != 0;
 
+    let stream = scan.stream;
     let partial = if options & PCRE2_PARTIAL_HARD != 0 {
-        2
+        // The value for a stream ends a match at more places than a hard
+        // partial match of the original.
+        if stream.is_some() {
+            PARTIAL_STREAM
+        } else {
+            2
+        }
     } else if options & PCRE2_PARTIAL_SOFT != 0 {
         1
     } else {
         0
     };
-    if partial != 0 && (re.overall_options | options) & PCRE2_ENDANCHORED != 0 {
+    if partial != 0
+        && partial != PARTIAL_STREAM
+        && (re.overall_options | options) & PCRE2_ENDANCHORED != 0
+    {
         return Err(PCRE2_ERROR_BADOPTION);
     }
 
@@ -334,11 +383,22 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     let mut check_subject = 0;
     if utf && (options & PCRE2_NO_UTF_CHECK == 0 || allow_invalid) {
         let mut skipped_bad_start = false;
-        if allow_invalid {
+        if allow_invalid && stream.is_some_and(|part| part.goes_on) {
+            // The check below finds a bad code unit at the start.
+        } else if allow_invalid {
             let next = skip_continuation(subject, start_match, end_subject);
+            if partial == PARTIAL_STREAM && next == end_subject {
+                // The search starts after such code units, and more may come.
+                scan.over = false;
+                scan.bad_end = false;
+                return Ok(PCRE2_ERROR_NOMATCH);
+            }
             skipped_bad_start = next != start_match;
             start_match = next;
-        } else if start_match < end_subject && U::not_first_cu(subject[start_match]) {
+        } else if stream.is_none()
+            && start_match < end_subject
+            && U::not_first_cu(subject[start_match])
+        {
             if start_offset > 0 {
                 return Err(PCRE2_ERROR_BADUTFOFFSET);
             }
@@ -350,7 +410,9 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             });
         }
         check_subject = start_match;
-        if !skipped_bad_start {
+        if let Some(part) = stream {
+            check_subject = part.check_from.min(start_match);
+        } else if !skipped_bad_start {
             for _ in 0..re.max_lookbehind {
                 if check_subject == 0 {
                     break;
@@ -375,6 +437,10 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             end_subject = true_end_subject;
         }
     }
+
+    // A search that goes on in a longer part of a stream keeps its place of
+    // `\G`, and its first start is not the first one of the search.
+    let origin = stream.map_or(start_offset, |part| part.origin);
 
     let anchored = (re.overall_options | options) & PCRE2_ANCHORED != 0;
     let firstline = !anchored && re.overall_options & PCRE2_FIRSTLINE != 0;
@@ -431,8 +497,6 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         }
         _ => None,
     };
-    let in_place = re.flags & PCRE2_HASACCEPT == 0;
-    let first_in_place = in_place && one_branch;
 
     // The captures of the first frame are unset, which the frames after
     // it start with. A first frame that runs the one branch of the pattern
@@ -442,7 +506,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         .get_mut(..frame_words)
     {
         Some(first) if native.is_some() => unset_captures(&mut first[..ovec_len]),
-        Some(_) if first_in_place => {}
+        Some(_) if one_branch => {}
         Some(first) => unset_captures(&mut first[HEADER_WORDS..]),
         None => {
             data.put(frames, heapframes_size);
@@ -450,6 +514,20 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         }
     }
 
+    let mut work = Work::new(
+        settings,
+        &scan.tally,
+        start_offset,
+        frame_words,
+        re.code.len(),
+    );
+    let mut failures = None;
+    let mut count_stop = match_limit;
+    // A partial match ends at places that do not fail in it.
+    if settings.failure_memory.kibibytes != 0 && partial == 0 {
+        let memory = failures.insert(Failures::new(settings));
+        count_stop = count_stop.min(memory.stop());
+    }
     let mut matcher = Matcher {
         re: &re,
         code: re.code,
@@ -457,15 +535,21 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         mb: MatchBlock {
             heap_limit,
             match_limit,
+            count_stop,
+            look_below: 0,
+            pass_room: work::PASSED_STEP,
             match_limit_depth,
             match_call_count: 0,
             hitend: false,
             hasthen: re.flags & PCRE2_HASTHEN != 0,
-            allowemptypartial: re.max_lookbehind > 0 || re.flags & PCRE2_MATCH_EMPTY != 0,
+            allowemptypartial: re.max_lookbehind > 0
+                || re.flags & PCRE2_MATCH_EMPTY != 0
+                || partial == PARTIAL_STREAM,
             allowlookaroundbsk: re.extra_options & PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK != 0,
-            start_offset,
+            start_offset: origin,
             end_offset_top: 0,
             partial,
+            part_end: None,
             bsr_convention: re.bsr_convention,
             check_subject,
             end_subject,
@@ -496,19 +580,15 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         frames_ready: 0,
         assert_accept_frame: None,
         jump_to: 0,
-        in_place,
-        virtual_words: if in_place {
-            frame_words
-        } else {
-            usize::MAX / 2
-        },
-        first_in_place,
+        first_in_place: one_branch,
         branch_end: None,
         rmatch: Default::default(),
         callout: settings.callout,
         callout_subject_length: length,
         callout_at: 0,
         callout_result: None,
+        work: work.as_mut(),
+        failures: failures.as_deref_mut(),
     };
     matcher.frames_ready = matcher.room_for_frames(&frames);
 
@@ -524,6 +604,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         matcher.first_look = FirstLook::No;
     }
     let mut req_cu_ptr = None;
+    let mut advance = Advance::new(&re);
     let mut start_partial;
     let mut match_partial;
     let mut rc;
@@ -535,6 +616,18 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         start_partial = None;
         match_partial = None;
         matcher.mb.hitend = false;
+        // Only the last fragment of a part of a stream can go on after its
+        // end.
+        let mut partial = partial;
+        if partial == PARTIAL_STREAM {
+            if end_subject != true_end_subject {
+                partial = 0;
+            }
+            matcher.mb.partial = partial;
+            matcher.mb.part_end = (partial != 0).then_some(end_subject);
+            scan.over = false;
+            scan.bad_end = false;
+        }
         // The optimizations of the start read the kind of the newline and
         // the length of a fixed one, which a match does not change.
         let at = StartSubject {
@@ -543,19 +636,30 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             end_subject,
             check_subject: matcher.mb.check_subject,
             utf,
-            partial: partial != 0,
+            partial,
             newline,
         };
+        let mut line_end = None;
         loop {
             // A scan of a substring puts back the end of the subject when it
             // ends. Taking the end from here as well keeps any way out of a
             // scan from leaving a shorter subject to the next attempt.
             matcher.mb.end_subject = end_subject;
             matcher.mb.true_end_subject = true_end_subject;
+            debug_assert_eq!(matcher.mb.partial, partial);
             if re.optimization_flags & PCRE2_OPTIM_START_OPTIMIZE != 0 {
-                match units.skip(&at, start_match, start_offset, anchored, firstline) {
+                let mut end = end_subject;
+                if firstline {
+                    let known = line_end;
+                    end = at.first_line(start_match, &mut line_end);
+                    if line_end != known {
+                        matcher.passed(end - start_match);
+                    }
+                }
+                match units.skip(&at, start_match, origin, anchored, end, &mut req_cu_ptr) {
                     Some(next) => start_match = next,
                     None => {
+                        scan.over = anchored && start_match < end_subject;
                         rc = MATCH_NOMATCH;
                         break;
                     }
@@ -575,9 +679,12 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             mb.start_used_ptr = start_match;
             mb.last_used_ptr = start_match;
             mb.moptions = options | fragment_options;
-            mb.match_call_count = 0;
             mb.end_offset_top = 0;
             mb.skip_arg_count = 0;
+            if let Err(error) = matcher.start_count(start_match) {
+                rc = error;
+                break;
+            }
 
             let start = matcher.fails_at_once(start_match);
             // A try that fails at its first opcodes is counted there,
@@ -617,7 +724,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
                 MATCH_SKIP if mb.verb_skip_ptr > start_match => mb.verb_skip_ptr,
                 MATCH_SKIP | MATCH_NOMATCH | MATCH_PRUNE | MATCH_THEN => {
                     mb.ignore_skip_arg = 0;
-                    let next = start_match + 1;
+                    let next = advance.next_start(&matcher, start_match);
                     if utf {
                         skip_continuation(subject, next, end_subject)
                     } else {
@@ -626,6 +733,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
                 }
                 // (*COMMIT) stops the advance of the start.
                 MATCH_COMMIT => {
+                    scan.over = true;
                     rc = MATCH_NOMATCH;
                     break;
                 }
@@ -640,17 +748,19 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
 
             // With PCRE2_FIRSTLINE a match must start in the first line.
             if firstline && matcher.is_newline(start_match) {
+                scan.over = true;
                 break;
             }
             start_match = new_start_match;
             if anchored || start_match > end_subject {
+                scan.over = anchored;
                 break;
             }
 
             // A start after CR goes past the LF of a CRLF, unless the pattern
             // has an explicit CR or LF.
             let nl = matcher.mb.newline;
-            if start_match > start_offset
+            if start_match > origin
                 && subject[start_match - 1].to_u32() == 0x0d
                 && start_match < end_subject
                 && subject[start_match].to_u32() == 0x0a
@@ -673,6 +783,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
                 if start_match >= true_end_subject {
                     rc = MATCH_NOMATCH;
                     match_partial = None;
+                    scan.bad_end = true;
                     break 'fragments;
                 }
                 matcher.mb.check_subject = start_match;
@@ -701,6 +812,9 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     // The results are read from the match block where it lies. Taking the
     // block out of the matcher copies the fields that are read below.
     matcher.data.put(frames, matcher.heapframes_size);
+    if let Some(tally) = matcher.tally() {
+        scan.tally = tally;
+    }
     let mb = &matcher.mb;
     let data = &mut *matcher.data;
 
@@ -747,6 +861,9 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     Ok(outcome.rc)
 }
 
+/// `MatchBlock::partial` for the part of a stream that came so far.
+pub(crate) const PARTIAL_STREAM: u16 = 3;
+
 /// What the optimizations of the start read from a match: the header of
 /// the pattern, the subject with its end for this match, and the settings
 /// of the match. A match makes one for each fragment of its subject, and
@@ -759,9 +876,28 @@ pub(crate) struct StartSubject<'a, U: CodeUnit = u8> {
     /// The start of the part of the subject that is valid UTF.
     pub check_subject: usize,
     pub utf: bool,
-    /// The match is a partial one, soft or hard.
-    pub partial: bool,
+    /// The kind of partial match, as in `MatchBlock`.
+    pub partial: u16,
     pub newline: Newline,
+}
+
+/// The place of the first newline from `at` on, or the end of the subject.
+#[cold]
+#[inline(never)]
+fn line_end<U: CodeUnit>(
+    subject: &[U],
+    mut at: usize,
+    end: usize,
+    newline: &Newline,
+    utf: bool,
+) -> usize {
+    while at < end && newline.at(&subject[..end], at, utf).is_none() {
+        at += 1;
+        if utf {
+            at = skip_continuation(subject, at, end);
+        }
+    }
+    at
 }
 
 impl<U: CodeUnit> StartSubject<'_, U> {
@@ -774,11 +910,18 @@ impl<U: CodeUnit> StartSubject<'_, U> {
         Newline { nltype, nllen, nl }
     }
 
-    /// Tests for a newline at a position, `IS_NEWLINE`.
+    /// The end of the line from a start position, where the search for a
+    /// start stops with PCRE2_FIRSTLINE. `known` keeps it for the next
+    /// starts. The original looks for it again at each of them.
     #[inline(always)]
-    fn is_newline(&self, ptr: usize) -> bool {
-        let text = &self.subject[..self.end_subject];
-        self.newline().at(text, ptr, self.utf).is_some()
+    pub(crate) fn first_line(&self, start: usize, known: &mut Option<usize>) -> usize {
+        if let Some(end) = known.filter(|&end| start <= end) {
+            return end;
+        }
+        let newline = self.newline();
+        let end = line_end(self.subject, start, self.end_subject, &newline, self.utf);
+        *known = Some(end);
+        end
     }
 
     /// Tests for a newline before a position, `WAS_NEWLINE`.
@@ -854,25 +997,10 @@ impl<'a> StartUnits<'a> {
         }
     }
 
-    /// Tells whether a code unit is in the map of the start. A code unit
-    /// above 255 looks at the bit of 255, which the study sets for them.
-    #[inline]
-    fn in_bits(bits: &[u8; 32], c: u32) -> bool {
-        let c = c.min(255);
-        bits[(c / 8) as usize] & (1 << (c & 7)) != 0
-    }
-
-    /// The first code unit of a text that is in the map of the start. The
-    /// scan is a function of its own, so that its loop has the registers
-    /// for itself where `skip()` is part of the loop over the starts.
-    #[inline(never)]
-    fn find_in_bits<U: CodeUnit>(text: &[U], bits: &[u8; 32]) -> Option<usize> {
-        text.iter().position(|&c| Self::in_bits(bits, c.to_u32()))
-    }
-
     /// Moves the start of a match to a place where a match can begin,
-    /// `pcre2_match()`. Gives nothing when no match can begin. With
-    /// PCRE2_FIRSTLINE the search stops at the end of the first line.
+    /// `pcre2_match()`. Gives nothing when no match can begin. The search
+    /// stops at `end`, the end of the subject or, with PCRE2_FIRSTLINE, of
+    /// the first line.
     #[inline(always)]
     pub(crate) fn skip<U: CodeUnit>(
         &self,
@@ -880,28 +1008,17 @@ impl<'a> StartUnits<'a> {
         mut start_match: usize,
         start_offset: usize,
         anchored: bool,
-        firstline: bool,
+        end: usize,
+        req_cu_ptr: &mut Option<usize>,
     ) -> Option<usize> {
         let subject = matcher.subject;
-        let mut end = matcher.end_subject;
-        if firstline {
-            let mut t = start_match;
-            while t < end && !matcher.is_newline(t) {
-                t += 1;
-                if matcher.utf {
-                    t = skip_continuation(subject, t, end);
-                }
-            }
-            end = t;
-        }
-
         if anchored {
             // An anchored pattern can only fail at once.
             if self.first.is_some() || self.start_bits.is_some() {
                 let ok = start_match < end && {
                     let c = subject[start_match].to_u32();
                     self.first.is_some_and(|(cu, cu2)| c == cu || c == cu2)
-                        || self.start_bits.is_some_and(|bits| Self::in_bits(bits, c))
+                        || self.start_bits.is_some_and(|bits| in_map(bits, c))
                 };
                 if !ok {
                     return None;
@@ -912,16 +1029,26 @@ impl<'a> StartUnits<'a> {
                 .map_or(end, |found| start_match + found);
             // A partial match may still begin at the end, as in a
             // lookbehind before the first code unit.
-            if !matcher.partial && start_match >= matcher.end_subject {
+            if matcher.partial == 0 && start_match >= matcher.end_subject {
                 return None;
             }
         } else if self.startline {
+            if self.lacks_required(matcher, start_match, req_cu_ptr) {
+                return None;
+            }
             if start_match > start_offset {
                 while start_match < end && !matcher.was_newline(start_match) {
                     start_match += 1;
                     if matcher.utf {
                         start_match = skip_continuation(subject, start_match, end);
                     }
+                }
+                // The end of a part of a stream may be inside a line.
+                if matcher.partial == PARTIAL_STREAM
+                    && start_match >= matcher.end_subject
+                    && !matcher.was_newline(start_match)
+                {
+                    return None;
                 }
                 // After a CR the start goes past an LF when CRLF counts as
                 // one newline.
@@ -935,13 +1062,36 @@ impl<'a> StartUnits<'a> {
                 }
             }
         } else if let Some(bits) = self.start_bits {
-            start_match = Self::find_in_bits(&subject[start_match..end], bits)
+            if self.lacks_required(matcher, start_match, req_cu_ptr) {
+                return None;
+            }
+            start_match = find_in_map(&subject[start_match..end], bits)
                 .map_or(end, |found| start_match + found);
-            if !matcher.partial && start_match >= matcher.end_subject {
+            if matcher.partial == 0 && start_match >= matcher.end_subject {
                 return None;
             }
         }
         Some(start_match)
+    }
+
+    /// Tells whether the subject from a start lacks the code unit that every
+    /// match needs, before `skip()` looks for a place where a match can
+    /// begin. The original looks after the skip alone. A later start has
+    /// less of the subject, so the answer is the same there, and a subject
+    /// without the code unit is passed once and not place by place. The
+    /// search for a first code unit is as fast as this one and does not need
+    /// it.
+    #[inline(always)]
+    fn lacks_required<U: CodeUnit>(
+        &self,
+        matcher: &StartSubject<U>,
+        start_match: usize,
+        req_cu_ptr: &mut Option<usize>,
+    ) -> bool {
+        self.required.is_some()
+            && req_cu_ptr.is_none()
+            && matcher.partial == 0
+            && !self.may_match(matcher, start_match, false, req_cu_ptr)
     }
 
     /// Tells whether a match from a start can have the least length and the
@@ -1063,6 +1213,46 @@ mod tests {
 
     fn rc(pattern: &[u8], subject: &[u8], options: u32) -> i32 {
         found_with(pattern, subject, options, 0).0
+    }
+
+    #[test]
+    fn an_option_given_to_the_pattern_and_to_the_match_still_applies() {
+        // The return codes are the ones of the original.
+        let (start, end, hard) = (PCRE2_ANCHORED, PCRE2_ENDANCHORED, PCRE2_PARTIAL_HARD);
+        let (none, bad) = (PCRE2_ERROR_NOMATCH, PCRE2_ERROR_BADOPTION);
+        let utf = PCRE2_UTF | PCRE2_MATCH_INVALID_UTF;
+        let (lazy, first) = (PCRE2_NO_START_OPTIMIZE, PCRE2_FIRSTLINE);
+        // A pattern, its options, a subject, the options of the match and
+        // the return code.
+        type Case = (&'static [u8], u32, &'static [u8], u32, i32);
+        let cases: [Case; 12] = [
+            (b"b", start, b"ab", start, none),
+            (b"b", start, b"ab", 0, none),
+            (b"a", end, b"ab", end, none),
+            (b"a", end, b"ab", 0, none),
+            (b"a", end, b"a", hard | end, bad),
+            (b"a", end, b"a", hard, bad),
+            // A part of the subject before invalid UTF has no end of line,
+            // with PCRE2_NOTEOL or without it.
+            (b"a$", utf, b"xa\xffb", PCRE2_NOTEOL, none),
+            (b"a$", utf, b"xa\xffb", 0, none),
+            // Without the optimizations of the start (*COMMIT) is reached
+            // at the first position.
+            (b"(*COMMIT)b", lazy, b"ab", 0, none),
+            (b"(*COMMIT)b", 0, b"ab", 0, 1),
+            (b"b", first | lazy, b"a\nb", 0, none),
+            (b"b", first, b"a\nb", 0, none),
+        ];
+        for (pattern, copts, subject, options, expected) in cases {
+            let code = compile(pattern, copts, None).unwrap();
+            let mut data = MatchData::from_pattern(&code);
+            assert_eq!(
+                match_pattern(&code, subject, 0, options, &mut data, None),
+                expected,
+                "{:?} {copts:x} {options:x}",
+                String::from_utf8_lossy(pattern)
+            );
+        }
     }
 
     #[test]
@@ -1352,7 +1542,7 @@ mod tests {
             (b"(?:(a)(b))+?(c)x|abab", b"ababcx", 4, &[0, 6, 2, 3, 3, 4, 4, 5], (0, 6)),
             (b"(?:(a)(b))+?(c)x|abab", b"abcx", 4, &[0, 4, 0, 1, 1, 2, 2, 3], (0, 4)),
             (b"(?:(a)(b))+?(c)x|abab", b"abab", 1, &[0, 4], (0, 4)),
-            // A pattern with (*ACCEPT) has a frame for each group.
+            // (*ACCEPT) inside groups sets the groups that it ends.
             (b"(a)(b(*ACCEPT)c)(d)|x", b"ab", 3, &[0, 2, 0, 1, 1, 2], (0, 2)),
             (b"(a)(b(*ACCEPT)c)(d)|x", b"abcd", 3, &[0, 2, 0, 1, 1, 2], (0, 2)),
             (b"(a)(b(*ACCEPT)c)(d)|x", b"x", 1, &[0, 1], (0, 1)),
@@ -1420,10 +1610,13 @@ mod tests {
         // the original, and one KiB more lets it finish.
         let b = |n: usize, tail: &[u8]| [vec![b'b'; n], tail.to_vec()].concat();
         let qs = [b"ab|cd".as_slice(), "(q)".repeat(25).as_bytes()].concat();
+        // Frames of 1288 bytes: the last growth to 161 KiB gives room for
+        // exactly one more frame, and the match needs it.
+        let wide = [b"^(?:b|c){125}(a)|".as_slice(), "(q)".repeat(72).as_bytes()].concat();
         // A pattern, its options, a subject, the heap limit that runs out
         // and the result one KiB above it.
         type Edge<'a> = (&'a [u8], u32, Vec<u8>, u32, i32);
-        let cases: [Edge; 5] = [
+        let cases: [Edge; 9] = [
             // A group that runs in place.
             (b"^(?:b|c){125}(a)", 0, b(125, b"a"), 17, 2),
             // A branch that fails at once.
@@ -1444,6 +1637,12 @@ mod tests {
                 -1,
             ),
             (br"^(?:b|c){125}(?=d)a(z)?", 0, b(125, b"a"), 17, -1),
+            // An (*ACCEPT) after a group, in a lookahead and in its second
+            // branch.
+            (b"^(?:b|c){125}(a)(*ACCEPT)", 0, b(125, b"a"), 17, 2),
+            (b"^(?:b|c){124}(?=(a)(*ACCEPT))", 0, b(124, b"a"), 17, 2),
+            (b"^(?:b|c){124}(?=d|(a)(*ACCEPT))", 0, b(124, b"a"), 17, 2),
+            (&wide, 0, b(125, b"a"), 160, 2),
         ];
         for (pattern, options, subject, edge, rc) in cases {
             let code = compile(pattern, options, None).unwrap();
@@ -1456,6 +1655,14 @@ mod tests {
                 assert_eq!(got, want, "{name} with {limit}");
             }
         }
+        // The first branch of the lookahead matches without a frame, so the
+        // same limit is enough.
+        let code = compile(br"^(?:b|c){124}(?=d|(a)(*ACCEPT))", 0, None).unwrap();
+        let mut context = MatchContext::new();
+        context.set_heap_limit(17);
+        let mut data = MatchData::from_pattern(&code);
+        let got = match_pattern(&code, &b(124, b"d"), 0, 0, &mut data, Some(&context));
+        assert_eq!(got, 1);
     }
 
     /// Checks that each limit of a case gives its result and that one
@@ -1630,15 +1837,146 @@ mod tests {
     }
 
     #[test]
+    fn a_wide_character_keeps_its_case_without_utf() {
+        // The tables of cases cover the characters below 256, so 0x100
+        // has no other case and never matches 0x00. The answers are the
+        // ones of the 16-bit original. Without the start optimization the
+        // search for 0x100 does not answer before the engine runs.
+        let cases: [(&str, &[u16], i32, usize); 13] = [
+            (r"(\x{100})\1", &[0x100, 0], -1, 0),
+            (r"(\x{100})\1", &[0x100, 0x100], 2, 0),
+            (r"\x{100}", &[0], -1, 0),
+            (r"\x{100}", &[0x100], 1, 0),
+            (r"\x{100}+", &[0, 0x100], 1, 1),
+            (r"[\x{100}]", &[0], -1, 0),
+            (r"\x{100}{2}", &[0x100, 0], -1, 0),
+            (r"(.)\1", &[0, 0x100], -1, 0),
+            (r"(.)\1", &[0x100, 0], -1, 0),
+            (r"[^\x{100}]", &[0], 1, 0),
+            (r"[^\x{100}]{2}", &[0, 0], 1, 0),
+            (r"[^\x{100}]+", &[0], 1, 0),
+            (r"[^\x{100}]*?\x{100}", &[0, 0x100], 1, 0),
+        ];
+        for (pattern, subject, expected, start) in cases {
+            let units: Vec<u16> = pattern.bytes().map(u16::from).collect();
+            let options = PCRE2_CASELESS | PCRE2_NO_START_OPTIMIZE;
+            let code = compile(&units, options, None).unwrap();
+            let mut data = MatchData::from_pattern(&code);
+            let rc = match_pattern(&code, subject, 0, 0, &mut data, None);
+            assert_eq!(rc, expected, "{pattern} on {subject:x?}");
+            if rc > 0 {
+                assert_eq!(data.ovector()[0], start, "{pattern} on {subject:x?}");
+            }
+        }
+    }
+
+    #[test]
+    fn simple_opcodes_fail_at_once_like_the_original() {
+        // The opcodes at the start of a branch run without a frame when
+        // they fail at once. The answers stay the ones of the full code,
+        // which the original runs. These are the match, the rightmost code
+        // unit looked at and the least match limit and depth limit. A
+        // character of several code units fails at its first unit only
+        // when the whole character fits in the rest of the subject. The
+        // character 7 in a branch is the code of \d, which a branch after
+        // it must not run.
+        const UTF: u32 = PCRE2_UTF;
+        const NSO: u32 = PCRE2_NO_START_OPTIMIZE;
+        type Answer = (i32, usize, usize, usize, usize);
+        type Row = (&'static [u8], u32, &'static [u8], Answer, (u32, u32));
+        #[rustfmt::skip]
+        let rows: &[Row] = &[
+            (br"a\x{e9}|a", UTF, b"az", (1, 0, 1, 0, 1), (3, 2)),
+            (br"a\x{20ac}|a", UTF, b"az", (1, 0, 1, 0, 1), (3, 2)),
+            (br"a\x{20ac}|a", UTF, b"azz", (1, 0, 1, 0, 1), (3, 2)),
+            (br"(?=a\x{e9})|a", UTF, b"az", (1, 0, 1, 0, 1), (4, 3)),
+            (br"(?!a\x{20ac})z|a", UTF, b"az", (1, 0, 1, 0, 1), (4, 3)),
+            (br"a*?\x{e9}|a", UTF, b"aaz", (1, 0, 1, 0, 2), (3, 2)),
+            (br"(?i)\x{e9}x|c", UTF, b"\xc3\x89c", (1, 2, 3, 2, 3), (3, 2)),
+            (b"[ab]{0,2}c", 0, b"c", (1, 0, 1, 0, 1), (2, 2)),
+            (b"[^ab]{0,2}c", 0, b"c", (1, 0, 1, 0, 1), (4, 3)),
+            (b"[ab]{0,2}?c", 0, b"xc", (1, 1, 2, 1, 2), (2, 2)),
+            (b"[ab]{0,2}+c", 0, b"c", (1, 0, 1, 0, 1), (2, 2)),
+            (b"x[ab]{0,2}c", 0, b"xc", (1, 0, 2, 0, 2), (2, 2)),
+            (b"x[ab]{2,3}c|x", 0, b"xc", (1, 0, 1, 0, 2), (3, 2)),
+            (b"x[ab]+c|x", 0, b"xd", (1, 0, 1, 0, 2), (3, 2)),
+            (b"x[ab]*c|x", 0, b"xd", (1, 0, 1, 0, 2), (3, 2)),
+            (b"x[ab]?c|x", 0, b"xd", (1, 0, 1, 0, 2), (3, 2)),
+            (b"xa{2}c|x", 0, b"xb", (1, 0, 1, 0, 2), (3, 2)),
+            (b"xa+c|x", 0, b"xb", (1, 0, 1, 0, 2), (3, 2)),
+            (br"x\d+c|x", 0, b"xb", (1, 0, 1, 0, 1), (3, 2)),
+            (br"x\D+c|x", 0, b"x1", (1, 0, 1, 0, 1), (3, 2)),
+            (br"x\d{2}|x", 0, b"xa", (1, 0, 1, 0, 1), (3, 2)),
+            (br"x\s+|x\S+|x", 0, b"x", (1, 0, 1, 0, 1), (4, 2)),
+            (b"abc|b", 0, b"abd", (1, 1, 2, 1, 2), (3, 2)),
+            (b"abc|b", NSO, b"abd", (1, 1, 2, 1, 2), (3, 2)),
+            (b"ab|cd|ef", 0, b"xxxxef", (1, 4, 6, 4, 6), (4, 2)),
+            (b"ab|cd|ef", NSO, b"xxxxef", (1, 4, 6, 4, 6), (4, 2)),
+            (b"ab|cd", NSO, b"xxxx", (-1, 0, 0, 0, 0), (3, 2)),
+            (br"\d|\s", NSO, b"xxxx", (-1, 0, 0, 0, 0), (3, 2)),
+            (b"(?=ab)|(?!cd)x", 0, b"cdx", (1, 2, 3, 2, 3), (5, 3)),
+            (b"(?=ab|cd)c", 0, b"acd", (1, 1, 2, 1, 3), (4, 3)),
+            (b"(?!ab)a|b", 0, b"abb", (1, 1, 2, 1, 2), (4, 3)),
+            (b"(?!a)|b", 0, b"ab", (1, 1, 1, 1, 2), (4, 3)),
+            (b"a(?=bc)|ab", 0, b"abd", (1, 0, 2, 0, 3), (4, 3)),
+            (b"(a)|b", 0, b"xb", (1, 1, 2, 1, 2), (4, 3)),
+            (b"(a)|b", NSO, b"xb", (1, 1, 2, 1, 2), (4, 3)),
+            (b"(?:ab|ac)d|a", 0, b"ae", (1, 0, 1, 0, 2), (4, 3)),
+            (b"[^a]b|c", 0, b"xc", (1, 1, 2, 1, 2), (3, 2)),
+            (b"(?i)[^a]b|c", 0, b"Ac", (1, 1, 2, 1, 2), (3, 2)),
+            (b"(?i)ab|c", 0, b"Axc", (1, 2, 3, 2, 3), (3, 2)),
+            (b"a*?bc|a", 0, b"aabd", (1, 0, 1, 0, 4), (3, 2)),
+            (b"a+?b|x", 0, b"aaax", (1, 3, 4, 3, 4), (3, 2)),
+            (br"\d*?x|a", 0, b"12a", (1, 2, 3, 2, 3), (3, 2)),
+            (b"a*?(?=bc)|x", 0, b"aabx", (1, 3, 4, 3, 4), (9, 4)),
+            (b"a\x07|b", 0, b"b", (1, 0, 1, 0, 1), (3, 2)),
+            (b"a\x07|b", NSO, b"xb", (1, 1, 2, 1, 2), (3, 2)),
+            (b"ca\x07|cb", 0, b"cb", (1, 0, 2, 0, 2), (3, 2)),
+        ];
+        for &(pattern, options, subject, answer, (matches, depth)) in rows {
+            let name = format!("{} on {}", pattern.escape_ascii(), subject.escape_ascii());
+            let code = compile(pattern, options, None).unwrap();
+            let run = |context: Option<&MatchContext>| {
+                let mut data = MatchData::from_pattern(&code);
+                let rc = match_pattern(&code, subject, 0, 0, &mut data, context);
+                let pair = data.ovector();
+                match rc {
+                    1.. => (rc, pair[0], pair[1], data.leftchar(), data.rightchar()),
+                    _ => (rc, 0, 0, 0, 0),
+                }
+            };
+            assert_eq!(run(None), answer, "{name}");
+            for (kind, least, error) in [
+                (0, matches, PCRE2_ERROR_MATCHLIMIT),
+                (1, depth, PCRE2_ERROR_DEPTHLIMIT),
+            ] {
+                for (limit, want) in [(least, answer.0), (least - 1, error)] {
+                    let mut context = MatchContext::new();
+                    match kind {
+                        0 => context.set_match_limit(limit),
+                        _ => context.set_depth_limit(limit),
+                    };
+                    assert_eq!(run(Some(&context)).0, want, "{name} with {limit}");
+                }
+            }
+        }
+        // A second branch of 1803 code units has a link whose first unit
+        // is the code of \d, which a branch must not run in its place.
+        let pattern = [&b"a|b"[..], &[b'c'; 899]].concat();
+        let subject = [&b"b"[..], &[b'c'; 899]].concat();
+        let (rc, pairs, used) = found(&pattern, &subject);
+        assert_eq!((rc, &pairs[..2], used), (1, &[0, 900][..], (0, 900)));
+    }
+
+    #[test]
     fn lookaheads_that_fail_at_once_match_like_the_original() {
         // A lookahead whose first branch fails or matches in the simple
         // opcodes at its start has no frame for the branch, and none for
         // itself after a repeat that backs off or steps forward. The
         // subjects fail the branch on its first opcode, on its last one
         // and at the end of the subject, where a partial match shows. A
-        // lookahead with more branches and one in a pattern with
-        // (*ACCEPT) have their frames. The answers are the ones of the
-        // original, as maint/lookahead_fuzz.py prints them.
+        // lookahead with more branches has its frames. The answers are the
+        // ones of the original, as maint/lookahead_fuzz.py prints them.
         #[rustfmt::skip]
         let rows: &[RepeatRow] = &[
             (r"\w+(?=\d)", 0x4000, "ab", [(1, 0, 0, 2), (-2, 0, 2, 2), (-2, 0, 2, 2)]),
@@ -1739,6 +2077,14 @@ mod tests {
         assert_eq!(found(b"(?(?!a)cd|ab)", b"ab"), (1, vec![0, 2], (0, 2)));
         assert_eq!(found(b"(?=a(*ACCEPT)b)a", b"ac"), (1, vec![0, 1], (0, 1)));
         assert_eq!(found(b"(?*ab)a", b"ab"), (1, vec![0, 1], (0, 2)));
+        // (*ACCEPT) in a lookahead moves the rightmost character past
+        // the match (pcre2_match.c, OP_ASSERT_ACCEPT).
+        assert_eq!(found(b"(?=ab(*ACCEPT))", b"abc"), (1, vec![0, 0], (0, 2)));
+        assert_eq!(found(b"a(?=bc(*ACCEPT))", b"abcd"), (1, vec![0, 1], (0, 3)));
+        assert_eq!(
+            found(b"(?<=(?=ab(*ACCEPT))a)", b"abc"),
+            (1, vec![1, 1], (0, 2))
+        );
     }
 
     #[test]
@@ -2221,6 +2567,12 @@ mod tests {
             (PCRE2_ERROR_HEAPLIMIT, 670_208)
         );
         assert_eq!(limited(&groups, &subject, 1000, 1000, 655), (201, 671_232));
+        // The first vector has room for ten frames, unless the heap limit
+        // is less than its size in whole KiB (pcre2_match.c, heap_limit).
+        // Here ten frames of 2056 bytes are 20.08 KiB.
+        let groups = [&b"(a)(?(DEFINE)"[..], &b"()".repeat(120), b")"].concat();
+        assert_eq!(limited(&groups, b"a", 100, 100, 19), (2, 19_456));
+        assert_eq!(limited(&groups, b"a", 100, 100, 20), (2, 20_560));
     }
 
     #[test]
@@ -2310,6 +2662,233 @@ mod tests {
     }
 
     #[test]
+    fn a_lazy_newline_repeat_takes_a_crlf_whole() {
+        // The results are the ones of the original.
+        let found = found_as(br"a\R{0,1}?(?=b)", 0, b"a\r\nb", 0);
+        assert_eq!(found, (1, vec![0, 3], (0, 4)));
+        let found = found_as(br"a\R{0,1}?(?=b)", 0, b"a\n\nb", 0);
+        assert_eq!(found.0, PCRE2_ERROR_NOMATCH);
+    }
+
+    #[test]
+    fn a_repeat_that_just_reaches_the_end_is_complete() {
+        // The results are the ones of the original.
+        for pattern in [&br"a\C{0,2}"[..], b"(?s)a.{0,2}"] {
+            let found = found_as(pattern, 0, b"abc", PCRE2_PARTIAL_HARD);
+            assert_eq!(found, (1, vec![0, 3], (0, 3)), "{}", pattern.escape_ascii());
+        }
+        let found = found_as(br"a\C{0,3}", 0, b"abc", PCRE2_PARTIAL_HARD);
+        assert_eq!(found, (PCRE2_ERROR_PARTIAL, vec![0, 3], (0, 3)));
+    }
+
+    #[test]
+    fn a_newline_at_the_end_is_partial_where_the_match_can_go_on() {
+        // The results are the ones of the original. A CR at the end can
+        // start a CRLF, a LF cannot.
+        for (pattern, subject, rc, ovector) in [
+            (&br"\R{2}"[..], &b"\n\n"[..], 1, [0, 2]),
+            (br"\R{2}x", b"\n\n", PCRE2_ERROR_PARTIAL, [0, 2]),
+            (br"\R{2}", b"\r\n", PCRE2_ERROR_PARTIAL, [0, 2]),
+            (br"(*CRLF)a.", b"xa\r", PCRE2_ERROR_PARTIAL, [1, 3]),
+            (br"(*CRLF)a.{2}", b"ab\r", PCRE2_ERROR_PARTIAL, [0, 3]),
+            (br"(*CRLF)(?:a.)*", b"aba\r", PCRE2_ERROR_PARTIAL, [0, 4]),
+        ] {
+            let (found, offsets, _) = found_as(pattern, 0, subject, PCRE2_PARTIAL_HARD);
+            let name = pattern.escape_ascii();
+            assert_eq!((found, &offsets[..]), (rc, &ovector[..]), "{name}");
+        }
+    }
+
+    #[test]
+    fn many_failed_starts_skip_only_what_cannot_match() {
+        // The results are the ones of the original. A run of word
+        // characters is skipped after a few tries, which must not skip the
+        // `x!` of another branch.
+        let found = found_as(br"\w+-|x!", 0, b"a.a.a.a.a.a.a.a.a.a.aax!", 0);
+        assert_eq!(found, (1, vec![22, 24], (22, 24)));
+        let subject = b"a-".repeat(13);
+        let soft = PCRE2_PARTIAL_SOFT;
+        let found = found_as(br"\w+!", 0, &[&subject[..], b"b!"].concat(), soft);
+        assert_eq!(found, (1, vec![26, 28], (26, 28)));
+        let found = found_as(br"\w+!", 0, &[&subject[..], b"b"].concat(), soft);
+        assert_eq!(found, (PCRE2_ERROR_PARTIAL, vec![26, 27], (26, 27)));
+    }
+
+    #[test]
+    fn conditions_on_names_and_failed_scans_match_like_the_original() {
+        let nomatch = PCRE2_ERROR_NOMATCH;
+        for (pattern, subject, rc, pairs) in [
+            // A failed scan of a substring puts back the end of the subject.
+            (
+                &br"(a)(?:(*scs:(1)x)|)b$"[..],
+                &b"abc"[..],
+                nomatch,
+                &[][..],
+            ),
+            (br"(a)(?:(*scs:(1)x)|)b\z", b"abc", nomatch, &[]),
+            (br"(a)(?:(*scs:(1)x)|)b$", b"ab", 2, &[0, 2]),
+            // A name of two groups looks at its own groups alone.
+            (
+                br"(?J)(?<n>a)?(?<n>b)?(?<z>c)(?(<n>)x|y)",
+                b"cy",
+                4,
+                &[0, 2],
+            ),
+            (
+                br"(?J)(?<n>a)?(?<n>b)?(?<z>c)(?(<n>)x|y)",
+                b"bcx",
+                4,
+                &[0, 3],
+            ),
+            (br"(?J)(?<n>a)(?<n>b)?(?(R&n)x|y)", b"ay", 2, &[0, 2]),
+            // So does a reference to it, with and without case.
+            (
+                br"(?J)(?:(?<n>a)|(?<n>b))?(?<z>c)\k<n>",
+                b"cc",
+                nomatch,
+                &[],
+            ),
+            (
+                br"(?iJ)(?:(?<n>a)|(?<n>b))?(?<z>c)\k<n>",
+                b"cc",
+                nomatch,
+                &[],
+            ),
+            (br"(?J)(?:(?<n>a)|(?<n>b))?(?<z>c)\k<n>", b"bcb", 4, &[0, 3]),
+            (
+                br"(?iJ)(?:(?<n>a)|(?<n>b))?(?<z>c)\k<n>",
+                b"bcB",
+                4,
+                &[0, 3],
+            ),
+            (
+                br"(?J)(?:(?<n>a)|(?<n>b))?(c(?(R&n)x|y))(?3)",
+                b"cycy",
+                4,
+                &[0, 4],
+            ),
+            (
+                br"(?J)(?:(?<n>a)|(?<n>b))?(c(?(R&n)x|y))(?3)",
+                b"cycx",
+                nomatch,
+                &[],
+            ),
+        ] {
+            let found = found_as(pattern, 0, subject, 0);
+            let name = pattern.escape_ascii();
+            assert_eq!(found.0, rc, "{name}");
+            if rc > 0 {
+                assert_eq!(found.1[..2], pairs[..], "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn utf_classes_of_a_bitmap_stop_at_their_greatest_count() {
+        // The results are the ones of the original.
+        for (pattern, subject, end) in [
+            (&br"^[ab]{1,3}+"[..], &b"aaaaa"[..], 3),
+            (br"^[ab]{1,3}", b"aaaaa", 3),
+            (br"^[^c]{2,4}+", b"aaaaa", 4),
+            (br"^[^c]{2,4}+", b"ab\xc3\xa9ab", 5),
+        ] {
+            let found = found_as(pattern, PCRE2_UTF, subject, 0);
+            assert_eq!(found.0, 1, "{}", pattern.escape_ascii());
+            assert_eq!(found.1, [0, end], "{}", pattern.escape_ascii());
+        }
+    }
+
+    #[test]
+    fn characters_and_references_keep_to_their_case() {
+        // The results are the ones of the original. Without UTF the default
+        // tables have no other case above 127.
+        let nomatch = PCRE2_ERROR_NOMATCH;
+        for (pattern, options, subject, rc, pairs) in [
+            (
+                &b"\xc3\xa9+"[..],
+                PCRE2_UTF,
+                &b"\xc3\xa9\xc3\x89"[..],
+                1,
+                &[0, 2][..],
+            ),
+            (
+                b"(\xc3\xa9{1,3}?)\xc3\x89",
+                PCRE2_UTF,
+                b"\xc3\xa9\xc3\x89",
+                2,
+                &[0, 4],
+            ),
+            (
+                b"(\xc3\xa9{1,3})$",
+                PCRE2_UTF,
+                b"\xc3\xa9\xc3\x89",
+                nomatch,
+                &[],
+            ),
+            (b"(?i)\xe9+", 0, b"\xe9\xc9", 1, &[0, 1]),
+            (b"(?i)(\xe9{1,3}?)$", 0, b"\xe9\xc9", nomatch, &[]),
+            (b"(?i)(\xe9{1,3})$", 0, b"\xe9\xc9", nomatch, &[]),
+            (br"(?i)(\xe9)\1", 0, b"\xe9\xc9", nomatch, &[]),
+            (br"(?i)(\xe9)\1", 0, b"\xe9\xe9", 2, &[0, 2]),
+            (br"(?i)(a)\1", 0, b"aA", 2, &[0, 2]),
+        ] {
+            let found = found_as(pattern, options, subject, 0);
+            let name = pattern.escape_ascii();
+            assert_eq!(found.0, rc, "{name}");
+            if rc > 0 {
+                assert_eq!(found.1[..2], pairs[..], "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_call_gives_back_the_groups_of_its_list_alone() {
+        // The results are the ones of the original.
+        let define = br"^(?1(2,3))(?(DEFINE)(a(x)?b(y)?c))";
+        assert_eq!(found_as(define, 0, b"abc", 0), (1, vec![0, 3], (0, 3)));
+        assert_eq!(
+            found_as(define, 0, b"axbc", 0),
+            (3, vec![0, 4, U, U, 1, 2], (0, 4))
+        );
+        let found = found_as(br"^((.)(.))(?1(2))", 0, b"abcd", 0);
+        assert_eq!(found, (4, vec![0, 4, 0, 2, 2, 3, 1, 2], (0, 4)));
+    }
+
+    #[test]
+    fn groups_that_a_match_left_unset_are_unset_in_a_reused_block() {
+        let code = compile(b"(a)(b)?|(c)", 0, None).unwrap();
+        let mut data = MatchData::from_pattern(&code);
+        assert_eq!(match_pattern(&code, b"ab", 0, 0, &mut data, None), 3);
+        assert_eq!(match_pattern(&code, b"a", 0, 0, &mut data, None), 2);
+        assert_eq!(data.ovector()[2..], [0, 1, U, U, U, U]);
+        assert_eq!(match_pattern(&code, b"c", 0, 0, &mut data, None), 4);
+        assert_eq!(match_pattern(&code, b"ab", 0, 0, &mut data, None), 3);
+        assert_eq!(data.ovector()[..], [0, 2, 0, 1, 1, 2, U, U]);
+    }
+
+    #[test]
+    fn edges_of_fragments_and_lines_match_like_the_original() {
+        // A fragment between two invalid characters has neither the start
+        // nor the end of the subject. A start of a line after a CR at the
+        // end of the subject is no start. The results are the ones of the
+        // original.
+        let invalid = PCRE2_UTF | PCRE2_MATCH_INVALID_UTF;
+        for pattern in [&b"^a"[..], b"a$", b"(?m)^a", b"(?m)a$", br"a\z", br"\Aa"] {
+            let found = found_as(pattern, invalid, b"\xffa\xffb", 0);
+            assert_eq!(found.0, PCRE2_ERROR_NOMATCH, "{}", pattern.escape_ascii());
+        }
+        for (pattern, subject) in [
+            (&b"(*ANYCRLF)(?m)^x?"[..], &b"\r"[..]),
+            (b"(*ANYCRLF)(?m)^x?", b"a\r"),
+            (b"(*ANY)(?m)^x?", b"\r"),
+            (b"(*ANYCRLF)(?m)^x?", b"\r\n"),
+        ] {
+            let found = found_as(pattern, 0, subject, PCRE2_NOTBOL);
+            assert_eq!(found.0, PCRE2_ERROR_NOMATCH, "{}", pattern.escape_ascii());
+        }
+    }
+
+    #[test]
     fn class_repeats_backed_off_to_the_start_look_at_what_the_original_does() {
         // The last try of a maximizing class repeat is at its start, which
         // counts as looked at.
@@ -2358,6 +2937,28 @@ mod tests {
 
         // A script run over such a part checks nothing, as in the original.
         assert_eq!(reference(b"\\C(*sr:\\X+)(?=\\x{2028})", separator), 1);
+    }
+
+    /// A scanned substring that `\C` ended inside a character. The character
+    /// before its end is read whole, so the next item starts past the end.
+    #[test]
+    fn items_after_the_cut_end_of_a_substring_do_not_panic() {
+        let cut = "a\u{436}".as_bytes();
+        let more = "a\u{436}b".as_bytes();
+        let again = "a\u{436}a\u{436}".as_bytes();
+        let cases: [(&[u8], &[u8], i32); 7] = [
+            (b"(a\\C)(*scs:(1)a[^x]b)", cut, -1),
+            (b"(a\\C)(*scs:(1)a[^x]b)", more, 2),
+            (b"(a\\C)(*scs:(1)a[^x]\\x{436})", more, -1),
+            (b"(a\\C)(*scs:(1)a[^x]\\1)", cut, -1),
+            (b"(a\\C)(*scs:(1)a[^x]\\1)", more, -1),
+            (b"(a\\C)(*scs:(1)a[^x]\\1)", again, 2),
+            (b"(a\\C)(*scs:(1)a[^x]b{1,3}?)", cut, -1),
+        ];
+        for (pattern, subject, rc) in cases {
+            let found = found_as(pattern, PCRE2_UTF, subject, 0).0;
+            assert_eq!(found, rc, "{}", pattern.escape_ascii());
+        }
     }
 
     #[test]
@@ -3068,7 +3669,7 @@ mod tests {
                             options,
                             &settings,
                             &mut ready,
-                            &mut UtfScan::default(),
+                            &mut GlobalSearch::default(),
                         );
                         let at = (pattern, options, offset);
                         assert_eq!(rc, expected, "{at:?}");
@@ -3101,7 +3702,7 @@ mod tests {
         let free = MatchContext::new();
         let mut run = |subject: &[u8], offset, options, context: &MatchContext| {
             let settings = context.settings();
-            let scan = &mut UtfScan::default();
+            let scan = &mut GlobalSearch::default();
             match_prepared(
                 &prepared, subject, offset, options, &settings, &mut data, scan,
             )
@@ -3119,7 +3720,7 @@ mod tests {
         // With the newline in place the heap limit is the error.
         let prepared = Prepared::new(&re);
         let settings = tight.settings();
-        let scan = &mut UtfScan::default();
+        let scan = &mut GlobalSearch::default();
         let rc = match_prepared(&prepared, b"a", 0, 0, &settings, &mut data, scan);
         assert_eq!(rc, PCRE2_ERROR_HEAPLIMIT);
     }
@@ -3162,7 +3763,7 @@ mod tests {
             for subject in subjects {
                 let mut fresh = MatchData::from_pattern(&code);
                 let mut kept = MatchData::from_pattern(&code);
-                let mut scan = UtfScan::default();
+                let mut scan = GlobalSearch::default();
                 // The offsets go forward as in a global search, then back,
                 // where the check is made again.
                 let length = subject.len();
@@ -3201,7 +3802,7 @@ mod tests {
     #[test]
     fn a_check_of_the_same_subject_serves_later_offsets() {
         let subject = b"ab\xffcd\xc4\x80e".to_vec();
-        let mut scan = UtfScan::default();
+        let mut scan = GlobalSearch::default();
         let first_bad = |result: Result<(), UtfError>| result.unwrap_err().offset;
         assert_eq!(first_bad(scan.check(&subject, 0)), 2);
         assert_eq!(first_bad(scan.check(&subject, 1)), 2);

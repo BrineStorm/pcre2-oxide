@@ -4,9 +4,11 @@
 
 use super::engine::*;
 use super::hot::{Simple, SIMPLE};
+use super::work::UNITS_PER_GROUP;
 use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::internal::*;
+use crate::r#match::PARTIAL_STREAM;
 use crate::reader;
 
 impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
@@ -27,21 +29,27 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Walks the open groups from the innermost one, whose frame is at
     /// `offset`, the `last_group_offset` of a frame. Gives the frame before
     /// the start of the first group whose type passes the test, or `None`
-    /// when no open group passes.
+    /// when no open group passes. Calls inside calls can leave thousands of
+    /// groups open, so a long walk counts as work.
     pub(super) fn open_group(
-        &self,
+        &mut self,
         st: &Stack<'_>,
         mut offset: usize,
         test: impl Fn(u32) -> bool,
     ) -> Result<Option<usize>, i32> {
+        let mut walked = 0;
+        let mut found = None;
         while offset != PCRE2_UNSET {
             let p = self.group_start(st, offset)?;
             if test(st.frame(offset).group_frame_type()) {
-                return Ok(Some(p));
+                found = Some(p);
+                break;
             }
             offset = st.frame(p).last_group_offset();
+            walked += UNITS_PER_GROUP;
         }
-        Ok(None)
+        self.passed(walked);
+        Ok(found)
     }
 
     /// Sets a captured string of the current frame. Only damaged code has
@@ -86,7 +94,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
     /// Whether a call was entered after the innermost open assertion.
     /// A running call always has a frame among the open groups.
-    fn innermost_is_call(&self, st: &Stack<'_>, offset: usize) -> Result<bool, i32> {
+    fn innermost_is_call(&mut self, st: &Stack<'_>, offset: usize) -> Result<bool, i32> {
         let kind = std::cell::Cell::new(0);
         self.open_group(st, offset, |frame_type| {
             kind.set(frame_type & GF_IDMASK);
@@ -150,6 +158,11 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             }
             return Err(Stop::Exit(MATCH_NOMATCH));
         }
+        if self.mb.partial == PARTIAL_STREAM
+            && (moptions | self.mb.poptions) & PCRE2_ENDANCHORED != 0
+        {
+            self.hit_end()?;
+        }
 
         // `\K` in a lookaround that a recursion reaches can move the start
         // after the end or before the start offset.
@@ -210,10 +223,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     #[inline(never)]
     fn bra_frames(&mut self, st: &mut Stack<'_>) -> Flow {
         let ecode = st.fr().ecode();
-        if self.in_place
-            && self.op(ecode + self.link(ecode + 1)) != OP_ALT
-            && self.open_in_place(st, 0)?
-        {
+        if self.op(ecode + self.link(ecode + 1)) != OP_ALT && self.open_in_place(st, 0)? {
             st.fm().set_ecode(ecode + 1 + U::LINK_SIZE);
             return Ok(());
         }
@@ -299,8 +309,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let number = reader::imm2(operands, U::LINK_SIZE);
         // The first branch starts after the operands.
         let branch = ecode + 1 + U::LINK_SIZE + U::IMM2_SIZE;
-        if self.in_place
-            && self.op(ecode + link) != OP_ALT
+        if self.op(ecode + link) != OP_ALT
             && st.fr().current_recurse() != number
             && self.open_in_place(st, GF_CAPTURE | number)?
         {
@@ -336,7 +345,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let Ok(new_extra) = u32::try_from(taken) else {
             return Ok(false);
         };
-        if n >= self.frames_ready {
+        if n >= self.frames_ready || !self.can_count() {
             return Ok(false);
         }
         let rdepth = frame.rdepth() + 1;
@@ -830,12 +839,12 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 let mut frame = st.fm();
                 frame.set_eptr(saved_eptr);
                 frame.op_assert_scs().set_saved_end_subject(inside);
-                self.mb.end_subject = end_subject;
-                self.mb.true_end_subject = true_end_subject;
+                self.mb.set_end(end_subject, true_end_subject);
                 return self.rmatch(st, ecode + 1 + U::LINK_SIZE, RM39, 0);
             }
             OP_SCRIPT_RUN => {
                 p.ok_or(PCRE2_ERROR_INTERNAL)?;
+                self.passed(eptr.saturating_sub(before));
                 // After \C in UTF mode a repeat can back off to before its
                 // start. The original checks nothing then.
                 if !script_run(self.subject, before, eptr, self.utf) {

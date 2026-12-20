@@ -7,6 +7,9 @@ mod error;
 mod iter;
 mod pool;
 mod replace;
+mod split;
+mod stop;
+mod stream;
 #[cfg(test)]
 mod tests;
 
@@ -15,17 +18,21 @@ use std::fmt;
 use std::ops::Range;
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::sync::Arc;
+use std::time::Duration;
 
 pub use builder::RegexBuilder;
 pub use captures::{CaptureLocations, CaptureNames, Captures};
 pub use error::{Error, ErrorKind};
 pub use iter::{CaptureMatches, Matches};
+pub use split::{Split, SplitN};
+pub use stop::{Stop, Until};
+pub use stream::{Stream, StreamMatch, StreamReader};
 
 use crate::compile::Code;
 use crate::consts::*;
-use crate::context::{MatchContext, MatchSettings};
+use crate::context::MatchContext;
 use crate::match_data::MatchData;
-use crate::r#match::{match_scan, UtfScan};
+use crate::r#match::GlobalSearch;
 use pool::Pool;
 
 /// One match in a subject, with the offsets of its start and end in bytes.
@@ -106,13 +113,27 @@ impl fmt::Debug for Match<'_> {
 /// A `Regex` can search from many threads at once. A clone shares the
 /// compiled code.
 pub struct Regex {
-    pattern: Box<str>,
+    pattern: Arc<Pattern>,
     code: Arc<Code>,
     names: Arc<[Option<String>]>,
-    context: Option<Arc<MatchContext>>,
+    limits: Option<Arc<Limits>>,
     // The shards of the pool take more than a kibibyte, and a regex stays
     // small to move with it on the heap.
     pool: Box<Pool>,
+}
+
+/// The pattern as it was given.
+struct Pattern {
+    text: Box<str>,
+    /// The bytes of a pattern that is no UTF-8. The text then has
+    /// replacement characters.
+    bytes: Option<Box<[u8]>>,
+}
+
+/// What a builder sets for the searches of its pattern.
+struct Limits {
+    context: MatchContext,
+    timeout: Option<Duration>,
 }
 
 impl Regex {
@@ -130,20 +151,46 @@ impl Regex {
         RegexBuilder::new().build(pattern)
     }
 
-    fn from_parts(pattern: &str, code: Code, context: Option<Arc<MatchContext>>) -> Regex {
+    /// Compiles a pattern of bytes with no options. The bytes need not be
+    /// UTF-8, and each of them is a character of the pattern.
+    ///
+    /// ```
+    /// use pcre2_oxide::Regex;
+    ///
+    /// let header = Regex::from_bytes(b"^\xff\xfe(.)").unwrap();
+    /// let found = header.captures(b"\xff\xfea").unwrap().unwrap();
+    /// assert_eq!(&found[1], b"a");
+    /// ```
+    pub fn from_bytes(pattern: &[u8]) -> Result<Regex, Error> {
+        RegexBuilder::new().build_bytes(pattern)
+    }
+
+    fn from_parts(pattern: &[u8], code: Code, limits: Option<Arc<Limits>>) -> Regex {
         let code = Arc::new(code);
+        let text = String::from_utf8_lossy(pattern);
         Regex {
-            pattern: pattern.into(),
+            pattern: Arc::new(Pattern {
+                bytes: matches!(text, Cow::Owned(_)).then(|| pattern.into()),
+                text: text.into(),
+            }),
             pool: Box::new(Pool::new(Arc::clone(&code))),
             names: captures::capture_names(&code),
             code,
-            context,
+            limits,
         }
     }
 
-    /// The pattern as it was given.
+    /// The pattern as it was given. A pattern of bytes that are no UTF-8
+    /// has the replacement character U+FFFD in their place, and
+    /// [`as_bytes`](Regex::as_bytes) gives it unchanged.
     pub fn as_str(&self) -> &str {
-        &self.pattern
+        &self.pattern.text
+    }
+
+    /// The bytes of the pattern as they were given.
+    pub fn as_bytes(&self) -> &[u8] {
+        let pattern = &*self.pattern;
+        pattern.bytes.as_deref().unwrap_or(pattern.text.as_bytes())
     }
 
     /// The compiled code, for the functions of [`raw`](crate::raw).
@@ -159,8 +206,7 @@ impl Regex {
     /// Whether the pattern matches in `subject` from the offset `start`.
     /// Lookbehinds and `\b` see the bytes before `start`.
     pub fn is_match_at(&self, subject: &[u8], start: usize) -> Result<bool, Error> {
-        self.pool
-            .with(|data| self.search(data, subject, start, 0, &mut UtfScan::default()))
+        self.searches().is_match_at(subject, start)
     }
 
     /// The first match in `subject`.
@@ -180,7 +226,7 @@ impl Regex {
     /// The first match in `subject` from the offset `start`. A start past
     /// the end of the subject gives the error `PCRE2_ERROR_BADOFFSET`.
     pub fn find_at<'s>(&self, subject: &'s [u8], start: usize) -> Result<Option<Match<'s>>, Error> {
-        self.find_at_options(subject, start, 0, &mut UtfScan::default())
+        self.searches().find_at(subject, start)
     }
 
     /// `find_at` with options of `pcre2_match()` and the check of the
@@ -193,12 +239,10 @@ impl Regex {
         subject: &'s [u8],
         start: usize,
         options: u32,
-        scan: &mut UtfScan,
+        scan: &mut GlobalSearch,
     ) -> Result<Option<Match<'s>>, Error> {
-        self.pool.with(|data| {
-            let matched = self.search(data, subject, start, options, scan)?;
-            Ok(matched.then(|| whole(data, subject)))
-        })
+        self.searches()
+            .find_at_options(subject, start, options, scan)
     }
 
     /// The first match in `subject` with its groups.
@@ -212,11 +256,7 @@ impl Regex {
     /// assert_eq!(found.name("value").unwrap().as_bytes(), b"on");
     /// ```
     pub fn captures<'s>(&self, subject: &'s [u8]) -> Result<Option<Captures<'s>>, Error> {
-        let mut locs = self.capture_locations();
-        if self.captures_read(&mut locs, subject)?.is_none() {
-            return Ok(None);
-        }
-        Ok(Some(Captures::new(subject, locs, &self.names)))
+        self.searches().captures(subject)
     }
 
     /// Searches `subject` and puts the offsets of the groups in `locs`.
@@ -237,7 +277,7 @@ impl Regex {
         subject: &'s [u8],
         start: usize,
     ) -> Result<Option<Match<'s>>, Error> {
-        self.captures_read_at_options(locs, subject, start, 0, &mut UtfScan::default())
+        self.searches().captures_read_at(locs, subject, start)
     }
 
     /// `captures_read_at` with options of `pcre2_match()`, as
@@ -249,16 +289,10 @@ impl Regex {
         subject: &'s [u8],
         start: usize,
         options: u32,
-        scan: &mut UtfScan,
+        scan: &mut GlobalSearch,
     ) -> Result<Option<Match<'s>>, Error> {
-        if !Arc::ptr_eq(&locs.code, &self.code) {
-            *locs = self.capture_locations();
-        }
-        self.pool.with(|data| {
-            let matched = self.search(data, subject, start, options, scan);
-            locs.set(data, matched == Ok(true));
-            Ok(matched?.then(|| whole(data, subject)))
-        })
+        self.searches()
+            .captures_read_at_options(locs, subject, start, options, scan)
     }
 
     /// The name of each group, with `None` for a group without one. The
@@ -305,7 +339,7 @@ impl Regex {
     /// assert_eq!(found, [0..0, 1..4, 4..4, 5..5]);
     /// ```
     pub fn find_iter<'r, 's>(&'r self, subject: &'s [u8]) -> Matches<'r, 's> {
-        Matches::new(self, subject)
+        self.searches().find_iter(subject)
     }
 
     /// All matches in `subject` with their groups, in the order of
@@ -322,7 +356,46 @@ impl Regex {
     /// assert_eq!(keys, [b"a", b"b"]);
     /// ```
     pub fn captures_iter<'r, 's>(&'r self, subject: &'s [u8]) -> CaptureMatches<'r, 's> {
-        CaptureMatches::new(self, subject)
+        self.searches().captures_iter(subject)
+    }
+
+    /// The parts of `subject` between the matches.
+    ///
+    /// The matches are the ones of [`find_iter`](Regex::find_iter), except
+    /// that an empty match right after another match separates nothing. A
+    /// match at the start or at the end of the subject gives an empty part
+    /// there, and a subject without a match is one part. `split` of Perl
+    /// leaves out the empty parts at the end.
+    ///
+    /// An error is given once, and the iterator ends after it. A match that
+    /// `\K` makes end before it starts, or start inside the match before it,
+    /// gives the error `PCRE2_ERROR_BADSUBSPATTERN`, as in
+    /// [`replace_all`](Regex::replace_all).
+    ///
+    /// ```
+    /// use pcre2_oxide::Regex;
+    ///
+    /// let comma = Regex::new(r"\s*,\s*").unwrap();
+    /// let parts: Result<Vec<_>, _> = comma.split(b"a , b,,c").collect();
+    /// assert_eq!(parts.unwrap(), [&b"a"[..], b"b", b"", b"c"]);
+    /// ```
+    pub fn split<'r, 's>(&'r self, subject: &'s [u8]) -> Split<'r, 's> {
+        self.searches().split(subject)
+    }
+
+    /// At most `limit` parts of `subject`, as [`split`](Regex::split) gives
+    /// them. The last part is the rest of the subject with the matches in
+    /// it. A limit of 0 gives no parts.
+    ///
+    /// ```
+    /// use pcre2_oxide::Regex;
+    ///
+    /// let colon = Regex::new(": *").unwrap();
+    /// let parts: Result<Vec<_>, _> = colon.splitn(b"Date: 10:30", 2).collect();
+    /// assert_eq!(parts.unwrap(), [&b"Date"[..], b"10:30"]);
+    /// ```
+    pub fn splitn<'r, 's>(&'r self, subject: &'s [u8], limit: usize) -> SplitN<'r, 's> {
+        self.searches().splitn(subject, limit)
     }
 
     /// The subject with the first match replaced. Without a match it is the
@@ -345,7 +418,7 @@ impl Regex {
         subject: &'s [u8],
         replacement: &[u8],
     ) -> Result<Cow<'s, [u8]>, Error> {
-        replace::replace(self, subject, replacement, 0)
+        self.searches().replace(subject, replacement)
     }
 
     /// The subject with every match replaced. Without a match it is the
@@ -359,7 +432,55 @@ impl Regex {
         subject: &'s [u8],
         replacement: &[u8],
     ) -> Result<Cow<'s, [u8]>, Error> {
-        replace::replace(self, subject, replacement, PCRE2_SUBSTITUTE_GLOBAL)
+        self.searches().replace_all(subject, replacement)
+    }
+
+    /// The subject with the first match replaced by the result of a
+    /// function, which gets the groups of the match. Without a match it is
+    /// the subject itself.
+    ///
+    /// The result of the function goes into the new text as it is, and a
+    /// `$` in it is a plain character.
+    pub fn replace_with<'s, F, R>(
+        &self,
+        subject: &'s [u8],
+        replacement: F,
+    ) -> Result<Cow<'s, [u8]>, Error>
+    where
+        F: FnMut(&Captures<'s>) -> R,
+        R: AsRef<[u8]>,
+    {
+        self.searches().replace_with(subject, replacement)
+    }
+
+    /// The subject with every match replaced by the result of a function,
+    /// as [`replace_with`](Regex::replace_with) does for the first one.
+    ///
+    /// The matches and the errors are the ones of
+    /// [`replace_all`](Regex::replace_all). All of them together have the
+    /// work limit and the timeout of one search, and the time of the
+    /// function counts too.
+    ///
+    /// ```
+    /// use pcre2_oxide::Regex;
+    ///
+    /// let number = Regex::new(r"\d+").unwrap();
+    /// let doubled = number.replace_all_with(b"2 and 21", |found| {
+    ///     let digits = std::str::from_utf8(&found[0]).unwrap();
+    ///     (2 * digits.parse::<u32>().unwrap()).to_string()
+    /// });
+    /// assert_eq!(&*doubled.unwrap(), b"4 and 42");
+    /// ```
+    pub fn replace_all_with<'s, F, R>(
+        &self,
+        subject: &'s [u8],
+        replacement: F,
+    ) -> Result<Cow<'s, [u8]>, Error>
+    where
+        F: FnMut(&Captures<'s>) -> R,
+        R: AsRef<[u8]>,
+    {
+        self.searches().replace_all_with(subject, replacement)
     }
 
     /// A substitution with any `PCRE2_SUBSTITUTE_` and match options of
@@ -388,27 +509,114 @@ impl Regex {
         replacement: &[u8],
         options: u32,
     ) -> Result<Vec<u8>, Error> {
-        replace::substitute(self, subject, replacement, options)
+        self.searches().substitute(subject, replacement, options)
     }
 
-    /// One search with `pcre2_match()`. True for a match, false for none.
-    fn search(
-        &self,
-        data: &mut MatchData,
-        subject: &[u8],
-        start: usize,
-        options: u32,
-        scan: &mut UtfScan,
-    ) -> Result<bool, Error> {
-        let settings = self
-            .context
-            .as_deref()
-            .map_or_else(MatchSettings::default, MatchContext::settings);
-        let rc = match_scan(&*self.code, subject, start, options, &settings, data, scan);
-        match rc {
-            PCRE2_ERROR_NOMATCH => Ok(false),
-            rc if rc >= 0 => Ok(true),
-            rc => Err(match_error(rc, data)),
+    /// The work that the first search in `subject` takes, with or without a
+    /// match, in the units of [`RegexBuilder::work_limit`]. The same search
+    /// under a limit of this many units never fails with the error of the
+    /// limit, which helps to choose one.
+    ///
+    /// The limits and the timeout of the pattern apply here too.
+    ///
+    /// ```
+    /// use pcre2_oxide::{Regex, RegexBuilder};
+    ///
+    /// let pattern = "(?:a|b)+c";
+    /// let usual = b"ababababc";
+    /// let work = Regex::new(pattern).unwrap().work(usual).unwrap();
+    /// let limited = RegexBuilder::new().work_limit(10 * work).build(pattern).unwrap();
+    /// assert!(limited.is_match(usual).unwrap());
+    /// let hard = [b"ab".repeat(10_000), b"-c".to_vec()].concat();
+    /// let error = limited.is_match(&hard).unwrap_err();
+    /// assert!(error.is_work_limit());
+    /// ```
+    pub fn work(&self, subject: &[u8]) -> Result<u64, Error> {
+        self.searches().work(subject)
+    }
+
+    /// The same searches with a signal that can end them, from another
+    /// thread with [`Stop::cancel`] or after a time with [`Stop::after`].
+    ///
+    /// A search looks at the signal again and again while it runs. One item
+    /// of the pattern that goes over the whole subject, such as `.*+`, comes
+    /// to its end before the search stops.
+    ///
+    /// ```
+    /// use pcre2_oxide::{Regex, Stop};
+    ///
+    /// let word = Regex::new(r"\w+").unwrap();
+    /// let stop = Stop::new();
+    /// let mut words = word.until(&stop).find_iter(b"one two three");
+    /// assert_eq!(words.next().unwrap().unwrap().as_bytes(), b"one");
+    /// stop.cancel();
+    /// assert!(words.next().unwrap().unwrap_err().is_cancelled());
+    /// assert!(words.next().is_none());
+    /// ```
+    pub fn until<'r>(&'r self, stop: &'r Stop) -> Until<'r> {
+        Until {
+            regex: self,
+            stop: Some(stop),
+        }
+    }
+
+    /// Starts a search of a text that comes in parts, such as the packets of
+    /// a connection. It finds the matches of [`find_iter`](Regex::find_iter)
+    /// in the whole text, also the ones that begin in one part and end in
+    /// another.
+    ///
+    /// ```
+    /// use pcre2_oxide::Regex;
+    ///
+    /// let number = Regex::new(r"\d+").unwrap();
+    /// let mut stream = number.stream();
+    /// stream.push(b"7 and 12");
+    /// assert_eq!(stream.next_match().unwrap().unwrap().as_bytes(), b"7");
+    /// // The number may go on in the next part.
+    /// assert!(stream.next_match().unwrap().is_none());
+    /// stream.push(b"34 and 5");
+    /// let found = stream.next_match().unwrap().unwrap();
+    /// assert_eq!((found.start(), found.as_bytes()), (6, &b"1234"[..]));
+    /// stream.finish();
+    /// assert_eq!(stream.next_match().unwrap().unwrap().as_bytes(), b"5");
+    /// assert!(stream.next_match().unwrap().is_none());
+    /// ```
+    ///
+    /// Callouts see the text that the search keeps as their subject. A match
+    /// in progress starts again with each part and calls them again.
+    pub fn stream(&self) -> Stream<'_> {
+        self.searches().stream()
+    }
+
+    /// Searches the text of a reader, such as a file that is larger than
+    /// memory. The matches are the ones of [`find_iter`](Regex::find_iter)
+    /// in the whole text.
+    ///
+    /// A match in progress is searched again after each read. This is slow
+    /// for long matches when the reader gives a few bytes at a time.
+    ///
+    /// ```
+    /// use pcre2_oxide::Regex;
+    ///
+    /// # fn main() -> std::io::Result<()> {
+    /// let text = std::io::Cursor::new("key=1\nname=2\n");
+    /// let setting = Regex::new(r"(?m)^(\w+)=(\d+)$").unwrap();
+    /// let mut settings = setting.find_reader(text);
+    /// while let Some(line) = settings.next_match()? {
+    ///     println!("{} {:?}", line.start(), line.group(1));
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn find_reader<R: std::io::Read>(&self, reader: R) -> StreamReader<'_, R> {
+        self.searches().find_reader(reader)
+    }
+
+    /// The searches without a signal.
+    fn searches(&self) -> Until<'_> {
+        Until {
+            regex: self,
+            stop: None,
         }
     }
 }
@@ -433,10 +641,10 @@ fn whole<'s>(data: &MatchData, subject: &'s [u8]) -> Match<'s> {
 impl Clone for Regex {
     fn clone(&self) -> Regex {
         Regex {
-            pattern: self.pattern.clone(),
+            pattern: Arc::clone(&self.pattern),
             code: Arc::clone(&self.code),
             names: Arc::clone(&self.names),
-            context: self.context.clone(),
+            limits: self.limits.clone(),
             pool: Box::new(Pool::new(Arc::clone(&self.code))),
         }
     }
@@ -444,7 +652,7 @@ impl Clone for Regex {
 
 impl fmt::Debug for Regex {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("Regex").field(&self.pattern).finish()
+        f.debug_tuple("Regex").field(&self.as_str()).finish()
     }
 }
 
@@ -461,6 +669,8 @@ const _: () = {
     const fn shared<T: Send + Sync + UnwindSafe + RefUnwindSafe>() {}
     shared::<Regex>();
     shared::<RegexBuilder>();
+    shared::<Stop>();
+    shared::<Until<'_>>();
     shared::<MatchData<u8>>();
     shared::<MatchData<u16>>();
     shared::<MatchData<u32>>();

@@ -11,9 +11,10 @@
 //! takes longer than the time limit is reported with the place of the panic
 //! and the changes that lead to it.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 
 use pcre2_oxide::raw::internal::*;
@@ -32,12 +33,41 @@ const CHECKED_FIELDS: std::ops::Range<usize> = 72..92;
 /// The fields of the header after the pointers and before the names.
 const HEADER_FIELDS: std::ops::Range<usize> = 88..152;
 
-/// The place of the last panic, which the panic hook writes.
-static LOCATION: Mutex<String> = Mutex::new(String::new());
+// The note of the case that the thread runs, where the panic hook writes
+// the place and the message of a panic. Each case has its own, so a thread
+// of a hung case that panics later, or a case of another run at the same
+// time, writes only to its own note.
+// The initializer is const already, the lint misreads the macro.
+thread_local! {
+    #[allow(clippy::missing_const_for_thread_local)]
+    static NOTE: RefCell<Option<Arc<Mutex<String>>>> = const { RefCell::new(None) };
+}
 
-/// The name of the threads that run the cases. The panic hook of a run
-/// notes the panics of these threads and passes the others on.
-const CASE_THREAD: &str = "damage case";
+/// Sets the panic hook once for the process. Panics of threads without a
+/// note go to the hook before.
+fn install_panic_notes() {
+    static INSTALL: Once = Once::new();
+    INSTALL.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let Some(note) = NOTE.with(|note| note.borrow().clone()) else {
+                return previous(info);
+            };
+            let place = info
+                .location()
+                .map_or(String::from("?"), |l| format!("{}:{}", l.file(), l.line()));
+            let payload = info.payload();
+            let message = payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_default();
+            let message: String = message.chars().take(60).collect();
+            *note.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                format!("{place} {message}");
+        }));
+    });
+}
 
 /// Opcodes that a swap prefers. Each moves the position in the subject or
 /// leaves a group in its own way, which damaged code can misuse.
@@ -367,42 +397,11 @@ pub struct Report {
 
 /// Damages the patterns of the corpus in the width of the settings.
 pub fn run(settings: &Settings, corpus: &str) -> Report {
-    with_panic_notes(|| match settings.width {
+    match settings.width {
         16 => run_width::<u16>(settings, corpus),
         32 => run_width::<u32>(settings, corpus),
         _ => run_width::<u8>(settings, corpus),
-    })
-}
-
-/// Runs `f` with a panic hook that notes the place and the message of a
-/// panic of a case in `LOCATION` and passes the panics of other threads to
-/// the hook before.
-fn with_panic_notes<T>(f: impl FnOnce() -> T) -> T {
-    type Hook = dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync;
-    let previous: Arc<Hook> = Arc::from(std::panic::take_hook());
-    let others = Arc::clone(&previous);
-    std::panic::set_hook(Box::new(move |info| {
-        if std::thread::current().name() != Some(CASE_THREAD) {
-            return others(info);
-        }
-        let place = info
-            .location()
-            .map_or(String::from("?"), |l| format!("{}:{}", l.file(), l.line()));
-        let payload = info.payload();
-        let message = payload
-            .downcast_ref::<String>()
-            .cloned()
-            .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
-            .unwrap_or_default();
-        let message: String = message.chars().take(60).collect();
-        if let Ok(mut location) = LOCATION.lock() {
-            *location = format!("{place} {message}");
-        }
-    }));
-    let result = f();
-    drop(std::panic::take_hook());
-    std::panic::set_hook(Box::new(move |info| previous(info)));
-    result
+    }
 }
 
 /// How a case ended.
@@ -417,10 +416,14 @@ enum Outcome {
 /// Runs a case in a thread of its own, so that a hang is found and the run
 /// goes on past it.
 fn run_case(case: impl FnOnce() + Send + 'static, time_limit: Duration) -> Outcome {
+    install_panic_notes();
+    let note = Arc::new(Mutex::new(String::new()));
+    let own = Arc::clone(&note);
     let (sender, receiver) = mpsc::channel();
     let spawned = std::thread::Builder::new()
-        .name(CASE_THREAD.to_string())
+        .name(String::from("damage case"))
         .spawn(move || {
+            NOTE.with(|note| *note.borrow_mut() = Some(own));
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(case));
             let _ = sender.send(result.is_ok());
         });
@@ -430,7 +433,7 @@ fn run_case(case: impl FnOnce() + Send + 'static, time_limit: Duration) -> Outco
     match receiver.recv_timeout(time_limit) {
         Ok(true) => Outcome::Passed,
         Ok(false) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-            Outcome::Panic(LOCATION.lock().map(|l| l.clone()).unwrap_or_default())
+            Outcome::Panic(note.lock().map(|l| l.clone()).unwrap_or_default())
         }
         Err(mpsc::RecvTimeoutError::Timeout) => Outcome::Hang,
     }
@@ -567,9 +570,7 @@ mod tests {
 
     #[test]
     fn a_panic_of_a_case_is_reported_with_its_place() {
-        let outcome = with_panic_notes(|| {
-            run_case(|| panic!("probe of the report"), Duration::from_secs(60))
-        });
+        let outcome = run_case(|| panic!("probe of the report"), Duration::from_secs(60));
         match outcome {
             Outcome::Panic(place) => {
                 assert!(place.contains("damage.rs") && place.contains("probe of the report"))

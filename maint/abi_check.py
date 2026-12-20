@@ -9,13 +9,15 @@ tests/original_substitute.txt substituted, in all three widths, with
 random conversions of globs and POSIX patterns and random cases of the
 POSIX functions from fuzz.py. After each match and substitution the
 fields of the match data are compared as well. The character tables of
-pcre2_maketables() are compared in a few locales of the universal C runtime.
+pcre2_maketables() are compared in a few locales of the C library.
 
 Usage: abi_check.py [port library] [directory of the original libraries]
 
-The port library defaults to target/debug/pcre2.dll, built by
-`cargo build -p pcre2-oxide-sys-cdylib`. The original libraries default to oracle-dll,
-with libpcre2-8-0.dll, libpcre2-16-0.dll and libpcre2-32-0.dll.
+The port library defaults to target/debug/pcre2.dll, or libpcre2.so on Linux,
+built by `cargo build -p pcre2-oxide-sys-cdylib`. It can also be a directory
+with a library for each width, as maint/shared_libraries.sh makes them. The
+original libraries default to oracle-dll, with libpcre2-8-0.dll and the others
+for Windows, or libpcre2-8.so.0 and the others for Linux.
 """
 
 import ctypes
@@ -28,6 +30,10 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from fuzz import POSIX_PAIRS, REG_STARTEND, RegexT, RegMatch, random_conversion, random_posix  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+WINDOWS = sys.platform == "win32"
+PORT_NAME = "pcre2.dll" if WINDOWS else "libpcre2.so"
+WIDTH_NAME = "libpcre2-{}-0.dll" if WINDOWS else "libpcre2-{}.so.0"
+POSIX_NAME = "libpcre2-posix-3.dll" if WINDOWS else "libpcre2-posix.so.3"
 CORPUS = ROOT / "tests" / "original_code.txt"
 MATCH_CORPUS = ROOT / "tests" / "original_match.txt"
 SUBSTITUTE_CORPUS = ROOT / "tests" / "original_substitute.txt"
@@ -621,9 +627,13 @@ def first_difference(port, original, path=()):
 
 
 TABLES_LENGTH = 1088
-LC_CTYPE = 2
-LOCALES = ["C", "French_France.1252", "Russian_Russia.1251", "Greek_Greece.1253",
-           "Polish_Poland.1250", "Japanese_Japan.932"]
+if WINDOWS:
+    LC_CTYPE = 2
+    LOCALES = ["C", "French_France.1252", "Russian_Russia.1251", "Greek_Greece.1253",
+               "Polish_Poland.1250", "Japanese_Japan.932"]
+else:
+    LC_CTYPE = 0
+    LOCALES = ["C", "fr_FR.iso88591", "ru_RU.koi8r", "el_GR.iso88597", "pl_PL.iso88592"]
 
 
 def locale_tables(lib):
@@ -637,15 +647,15 @@ def locale_tables(lib):
 
 
 def compare_locales(port_lib, original_lib, failures):
-    ucrt = ctypes.CDLL("ucrtbase")
-    ucrt.setlocale.restype, ucrt.setlocale.argtypes = ctypes.c_char_p, [ctypes.c_int, ctypes.c_char_p]
+    libc = ctypes.CDLL("ucrtbase" if WINDOWS else None)
+    libc.setlocale.restype, libc.setlocale.argtypes = ctypes.c_char_p, [ctypes.c_int, ctypes.c_char_p]
     for name in LOCALES:
-        if ucrt.setlocale(LC_CTYPE, name.encode()) is None:
+        if libc.setlocale(LC_CTYPE, name.encode()) is None:
             print(f"locale {name} is missing")
             continue
         compare(f"maketables {name}", list(locale_tables(port_lib)), list(locale_tables(original_lib)),
                 failures)
-    ucrt.setlocale(LC_CTYPE, b"C")
+    libc.setlocale(LC_CTYPE, b"C")
 
 
 def compare(label, port, original, failures):
@@ -657,18 +667,29 @@ def compare(label, port, original, failures):
 
 
 def main():
-    port_path = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "target" / "debug" / "pcre2.dll"
+    port_path = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "target" / "debug" / PORT_NAME
     original_dir = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else ROOT / "oracle-dll"
-    port_lib = ctypes.CDLL(str(port_path))
+    # The libraries of the original come first. Its POSIX library then binds to
+    # its own 8-bit library and not to one of the port with the same name.
+    originals = {width: ctypes.CDLL(str(original_dir / WIDTH_NAME.format(width))) for width in (8, 16, 32)}
+    original_posix = posix_library(original_dir / POSIX_NAME)
+    if port_path.is_dir():
+        ports = {width: ctypes.CDLL(str(port_path / WIDTH_NAME.format(width))) for width in (8, 16, 32)}
+        port_posix = posix_library(port_path / POSIX_NAME)
+    else:
+        ports = dict.fromkeys((8, 16, 32), ctypes.CDLL(str(port_path)))
+        port_posix = posix_library(port_path)
     failures = []
     total = matches = substitutions = 0
     for width in (8, 16, 32):
-        original_lib = ctypes.CDLL(str(original_dir / f"libpcre2-{width}-0.dll"))
+        port_lib, original_lib = ports[width], originals[width]
         port, original = Library(port_lib, width), Library(original_lib, width)
         general_port, general_original = port.general(), original.general()
-        # The original is built with JIT, which the port lacks.
+        # PCRE2_CONFIG_JIT and PCRE2_CONFIG_JITTARGET. The port has no JIT, and
+        # the original has it in the package for Windows.
+        jit = general_original[1][3][0] == 1
         for p, o in zip(general_port, general_original):
-            if p[0] in (1, 2) and len(p) == 4:
+            if jit and p[0] in (1, 2) and len(p) == 4:
                 continue
             compare(f"{width}-bit general {p[0]}", p, o, failures)
         for options, pattern in corpus():
@@ -720,9 +741,7 @@ def main():
             compare(f"{width}-bit convert {options:08x} {pattern!r}",
                     port.run_conversion(options, units, separator, escape),
                     original.run_conversion(options, units, separator, escape), failures)
-    compare_locales(port_lib, ctypes.CDLL(str(original_dir / "libpcre2-8-0.dll")), failures)
-    port_posix = posix_library(port_path)
-    original_posix = posix_library(original_dir / "libpcre2-posix-3.dll")
+    compare_locales(ports[8], originals[8], failures)
     rng = random.Random(0)
     for _ in range(CONVERSIONS):
         case = random_posix(rng)[1:]

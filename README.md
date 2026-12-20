@@ -11,12 +11,13 @@
 [![Rust 1.97+](https://img.shields.io/badge/rust-1.97%2B-orange?logo=rust)](https://blog.rust-lang.org/)
 [![Licence](https://img.shields.io/badge/licence-BSD--3--Clause%20WITH%20PCRE2--exception-blue)](LICENCE.md)
 
-Every test file of PCRE2 passes · Same bytecode as the C library · 0.93× the time of the C library
+Every test file of PCRE2 10.50 passes in 8, 16 and 32 bits · Same bytecode and serialized data as the C library · 0.91× the time of the C library without its JIT
 
 [Documentation](https://docs.rs/pcre2-oxide) ·
 [Releases](https://github.com/BrineStorm/pcre2-oxide/releases) ·
 [Architecture](ARCHITECTURE.md) ·
 [Performance](PERFORMANCE.md) ·
+[Improvements](IMPROVEMENTS.md) ·
 [AI disclosure](AI-disclosure.md)
 
 </div>
@@ -55,6 +56,9 @@ fn main() -> Result<(), pcre2_oxide::Error> {
 ## Scope
 
 - `Regex` and `RegexBuilder` for subjects of bytes, with iterators and replacement.
+- A search of files larger than memory and of text that comes in parts.
+- Timeouts, a limit on the steps of a search and searches that another thread can stop, for
+  patterns from users. The compilation of a pattern has no time limit.
 - Most of the API of `pcre2.h` in safe Rust in the module `raw`, for code units of 8, 16
   and 32 bits. Compilation, `pcre2_match`, `pcre2_dfa_match`, UTF and Unicode properties,
   substitution, callouts, serialization and pattern conversion are all there.
@@ -74,31 +78,50 @@ dependencies outside the standard library.
   widths, as `RunTest` and `RunGrepTest` run them without JIT. `tests/PASSING.txt` records
   every passing test.
 - The compiled code of over 4000 patterns from the tests is the same as the code of the
-  library of the original.
+  library of the original, and their serialized data has the same bytes.
 - A fuzzer compares random patterns and subjects with the libraries of the original in all
   three widths, through both matchers, substitution, conversion and the POSIX functions.
 - ClusterFuzzLite runs libFuzzer each night and looks for panics, overflows and timeouts.
 - The C interface passes its tests under Miri with both borrow models and gives the results
   of the original through `ctypes`.
+- The C programs `pcre2test` and `pcre2grep` of the original pass its test suite on Linux with
+  the port as their library.
+- GNU grep, Git, PHP, GLib, nginx, Qt, zsh, fish, lighttpd, ugrep, Varnish, HAProxy, Suricata
+  and ripgrep run over 15,000 of their own tests with the port in place of the original. Every
+  test gives the same result with both.
 
-[STATUS.md](STATUS.md) lists the deliberate differences from the original.
+## Differences from the original
+
+The port differs from PCRE2 in nine places, and [STATUS.md](STATUS.md) lists each of them with
+its test. Six are places where the original reads past its data or through a NULL pointer,
+trusts a damaged serialized pattern, grows its stack without a bound or leaves padding as the
+memory had it. Two concern `\C` in UTF, which the documentation of PCRE2 leaves undefined.
+One is a fault of PCRE2 in a hard partial match of invalid UTF with a scanned substring.
+Elsewhere the port gives the results, errors and offsets of the original. STATUS.md also
+lists a few gaps of the platforms, such as the heap limit on 32-bit targets, which counts as
+in the 64-bit original.
+
+The C interface answers a request for JIT as a build of the original
+without JIT does. [IMPROVEMENTS.md](IMPROVEMENTS.md) has what the port adds to the
+original.
 
 ## Platforms
 
-CI tests the library on 64-bit Linux and Windows, on 32-bit x86 Linux
-(`i686-unknown-linux-musl`) and on WebAssembly (`wasm32-wasip1` under Node). The test files of
-PCRE2 10.50 pass on each of them for code units of 8, 16 and 32 bits. The test of a French
-locale runs on 64-bit targets alone. The crate also builds for `wasm32-unknown-unknown`, which
-shares that code and has no test run of its own.
+CI tests each change on 64-bit Linux and Windows, on 32-bit x86 Linux
+(`i686-unknown-linux-musl`) and on WebAssembly (`wasm32-wasip1` under Node). A weekly run adds
+macOS and Linux on ARM64, 64-bit Linux with musl, Windows with MSVC and big-endian Linux on
+s390x under QEMU. The test files of PCRE2 10.50 pass on each of them for code units of 8, 16
+and 32 bits. The test of a French locale runs where the system has that locale. The crate also
+builds for `wasm32-unknown-unknown`, which shares that code and has no test run of its own.
 
 Limits and memory sizes follow the 64-bit build of PCRE2 on every target, so a heap limit
-stops a search at the same point everywhere. Serialized patterns use the 64-bit little-endian
-format. The C interface and `pcre2grep` build for 64-bit little-endian targets alone.
-Big-endian targets are untested.
+stops a search at the same point everywhere. Patterns that the Rust interface serializes use the
+64-bit little-endian format on every target. The C interface and `pcre2grep` build for every
+target above except WebAssembly.
 
 ## Speed
 
-Through the C interface the port takes 0.93 of the time of the original built without JIT,
+Through the C interface the port takes 0.91 of the time of the original with its JIT off,
 as a geometric mean over the cases of [PERFORMANCE.md](PERFORMANCE.md). The engine relies on
 inlining across crates, so a program that needs the speed sets `lto = true` and
 `codegen-units = 1` in its release profile.

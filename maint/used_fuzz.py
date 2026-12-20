@@ -37,6 +37,7 @@ def main():
                         print("   ", group_fuzz["brief"](a))
                         print("   ", group_fuzz["brief"](b), flush=True)
     print(f"{cases} cases, {compiled} compiled, {differences} differences")
+    sys.exit(1 if differences else 0)
 
 
 main()

@@ -1,0 +1,40 @@
+# Code units of 32 bits, with the output in output-wide.
+
+/\x{80000000}(?<=(?1))(a)/
+
+/(?<=\x{80000001})b/
+    \x{80000001}b
+ 0: b
+
+/(?<=x(?1))\x{80000002}(y)/
+    xy\x{80000002}y
+ 0: \x{80000002}y
+ 1: y
+
+/[\x{8000}-\x{20000}\x{7fffffff}-\x{80000010}]/I
+Capture group count = 0
+Starting code units: \xff
+Subject length lower bound = 1
+    \x{80000001}
+ 0: \x{80000001}
+
+/[\x{20000}-\x{20010}\x{30000}]+/I
+Capture group count = 0
+Starting code units: \xff
+Subject length lower bound = 1
+    \x{30000}a
+ 0: \x{30000}
+
+/[^\x{20000}-\x{ffffffff}]+\x{fffffffe}/BI
+------------------------------------------------------------------
+        Bra
+        [^\x{20000}-\x{ffffffff}]++
+        \x{fffffffe}
+        Ket
+        End
+------------------------------------------------------------------
+Capture group count = 0
+Last code unit = \x{fffffffe}
+Subject length lower bound = 2
+    ab\x{fffffffe}
+ 0: ab\x{fffffffe}

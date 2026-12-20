@@ -81,6 +81,7 @@ fn result_of<U: CodeUnit>(options: u32, pattern: &[u8]) -> String {
 }
 
 #[test]
+#[cfg_attr(target_endian = "big", ignore = "the record has little-endian code")]
 fn deep_patterns_compile_on_a_small_stack_as_in_the_original() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let text = std::fs::read_to_string(root.join("tests/original_deep.txt"))

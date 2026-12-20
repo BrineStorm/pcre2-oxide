@@ -1,6 +1,6 @@
 [package]
 name = "pcre2-oxide"
-version = "0.1.3"
+version = "0.1.4"
 description = "A port of the PCRE2 regular expression library to pure Rust"
 edition.workspace = true
 rust-version.workspace = true
@@ -11,3 +11,6 @@ keywords = ["regex", "pcre", "pcre2", "perl", "regexp"]
 categories = ["text-processing"]
 exclude = ["examples/bench.rs"]
 
+# The proofs of the Kani model checker are compiled with cfg(kani).
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }

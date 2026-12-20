@@ -11,7 +11,9 @@ pub fn within<U>(code: &[U], part: &[U]) -> *const U {
 }
 
 /// The room of a buffer of the caller, which null has none of. The size
-/// can be more than any object has, when the caller does not limit it.
+/// can be more than any object has, when the caller does not limit it. The
+/// room then ends with the address space, which a buffer of a 32-bit program
+/// can be close to.
 ///
 /// # Safety
 ///
@@ -20,13 +22,15 @@ pub unsafe fn room<'a, T>(buffer: *mut T, size: usize) -> &'a mut [T] {
     if buffer.is_null() || size == 0 {
         return &mut [];
     }
-    let size = size.min(isize::MAX as usize / size_of::<T>());
+    let most = (usize::MAX - buffer.addr()).min(isize::MAX as usize);
+    let size = size.min(most / size_of::<T>());
     // SAFETY: the caller promises the room.
     unsafe { std::slice::from_raw_parts_mut(buffer, size) }
 }
 
 /// The units of a string of the caller. `PCRE2_ZERO_TERMINATED` measures
-/// the string up to its zero. Null is an empty string.
+/// the string up to its zero. Null is an empty string. A length that no
+/// object has ends as in `room()`.
 ///
 /// # Safety
 ///
@@ -44,6 +48,7 @@ pub unsafe fn units<'a, U: CodeUnit>(string: *const U, length: usize) -> &'a [U]
     } else {
         length
     };
+    let length = length.min(isize::MAX as usize / size_of::<U>());
     // SAFETY: the caller promises the units.
     unsafe { std::slice::from_raw_parts(string, length) }
 }

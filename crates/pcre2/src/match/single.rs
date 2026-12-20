@@ -11,6 +11,7 @@ use crate::code_unit::{back_char, get_char_inc, get_char_len};
 use crate::consts::*;
 use crate::internal::*;
 use crate::newline::NLTYPE_FIXED;
+use crate::r#match::PARTIAL_STREAM;
 use crate::xclass::{is_hspace, is_vspace};
 
 impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
@@ -76,12 +77,17 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let eptr = st.fr().eptr();
         if self.utf {
             let (_, length) = get_char_len(self.code, ecode, true);
-            if length > self.mb.end_subject - eptr {
+            // A group that \C ended inside a character can be the subject of
+            // a scan. The position is then past the end after that character,
+            // and the length wraps as in the original.
+            if length > self.mb.end_subject.wrapping_sub(eptr) {
                 self.check_partial(st)?;
                 return FAIL;
             }
             let pattern = self.units(ecode, length);
-            let text = &self.subject[eptr..eptr + length];
+            let Some(text) = self.subject.get(eptr..eptr + length) else {
+                return FAIL;
+            };
             if let Some(differs) = pattern.iter().zip(text).position(|(a, b)| a != b) {
                 st.fm().set_eptr(eptr + differs + 1);
                 return FAIL;
@@ -265,6 +271,10 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             }
             OP_EODN => return self.newline_or_end(st),
             OP_CIRCM => {
+                // More of a stream may follow the newline at its end.
+                if self.mb.partial == PARTIAL_STREAM && eptr == self.mb.end_subject {
+                    self.hit_end()?;
+                }
                 // After a newline, unless it ends the subject.
                 if moptions & PCRE2_NOTBOL != 0 && eptr == 0 {
                     false

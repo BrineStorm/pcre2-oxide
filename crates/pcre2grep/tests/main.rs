@@ -157,8 +157,9 @@ fn a_dash_in_a_file_list_on_stdin_searches_the_rest() {
 }
 
 /// A path in a recursive search fits a buffer of 2048 bytes with its
-/// zero. The original on Windows cannot open such long names at all.
-#[cfg(unix)]
+/// zero. The original on Windows and the system on macOS cannot open such
+/// long names at all.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_recursive_name_too_long_for_the_buffer_stops_the_directory() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("long_names");
@@ -343,4 +344,45 @@ fn windows_paths_for_inclusion_and_directories_read_as_files() {
             Some(2)
         )
     );
+}
+
+/// Names and a pattern outside of the code page, on the command line and
+/// from a search of a directory.
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn names_and_patterns_in_unicode_work() {
+    let name = "\u{43f}\u{440}\u{438}\u{432}\u{435}\u{442} \u{4e2d}\u{6587} \u{1f980}";
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(format!("{name}.txt"));
+    std::fs::write(&file, format!("one\n{name}\n")).unwrap();
+    let dir = dir.to_str().unwrap();
+    let (stderr, stdout, code) = run(&["-u", "\u{1f980}$", file.to_str().unwrap()], b"");
+    assert_eq!((stderr.as_str(), code), ("", Some(0)));
+    assert_eq!(stdout, format!("{name}\n"));
+    let (stderr, stdout, code) = run(&["-rl", "\u{4e2d}", dir], b"");
+    assert_eq!((stderr.as_str(), code), ("", Some(0)));
+    assert!(stdout.ends_with(&format!("{name}.txt\n")), "{stdout}");
+}
+
+/// Windows limits a plain path to 260 characters.
+#[test]
+fn files_with_long_paths_open() {
+    let top = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("long_paths");
+    let mut dir = top.clone();
+    for _ in 0..4 {
+        dir.push("d".repeat(90));
+    }
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("file.txt");
+    std::fs::write(&file, "x\n").unwrap();
+    assert!(file.to_str().unwrap().len() > 360);
+    for args in [
+        ["-c", "x", file.to_str().unwrap()],
+        ["-rh", "x", top.to_str().unwrap()],
+    ] {
+        let (stderr, stdout, code) = run(&args, b"");
+        assert_eq!((stderr.as_str(), code), ("", Some(0)), "{args:?}");
+        assert!(["1\n", "x\n"].contains(&stdout.as_str()), "{stdout}");
+    }
 }

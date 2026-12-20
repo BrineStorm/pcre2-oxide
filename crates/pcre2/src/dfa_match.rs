@@ -22,6 +22,7 @@ use crate::match_data::{MatchData, Outcome, Results};
 use crate::memory::{Heap, Memory};
 use crate::newline::{Newline, NLTYPE_ANY, NLTYPE_ANYCRLF};
 use crate::r#match::callout::CalloutFn;
+use crate::r#match::work::{Tally, Work, UNITS_PER_WORK};
 use crate::r#match::{StartSubject, StartUnits};
 use frame::{Frame, Store};
 use groups::RwsBlocks;
@@ -79,6 +80,8 @@ pub(crate) struct MatchBlock<'a, U: CodeUnit = u8> {
     /// original, in kibibytes.
     heap_used: usize,
     match_call_count: u32,
+    /// The work over all start positions, when something limits it.
+    work: Option<Work<'a>>,
     /// The leftmost and the rightmost place that the match looked at.
     start_used_ptr: usize,
     last_used_ptr: usize,
@@ -94,6 +97,21 @@ pub(crate) struct MatchBlock<'a, U: CodeUnit = u8> {
     new_block: Option<usize>,
     /// A nested call that an opcode asks for.
     call: Option<Frame>,
+}
+
+impl<U: CodeUnit> MatchBlock<'_, U> {
+    /// Counts `units` of work that are done. Gives the error of a match
+    /// that has to stop.
+    #[inline(always)]
+    fn count_work(&mut self, units: usize) -> Result<(), i32> {
+        self.work.as_mut().map_or(Ok(()), |work| work.count(units))
+    }
+
+    /// Counts a pass over `length` code units of the subject.
+    #[inline(always)]
+    fn count_pass(&mut self, length: usize) -> Result<(), i32> {
+        self.count_work(length / UNITS_PER_WORK)
+    }
 }
 
 /// Matches a compiled pattern against a subject from a start offset by
@@ -242,6 +260,7 @@ fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory, D: Results<U> 
     // A UTF subject is checked from the start offset, less the longest
     // lookbehind, to its end.
     let mut check_subject = 0;
+    let mut tally = Tally::default();
     if utf && options & PCRE2_NO_UTF_CHECK == 0 {
         check_subject = start_match;
         if start_offset > 0 {
@@ -255,6 +274,7 @@ fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory, D: Results<U> 
                 check_subject = back_char(subject, check_subject - 1);
             }
         }
+        tally.passed(length - check_subject);
         if let Err(error) = U::valid_utf(&subject[check_subject..]) {
             match_data.set_startchar(check_subject + error.offset);
             return error.code;
@@ -284,6 +304,7 @@ fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory, D: Results<U> 
         heap_limit: settings.heap_limit.min(re.limit_heap),
         heap_used: 0,
         match_call_count: 0,
+        work: Work::new(settings, &tally, start_match, 0, re.code.len()),
         start_used_ptr: start_match,
         last_used_ptr: start_match,
         allowemptypartial: re.max_lookbehind > 0 || re.flags & PCRE2_MATCH_EMPTY != 0,
@@ -300,7 +321,7 @@ fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory, D: Results<U> 
             end_subject,
             check_subject,
             utf,
-            partial,
+            partial: u16::from(partial),
             newline,
         },
         anchored,
@@ -309,6 +330,7 @@ fn run_dfa_match<U: CodeUnit, P: Compiled<U> + ?Sized, M: Memory, D: Results<U> 
         workspace_size: workspace.len().min(i32::MAX as usize),
     };
     let mut run = Run {
+        line_end: None,
         f: Frame::default(),
         result: None,
         child: None,
@@ -422,6 +444,9 @@ fn drive<U: CodeUnit, M: Memory>(
             if let Some(rc) = next_start(mb, search, run) {
                 return Ok(rc);
             }
+            if let Some(work) = &mut mb.work {
+                work.search_to(run.start_match);
+            }
             run.f = Frame::new(
                 0,
                 run.start_match,
@@ -462,12 +487,17 @@ fn next_start<U: CodeUnit>(
         && mb.moptions & PCRE2_DFA_RESTART == 0
     {
         let at = &search.at;
+        let end = match search.firstline {
+            true => at.first_line(run.start_match, &mut run.line_end),
+            false => mb.end_subject,
+        };
         match search.units.skip(
             at,
             run.start_match,
             mb.start_offset,
             search.anchored,
-            search.firstline,
+            end,
+            &mut run.req_cu_ptr,
         ) {
             Some(next) => run.start_match = next,
             None => return Some(PCRE2_ERROR_NOMATCH),

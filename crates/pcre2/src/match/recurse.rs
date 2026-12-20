@@ -8,6 +8,7 @@
 //! puts back.
 
 use super::engine::*;
+use super::work::UNITS_PER_WORK;
 use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::internal::*;
@@ -136,6 +137,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// the call in the current frame with the captures from before the
     /// call. Groups that the call lists keep what the call captured.
     pub(super) fn recursion_end(&mut self, st: &mut Stack<'_>, p: usize) {
+        // The match goes on in the same frame, which can end thousands of
+        // calls around it one after another.
+        self.passed(UNITS_PER_WORK);
         let previous = st.frame(p);
         let after = previous.ecode() + 1 + U::LINK_SIZE;
         let previous_top = previous.offset_top();

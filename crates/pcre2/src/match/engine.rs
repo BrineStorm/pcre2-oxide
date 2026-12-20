@@ -16,11 +16,14 @@ use crate::internal::*;
 use crate::match_data::WORD_BYTES;
 use crate::memory::Block;
 use crate::newline::{Newline, NLTYPE_FIXED};
+use crate::r#match::PARTIAL_STREAM;
 use crate::reader;
 
+use super::failures::Failures;
 use super::frame::{first_frame, first_place, unset_captures};
 pub(crate) use super::frame::{FrameMut, Stack, HEADER_WORDS};
 use super::hot::TryStart;
+use super::work::{Work, UNITS_PER_WORK};
 pub(crate) use crate::match_data::{Frames, Results};
 
 /// The results of `match()` and of its inner steps. The negative ones pass
@@ -154,6 +157,19 @@ pub(crate) type Flow = Result<(), Stop>;
 /// A failure that backtracks.
 pub(crate) const FAIL: Flow = Err(Stop::Return(MATCH_NOMATCH));
 
+impl MatchBlock {
+    /// Goes on with another end of the subject. In a part of a stream the
+    /// end of a substring is final, so nothing more can come after it.
+    #[inline(always)]
+    pub fn set_end(&mut self, end: usize, true_end: usize) {
+        self.end_subject = end;
+        self.true_end_subject = true_end;
+        if let Some(part_end) = self.part_end {
+            self.partial = if end == part_end { PARTIAL_STREAM } else { 0 };
+        }
+    }
+}
+
 impl From<i32> for Stop {
     /// An error of a helper ends the match.
     #[inline(always)]
@@ -180,6 +196,15 @@ pub(crate) struct Rmatch {
 pub(crate) struct MatchBlock {
     pub heap_limit: u32,
     pub match_limit: u32,
+    /// The count of frames at which the match stops to look at its limits.
+    /// It is the match limit, or less in a match that looks at its work on
+    /// the way.
+    pub count_stop: u32,
+    /// A return to a frame before this offset looks at the work.
+    pub look_below: usize,
+    /// The code units that the opcodes can still pass over before the match
+    /// looks at its work.
+    pub pass_room: usize,
     pub match_limit_depth: u32,
     /// The count of frames made so far.
     pub match_call_count: u32,
@@ -194,8 +219,11 @@ pub(crate) struct MatchBlock {
     pub start_offset: usize,
     /// The count of offsets in use at the end of a match.
     pub end_offset_top: usize,
-    /// 0 for no partial matching, 1 for soft, 2 for hard.
+    /// 0 for no partial matching, 1 for soft, 2 for hard, and
+    /// `PARTIAL_STREAM`.
     pub partial: u16,
+    /// The end of a part of a stream, where the text can go on.
+    pub part_end: Option<usize>,
     pub bsr_convention: u16,
     /// The start of the part of the subject that was checked for UTF. A
     /// lookbehind cannot go back further.
@@ -265,19 +293,8 @@ pub(crate) struct Matcher<'a, U: CodeUnit, D: Frames + Results<U>> {
     pub assert_accept_frame: Option<usize>,
     /// The frame that goes on after `Stop::Jump`.
     pub jump_to: usize,
-    /// A capture group of one branch runs in the frame that opens it. Not
-    /// in a pattern with (*ACCEPT), which has a frame for each group as in
-    /// the original: after a callout that returns the code of an (*ACCEPT)
-    /// the match reads the frame of an earlier one, wherever it is.
-    pub in_place: bool,
-    /// `frame_words` for the room of a frame that is counted without being
-    /// made, and more than any buffer in a pattern with (*ACCEPT). After a
-    /// callout that returns the code of an (*ACCEPT) the match reads the
-    /// frame of an earlier one, and the original writes over it with each
-    /// frame that it makes there.
-    pub virtual_words: usize,
     /// The pattern has one branch, which the first frame of a try runs in
-    /// place as a group does. It is `in_place` for the whole pattern.
+    /// place as a capture group of one branch does.
     pub first_in_place: bool,
     /// The end of the branch before the closing of a group.
     pub branch_end: Option<usize>,
@@ -292,6 +309,10 @@ pub(crate) struct Matcher<'a, U: CodeUnit, D: Frames + Results<U>> {
     /// again.
     pub callout_at: usize,
     pub callout_result: Option<(i32, usize)>,
+    /// The work of a match with a budget or a function to stop it.
+    pub work: Option<&'a mut Work<'a>>,
+    /// The places that failed, for a match that uses them.
+    pub failures: Option<&'a mut Failures>,
 }
 
 impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
@@ -449,6 +470,15 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         Ok(())
     }
 
+    /// Ends a match in a part of a stream at the end of the subject, where
+    /// a partial match of the original takes the end as it is.
+    pub fn part_end(&mut self) -> Result<(), i32> {
+        if self.mb.partial == PARTIAL_STREAM {
+            return self.hit_end();
+        }
+        Ok(())
+    }
+
     /// Notes the end of the subject for a partial match, which a hard
     /// partial match returns at once.
     pub fn hit_end(&mut self) -> Result<(), i32> {
@@ -461,13 +491,21 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         Ok(())
     }
 
-    /// Counts a new frame against the limits on the count and on the depth
+    /// Tells whether one more frame can be counted right away. Without
+    /// that the frame is made by `between_views()`, which looks at the
+    /// match limit and at the work of the match. The paths that count a
+    /// frame without making it, or make it in place, leave it to that as
+    /// they do when the buffer has no room. So none of them goes on after
+    /// a look at the work, which would cost each frame some instructions.
+    #[inline(always)]
+    pub(super) fn can_count(&self) -> bool {
+        self.mb.match_call_count < self.mb.count_stop
+    }
+
+    /// Counts a new frame after `can_count()`, with the limit on the depth
     /// of frames, the rest of `NEW_FRAME` of the original.
     #[inline(always)]
     pub(super) fn count_frame(&mut self, rdepth: u32) -> Result<(), i32> {
-        if self.mb.match_call_count >= self.mb.match_limit {
-            return Err(PCRE2_ERROR_MATCHLIMIT);
-        }
         self.mb.match_call_count += 1;
         if rdepth >= self.mb.match_limit_depth {
             return Err(PCRE2_ERROR_DEPTHLIMIT);
@@ -586,7 +624,8 @@ macro_rules! execute {
 /// What the matcher does between two views of the frames, with the buffer
 /// in one piece.
 enum Whole {
-    /// A new frame that the buffer has no room for.
+    /// A new frame that the buffer has no room for, or that comes when the
+    /// match has to look at its limits.
     Recurse,
     /// A callout, which gets the words of the frame as one slice.
     Callout,
@@ -646,6 +685,12 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         first.set_last_group_offset(PCRE2_UNSET);
         start_frame(&mut first, (0, frame_words), 0, 0);
         self.branch_end = None;
+        // `start_count()` leaves room in the count for the first two frames
+        // of a try, unless the match limit is below that.
+        if !self.can_count() {
+            std::hint::cold_path();
+            return PCRE2_ERROR_MATCHLIMIT;
+        }
         if let Err(rc) = self.count_frame(0) {
             std::hint::cold_path();
             return rc;
@@ -660,6 +705,10 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         // at `OP_BRA`, which makes the room.
         match start.first_branch() {
             Some((ecode, eptr)) if frame_words < self.frames_ready => {
+                if !self.can_count() {
+                    std::hint::cold_path();
+                    return PCRE2_ERROR_MATCHLIMIT;
+                }
                 if self.first_in_place {
                     // The first frame goes on as the frame of the one
                     // branch of the pattern, as `open_in_place()` does it
@@ -734,7 +783,10 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                     // that the current one runs in place.
                     Stop::Recurse => {
                         let extra = st.fr().extra() as usize;
-                        if extra == 0 {
+                        if !self.can_count() {
+                            // The limits are looked at with the buffer in
+                            // one piece.
+                        } else if extra == 0 {
                             if f + frame_words < self.frames_ready {
                                 f += frame_words;
                                 if let Err(rc) = self.recurse(&mut st, f, self.rmatch) {
@@ -777,6 +829,11 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                         f = back;
                         self.mb.callout_flags |= PCRE2_CALLOUT_BACKTRACK;
                         resume = Some(rrc);
+                        if f < self.mb.look_below {
+                            if let Err(rc) = self.went_back(f, back_frame, rrc) {
+                                return rc;
+                            }
+                        }
                         continue;
                     }
                     Stop::Exit(rc) => return rc,
@@ -790,7 +847,9 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
 
             // The rest needs the buffer in one piece.
             match self.between_views(frames, f, whole) {
-                Ok(next) => f = next,
+                Ok(Some(next)) => f = next,
+                // The new frame fails without being made.
+                Ok(None) => resume = Some(MATCH_NOMATCH),
                 Err(rc) => return rc,
             }
         }
@@ -860,26 +919,38 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     }
 
     /// Does what the opcodes cannot do on a view of one frame, with the
-    /// buffer in one piece, and gives the frame that goes on. It is a
-    /// function of its own so that the loop of the engine stays free of
-    /// its code.
+    /// buffer in one piece, and gives the frame that goes on, or `None`
+    /// when the new frame would fail as an earlier one at its place did.
+    /// It is a function of its own so that the loop of the engine stays
+    /// free of its code.
     #[inline(never)]
     fn between_views(
         &mut self,
         frames: &mut D::Buffer,
         f: usize,
         whole: Whole,
-    ) -> Result<usize, i32> {
+    ) -> Result<Option<usize>, i32> {
         match whole {
             // The room is made where the new frame goes, after the
             // places of the groups that the current one runs in place.
             Whole::Recurse => {
-                let extra = match Stack::at(frames.ready_mut(), f, self.frame_words) {
-                    Some(st) => st.fr().extra() as usize,
-                    None => return Err(PCRE2_ERROR_INTERNAL),
+                let Some(st) = Stack::at(frames.ready_mut(), f, self.frame_words) else {
+                    return Err(PCRE2_ERROR_INTERNAL);
                 };
+                let extra = st.fr().extra() as usize;
                 let n = f + self.frame_words + extra;
-                self.make_room(frames, n)?;
+                if self.failures.is_some() && self.failed_before(&st, n, self.rmatch) {
+                    // A repeat can come to many such places in a row.
+                    self.passed_in_repeat(UNITS_PER_WORK)?;
+                    return Ok(None);
+                }
+                if n >= self.frames_ready {
+                    self.make_room(frames, n)?;
+                }
+                if !self.can_count() {
+                    self.count_stopped()?;
+                    self.look_from(n);
+                }
                 let Some(mut st) = Stack::at(frames.ready_mut(), f, self.frame_words) else {
                     return Err(PCRE2_ERROR_INTERNAL);
                 };
@@ -888,13 +959,13 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                 } else {
                     self.recurse_after(&mut st, extra, self.rmatch)?;
                 }
-                Ok(n)
+                Ok(Some(n))
             }
             // The opcode that asked comes again and finds the result.
             Whole::Callout => {
                 let result = self.do_callout(frames.ready_mut(), f, self.callout_at);
                 self.callout_result = Some(result);
-                Ok(f)
+                Ok(Some(f))
             }
         }
     }

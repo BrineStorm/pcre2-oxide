@@ -10,7 +10,7 @@ use std::sync::Arc;
 use pcre2_oxide::raw::{
     PCRE2_ERROR_JIT_BADOPTION, PCRE2_MATCH_INVALID_UTF, PCRE2_NO_UTF_CHECK, PCRE2_UCP, PCRE2_UTF,
 };
-use pcre2_oxide::UtfScan;
+use pcre2_oxide::GlobalSearch;
 
 use crate::error::Error;
 
@@ -563,7 +563,7 @@ struct Progress {
     /// A search found a match, so a UTF subject is valid.
     checked: bool,
     /// The check of the subject that the last search made.
-    scan: UtfScan,
+    scan: GlobalSearch,
 }
 
 impl Progress {
@@ -572,7 +572,7 @@ impl Progress {
             last_end: 0,
             last_match: None,
             checked: false,
-            scan: UtfScan::default(),
+            scan: GlobalSearch::default(),
         }
     }
 
@@ -601,7 +601,7 @@ impl Progress {
     fn next<'s, T>(
         &mut self,
         subject: &'s [u8],
-        mut search: impl FnMut(usize, u32, &mut UtfScan) -> Result<Option<(Match<'s>, T)>, Error>,
+        mut search: impl FnMut(usize, u32, &mut GlobalSearch) -> Result<Option<(Match<'s>, T)>, Error>,
     ) -> Option<Result<T, Error>> {
         while self.last_end <= subject.len() {
             // The first search checks a UTF subject to its end, so the later

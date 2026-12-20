@@ -1,0 +1,89 @@
+name: Mutants
+
+# Changes the code of the matcher and of substitution in one place at a time
+# and runs the tests. The artifact of each shard lists the changes that no
+# test noticed. The run is started by hand. A part that ran out of time can
+# run again as two parts of a split into twice as many.
+on:
+  workflow_dispatch:
+    inputs:
+      files:
+        description: The files to change, as globs with a space between them
+        default: crates/pcre2/src/match.rs crates/pcre2/src/match/*.rs crates/pcre2/src/substitute.rs crates/pcre2/src/substitute/*.rs
+      parts:
+        description: The count of parts that the changes are split into, in order
+        default: "32"
+      shards:
+        description: The parts to run, as numbers from 0 with a space between them, or all of them when empty
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  PCRE2_TAG: pcre2-10.50
+  FILES: ${{ inputs.files || 'crates/pcre2/src/match.rs crates/pcre2/src/match/*.rs crates/pcre2/src/substitute.rs crates/pcre2/src/substitute/*.rs' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.list.outputs.shards }}
+    steps:
+      - id: list
+        env:
+          PARTS: ${{ inputs.parts || '32' }}
+          SHARDS: ${{ inputs.shards }}
+        run: |
+          case $PARTS in '' | *[!0-9]* | 0) echo "parts is not a count"; exit 1 ;; esac
+          [ -n "$SHARDS" ] || SHARDS=$(seq 0 $((PARTS - 1)))
+          list=
+          for shard in $SHARDS; do
+            case $shard in *[!0-9]*) echo "$shard is not a number"; exit 1 ;; esac
+            [ "$shard" -lt "$PARTS" ] || { echo "$shard is not below $PARTS"; exit 1; }
+            list="$list${list:+,}$shard"
+          done
+          echo "shards=[$list]" >> "$GITHUB_OUTPUT"
+
+  mutants:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone the original
+        run: git clone --depth 1 --branch "$PCRE2_TAG" -c core.autocrlf=false https://github.com/PCRE2Project/pcre2 upstream
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants
+      - name: Change and test
+        env:
+          PARTS: ${{ inputs.parts || '32' }}
+        run: |
+          set -f
+          # A change that asks for memory without end fails its test instead of
+          # the machine.
+          ulimit -v 10000000
+          files=
+          for file in $FILES; do files="$files --file $file"; done
+          status=0
+          timeout 330m cargo mutants --in-place --no-shuffle $files --shard ${{ matrix.shard }}/$PARTS \
+            --test-package pcre2-oxide,pcre2test --timeout 400 --minimum-test-timeout 120 \
+            -- --lib --tests || status=$?
+          # 2 and 3 stand for changes that no test noticed and for timeouts.
+          case $status in 0 | 2 | 3) ;; *) exit "$status" ;; esac
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutants-${{ matrix.shard }}-${{ github.run_id }}
+          path: |
+            mutants.out/*.txt
+            mutants.out/outcomes.json
+          if-no-files-found: ignore

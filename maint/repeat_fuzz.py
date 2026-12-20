@@ -123,7 +123,7 @@ class Library:
 def sibling(path, width):
     """The library of the original for a width, next to the 8-bit one."""
     path = pathlib.Path(path)
-    return path.with_name(path.name.replace("-8-", f"-{width}-"))
+    return path.with_name(path.name.replace("pcre2-8", f"pcre2-{width}"))
 
 
 def rows(original):
@@ -154,6 +154,7 @@ def main():
     if sys.argv[2] == "--rows":
         return rows(sys.argv[1])
     widths = [int(width) for width in sys.argv[3].split(",")] if len(sys.argv) > 3 else [8, 16, 32]
+    total = 0
     for width in widths:
         first, second = Library(sibling(sys.argv[1], width), width), Library(sys.argv[2], width)
         patterns = cases = compiled = matched = partial = differences = 0
@@ -184,6 +185,8 @@ def main():
                 print("    port    ", b[index], flush=True)
         print(f"{width} bits: {patterns} patterns, {compiled} compiled, {cases} cases, {matched} matched, "
               f"{partial} partial, {differences} differences", flush=True)
+        total += differences
+    sys.exit(1 if total else 0)
 
 
 main()

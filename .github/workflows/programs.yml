@@ -1,0 +1,94 @@
+name: Programs
+
+# Runs the tests of programs that use PCRE2 with the port in place of the
+# original. A test that gives another result than with the original fails.
+on:
+  schedule:
+    - cron: "23 2 * * 3"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  PCRE2_TAG: pcre2-10.50
+
+jobs:
+  program:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - program: grep
+            packages: ""
+          - program: git
+            packages: libssl-dev zlib1g-dev libexpat1-dev
+          - program: php
+            packages: bison re2c autoconf
+          - program: glib
+            packages: ninja-build libffi-dev libmount-dev
+          - program: nginx
+            packages: zlib1g-dev
+          - program: qt
+            packages: qt6-base-dev
+          - program: zsh
+            packages: autoconf libncurses-dev
+          - program: lighttpd
+            packages: ninja-build zlib1g-dev
+          - program: ugrep
+            packages: ""
+          - program: varnish
+            packages: autoconf automake libtool python3-docutils python3-sphinx libedit-dev libncurses-dev
+          - program: haproxy
+            packages: ""
+          - program: suricata
+            packages: libpcap-dev libyaml-dev libjansson-dev libnet1-dev libcap-ng-dev libmagic-dev zlib1g-dev liblz4-dev python3-yaml
+          - program: ripgrep
+            packages: ""
+          - program: fish
+            packages: ""
+    name: ${{ matrix.program }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone the original
+        run: git clone --depth 1 --branch "$PCRE2_TAG" -c core.autocrlf=false https://github.com/PCRE2Project/pcre2 upstream
+      - name: Packages
+        if: matrix.packages != ''
+        run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends ${{ matrix.packages }}
+      # GLib needs a newer version than the one of the system.
+      - name: Meson
+        if: matrix.program == 'glib' || matrix.program == 'lighttpd'
+        run: pipx install meson==1.9.1
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Tests with the original and with the port
+        run: sh maint/programs.sh ${{ matrix.program }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.program }}-${{ github.run_id }}
+          path: |
+            target/programs/*.txt
+            target/programs/*.log
+            target/programs/${{ matrix.program }}/*.log
+          if-no-files-found: ignore
+
+  # ripgrep with --pcre2 on Windows, where the package pcre2 of the port takes
+  # the place of the crate pcre2 and no C is built.
+  ripgrep-windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Tests of ripgrep over the port
+        shell: bash
+        run: sh maint/compat_check.sh 16.0.0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ripgrep-windows-${{ github.run_id }}
+          path: target/review/compat-test.log
+          if-no-files-found: ignore

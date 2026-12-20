@@ -4,7 +4,10 @@
 //! match-time and UTF errors. All of them are distinct.
 
 use crate::code_unit::CodeUnit;
-use crate::consts::{PCRE2_ERROR_BADDATA, PCRE2_ERROR_NOMEMORY};
+use crate::consts::{
+    PCRE2_ERROR_BADDATA, PCRE2_ERROR_CANCELLED, PCRE2_ERROR_NOMEMORY, PCRE2_ERROR_TIMEOUT,
+    PCRE2_ERROR_WORKLIMIT,
+};
 use crate::internal::COMPILE_ERROR_BASE;
 
 /// The number of the error for `\C` in a lookbehind, whose message names
@@ -14,6 +17,12 @@ const BACKSLASH_C_IN_LOOKBEHIND: i32 = COMPILE_ERROR_BASE + 36;
 /// Returns the text of an error message, or `None` for a number that is no
 /// error number. Zero is "no error", as in pcre2_error.c.
 pub fn error_message(enumber: i32) -> Option<&'static str> {
+    match enumber {
+        PCRE2_ERROR_WORKLIMIT => return Some("work limit exceeded"),
+        PCRE2_ERROR_TIMEOUT => return Some("match timed out"),
+        PCRE2_ERROR_CANCELLED => return Some("match cancelled"),
+        _ => {}
+    }
     let (texts, index) = if enumber >= COMPILE_ERROR_BASE {
         (COMPILE_ERROR_TEXTS, (enumber - COMPILE_ERROR_BASE) as usize)
     } else if enumber <= 0 {
@@ -26,9 +35,12 @@ pub fn error_message(enumber: i32) -> Option<&'static str> {
 
 /// The text of an error message in the library of a width. One message
 /// names the UTF form, and the text of `error_message` is the one of the
-/// 8-bit library.
+/// 8-bit library. Only `error_message` has the texts of the port's own
+/// errors.
 fn error_message_of<U: CodeUnit>(enumber: i32) -> Option<&'static str> {
     match (enumber, U::WIDTH) {
+        // The original does not know the numbers of the port.
+        (PCRE2_ERROR_WORKLIMIT | PCRE2_ERROR_TIMEOUT | PCRE2_ERROR_CANCELLED, _) => None,
         (BACKSLASH_C_IN_LOOKBEHIND, 16) => {
             Some("\\C is not allowed in a lookbehind assertion in UTF-16 mode")
         }
@@ -319,6 +331,19 @@ mod tests {
                 get_error_message::<u8>(enumber, &mut []),
                 PCRE2_ERROR_BADDATA
             );
+        }
+    }
+
+    #[test]
+    fn errors_of_the_port_have_texts_only_in_rust() {
+        for (enumber, text) in [
+            (PCRE2_ERROR_WORKLIMIT, "work limit exceeded"),
+            (PCRE2_ERROR_TIMEOUT, "match timed out"),
+            (PCRE2_ERROR_CANCELLED, "match cancelled"),
+        ] {
+            assert_eq!(error_message(enumber), Some(text));
+            let rc = get_error_message(enumber, &mut [0u8; 40]);
+            assert_eq!(rc, PCRE2_ERROR_BADDATA);
         }
     }
 

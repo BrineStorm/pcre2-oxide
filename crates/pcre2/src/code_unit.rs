@@ -85,20 +85,20 @@ pub trait CodeUnit:
     /// number of code units. The buffer has room for six code units, the
     /// most that a character takes in any width.
     fn ord2utf(c: u32, buffer: &mut [Self]) -> usize;
-    /// A byte of code units in the order of memory, as the original reads
+    /// A byte of code units in little-endian order, as the original reads
     /// the bitmap of a class through a pointer to bytes.
     fn byte_of(units: &[Self], index: usize) -> Option<u8>;
     /// The units as bytes, for 8-bit units alone.
     fn as_bytes(units: &[Self]) -> Option<&[u8]>;
-    /// The code unit with an index in bytes that lie in the order of
-    /// memory, as the original writes the bitmap of a class.
+    /// The code unit with an index in bytes in little-endian order, as
+    /// the original writes the bitmap of a class.
     fn unit_of(bytes: &[u8], index: usize) -> Self;
     /// Writes the bitmap of a class at an index of the code, its bytes in
-    /// the order of memory, as the original copies the map with
+    /// little-endian order, as the original copies the map with
     /// `memcpy()`. Tells whether the map had room there. A map without
     /// room is left out whole.
     fn put_class_map(code: &mut [Self], index: usize, bits: &[u8; 32]) -> bool;
-    /// A value of two or of four bytes in the order of memory at an offset
+    /// A value of two or of four bytes in little-endian order at an offset
     /// in bytes, as the original reads an item of a list of characters
     /// through a pointer to values of 16 or of 32 bits. Nothing for a
     /// value that is not whole inside the units.
@@ -113,8 +113,8 @@ fn list_item_by_bytes<U: CodeUnit>(units: &[U], pos: usize, width: usize) -> Opt
         *byte = U::byte_of(units, pos.checked_add(k)?)?;
     }
     match width {
-        2 => Some(u32::from(u16::from_ne_bytes([bytes[0], bytes[1]]))),
-        4 => Some(u32::from_ne_bytes(bytes)),
+        2 => Some(u32::from(u16::from_le_bytes([bytes[0], bytes[1]]))),
+        4 => Some(u32::from_le_bytes(bytes)),
         _ => None,
     }
 }
@@ -260,8 +260,8 @@ impl CodeUnit for u8 {
     fn list_item(units: &[Self], pos: usize, width: usize) -> Option<u32> {
         let bytes = units.get(pos..pos.checked_add(width)?)?;
         Some(match *bytes {
-            [a, b] => u32::from(u16::from_ne_bytes([a, b])),
-            [a, b, c, d] => u32::from_ne_bytes([a, b, c, d]),
+            [a, b] => u32::from(u16::from_le_bytes([a, b])),
+            [a, b, c, d] => u32::from_le_bytes([a, b, c, d]),
             _ => return None,
         })
     }
@@ -392,11 +392,11 @@ impl CodeUnit for u16 {
     fn byte_of(units: &[Self], index: usize) -> Option<u8> {
         units
             .get(index / 2)
-            .map(|unit| unit.to_ne_bytes()[index % 2])
+            .map(|unit| unit.to_le_bytes()[index % 2])
     }
 
     fn unit_of(bytes: &[u8], index: usize) -> Self {
-        u16::from_ne_bytes([bytes[2 * index], bytes[2 * index + 1]])
+        u16::from_le_bytes([bytes[2 * index], bytes[2 * index + 1]])
     }
 
     fn put_class_map(code: &mut [Self], index: usize, bits: &[u8; 32]) -> bool {
@@ -407,7 +407,7 @@ impl CodeUnit for u16 {
             return false;
         };
         for (unit, pair) in map.iter_mut().zip(bits.as_chunks().0) {
-            *unit = u16::from_ne_bytes(*pair);
+            *unit = u16::from_le_bytes(*pair);
         }
         true
     }
@@ -416,9 +416,9 @@ impl CodeUnit for u16 {
         match (width, pos % 2) {
             (2, 0) => units.get(pos / 2).map(|&unit| u32::from(unit)),
             (4, 0) => {
-                let [a, b] = units.get(pos / 2)?.to_ne_bytes();
-                let [c, d] = units.get(pos / 2 + 1)?.to_ne_bytes();
-                Some(u32::from_ne_bytes([a, b, c, d]))
+                let [a, b] = units.get(pos / 2)?.to_le_bytes();
+                let [c, d] = units.get(pos / 2 + 1)?.to_le_bytes();
+                Some(u32::from_le_bytes([a, b, c, d]))
             }
             _ => list_item_by_bytes(units, pos, width),
         }
@@ -490,12 +490,12 @@ impl CodeUnit for u32 {
     fn byte_of(units: &[Self], index: usize) -> Option<u8> {
         units
             .get(index / 4)
-            .map(|unit| unit.to_ne_bytes()[index % 4])
+            .map(|unit| unit.to_le_bytes()[index % 4])
     }
 
     fn unit_of(bytes: &[u8], index: usize) -> Self {
         let at = 4 * index;
-        u32::from_ne_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+        u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
     }
 
     fn put_class_map(code: &mut [Self], index: usize, bits: &[u8; 32]) -> bool {
@@ -506,7 +506,7 @@ impl CodeUnit for u32 {
             return false;
         };
         for (unit, four) in map.iter_mut().zip(bits.as_chunks().0) {
-            *unit = u32::from_ne_bytes(*four);
+            *unit = u32::from_le_bytes(*four);
         }
         true
     }
@@ -515,8 +515,8 @@ impl CodeUnit for u32 {
         match (width, pos % 4) {
             (4, 0) => units.get(pos / 4).copied(),
             (2, half @ (0 | 2)) => {
-                let bytes = units.get(pos / 4)?.to_ne_bytes();
-                Some(u32::from(u16::from_ne_bytes([
+                let bytes = units.get(pos / 4)?.to_le_bytes();
+                Some(u32::from(u16::from_le_bytes([
                     bytes[half],
                     bytes[half + 1],
                 ])))
@@ -566,7 +566,7 @@ mod tests {
         }
         assert_eq!(
             u8::list_item(&bytes, 0, 2),
-            Some(u16::from_ne_bytes([1, 2]).into())
+            Some(u16::from_le_bytes([1, 2]).into())
         );
         assert_eq!(u8::list_item(&bytes, 0, 3), None);
         assert_eq!(u16::list_item(&wide, 0, 3), None);
@@ -906,9 +906,6 @@ mod tests {
             error(PCRE2_ERROR_UTF32_ERR2, 0)
         );
         assert_eq!(<u32 as CodeUnit>::CLASS_MAP_SIZE, 8);
-        assert_eq!(
-            u32::byte_of(&[0x0403_0201], 2),
-            Some(if cfg!(target_endian = "little") { 3 } else { 2 })
-        );
+        assert_eq!(u32::byte_of(&[0x0403_0201], 2), Some(3));
     }
 }

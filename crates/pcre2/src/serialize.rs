@@ -1,8 +1,8 @@
 //! Serialization of compiled patterns. After pcre2_serialize.c.
 //!
-//! The serialized form is the one of the original on a 64-bit machine with
-//! the same byte order, so that the port and the original can read each
-//! other's data. It starts with a header of the magic number, the version,
+//! The serialized form is the one of the original on a 64-bit little-endian
+//! machine on every target, so that the port and the original there can read
+//! each other's data. It starts with a header of the magic number, the version,
 //! the configuration and the count of patterns. The character tables
 //! follow, which all patterns share. Then each pattern follows as its
 //! block, which is `pcre2_real_code` with its pointers set to zero, its
@@ -40,15 +40,14 @@ const fn serialized_data_config<U: CodeUnit>() -> u32 {
     (U::WIDTH / 8) | (8 << 8) | (8 << 16)
 }
 
-/// Appends code units in the byte order of the machine.
+/// Appends code units in little-endian byte order.
 fn put_units<U: CodeUnit>(data: &mut Vec<u8>, units: &[U]) {
     for unit in units {
         data.extend_from_slice(&unit.to_u32().to_le_bytes()[..unit_bytes::<U>()]);
     }
 }
 
-/// Reads code units in the byte order of the machine into their place in
-/// a block.
+/// Reads little-endian code units into their place in a block.
 fn get_units<U: CodeUnit>(bytes: &[u8], units: &mut [U]) {
     for (unit, bytes) in units.iter_mut().zip(bytes.chunks_exact(unit_bytes::<U>())) {
         let mut word = [0; 4];
@@ -345,6 +344,22 @@ fn decode_code<U: CodeUnit, M: Memory>(
     }
 }
 
+/// Proofs for the Kani model checker, which CI runs. Reading the header of
+/// serialized data returns, without a panic or an overflow, for every input
+/// of a bounded size.
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// Any start of the data, up to the end of the header and beyond.
+    #[kani::proof]
+    fn any_data_header_is_read() {
+        let bytes: [u8; DATA_HEADER_SIZE + 4] = kani::any();
+        let len: usize = kani::any_where(|&n| n <= bytes.len());
+        let _ = serialized_data_count::<u8>(&bytes[..len]);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,6 +416,44 @@ mod tests {
             block.len(),
             u64::from_le_bytes(block[72..80].try_into().unwrap()) as usize
         );
+    }
+
+    /// The maps and the lists of classes have the same bytes in every width
+    /// and on every machine.
+    #[test]
+    fn classes_in_the_data_are_little_endian() {
+        fn data<U: CodeUnit>(text: &str, options: u32) -> Vec<u8> {
+            let text: Vec<U> = text.bytes().map(|b| U::from_u32(b.into())).collect();
+            let code: Code<U> = crate::compile(&text, options, None).expect("a valid pattern");
+            let data = serialize_encode(&[&code]).expect("data");
+            data[DATA_HEADER_SIZE + TABLES_LENGTH + CODE_HEADER_SIZE..].to_vec()
+        }
+        let mut map = [0; 32];
+        map[12] = 0x0e;
+        map[15] = 0x01;
+        // Each item has the lowest bit for the last character of a range.
+        let list = [0x100, 0x200, 0x300, 0x400, 0x500, 0x600];
+        let list: Vec<u8> = list
+            .into_iter()
+            .flat_map(|c: u16| ((c << 1) | 1).to_le_bytes())
+            .collect();
+        for (text, options, expected) in [
+            ("[a-cx]", 0, &map[..]),
+            (
+                r"[\x{100}\x{200}\x{300}\x{400}\x{500}\x{600}]",
+                PCRE2_UTF,
+                &list[..],
+            ),
+        ] {
+            for found in [
+                data::<u8>(text, options),
+                data::<u16>(text, options),
+                data::<u32>(text, options),
+            ] {
+                let has = found.windows(expected.len()).any(|part| part == expected);
+                assert!(has, "{text} in {found:x?}");
+            }
+        }
     }
 
     #[test]

@@ -52,95 +52,119 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Matches the string of a capture group at the subject position,
     /// `match_ref()`. `offset` is the index of the group in the vector of
     /// offsets. An unset group matches nothing, or an empty string with
-    /// `PCRE2_MATCH_UNSET_BACKREF`.
-    fn match_ref(&self, st: &Stack<'_>, offset: usize, caseless: bool, caseopts: u8) -> Reference {
+    /// `PCRE2_MATCH_UNSET_BACKREF`. Gives the code units that it compared
+    /// as well. A failure after a few of them may give 0.
+    fn match_ref(
+        &self,
+        st: &Stack<'_>,
+        offset: usize,
+        caseless: bool,
+        caseopts: u8,
+    ) -> (Reference, usize) {
         let ovector = st.offsets();
         if offset >= st.fr().offset_top() || ovector[offset].whole() == PCRE2_UNSET {
-            return if self.mb.poptions & PCRE2_MATCH_UNSET_BACKREF != 0 {
+            let found = if self.mb.poptions & PCRE2_MATCH_UNSET_BACKREF != 0 {
                 Reference::Match(0)
             } else {
                 Reference::NoMatch
             };
+            return (found, 0);
         }
         let start = st.fr().eptr();
         let mut eptr = start;
         let mut p = ovector[offset].whole();
         let end_ref = ovector[offset + 1].whole();
         let end = self.mb.end_subject;
+        // In a scan of a substring `end` is the end of the substring. The
+        // group can lie after it, up to the end of the subject.
+        let group_end = self.subject.len();
         // After \C in UTF mode a group can end before it starts. A caseless
         // reference to it in UTF or UCP mode compares nothing, and any other
         // never matches.
         let inverted = end_ref < p;
 
-        if caseless {
-            if self.utf || self.mb.poptions & PCRE2_UCP != 0 {
-                // A character and its other case may have different lengths
-                // in UTF-8, so the length counts along the reference.
-                while p < end_ref {
-                    if eptr >= end {
-                        return Reference::Partial;
+        let failure = 'compare: {
+            if caseless {
+                if self.utf || self.mb.poptions & PCRE2_UCP != 0 {
+                    // A character and its other case may have different
+                    // lengths in UTF-8, so the length counts along the
+                    // reference.
+                    while p < end_ref {
+                        if eptr >= end {
+                            break 'compare Some(Reference::Partial);
+                        }
+                        let c = get_char_inc(self.subject, &mut eptr, self.utf);
+                        let d = get_char_inc(self.subject, &mut p, self.utf);
+                        if !Self::same_without_case(c, d, caseopts) {
+                            break 'compare Some(Reference::NoMatch);
+                        }
                     }
-                    let c = get_char_inc(self.subject, &mut eptr, self.utf);
-                    let d = get_char_inc(self.subject, &mut p, self.utf);
-                    if !Self::same_without_case(c, d, caseopts) {
-                        return Reference::NoMatch;
+                } else {
+                    while inverted || p < end_ref {
+                        if eptr >= end {
+                            break 'compare Some(Reference::Partial);
+                        }
+                        if p >= group_end {
+                            break 'compare Some(Reference::NoMatch);
+                        }
+                        let (c, d) = (self.subject[p].to_u32(), self.subject[eptr].to_u32());
+                        if self.lcc(c) != self.lcc(d) {
+                            break 'compare Some(Reference::NoMatch);
+                        }
+                        p += 1;
+                        eptr += 1;
                     }
                 }
-            } else {
+            } else if self.mb.partial != 0 {
                 while inverted || p < end_ref {
                     if eptr >= end {
-                        return Reference::Partial;
+                        break 'compare Some(Reference::Partial);
                     }
-                    if p >= end {
-                        return Reference::NoMatch;
-                    }
-                    if self.lcc(self.subject[p].to_u32()) != self.lcc(self.subject[eptr].to_u32()) {
-                        return Reference::NoMatch;
+                    if p >= group_end || self.subject[p] != self.subject[eptr] {
+                        break 'compare Some(Reference::NoMatch);
                     }
                     p += 1;
                     eptr += 1;
                 }
-            }
-        } else if self.mb.partial != 0 {
-            while inverted || p < end_ref {
-                if eptr >= end {
-                    return Reference::Partial;
+            } else {
+                // The position can be past the end as in `OP_CHAR`.
+                if inverted || end.wrapping_sub(eptr) < end_ref - p {
+                    break 'compare Some(Reference::NoMatch);
                 }
-                if p >= end {
-                    return Reference::NoMatch;
+                let length = end_ref - p;
+                let group = &self.subject[p..end_ref];
+                let Some(text) = self.subject.get(eptr..eptr + length) else {
+                    break 'compare Some(Reference::NoMatch);
+                };
+                if group != text {
+                    if self.counts_pass(length) {
+                        eptr += group.iter().zip(text).take_while(|(a, b)| a == b).count();
+                    }
+                    break 'compare Some(Reference::NoMatch);
                 }
-                if self.subject[p] != self.subject[eptr] {
-                    return Reference::NoMatch;
-                }
-                p += 1;
-                eptr += 1;
+                eptr += length;
             }
-        } else {
-            if inverted {
-                return Reference::NoMatch;
-            }
-            let length = end_ref - p;
-            if end - eptr < length || self.subject[p..end_ref] != self.subject[eptr..eptr + length]
-            {
-                return Reference::NoMatch;
-            }
-            eptr += length;
-        }
-        Reference::Match(eptr - start)
+            None
+        };
+        let compared = eptr - start;
+        (failure.unwrap_or(Reference::Match(compared)), compared)
     }
 
     /// `match_ref()` for the reference of the current frame, which has its
     /// group, caseless flag and case options.
-    fn frame_ref(&self, st: &Stack<'_>) -> Reference {
+    fn frame_ref(&mut self, st: &Stack<'_>) -> Result<Reference, i32> {
         let frame = st.fr();
         let (caseless, caseopts) = (frame.byte1() != 0, frame.byte2());
-        self.match_ref(st, frame.ref_repeat().offset(), caseless, caseopts)
+        let offset = frame.ref_repeat().offset();
+        let (found, compared) = self.match_ref(st, offset, caseless, caseopts);
+        self.passed_in_repeat(compared)?;
+        Ok(found)
     }
 
     /// One more match of the reference of the current frame. Gives the
     /// outcome of a failure, after the check for a partial match.
     fn ref_step(&mut self, st: &mut Stack<'_>) -> Flow {
-        match self.frame_ref(st) {
+        match self.frame_ref(st)? {
             Reference::Match(length) => {
                 st.fm().add_eptr(length);
                 Ok(())
@@ -235,9 +259,8 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             return Ok(());
         }
 
-        for _ in 0..min {
-            self.ref_step(st)?;
-        }
+        // Each step counts its own pass.
+        (0..min).try_for_each(|_| self.ref_step(st))?;
         if min == max {
             return Ok(());
         }
@@ -261,7 +284,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let mut samelengths = true;
         let mut count = min;
         while count < max {
-            match self.frame_ref(st) {
+            match self.frame_ref(st)? {
                 Reference::Match(slength) => {
                     if slength != length {
                         samelengths = false;
@@ -343,7 +366,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         frame.set_eptr(start);
         frame.ref_repeat().set_max(max - 1);
         for _ in min..max - 1 {
-            if let Reference::Match(slength) = self.frame_ref(st) {
+            if let Reference::Match(slength) = self.frame_ref(st)? {
                 st.fm().add_eptr(slength);
             }
         }

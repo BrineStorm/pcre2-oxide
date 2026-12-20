@@ -439,6 +439,213 @@ fn replacement_errors() {
     assert_eq!(error.code(), PCRE2_ERROR_NULL);
 }
 
+/// The parts that `split` gives, joined with `|`.
+fn parts(pattern: &str, subject: &[u8]) -> String {
+    let regex = Regex::new(pattern).unwrap();
+    let parts: Vec<_> = regex.split(subject).map(Result::unwrap).collect();
+    String::from_utf8(parts.join(&b'|')).unwrap()
+}
+
+#[test]
+fn splitting() {
+    assert_eq!(parts(",", b"a,b,,c"), "a|b||c");
+    assert_eq!(parts(",", b",a,"), "|a|");
+    assert_eq!(parts(",", b"abc"), "abc");
+    assert_eq!(parts(",", b""), "");
+    assert_eq!(parts("", b"abc"), "|a|b|c|");
+    assert_eq!(parts("", b""), "|");
+    // The empty match right after another one separates nothing.
+    assert_eq!(parts(r"\s*", b"ab c"), "|a|b|c|");
+    assert_eq!(parts("a*", b"baaab"), "|b|b|");
+    // The search tries the place of an empty match again.
+    assert_eq!(parts("|a", b"ab"), "||b|");
+    assert_eq!(parts("(?=b)", b"abab"), "a|ba|b");
+    assert_eq!(parts(r"a\K,", b"b,a,c"), "b,a|c");
+    assert_eq!(parts("(*UTF)", "añb".as_bytes()), "|a|ñ|b|");
+    let mut none = Regex::new("x").unwrap().split(b"").collect::<Vec<_>>();
+    assert_eq!(none.pop(), Some(Ok(&b""[..])));
+    assert!(none.is_empty());
+}
+
+#[test]
+fn splitting_into_a_number_of_parts() {
+    let comma = Regex::new(",").unwrap();
+    let parts = |limit| -> Vec<&[u8]> {
+        let parts = comma.splitn(b"a,b,c", limit);
+        assert_eq!(parts.size_hint(), (0, Some(limit)));
+        parts.map(Result::unwrap).collect()
+    };
+    assert_eq!(parts(0), [&b""[..]; 0]);
+    assert_eq!(parts(1), [&b"a,b,c"[..]]);
+    assert_eq!(parts(2), [&b"a"[..], b"b,c"]);
+    assert_eq!(parts(3), [&b"a"[..], b"b", b"c"]);
+    assert_eq!(parts(9), [&b"a"[..], b"b", b"c"]);
+    let mut ended = comma.splitn(b"a", 5);
+    assert_eq!(ended.next(), Some(Ok(&b"a"[..])));
+    assert_eq!(ended.next(), None);
+    assert_eq!(ended.next(), None);
+}
+
+#[test]
+fn splitting_ends_after_an_error() {
+    let utf = build(",", |b| b.utf(true));
+    let mut parts = utf.split(b"a,\xff");
+    let error = parts.next().unwrap().unwrap_err();
+    assert_eq!(error.code(), PCRE2_ERROR_UTF8_ERR21);
+    assert_eq!(error.offset(), Some(2));
+    assert!(parts.next().is_none());
+    let mut parts = utf.splitn(b"a,\xff", 3);
+    assert!(parts.next().unwrap().is_err());
+    assert!(parts.next().is_none());
+    // A limit of one part searches nothing.
+    assert_eq!(utf.splitn(b"\xff", 1).next(), Some(Ok(&b"\xff"[..])));
+}
+
+/// The patterns and subjects whose matches `\K` puts out of order, and some
+/// that are in order.
+const PLACES: [(&str, &[u8]); 10] = [
+    (r"(?=ab\K)", b"xabxab"),
+    (r"(?<=\Ka)", b"aab"),
+    (r"(?<=\Kab)c|b", b"babcb"),
+    (r"(?<=\K.)(?=b)", b"abab"),
+    (r"(?=\K)", b"ab"),
+    (r"(?<=\K..)", b"abcd"),
+    (r"a*", b"baaab"),
+    (r"a|", b"baab"),
+    (r"(*CRLF)^", b"a\r\n\r\nb"),
+    (r"(?m)(*ANYCRLF)$", b"a\r\nb\r\n"),
+];
+
+#[test]
+fn a_function_replaces_as_a_plain_replacement_does() {
+    for (pattern, subject) in PLACES {
+        let Ok(regex) = RegexBuilder::new()
+            .extra_options(PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK)
+            .build(pattern)
+        else {
+            continue;
+        };
+        let all = regex.replace_all(subject, b"<$0>");
+        let with = |found: &Captures<'_>| [b"<", found.get(0).unwrap().as_bytes(), b">"].concat();
+        assert_eq!(regex.replace_all_with(subject, with), all, "{pattern}");
+        let first = regex.replace(subject, b"<$0>");
+        assert_eq!(regex.replace_with(subject, with), first, "{pattern}");
+        // The parts and the matches together are the subject, and both
+        // calls fail for the same matches.
+        let parts: Result<Vec<_>, _> = regex.split(subject).collect();
+        assert_eq!(parts.is_err(), all.is_err(), "{pattern}");
+        if let Err(error) = parts {
+            assert_eq!(error.code(), PCRE2_ERROR_BADSUBSPATTERN, "{pattern}");
+        }
+    }
+}
+
+#[test]
+fn replacements_by_a_function() {
+    let pair = Regex::new(r"(?<key>\w+)=(\w*)").unwrap();
+    let subject = b"a=1, b=, c=3.";
+    let swap = |found: &Captures<'_>| [&found[2], b"=", &found["key"]].concat();
+    let swapped = pair.replace_all_with(subject, swap).unwrap();
+    assert_eq!(&*swapped, b"1=a, =b, 3=c.");
+    let swapped = pair.replace_with(subject, swap).unwrap();
+    assert_eq!(&*swapped, b"1=a, b=, c=3.");
+    // The result is no template, and a string can be one.
+    let plain = pair.replace_all_with(subject, |_| "$1").unwrap();
+    assert_eq!(&*plain, b"$1, $1, $1.");
+    let same = pair.replace_all_with(b"none", |_| -> &str { unreachable!() });
+    assert!(matches!(same.unwrap(), Cow::Borrowed(b"none")));
+    // The function can search with the pattern that calls it.
+    let nested = pair.replace_all_with(b"x=y", |_| pair.replace(b"k=v", b"$2").unwrap());
+    assert_eq!(&*nested.unwrap(), b"v");
+}
+
+#[test]
+fn the_calls_of_a_function_share_the_limits_of_one_search() {
+    let word = RegexBuilder::new().work_limit(2_000).build(r"\w").unwrap();
+    assert!(word.replace_all_with(b"abc", |_| "").is_ok());
+    let error = word
+        .replace_all_with(&b"a".repeat(5_000), |_| "")
+        .unwrap_err();
+    assert!(error.is_work_limit());
+    // The time of the function counts, and the next search looks at once.
+    let stop = Stop::new();
+    let mut calls = 0;
+    let error = Regex::new(r"\w")
+        .unwrap()
+        .until(&stop)
+        .replace_all_with(b"abc", |_| {
+            calls += 1;
+            stop.cancel();
+            ""
+        })
+        .unwrap_err();
+    assert!(error.is_cancelled());
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn patterns_of_bytes() {
+    let regex = Regex::from_bytes(b"\xff(?<n>[\x80-\x90])").unwrap();
+    assert_eq!(find(&regex, b"a\xff\x85"), Some((1, 3)));
+    for regex in [&regex, &regex.clone()] {
+        assert_eq!(regex.as_bytes(), b"\xff(?<n>[\x80-\x90])");
+        assert_eq!(regex.as_str(), "\u{fffd}(?<n>[\u{fffd}-\u{fffd}])");
+    }
+    let text = Regex::from_bytes("ñ+".as_bytes()).unwrap();
+    assert_eq!((text.as_str(), text.as_bytes()), ("ñ+", "ñ+".as_bytes()));
+    assert_eq!(Regex::new("ñ+").unwrap().as_bytes(), "ñ+".as_bytes());
+    let error = RegexBuilder::new()
+        .utf(true)
+        .build_bytes(b"ab\xff")
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Compile);
+    assert_eq!(error.code(), PCRE2_ERROR_UTF8_ERR21);
+    assert_eq!(error.offset(), Some(2));
+}
+
+#[test]
+fn the_work_of_a_search_is_enough_for_it() {
+    let subjects: [&[u8]; 6] = [
+        b"",
+        b"abc",
+        b"ababababababababab-",
+        &b"ab".repeat(70),
+        &b"a".repeat(200),
+        &[b"b".repeat(500), b"-abc".to_vec()].concat(),
+    ];
+    for pattern in [
+        "",
+        "c",
+        "(?:a|b)*?-",
+        "(?:a|b)+c",
+        r"^(\w)+$",
+        r"(\w)\1-",
+        ".*+-a",
+        "(*UTF).-",
+        r"(?=(\w+))\1-",
+        "(?s)(a(?1)?b)",
+        "[^-]++abc",
+        "x|-",
+    ] {
+        let regex = Regex::new(pattern).unwrap();
+        for subject in subjects {
+            let work = regex.work(subject).unwrap();
+            assert_eq!(regex.work(subject), Ok(work));
+            let limited = |limit| build(pattern, |b| b.work_limit(limit)).is_match(subject);
+            assert_eq!(limited(work), regex.is_match(subject), "{pattern}");
+            // The number is no more than a few units above the least limit.
+            if work > 200 {
+                let error = limited(work - 130).unwrap_err();
+                assert!(error.is_work_limit(), "{pattern}");
+            }
+        }
+    }
+    let error = build("(?:a|a)+b", |b| b.work_limit(1_000))
+        .work(&[&b"a".repeat(100)[..], b"-b"].concat())
+        .unwrap_err();
+    assert!(error.is_work_limit());
+}
+
 #[test]
 fn escaped_text_matches_itself_with_any_options() {
     let texts = [

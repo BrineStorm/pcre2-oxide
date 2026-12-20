@@ -25,7 +25,7 @@ use crate::match_data::{mark_name, Frames, InternalBlocks, MatchData, Results};
 use crate::match_next::next_match;
 use crate::memory::Heap;
 use crate::name_table::NameTable;
-use crate::r#match::{match_prepared, Prepared, UtfScan};
+use crate::r#match::{match_prepared, GlobalSearch, Prepared};
 use crate::substring::{substring_length_bynumber, substring_nametable_scan};
 use crate::ucd::{ucd_chartype, ucd_othercase, UCP_GENTYPE, UCP_L, UCP_LL, UCP_LU, UCP_ND};
 use std::borrow::BorrowMut;
@@ -1183,6 +1183,7 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
         mut use_existing_match: bool,
         match_data: &mut D,
         contexts: Contexts<'_, U, S>,
+        mut scan: GlobalSearch,
     ) -> Result<(i32, usize), Failure> {
         let code = self.code;
         let defaults = &MatchSettings::default();
@@ -1213,8 +1214,8 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
         // for each match, as in the original.
         let mut prepared = None;
         // The subject stays the same, so a check of it that a match with
-        // PCRE2_MATCH_INVALID_UTF makes serves the matches after it.
-        let mut scan = UtfScan::default();
+        // PCRE2_MATCH_INVALID_UTF makes serves the matches after it. All
+        // the matches share the budget of work of the match context.
         loop {
             let rc = if use_existing_match {
                 use_existing_match = false;
@@ -1283,6 +1284,12 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
             } else {
                 self.expand(match_data)?;
             }
+            // The replacement can be far longer than the match. It counts
+            // where the buffer has no room for it too.
+            let needed = self.out.extra_needed - extra_needed_start;
+            let written = (self.out.offset - output_start).saturating_add(needed);
+            scan.tally
+                .passed(written.saturating_add(self.replacement.len()));
 
             let (mut fresh, mut made) = (None, None);
             let mcontext = contexts.get(&mut fresh, &mut made, defaults);
@@ -1305,6 +1312,7 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
                     // and the matched text stays. A negative one makes it
                     // the last.
                     let rc = callout(&block);
+                    scan.tally.look_next();
                     if rc != 0 {
                         self.out.offset = output_start;
                         if !replacement_only {
@@ -1446,6 +1454,36 @@ pub fn substitute<U: CodeUnit, P: Compiled<U> + ?Sized>(
         buffer,
         blength,
         &Heap,
+        GlobalSearch::default(),
+    )
+}
+
+/// `substitute()` from the start of the subject with the settings of a
+/// match context, after a match that left `scan`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn substitute_scan<U: CodeUnit, P: Compiled<U> + ?Sized>(
+    code: &P,
+    subject: &[U],
+    options: u32,
+    match_data: Option<&mut MatchData<U>>,
+    settings: &MatchSettings<'_, U>,
+    replacement: &[U],
+    buffer: &mut [U],
+    blength: &mut usize,
+    scan: GlobalSearch,
+) -> i32 {
+    substitute_in(
+        &code.real_code(),
+        subject,
+        0,
+        options,
+        match_data,
+        Contexts::<U, MatchContext<U>>::Fixed(settings),
+        replacement,
+        buffer,
+        blength,
+        &Heap,
+        scan,
     )
 }
 
@@ -1487,6 +1525,7 @@ pub fn substitute_live<
         buffer,
         blength,
         blocks,
+        GlobalSearch::default(),
     )
 }
 
@@ -1576,6 +1615,7 @@ fn substitute_in<
     buffer: &mut [U],
     blength: &mut usize,
     blocks: &B,
+    scan: GlobalSearch,
 ) -> i32 {
     *blength = PCRE2_UNSET;
     // The case callout is read once at the start, as in the original.
@@ -1655,6 +1695,7 @@ fn substitute_in<
         use_existing_match,
         block,
         contexts,
+        scan,
     );
     let rc = match result {
         Ok((subs, length)) => {
@@ -1683,6 +1724,7 @@ mod tests {
     use crate::compile::compile;
     use crate::compile::Code;
     use crate::r#match::match_pattern;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// The result of a substitution in a buffer of a size, or the error
     /// code with the length that is passed back.
@@ -1842,6 +1884,42 @@ mod tests {
             failed(b"(a)", EXTENDED, b"\\g<2>"),
             (PCRE2_ERROR_NOSUBSTRING, 5)
         );
+    }
+
+    #[test]
+    fn edge_cases_give_what_the_original_gives() {
+        // An unknown name is an error unless it may stand for an unset group.
+        assert_eq!(
+            sub(b"(?<a>x)", b"x", 0, b"${b}"),
+            Err((PCRE2_ERROR_NOSUBSTRING, 4))
+        );
+        // \g takes a name in angle brackets only.
+        assert_eq!(
+            sub(b"(?<a>x)", b"x", EXTENDED, b"\\g'a'"),
+            Err((PCRE2_ERROR_BADREPESCAPE, 2))
+        );
+        // PCRE2_NOTEMPTY_ATSTART of the caller applies to every match, and
+        // so to the one after an empty match too.
+        let at_start = GLOBAL | PCRE2_NOTEMPTY_ATSTART;
+        assert_eq!(sub(b"a*", b"ab", at_start, b"X"), done(2, b"XbX"));
+        assert_eq!(sub(b"a*", b"bab", at_start, b"X"), done(2, b"bXbX"));
+        assert_eq!(sub(b"x?", b"ab", at_start, b"X"), done(2, b"aXbX"));
+        // A text in a forced case that just fits leaves room for the zero.
+        assert_eq!(
+            sized(b"(a+)", b"aaa", EXTENDED, b"\\U$1", 4),
+            done(1, b"AAA")
+        );
+        let overflow = EXTENDED | PCRE2_SUBSTITUTE_OVERFLOW_LENGTH;
+        for size in [2, 3] {
+            assert_eq!(
+                sized(b"(a+)", b"aaa", EXTENDED, b"\\U$1", size),
+                Err((PCRE2_ERROR_NOMEMORY, PCRE2_UNSET))
+            );
+            assert_eq!(
+                sized(b"(a+)", b"aaa", overflow, b"\\U$1", size),
+                Err((PCRE2_ERROR_NOMEMORY, 4))
+            );
+        }
     }
 
     #[test]
@@ -2144,8 +2222,8 @@ mod tests {
         assert_eq!(forced(b"x\\l\\Ua"), done(1, b"xa"));
     }
 
-    /// A case callout for the letters of ASCII. An upper case `s` takes
-    /// two letters, so that a text can grow.
+    /// A case callout for the letters of ASCII. An upper case `s` and a
+    /// lower case `K` take two letters, so that a text can grow.
     fn ascii_case_callout() -> SubstituteCaseCallout {
         Arc::new(|text: CaseText<'_, u8>, output: &mut [u8], to_case: i32| {
             let input = match text {
@@ -2162,6 +2240,8 @@ mod tests {
                     result.extend(b"SS");
                 } else if upper {
                     result.push(c.to_ascii_uppercase());
+                } else if c == b'K' {
+                    result.extend(b"kk");
                 } else {
                     result.push(c.to_ascii_lowercase());
                 }
@@ -2247,6 +2327,27 @@ mod tests {
             called(overflow, b"\\Uyes", 2),
             Err((PCRE2_ERROR_NOMEMORY, 14))
         );
+
+        // A first character that grows fits when the rest just fits
+        // behind it. The answers are the ones of the original.
+        assert_eq!(called(only, b"\\usay", 5), done(1, b"SSay"));
+        assert_eq!(
+            called(only, b"\\usay", 4),
+            Err((PCRE2_ERROR_NOMEMORY, PCRE2_UNSET))
+        );
+        // When the first character does not fit, the rest is still
+        // counted in full as it grows.
+        assert_eq!(called(only, b"\\l\\UKss", 64), done(1, b"kkSSSS"));
+        for size in [3, 4, 5] {
+            assert_eq!(
+                called(overflow, b"\\l\\UKss", size),
+                Err((PCRE2_ERROR_NOMEMORY, 7))
+            );
+        }
+        assert_eq!(
+            called(overflow, b"\\l\\UKab", 4),
+            Err((PCRE2_ERROR_NOMEMORY, 5))
+        );
     }
 
     #[test]
@@ -2291,6 +2392,56 @@ mod tests {
             Err((PCRE2_ERROR_NOMEMORY, 16))
         );
         assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_needed_length_with_a_callout_counts_the_longer_matched_text() {
+        // Each replacement is shorter than its match, so after an overflow
+        // the length is enough for the matches that a callout could keep.
+        // The lengths are the ones of the original.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&calls);
+        let mut context = MatchContext::new();
+        context.set_substitute_callout(Some(Arc::new(move |_: &SubstituteCalloutBlock| {
+            count.fetch_add(1, Ordering::Relaxed);
+            0
+        })));
+        let overflow = GLOBAL | PCRE2_SUBSTITUTE_OVERFLOW_LENGTH;
+        for options in [overflow, overflow | PCRE2_SUBSTITUTE_REPLACEMENT_ONLY] {
+            for (size, length, called) in [(4, 7, 4), (2, 9, 2)] {
+                calls.store(0, Ordering::Relaxed);
+                assert_eq!(
+                    with_context(b"a(.)", b"abacadaeaf", options, b"$1", size, &context),
+                    Err((PCRE2_ERROR_NOMEMORY, length)),
+                    "size {size}, options {options:x}"
+                );
+                assert_eq!(calls.load(Ordering::Relaxed), called);
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_in_a_wide_replacement_ends_at_a_character_past_255() {
+        // Without UTF a character past 255 is no word character.
+        let pattern: Vec<u16> = "(?<a>x)".encode_utf16().collect();
+        let code = compile(&pattern, 0, None).unwrap();
+        let mut replacement: Vec<u16> = "\\g<a".encode_utf16().collect();
+        replacement.extend([0x100, u16::from(b'>')]);
+        let subject: Vec<u16> = "x".encode_utf16().collect();
+        let mut buffer = vec![0u16; 16];
+        let mut length = 0;
+        let rc = substitute(
+            &code,
+            &subject,
+            0,
+            EXTENDED,
+            None,
+            None,
+            &replacement,
+            &mut buffer,
+            &mut length,
+        );
+        assert_eq!((rc, length), (PCRE2_ERROR_BADREPESCAPE, 4));
     }
 
     /// What a substitution leaves behind.

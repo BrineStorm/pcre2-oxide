@@ -19,6 +19,8 @@ use crate::consts::{
 use crate::internal::{DEFAULT_TABLES, PCRE2_OPTIMIZATION_ALL, TABLES_LENGTH};
 
 use crate::r#match::callout::{Callout, CalloutFn};
+use crate::r#match::failures::FailureMemory;
+use crate::r#match::work::{Interrupt, InterruptFn};
 use crate::substitute::{
     CaseCalloutFn, SubstituteCallout, SubstituteCalloutFn, SubstituteCaseCallout,
 };
@@ -272,6 +274,9 @@ pub struct MatchContext<U: CodeUnit = u8> {
     heap_limit: u32,
     match_limit: u32,
     depth_limit: u32,
+    work_limit: u64,
+    failure_memory: FailureMemory,
+    interrupt: Option<Interrupt>,
     callout: Option<Callout<U>>,
     substitute_callout: Option<SubstituteCallout<U>>,
     substitute_case_callout: Option<SubstituteCaseCallout<U>>,
@@ -284,6 +289,9 @@ impl<U: CodeUnit> fmt::Debug for MatchContext<U> {
             .field("heap_limit", &self.heap_limit)
             .field("match_limit", &self.match_limit)
             .field("depth_limit", &self.depth_limit)
+            .field("work_limit", &self.work_limit)
+            .field("failure_memory", &self.failure_memory.kibibytes)
+            .field("interrupt", &self.interrupt.is_some())
             .field("callout", &self.callout.is_some())
             .field("substitute_callout", &self.substitute_callout.is_some())
             .field(
@@ -302,6 +310,9 @@ impl<U: CodeUnit> Default for MatchContext<U> {
             heap_limit: HEAP_LIMIT,
             match_limit: MATCH_LIMIT,
             depth_limit: MATCH_LIMIT_DEPTH,
+            work_limit: u64::MAX,
+            failure_memory: FailureMemory::NONE,
+            interrupt: None,
             callout: None,
             substitute_callout: None,
             substitute_case_callout: None,
@@ -349,6 +360,9 @@ impl<U: CodeUnit> MatchContext<U> {
             heap_limit: self.heap_limit,
             match_limit: self.match_limit,
             depth_limit: self.depth_limit,
+            work_limit: self.work_limit,
+            failure_memory: self.failure_memory,
+            interrupt: self.interrupt.as_deref(),
             callout: self.callout.as_deref(),
             substitute_callout: self.substitute_callout.as_deref(),
             substitute_case_callout: self.substitute_case_callout.as_deref(),
@@ -399,6 +413,67 @@ impl<U: CodeUnit> MatchContext<U> {
         0
     }
 
+    /// The limit on the work of a match, or `u64::MAX` for none.
+    pub fn work_limit(&self) -> u64 {
+        self.work_limit
+    }
+
+    /// Sets a limit on the work of a whole match, which the original does
+    /// not have. The match limit counts anew at each start position, and
+    /// this limit counts over all of them. A match that needs more fails
+    /// with `PCRE2_ERROR_WORKLIMIT`. The matches of one substitution share
+    /// the limit.
+    ///
+    /// A match takes the same work each time, on any machine. The unit is
+    /// about the time of one step of backtracking, and other versions of
+    /// the port may count in another way.
+    pub fn set_work_limit(&mut self, limit: u64) -> i32 {
+        self.work_limit = limit;
+        0
+    }
+
+    /// The limit on the memory of failures of a match, in kibibytes, or 0
+    /// for none.
+    pub fn failure_memory(&self) -> u32 {
+        self.failure_memory.kibibytes
+    }
+
+    /// Lets a match remember the places from which the rest of the pattern
+    /// failed, in up to `limit` kibibytes, which the original does not have.
+    /// A match that comes to such a place again goes back at once. Its
+    /// result stays the same, and a match that would need more than its
+    /// match limit can come to its end. 0 turns the memory off, and so does
+    /// a limit below four bytes for each unit of the code and a few
+    /// kibibytes more.
+    /// [`MatchData::leftchar()`](crate::raw::MatchData::leftchar) and
+    /// [`MatchData::rightchar()`](crate::raw::MatchData::rightchar) tell the
+    /// characters that the match looked at, which can be fewer.
+    ///
+    /// The memory has no effect on a partial match, on the DFA matcher and
+    /// on a pattern with a back reference, a call of a group, a condition, a
+    /// verb, a callout, a script run, `\K`, a lookaround that is not atomic
+    /// or a lookbehind of varying length.
+    pub fn set_failure_memory(&mut self, limit: u32) -> i32 {
+        self.failure_memory.kibibytes = limit;
+        0
+    }
+
+    /// Sets the count of frames at one start position after which a match
+    /// uses its memory of failures. The tests set it to a low one.
+    #[doc(hidden)]
+    pub fn set_failure_memory_start(&mut self, frames: u32) -> i32 {
+        self.failure_memory.first = frames;
+        0
+    }
+
+    /// Sets a function that can stop a match while it runs, which the
+    /// original does not have. `None` removes the function. A substitution
+    /// calls it as one long match does.
+    pub fn set_interrupt(&mut self, interrupt: Option<Interrupt>) -> i32 {
+        self.interrupt = interrupt;
+        0
+    }
+
     /// `pcre2_set_recursion_limit()`, an obsolete synonym of
     /// `set_depth_limit`.
     pub fn set_recursion_limit(&mut self, limit: u32) -> i32 {
@@ -420,6 +495,12 @@ pub struct MatchSettings<'a, U: CodeUnit = u8> {
     pub match_limit: u32,
     /// `pcre2_set_depth_limit()`.
     pub depth_limit: u32,
+    /// The limit on the work of a match, `u64::MAX` for none.
+    pub work_limit: u64,
+    /// The memory of failures.
+    pub failure_memory: FailureMemory,
+    /// The function that can stop a match.
+    pub interrupt: Option<&'a InterruptFn<'a>>,
     /// The function of `pcre2_set_callout()`.
     pub callout: Option<&'a CalloutFn<U>>,
     /// The function of `pcre2_set_substitute_callout()`.
@@ -436,6 +517,9 @@ impl<U: CodeUnit> Default for MatchSettings<'_, U> {
             heap_limit: HEAP_LIMIT,
             match_limit: MATCH_LIMIT,
             depth_limit: MATCH_LIMIT_DEPTH,
+            work_limit: u64::MAX,
+            failure_memory: FailureMemory::NONE,
+            interrupt: None,
             callout: None,
             substitute_callout: None,
             substitute_case_callout: None,

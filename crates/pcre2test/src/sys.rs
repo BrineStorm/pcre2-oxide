@@ -1,20 +1,20 @@
 //! The parts of the C library that the driver takes through the C interface
 //! of the port: the tables of a locale, the unit tests, the terminal and the
-//! texts of errors of `fopen()`. The C interface follows the 64-bit
-//! little-endian build of the original, so on other targets the driver has
-//! stand-ins over `std`. They know only the C locale and have no unit
-//! tests, and the test files of the original skip what needs another locale.
+//! texts of errors of `fopen()`. WebAssembly has no C interface, so there the
+//! driver has stand-ins over `std`. They know only the C locale and have no
+//! unit tests, and the test files of the original skip what needs another
+//! locale.
 
-#[cfg(all(target_pointer_width = "64", target_endian = "little"))]
+#[cfg(not(target_family = "wasm"))]
 pub use pcre2_oxide_sys::{
     ansi_argument, c_isatty, c_stdin_line, c_write_stdout, fopen_error, set_stack_size,
     tables_for_locale, unittest,
 };
 
-#[cfg(not(all(target_pointer_width = "64", target_endian = "little")))]
+#[cfg(target_family = "wasm")]
 pub use stand_in::*;
 
-#[cfg(not(all(target_pointer_width = "64", target_endian = "little")))]
+#[cfg(target_family = "wasm")]
 mod stand_in {
     use pcre2_oxide::raw::internal::TABLES_LENGTH;
     use std::ffi::OsStr;

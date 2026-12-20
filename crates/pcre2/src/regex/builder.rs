@@ -3,8 +3,9 @@
 use std::fmt;
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::sync::Arc;
+use std::time::Duration;
 
-use super::{Error, ErrorKind, Regex};
+use super::{Error, ErrorKind, Limits, Regex};
 use crate::compile::compile;
 use crate::consts::*;
 use crate::context::{CompileContext, MatchContext};
@@ -20,6 +21,9 @@ pub struct RegexBuilder {
     match_limit: Option<u32>,
     depth_limit: Option<u32>,
     heap_limit: Option<u32>,
+    work_limit: Option<u64>,
+    failure_memory: u32,
+    timeout: Option<Duration>,
     callout: Option<CalloutHook>,
 }
 
@@ -49,6 +53,13 @@ impl RegexBuilder {
     /// PCRE2 rejects, or an option it does not know, gives an error of kind
     /// `Compile` with the number and offset of the original.
     pub fn build(&self, pattern: &str) -> Result<Regex, Error> {
+        self.build_bytes(pattern.as_bytes())
+    }
+
+    /// Compiles a pattern of bytes, as [`build`](RegexBuilder::build) does
+    /// for a string. With [`utf`](RegexBuilder::utf) the bytes must be valid
+    /// UTF-8.
+    pub fn build_bytes(&self, pattern: &[u8]) -> Result<Regex, Error> {
         let mut context = CompileContext::new();
         if let Some(newline) = self.newline {
             let rc = context.set_newline(newline);
@@ -57,10 +68,14 @@ impl RegexBuilder {
             }
         }
         context.set_compile_extra_options(self.extra_options);
-        let code = compile(pattern.as_bytes(), self.options, Some(&context))?;
+        let code = compile(pattern, self.options, Some(&context))?;
         let limits = [self.match_limit, self.depth_limit, self.heap_limit];
-        let custom = limits.iter().any(Option::is_some) || self.callout.is_some();
-        let context = custom.then(|| {
+        let custom = limits.iter().any(Option::is_some)
+            || self.work_limit.is_some()
+            || self.failure_memory != 0
+            || self.timeout.is_some()
+            || self.callout.is_some();
+        let limits = custom.then(|| {
             let mut context = MatchContext::new();
             if let Some(limit) = self.match_limit {
                 context.set_match_limit(limit);
@@ -71,12 +86,19 @@ impl RegexBuilder {
             if let Some(limit) = self.heap_limit {
                 context.set_heap_limit(limit);
             }
+            if let Some(limit) = self.work_limit {
+                context.set_work_limit(limit);
+            }
+            context.set_failure_memory(self.failure_memory);
             if let Some(CalloutHook(callout)) = &self.callout {
                 context.set_callout(Some(Arc::clone(callout)));
             }
-            Arc::new(context)
+            Arc::new(Limits {
+                context,
+                timeout: self.timeout,
+            })
         });
-        Ok(Regex::from_parts(pattern, code, context))
+        Ok(Regex::from_parts(pattern, code, limits))
     }
 
     fn flag(&mut self, option: u32, yes: bool) -> &mut RegexBuilder {
@@ -160,7 +182,8 @@ impl RegexBuilder {
     /// start position, `pcre2_set_match_limit()`. A search that needs more
     /// fails with `PCRE2_ERROR_MATCHLIMIT`. The count starts again at each
     /// position, so a search of a long subject can make many times as many
-    /// calls.
+    /// calls. [`work_limit`](RegexBuilder::work_limit) counts over all of
+    /// them.
     pub fn match_limit(&mut self, limit: u32) -> &mut RegexBuilder {
         self.match_limit = Some(limit);
         self
@@ -179,6 +202,93 @@ impl RegexBuilder {
     /// `PCRE2_ERROR_HEAPLIMIT`.
     pub fn heap_limit(&mut self, limit: u32) -> &mut RegexBuilder {
         self.heap_limit = Some(limit);
+        self
+    }
+
+    /// The most work in one search, over all its start positions. A search
+    /// that needs more fails with an error for which
+    /// [`Error::is_work_limit`] is true. PCRE2 has no such limit.
+    ///
+    /// A step of backtracking is one unit of work, and a longer pass over
+    /// the subject counts by its length. A search takes the same work each
+    /// time and on any machine, while a [`timeout`](RegexBuilder::timeout)
+    /// depends on the load. Another version of this crate may count in
+    /// another way.
+    ///
+    /// Each search of an iterator has the whole limit, and
+    /// [`replace_all`](Regex::replace_all) is one search.
+    ///
+    /// ```
+    /// use pcre2_oxide::RegexBuilder;
+    ///
+    /// let slow = RegexBuilder::new().work_limit(100_000).build("(?:a|a)+b").unwrap();
+    /// assert!(slow.is_match(b"aaab").unwrap());
+    /// let subject = [&b"a".repeat(60)[..], b"-b"].concat();
+    /// assert!(slow.is_match(&subject).unwrap_err().is_work_limit());
+    /// ```
+    pub fn work_limit(&mut self, limit: u64) -> &mut RegexBuilder {
+        self.work_limit = Some(limit);
+        self
+    }
+
+    /// Lets a search remember the places from which the rest of the pattern
+    /// failed, in up to `limit` kibibytes. A pattern such as `(?:a|a)+b` then
+    /// takes at most time that grows with the square of the subject, where
+    /// PCRE2 takes time that doubles with each character and ends at its
+    /// match limit. The result of a search stays the same. 0 turns the
+    /// memory off, which is the default.
+    ///
+    /// A search uses the memory after some thousands of steps of
+    /// backtracking at one start position, so others do not pay for it. The
+    /// memory needs four bytes for each unit of the compiled pattern and a
+    /// few kibibytes more, and a smaller limit turns it off. When it is full,
+    /// it starts again empty a few times and then keeps what it has, so the
+    /// search goes on as a plain one.
+    ///
+    /// The memory has no effect on a pattern with a back reference, a call
+    /// of a group, a condition, a verb, a callout, a script run, `\K`, a
+    /// lookaround that is not atomic or a lookbehind of varying length. A
+    /// [`timeout`](RegexBuilder::timeout) stops those.
+    ///
+    /// ```
+    /// use pcre2_oxide::RegexBuilder;
+    ///
+    /// let regex = RegexBuilder::new().failure_memory(1024).build("(?:a|a)+b").unwrap();
+    /// let subject = [&b"a".repeat(5_000)[..], b"-b"].concat();
+    /// assert!(!regex.is_match(&subject).unwrap());
+    /// ```
+    pub fn failure_memory(&mut self, limit: u32) -> &mut RegexBuilder {
+        self.failure_memory = limit;
+        self
+    }
+
+    /// The most time for one search. A search that takes longer fails with
+    /// an error for which [`Error::is_timeout`] is true. PCRE2 has no such
+    /// limit.
+    ///
+    /// A search reads the clock again and again while it runs and ends
+    /// shortly after its time. A short search can end with its result
+    /// before it reads the clock at all. The time of
+    /// [`build`](RegexBuilder::build) has no limit. Each search of an iterator has the whole
+    /// time, and [`replace_all`](Regex::replace_all) is one search. A
+    /// [`Stop`](crate::Stop) gives one time to many searches together.
+    ///
+    /// On `wasm32-unknown-unknown`, which has no clock, a search with a
+    /// timeout panics.
+    ///
+    /// ```
+    /// use pcre2_oxide::RegexBuilder;
+    /// use std::time::Duration;
+    ///
+    /// let slow = RegexBuilder::new()
+    ///     .timeout(Duration::from_millis(20))
+    ///     .build("(?:a|a)+b")
+    ///     .unwrap();
+    /// let subject = [&b"a".repeat(60)[..], b"-b"].concat();
+    /// assert!(slow.is_match(&subject).unwrap_err().is_timeout());
+    /// ```
+    pub fn timeout(&mut self, time: Duration) -> &mut RegexBuilder {
+        self.timeout = Some(time);
         self
     }
 

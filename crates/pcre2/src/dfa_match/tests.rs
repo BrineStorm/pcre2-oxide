@@ -4,6 +4,8 @@
 use super::*;
 use crate::compile::compile;
 use crate::r#match::callout::CalloutBlock;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 
 /// The result of a DFA match: the return code and the offsets of the
 /// matches, or of the part that a partial match has.
@@ -586,4 +588,112 @@ fn a_match_keeps_a_copy_of_its_subject_and_the_next_one_drops_it() {
     );
     assert_eq!(rc, 1);
     assert_eq!(data.copied_subject(), Some(&b""[..]));
+}
+
+/// Runs a pattern with a function that ends the match at its call `last`,
+/// and gives the return code and the count of the calls.
+fn stopped(options: u32, pattern: &[u8], subject: &[u8], last: u32) -> (i32, u32) {
+    let calls = Arc::new(AtomicU32::new(0));
+    let seen = Arc::clone(&calls);
+    let mut context = MatchContext::new();
+    context.set_interrupt(Some(Arc::new(move || {
+        let call = seen.fetch_add(1, Ordering::Relaxed) + 1;
+        if call >= last {
+            PCRE2_ERROR_TIMEOUT
+        } else {
+            0
+        }
+    })));
+    let run = Run {
+        compile_options: options | PCRE2_NO_START_OPTIMIZE,
+        context: Some(&context),
+        ..Run::default()
+    };
+    let rc = run.found(pattern, subject).0;
+    (rc, calls.load(Ordering::Relaxed))
+}
+
+#[test]
+fn a_function_can_stop_a_match() {
+    let a = b"a".repeat(4_000);
+    for pattern in [
+        &b"(?:a|b)+c"[..],
+        b"(?=a+c)a",
+        b"(?!a+c)a++b",
+        b"(?>a+)b",
+        b"(a|b(?1))++c",
+        b"a++(?<=a{200})c",
+        b"(?(?=a+c)a|b)",
+    ] {
+        let text = String::from_utf8_lossy(pattern);
+        let result = stopped(0, pattern, &a, 20);
+        assert_eq!(result, (PCRE2_ERROR_TIMEOUT, 20), "{text}");
+    }
+    // Each cluster of two flags counts all of the indicators before it.
+    let flags = "\u{1f1e6}".repeat(4_000);
+    let result = stopped(PCRE2_UTF, br"^\X+$", flags.as_bytes(), 100);
+    assert_eq!(result, (PCRE2_ERROR_TIMEOUT, 100));
+    // Short matches do not come to the first call.
+    assert_eq!(stopped(0, b"a+", b"xaax", 1), (1, 0));
+}
+
+#[test]
+fn each_callout_looks_at_the_function() {
+    let code = compile(b"a(?C1)b(?C2)c", 0, None).unwrap();
+    for last in 1..=2 {
+        let calls = Arc::new(AtomicU32::new(0));
+        let seen = Arc::clone(&calls);
+        let mut context = MatchContext::new();
+        context.set_callout(Some(Arc::new(|_: &_| 0)));
+        context.set_interrupt(Some(Arc::new(move || {
+            i32::from(seen.fetch_add(1, Ordering::Relaxed) + 1 == last)
+        })));
+        let mut data = MatchData::new(1);
+        let ws = &mut [0; 100];
+        let rc = dfa_match(&code, b"abc", 0, 0, &mut data, Some(&context), ws);
+        assert_eq!(rc, PCRE2_ERROR_CANCELLED);
+        assert_eq!(calls.load(Ordering::Relaxed), last);
+    }
+}
+
+#[test]
+fn the_first_line_ends_at_its_newline() {
+    let find = |subject: &[u8]| {
+        let run = Run {
+            compile_options: PCRE2_FIRSTLINE,
+            ..Run::default()
+        };
+        run.found(b"a(?=c)", subject)
+    };
+    assert_eq!(find(b"abab\nac").0, PCRE2_ERROR_NOMATCH);
+    assert_eq!(find(b"abac\nac").0, 1);
+    // With a search for the newline at each start this takes 10^10 steps.
+    assert_eq!(find(&b"ab".repeat(100_000)).0, PCRE2_ERROR_NOMATCH);
+}
+
+#[test]
+fn a_work_limit_counts_over_all_start_positions() {
+    let subject = [&b"ab".repeat(30)[..], b"-abc"].concat();
+    for pattern in [
+        &b"(?:a|b)+c"[..],
+        br"(?=(?:a|b)+-)\w+-a(?!c)",
+        b"(a|b(?1))+c",
+        b"ba-|bb|-b|-a",
+    ] {
+        let full = found(pattern, &subject);
+        let least = (0..20_000)
+            .find(|&limit| {
+                let mut context = MatchContext::new();
+                context.set_work_limit(limit);
+                let run = Run {
+                    context: Some(&context),
+                    ..Run::default()
+                };
+                let result = run.found(pattern, &subject);
+                assert!(result == full || result == failed(PCRE2_ERROR_WORKLIMIT));
+                result == full
+            })
+            .unwrap();
+        assert!(least > 60, "{least}");
+    }
 }

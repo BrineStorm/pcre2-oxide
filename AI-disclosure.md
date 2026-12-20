@@ -15,7 +15,7 @@ Its Unicode tables come from the data files of Unicode through a script.
 |------------|---------|------------------------|---------------|
 | Library code | Yes | Ported by AI from the C sources of PCRE2 10.50, function by function. The developer set the scope, the rules and every design decision | Claude Opus 5.5, Claude Fable 5.2 |
 | Tests and tools | Yes | The test driver, the fuzzer and the scripts that compare the port with the original library were written by AI | Claude Opus 5.5, Claude Fable 5.2 |
-| Code review | Yes | Separate AI agents reviewed the code every few commits and at each milestone, and the findings were fixed in their own commits | Claude Fable 5.2 |
+| Code review | Yes | Separate AI agents reviewed the code every few commits and at each milestone, and the findings were fixed in their own commits | Claude Opus 5.5, Claude Fable 5.2 |
 | Documentation | Yes | README, guides and code comments were written by AI and edited by the developer | Claude Opus 5.5, Claude Fable 5.2 |
 | Test data and licences | No | The test files, `LICENCE.md` and `AUTHORS.md` of PCRE2 are copied unchanged | |
 
