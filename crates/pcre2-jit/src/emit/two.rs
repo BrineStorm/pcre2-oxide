@@ -1140,6 +1140,12 @@ impl<'p> Two<'p, '_> {
             self.br(is, fail, more);
             self.at(more);
             let now = self.add(now, -1);
+            let now = match self.insts().get(i + 1) {
+                Some(&Inst::One(next)) if next != Item::AllAny => {
+                    self.back_to(next, now, low, fail)?
+                }
+                _ => now,
+            };
             self.set(cur, now);
             self.set(self.eptr, now);
         }
@@ -1148,6 +1154,31 @@ impl<'p> Two<'p, '_> {
         self.jump(after);
         self.at(after);
         Some(back)
+    }
+
+    /// Gives back the characters of a repeat from `now` down to `low` until
+    /// the one that the item after the repeat matches, as `rep()` does with
+    /// the rest of the pattern, which fails at once at the others. Each one
+    /// given back counts as a frame.
+    fn back_to(&mut self, next: Item, now: Value, low: Value, fail: Block) -> Option<Value> {
+        let (head, step, found) = (self.with_param(), self.block(), self.block());
+        self.jump_with(head, now);
+        self.at(head);
+        let p = self.param(head);
+        let unit = self.em.unit(p);
+        let ok = self.test(next, unit, p, false)?;
+        self.br(ok, found, step);
+        self.at(step);
+        self.live -= 1;
+        self.count();
+        let is = self.cmp(IntCC::Equal, p, low);
+        let on = self.block();
+        self.br(is, fail, on);
+        self.at(on);
+        let lower = self.add(p, -1);
+        self.jump_with(head, lower);
+        self.at(found);
+        Some(p)
     }
 
     fn lazy(

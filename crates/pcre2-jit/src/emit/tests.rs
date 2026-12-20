@@ -687,6 +687,44 @@ fn the_search_by_two_units_finds_each_start() {
 }
 
 #[test]
+fn a_repeat_gives_back_to_the_item_after_it_under_each_limit() {
+    // The give-back passes the characters where the item after the repeat
+    // fails, and counts each one as the interpreter counts its frame.
+    let patterns = [
+        r"\w+\d",
+        "[a-c]*b",
+        "(?s).*b",
+        "x[^y]{2,}b",
+        "a+(?i)B",
+        r"(?s)\w+.",
+        r"\w+\d|c",
+    ];
+    let subjects = [
+        &b"abcabc1"[..],
+        b"aaab",
+        b"xabcbcb",
+        b"xab1ab",
+        b"aaaaAaaaab",
+        b"cccccc",
+        b"",
+        b"1",
+    ];
+    for pattern in patterns {
+        let code = code(pattern.as_bytes(), 0, 2);
+        ran(pattern, || {
+            for subject in subjects {
+                for limit in 0..24 {
+                    let mut mc = MatchContext::new();
+                    mc.set_match_limit(limit);
+                    same(&code, subject, 0, 0, &mc, pattern);
+                }
+                same(&code, subject, 0, 0, &MatchContext::new(), pattern);
+            }
+        });
+    }
+}
+
+#[test]
 fn substitutions_match_as_in_the_interpreter() {
     let mc = MatchContext::new();
     for pattern in LATE.iter().chain(PATTERNS) {
