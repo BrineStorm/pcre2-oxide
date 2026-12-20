@@ -111,6 +111,7 @@ const SUBJECTS: &[&[u8]] = &[
     b"a\x85b\x0b",
     b"ab\x00",
     b"\xff\xfeab",
+    b"\t\x0c\x0e\x84\x86",
 ];
 
 const PATTERNS: &[&str] = &[

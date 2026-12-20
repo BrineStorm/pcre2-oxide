@@ -118,10 +118,38 @@ impl Emitter<'_, '_> {
                 let not_other = self.b.ins().icmp(IntCC::NotEqual, unit, other);
                 self.b.ins().band(not_c, not_other)
             }
-            Item::Any => {
-                let length = self.newline_at(eptr);
-                self.b.ins().icmp_imm_u(IntCC::Equal, length, 0)
-            }
+            // The unit is in the subject, so a newline of one code unit or
+            // one that starts with CR is there exactly when the unit is one.
+            Item::Any => match self.newline {
+                Newline::One(c) => self.b.ins().icmp_imm_u(IntCC::NotEqual, unit, i64::from(c)),
+                Newline::AnyCrlf => {
+                    let not_lf = self
+                        .b
+                        .ins()
+                        .icmp_imm_u(IntCC::NotEqual, unit, i64::from(LF));
+                    let not_cr = self
+                        .b
+                        .ins()
+                        .icmp_imm_u(IntCC::NotEqual, unit, i64::from(CR));
+                    self.b.ins().band(not_lf, not_cr)
+                }
+                // LF, VT, FF and CR, and NEL, which has one code unit
+                // without UTF.
+                Newline::Any => {
+                    let from_lf = self.b.ins().iadd_imm_s(unit, -i64::from(LF));
+                    let outside = self.b.ins().icmp_imm_u(
+                        IntCC::UnsignedGreaterThan,
+                        from_lf,
+                        i64::from(CR - LF),
+                    );
+                    let not_nel = self.b.ins().icmp_imm_u(IntCC::NotEqual, unit, 0x85);
+                    self.b.ins().band(outside, not_nel)
+                }
+                Newline::Two(..) => {
+                    let length = self.newline_at(eptr);
+                    self.b.ins().icmp_imm_u(IntCC::Equal, length, 0)
+                }
+            },
             Item::AllAny => self.b.ins().iconst(I8, 1),
             Item::Ctype(bit, want) => {
                 let types = self.table(CTYPES_OFFSET, unit);
