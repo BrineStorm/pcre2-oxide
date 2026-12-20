@@ -8,5 +8,5 @@ exclude_re = [
     'Hot<.*>::lookahead_rest -> Option<\(bool, usize\)> with None',
     'Hot<.*>::repeat_fails -> Option<usize> with None',
     'lookahead_start -> Result<bool, i32> with Ok\(false\)',
-    'Output<.*>::has_room',
+    'Output<.*>::has_room -> bool with false',
 ]

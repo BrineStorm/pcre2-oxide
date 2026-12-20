@@ -18,13 +18,24 @@ use crate::consts::PCRE2_FIRSTLINE;
 use crate::internal::*;
 use crate::match_data::Results;
 use crate::reader::{link, next_item, op, unit};
-use crate::ucd::{get_ucd, UCP_GENTYPE};
+use crate::ucd::{get_ucd, ucd_category};
 
 /// The failed tries before a search looks for the repeats at the start of
 /// its pattern, and the code units of the pattern that add one more. The
 /// look then costs less than the tries did.
 const TRIES: usize = 8;
 const UNITS_PER_TRY: usize = 16;
+
+/// The looks in a row that skip nothing before the search tries places one
+/// by one again, and the most tries it makes then. A look for an item that
+/// can be empty skips nothing in text without the item, and costs more than
+/// a try there.
+const MISSES: u32 = 4;
+const MAX_BACKOFF: usize = 1024;
+
+/// The longest run that the first try of a run reaches. An unlimited repeat
+/// stops after this count of characters, as `UNLIMITED` in the matcher.
+const MAX_RUN: usize = u32::MAX as usize;
 
 /// The step of a search from a start that failed to the next one.
 pub(super) struct Advance {
@@ -33,6 +44,10 @@ pub(super) struct Advance {
     /// one test.
     tries: usize,
     leads: Option<Leads>,
+    /// The looks in a row that skipped nothing, and the tries before the
+    /// next look after `MISSES` of them.
+    misses: u32,
+    backoff: usize,
 }
 
 impl Advance {
@@ -41,6 +56,8 @@ impl Advance {
         Advance {
             tries: TRIES + re.code.len() / UNITS_PER_TRY,
             leads: None,
+            misses: 0,
+            backoff: TRIES,
         }
     }
 
@@ -77,13 +94,23 @@ impl Advance {
         if self.leads.is_none() && skips {
             self.leads = Leads::of(*re, matcher.utf);
         }
-        match &self.leads {
-            Some(leads) if skips => leads.next_start(matcher.usable(), start, matcher.utf),
-            _ => {
-                self.tries = usize::MAX;
-                start + 1
+        let Some(leads) = self.leads.as_ref().filter(|_| skips) else {
+            self.tries = usize::MAX;
+            return start + 1;
+        };
+        let next = leads.next_start(matcher.usable(), start, matcher.utf);
+        if next > start + 1 {
+            self.misses = 0;
+            self.backoff = TRIES;
+        } else {
+            self.misses += 1;
+            if self.misses == MISSES {
+                self.misses = 0;
+                self.tries = self.backoff;
+                self.backoff = (self.backoff * 2).min(MAX_BACKOFF);
             }
         }
+        next
     }
 }
 
@@ -121,17 +148,22 @@ impl Leads {
             return None;
         }
 
-        let mut firsts = [const { None::<First> }; MAX_BRANCHES];
+        let mut starts = [0; MAX_BRANCHES];
         let mut branches = 0;
         let mut branch = 0;
         loop {
-            *firsts.get_mut(branches)? = Some(First::of(re, branch + 1 + U::LINK_SIZE, utf)?);
+            *starts.get_mut(branches)? = branch + 1 + U::LINK_SIZE;
             branches += 1;
             let next = branch + link(code, branch + 1);
             if next == branch || op(code, next) != OP_ALT {
                 break;
             }
             branch = next;
+        }
+        // One branch needs no map of a property, which takes 256 tests.
+        let mut firsts = [const { None::<First> }; MAX_BRANCHES];
+        for (first, &at) in firsts.iter_mut().zip(&starts[..branches]) {
+            *first = Some(First::of(re, at, utf, branches > 1)?);
         }
 
         let mut leads = Leads {
@@ -182,6 +214,9 @@ impl Leads {
         let rest = subject.get(start..).unwrap_or_default();
         for map in &self.maps[..self.count] {
             let run = rest.iter().take_while(|unit| has(map, unit)).count();
+            if run > MAX_RUN {
+                return start + 1;
+            }
             if run != 0 {
                 return start + run + usize::from(self.single);
             }
@@ -221,9 +256,9 @@ struct Prop {
 
 impl Prop {
     /// Reads the item at an index. Gives the property and the code units
-    /// below 256 that have it, or nothing for a type that `has_prop()`
-    /// does not know.
-    fn of<U: CodeUnit>(code: &[U], at: usize) -> Option<(Map, Prop)> {
+    /// below 256 that have it, which are left out unless `map` is set, or
+    /// nothing for a type that `has_prop()` does not know.
+    fn of<U: CodeUnit>(code: &[U], at: usize, map: bool) -> Option<(Map, Prop)> {
         let not = match op(code, at) {
             OP_PROP => false,
             OP_NOTPROP => true,
@@ -234,13 +269,14 @@ impl Prop {
             value: op(code, at + 2),
             not,
         };
-        let mut map = [0; 32];
-        for c in 0..256u32 {
+        prop.has(0)?;
+        let mut units = [0; 32];
+        for c in (0..256u32).filter(|_| map) {
             if prop.has(c)? {
-                map[(c / 8) as usize] |= 1 << (c & 7);
+                units[(c / 8) as usize] |= 1 << (c & 7);
             }
         }
-        Some((map, prop))
+        Some((units, prop))
     }
 
     /// Tells whether a character passes the test, as for the repeat in
@@ -249,7 +285,7 @@ impl Prop {
     #[inline(always)]
     fn has(&self, c: u32) -> Option<bool> {
         let has = match self.ptype {
-            PT_GC => UCP_GENTYPE.get(usize::from(get_ucd(c).chartype)) == Some(&self.value),
+            PT_GC => ucd_category(c) == self.value,
             PT_PC => get_ucd(c).chartype == self.value,
             _ => has_prop(c, self.ptype, self.value)?,
         };
@@ -261,9 +297,16 @@ impl Prop {
     /// characters whose code units after the first are the ones that a
     /// start skips. A try from a later start in the run then reads the same
     /// characters as the first try, even in text that is not valid UTF.
+    /// A run of the property that is longer than a repeat reaches gives
+    /// `start`.
     fn run_end<U: CodeUnit>(&self, subject: &[U], start: usize, utf: bool, has: bool) -> usize {
         let mut at = start;
+        let mut count = 0;
         while let Some(&first) = subject.get(at) {
+            count += 1;
+            if has && count > MAX_RUN {
+                return start;
+            }
             let (c, len) = get_char_len(subject, at, utf);
             let Some(units) = subject.get(at..at + len) else {
                 break;
@@ -296,7 +339,7 @@ impl First {
     /// Reads the item at an index, which may be inside groups of one
     /// branch that do not repeat. Gives nothing for an item whose code
     /// units are not known here.
-    fn of<U: CodeUnit>(re: RealCode<'_, U>, mut at: usize, utf: bool) -> Option<First> {
+    fn of<U: CodeUnit>(re: RealCode<'_, U>, mut at: usize, utf: bool, map: bool) -> Option<First> {
         let code = re.code;
         while matches!(op(code, at), OP_BRA | OP_CBRA) {
             if op(code, at + link(code, at + 1)) != OP_KET {
@@ -309,9 +352,9 @@ impl First {
         let mut prop = None;
         let mut type_item = |item: usize| match op(code, item) {
             OP_PROP | OP_NOTPROP => {
-                let (map, found) = Prop::of(code, item)?;
+                let (units, found) = Prop::of(code, item, map)?;
                 prop = Some(found);
-                Some(map)
+                Some(units)
             }
             other => type_map(re, other),
         };
@@ -521,6 +564,7 @@ mod tests {
     }
 
     /// Compares a search with one of the same pattern that tries each place.
+    /// The options of the pattern can have UTF and UCP.
     fn same_as_each_start<U: CodeUnit>(units: impl Fn(&str) -> Vec<U>, utf: u32) {
         let long = ["abc".repeat(9), "12".repeat(9), " \t".repeat(9)];
         let [letters, digits, spaces] = &long;
@@ -534,6 +578,13 @@ mod tests {
             format!("{letters}{spaces}{digits}"),
             "Καλή μέρα, καλές μέρες! Ωμέγα Καλημέρα κόσμε=12 Grüße!".to_string(),
             format!("ες{letters}ες!é1ς"),
+            // Characters outside the first plane and the Kelvin sign.
+            format!("{letters}𝔘𝔫😀𝔦!{digits}𝐀𝐁=kK\u{212a}k!"),
+            // Long text without the item, then a run of it.
+            format!(
+                "{}{letters}!{spaces}{spaces}{spaces}{letters}=",
+                ", ".repeat(30)
+            ),
         ];
         let mut matches = 0;
         for pattern in [
@@ -563,16 +614,33 @@ mod tests {
             r"\p{Greek}+\s",
             r"\p{L}+=|\d+!",
             r"\pL++!",
+            r"(?i)\p{Lu}+!",
+            r"(?i)k+!",
+            r"\p{L}*\d",
         ] {
             let name = pattern;
             let pattern = units(pattern);
             let fast = compile(&pattern, utf, None).unwrap();
             let each = compile(&pattern, utf | PCRE2_NO_START_OPTIMIZE, None).unwrap();
-            assert!(Leads::of(fast.real_code(), utf != 0).is_some(), "{name}");
+            let is_utf = utf & PCRE2_UTF != 0;
+            // A caseless character is a property of its case set in UTF
+            // mode alone.
+            let found = Leads::of(fast.real_code(), is_utf).is_some();
+            assert!(found || !is_utf && name == r"(?i)k+!", "{name}");
             for text in &subjects {
                 let subject = units(text);
-                for start in [0, 1, 5, 20] {
-                    for options in [0, PCRE2_NOTEMPTY, PCRE2_NOTEMPTY_ATSTART, PCRE2_NOTEOL] {
+                for mut start in [0, 1, 5, 20] {
+                    // A start inside a character is an error in UTF mode.
+                    while is_utf && subject.get(start).is_some_and(|&u| U::not_first_cu(u)) {
+                        start += 1;
+                    }
+                    for options in [
+                        0,
+                        PCRE2_NOTEMPTY,
+                        PCRE2_NOTEMPTY_ATSTART,
+                        PCRE2_NOTEOL,
+                        PCRE2_NOTBOL,
+                    ] {
                         let wanted = run(&each, &subject, start, options);
                         let result = run(&fast, &subject, start, options);
                         assert_eq!(result, wanted, "{name} {text:?} {start} {options}");
@@ -581,12 +649,12 @@ mod tests {
                 }
             }
         }
-        assert!(matches > 300, "{matches}");
+        assert!(matches > 400, "{matches}");
     }
 
     #[test]
     fn a_skip_keeps_the_result_of_a_search() {
-        for utf in [0, PCRE2_UTF] {
+        for utf in [0, PCRE2_UTF, PCRE2_UCP, PCRE2_UTF | PCRE2_UCP] {
             same_as_each_start(|text| text.as_bytes().to_vec(), utf);
             same_as_each_start(|text| text.encode_utf16().collect::<Vec<_>>(), utf);
             same_as_each_start(|text| text.chars().map(u32::from).collect::<Vec<_>>(), utf);
@@ -619,6 +687,8 @@ mod tests {
 
     #[test]
     fn a_run_of_a_property_stops_at_invalid_utf() {
+        // The failed tries before the first look at the pattern come first.
+        let prefix = b"a-".repeat(TRIES);
         let subjects: [&[u8]; 4] = [
             b"ab\xc0\x81cd!",
             b"\xd0\xb4\xd0\xb4\xed\xa0\x80\xd0\xb4!",
@@ -632,9 +702,13 @@ mod tests {
                 None,
             )
             .unwrap();
+            assert!(Leads::of(fast.real_code(), true).is_some(), "{pattern}");
+            let warm_up = TRIES + fast.real_code().code.len() / UNITS_PER_TRY;
+            assert!(prefix.len() > warm_up, "{pattern}");
             let options = PCRE2_UTF | PCRE2_MATCH_INVALID_UTF | PCRE2_NO_START_OPTIMIZE;
             let each = compile(pattern.as_bytes(), options, None).unwrap();
-            for subject in subjects {
+            for tail in subjects {
+                let subject = &[&prefix[..], tail].concat()[..];
                 for start in 0..subject.len() {
                     let wanted = run(&each, subject, start, 0);
                     assert_eq!(

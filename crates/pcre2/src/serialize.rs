@@ -344,9 +344,6 @@ fn decode_code<U: CodeUnit, M: Memory>(
     }
 }
 
-/// Proofs for the Kani model checker, which CI runs. Reading serialized
-/// data returns, without a panic or an overflow, for every input of a
-/// bounded size.
 /// Proofs for the Kani model checker, which CI runs. Reading the header of
 /// serialized data returns, without a panic or an overflow, for every input
 /// of a bounded size.

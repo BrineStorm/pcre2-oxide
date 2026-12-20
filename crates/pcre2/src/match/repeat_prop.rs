@@ -14,7 +14,7 @@ use crate::code_unit::CodeUnit;
 use crate::code_unit::{back_char, get_char_len};
 use crate::consts::PCRE2_ERROR_INTERNAL;
 use crate::internal::*;
-use crate::ucd::{get_ucd, ucd_graphbreak, UCP_GBTABLE, UCP_GENTYPE, UCP_LL, UCP_LT, UCP_LU};
+use crate::ucd::{get_ucd, ucd_category, ucd_graphbreak, UCP_GBTABLE, UCP_LL, UCP_LT, UCP_LU};
 
 /// The place where a minimizing repeat of a property resumes, with the
 /// number that the original has for the type of the property. A type that
@@ -105,9 +105,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         let negated = st.fr().type_repeat().ctype() as u8 == OP_NOTPROP;
         let from = st.fr().eptr();
         let run = match ptype {
-            PT_GC => self.prop_run(from, counts, negated, |c| {
-                UCP_GENTYPE[usize::from(get_ucd(c).chartype)] == value
-            }),
+            PT_GC => self.prop_run(from, counts, negated, |c| ucd_category(c) == value),
             PT_PC => self.prop_run(from, counts, negated, |c| get_ucd(c).chartype == value),
             PT_SC => self.prop_run(from, counts, negated, |c| get_ucd(c).script == value),
             PT_LAMP => self.prop_run(from, counts, negated, |c| {
