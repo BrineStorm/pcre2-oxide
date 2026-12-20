@@ -4,7 +4,8 @@
 # [patch.crates-io] entry, so the tests of grep-pcre2 and the tests of rg
 # with --pcre2 run without C.
 #
-# Usage: maint/compat_check.sh [ripgrep tag]
+# Usage: maint/compat_check.sh [ripgrep tag]. The workflow programs.yml runs
+# it on Windows.
 #
 # The clone and its build stay in target/review/ripgrep of the project.
 set -eu
