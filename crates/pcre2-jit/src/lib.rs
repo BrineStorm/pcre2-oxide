@@ -4,12 +4,14 @@
 //! `pcre2_jit_compile()` does in the original. The matches of the pattern
 //! then run each try in that code, and return what the interpreter
 //! returns. A pattern that the code generator does not cover stays on the
-//! interpreter. So does a partial match, and a match with a budget of
-//! work, a function that stops it or a memory of failures.
+//! interpreter. So does a partial match, a match with a budget of work,
+//! a function that stops it or a memory of failures, and most matches with
+//! an offset limit.
 //!
 //! `jit_when_hot()` makes the code later, once the searches of the pattern
-//! have looked at 64 KiB of text. A pattern used for a few searches then
-//! saves the time of compiling it. Substitutions do not count.
+//! have looked at 64 KiB of text, and more for a large pattern. A pattern
+//! used for a few searches then saves the time of compiling it.
+//! Substitutions do not count.
 //!
 //! After a match in native code, `MatchData::leftchar()` and
 //! `MatchData::rightchar()` can tell fewer characters than the interpreter
@@ -35,7 +37,7 @@ use std::fmt;
 
 use pcre2_oxide::raw::config::LINK_SIZE;
 use pcre2_oxide::raw::internal::{
-    NativeCode, Program, RealCode, OP_BRA, OP_CHAR, OP_CHARI, OP_END, OP_KET, PCRE2_NOJIT,
+    NativeCode, Program, RealCode, HOT_TEXT, OP_BRA, OP_CHAR, OP_CHARI, OP_END, OP_KET, PCRE2_NOJIT,
 };
 use pcre2_oxide::raw::memory::Memory;
 use pcre2_oxide::raw::Code;
@@ -158,8 +160,11 @@ pub trait JitExt {
     fn jit(&self) -> Result<(), JitError>;
 
     /// Gives the pattern native code once its searches have looked at
-    /// 64 KiB of text. Below that the interpreter is faster than
-    /// compiling. A pattern that is one string of characters never gets
+    /// 64 KiB of text, and more for a large pattern. A search looks at the
+    /// text up to the end of its match, or at all of it when it fails.
+    /// Below that the interpreter is faster than compiling. The search
+    /// that makes the pattern hot also makes its code, for the searches
+    /// after it. A pattern that is one string of characters never gets
     /// it, as the interpreter finds such a string about as fast. Returns
     /// `Unsupported` where `jit()` would. A later failure of the code
     /// leaves the pattern on the interpreter without an error.
@@ -186,8 +191,11 @@ impl<M: Memory> JitExt for Code<u8, M> {
         if self.has_native() || re.header.flags & PCRE2_NOJIT != 0 || literal(re.code) {
             return Ok(());
         }
-        Program::build(&re).ok_or(JitError::Unsupported)?;
-        self.set_hot(hot);
+        let program = Program::build(&re).ok_or(JitError::Unsupported)?;
+        // The time to make the code grows with the program, faster than
+        // the time of the interpreter on it.
+        let limit = HOT_TEXT.saturating_mul((program.insts().len() / 8).max(1));
+        self.set_hot(hot, limit);
         Ok(())
     }
 
@@ -196,9 +204,13 @@ impl<M: Memory> JitExt for Code<u8, M> {
     }
 }
 
-/// The native code of a pattern that became hot.
+/// The native code of a pattern that became hot. It is made in a search,
+/// so a panic of the emitter leaves the pattern on the interpreter there.
 fn hot(re: RealCode<'_, u8>) -> Option<NativeCode> {
-    native(re, &Program::build(&re)?).ok()
+    let make = || native(re, &Program::build(&re)?).ok();
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(make))
+        .ok()
+        .flatten()
 }
 
 /// Whether `code` is one branch of characters and nothing else. The
@@ -314,6 +326,35 @@ mod tests {
         }
         assert!(clone.is_jit());
         assert!(!plain.is_jit());
+    }
+
+    #[test]
+    fn a_search_counts_the_text_up_to_the_end_of_its_match() {
+        let re = Regex::new(r"\w+").unwrap();
+        re.jit_when_hot().unwrap();
+        let subject = [b"ab ".to_vec(), vec![b' '; 2 * HOT]].concat();
+        for k in 0..HOT / 2 + 2 {
+            assert_eq!(re.is_jit(), k * 2 >= HOT, "search {k}");
+            assert_eq!(found(&re, &subject, 0), Some(0..2));
+        }
+    }
+
+    #[test]
+    fn a_large_pattern_waits_for_more_text() {
+        let words: Vec<String> = (0..40).map(|n| format!("w{n}x\\d+")).collect();
+        let re = Regex::new(&words.join("|")).unwrap();
+        let insts = Program::build(&re.code().real_code())
+            .unwrap()
+            .insts()
+            .len();
+        let limit = HOT * (insts / 8);
+        assert!(limit > 2 * HOT, "{insts} instructions");
+        re.jit_when_hot().unwrap();
+        let subject = vec![b'w'; 4096];
+        for k in 0..limit / subject.len() + 2 {
+            assert_eq!(re.is_jit(), k * subject.len() >= limit, "search {k}");
+            assert_eq!(found(&re, &subject, 0), None);
+        }
     }
 
     #[test]

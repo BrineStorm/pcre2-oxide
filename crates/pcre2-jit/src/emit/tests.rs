@@ -452,9 +452,11 @@ fn the_starts_after_a_failed_try_match_as_in_the_interpreter() {
 
 #[test]
 fn the_offset_limit_stops_the_starts_of_the_native_code() {
+    // A match with an offset limit takes the full way, which runs only the
+    // code of the first scheme. CRLF newlines give a pattern that code.
     for pattern in LATE {
         for options in [0, PCRE2_NO_START_OPTIMIZE] {
-            let code = code(pattern.as_bytes(), options | PCRE2_USE_OFFSET_LIMIT, 2);
+            let code = code(pattern.as_bytes(), options | PCRE2_USE_OFFSET_LIMIT, 3);
             ran(pattern, || {
                 for subject in LATE_SUBJECTS {
                     for limit in 0..=subject.len() {

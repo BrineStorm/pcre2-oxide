@@ -185,13 +185,10 @@ pub(super) fn run<U: CodeUnit, D: Frames + Results<U>>(
     let end = subject.len();
     let heap_limit = settings.heap_limit.min(re.limit_heap) as usize;
     // The native code counts neither the work nor the failures, and the
-    // full way keeps such a match on the interpreter. It also gives the
-    // errors of a bad offset limit.
-    let bad_limit = settings.offset_limit != PCRE2_UNSET
-        && (settings.offset_limit > end || re.overall_options & PCRE2_USE_OFFSET_LIMIT == 0);
+    // full way keeps such a match on the interpreter.
     if options & !OPTIONS != 0
         || start_offset > end
-        || bad_limit
+        || settings.offset_limit != PCRE2_UNSET
         || settings.work_limit != u64::MAX
         || settings.interrupt.is_some()
         || settings.failure_memory.kibibytes != 0
@@ -240,11 +237,6 @@ pub(super) fn run<U: CodeUnit, D: Frames + Results<U>>(
         plan,
         bytes,
         start_offset,
-        // The last start, as `bumpalong_limit` of `run_match()`.
-        limit: match settings.offset_limit {
-            PCRE2_UNSET => end,
-            limit => limit,
-        },
         options,
         anchored: (re.overall_options | options) & PCRE2_ANCHORED != 0,
         look: !plan.prefix.is_empty() && match_limit > 1 && depth_limit > 1,
@@ -356,7 +348,6 @@ struct Starts<'s, U: CodeUnit> {
     plan: &'s Direct,
     bytes: &'s [u8],
     start_offset: usize,
-    limit: usize,
     options: u32,
     anchored: bool,
     look: bool,
@@ -379,7 +370,7 @@ impl<U: CodeUnit> Starts<'_, U> {
                 Some(next) => start = next,
                 None => break MATCH_NOMATCH,
             }
-            if !units.may_match(at, start, anchored, &mut req_cu_ptr) || start > self.limit {
+            if !units.may_match(at, start, anchored, &mut req_cu_ptr) {
                 break MATCH_NOMATCH;
             }
             let single =
@@ -387,7 +378,7 @@ impl<U: CodeUnit> Starts<'_, U> {
             let last = if single {
                 start
             } else {
-                units.same_until(at, start, req_cu_ptr).min(self.limit)
+                units.same_until(at, start, req_cu_ptr)
             };
             // A start where the characters of the pattern are not is left
             // without a call of the native code, as `fails_at_once()` does.

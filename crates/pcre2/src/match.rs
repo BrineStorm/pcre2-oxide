@@ -159,7 +159,7 @@ fn match_with<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     data: &mut D,
     scan: &mut GlobalSearch,
 ) -> i32 {
-    match run_match(
+    let rc = match run_match(
         code,
         prepared,
         subject,
@@ -174,7 +174,17 @@ fn match_with<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             data.set_rc(rc);
             rc
         }
+    };
+    if code.warming() {
+        // A match looked at the text up to its end, a failed search at
+        // all of it.
+        let end = match rc > 0 {
+            true => data.ovector().get(1).copied().unwrap_or(start_offset),
+            false => subject.len(),
+        };
+        code.warm(end.saturating_sub(start_offset));
     }
+    rc
 }
 
 /// What the matches of a global search keep for the ones after them. Not
@@ -330,7 +340,6 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     // A plain match with native code takes the direct way, and goes on
     // here when that way gives it back.
     let native = code.native().or(prepared.and_then(|p| p.native));
-    let native = native.or_else(|| code.warm(subject.len().saturating_sub(start_offset)));
     if let Some(native) = native {
         if let Some(plan) = native.direct() {
             let way = direct::run(

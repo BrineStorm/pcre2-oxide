@@ -34,39 +34,44 @@ pub const NATIVE_NOMATCH: i32 = super::engine::MATCH_NOMATCH;
 /// takes it from its beginning.
 pub const NATIVE_BAIL: i32 = i32::MIN;
 
-/// The text, in code units, that the searches of a pattern look at before
-/// it gets native code that it was promised. Native code costs about as
-/// much time to make as the interpreter takes for this much text, so a
-/// pattern that sees less of it is faster without.
+/// The text, in code units, that the searches of a small pattern look at
+/// before it gets native code that it was promised. Native code costs
+/// about as much time to make as the interpreter takes for this much text,
+/// so a pattern that sees less of it is faster without. A larger pattern
+/// costs more to make and waits for more text.
 pub const HOT_TEXT: usize = 64 * 1024;
 
 /// Native code that a pattern gets once its searches have looked at
-/// `HOT_TEXT` code units.
+/// `limit` code units.
 pub struct Hot<U: CodeUnit> {
     make: fn(RealCode<'_, U>) -> Option<NativeCode>,
+    limit: usize,
     seen: std::sync::atomic::AtomicUsize,
 }
 
 impl<U: CodeUnit> Hot<U> {
-    pub(crate) fn new(make: fn(RealCode<'_, U>) -> Option<NativeCode>) -> Hot<U> {
+    pub(crate) fn new(make: fn(RealCode<'_, U>) -> Option<NativeCode>, limit: usize) -> Hot<U> {
         Hot {
             make,
+            limit,
             seen: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
-    /// Counts a search of `len` code units. True for the one search that
-    /// makes the pattern hot, also when other threads count at once. A
-    /// pattern that is past it, also for code that failed, pays one read.
+    /// Counts a search that looked at `len` code units. True for the one
+    /// search that makes the pattern hot, also when other threads count at
+    /// once. A pattern that is past it, also for code that failed, pays one
+    /// read.
     #[inline]
     pub(crate) fn add(&self, len: usize) -> bool {
         use std::sync::atomic::Ordering::Relaxed;
-        if self.seen.load(Relaxed) >= HOT_TEXT {
+        let limit = self.limit;
+        if self.seen.load(Relaxed) >= limit {
             return false;
         }
-        let len = len.min(HOT_TEXT);
+        let len = len.min(limit);
         let before = self.seen.fetch_add(len, Relaxed);
-        before < HOT_TEXT && before + len >= HOT_TEXT
+        before < limit && before + len >= limit
     }
 
     /// The native code for `re`.

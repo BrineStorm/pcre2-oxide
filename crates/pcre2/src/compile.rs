@@ -398,27 +398,28 @@ impl<U: CodeUnit, M: Memory> Code<U, M> {
     }
 
     /// Promises the pattern native code from `make` for when its searches
-    /// have looked at `HOT_TEXT` code units. A copy has no promise. Returns
+    /// have looked at `limit` code units. A copy has no promise. Returns
     /// whether the pattern has this promise.
     #[doc(hidden)]
-    pub fn set_hot(&self, make: fn(RealCode<'_, U>) -> Option<NativeCode>) -> bool {
-        self.hot.set(Hot::new(make)).is_ok()
+    pub fn set_hot(&self, make: fn(RealCode<'_, U>) -> Option<NativeCode>, limit: usize) -> bool {
+        self.hot.set(Hot::new(make, limit)).is_ok()
     }
 
-    /// Counts a search of `len` code units and gives the pattern the code
-    /// that it was promised once it is hot. Out of line, as even the check
-    /// for a promise inlined into the matcher slows down its loops. A call
-    /// costs a search about 16 instructions.
+    /// Counts a search that looked at `len` code units and gives the
+    /// pattern the code that it was promised once it is hot, for the
+    /// searches after it. Out of line, as even the check for a promise
+    /// inlined into the matcher slows down its loops. A call costs a search
+    /// about 16 instructions.
     #[inline(never)]
-    fn warm(&self, len: usize) -> Option<&NativeCode> {
-        let hot = self.hot.get()?;
-        if !hot.add(len) {
-            return None;
+    fn warm(&self, len: usize) {
+        let Some(hot) = self.hot.get() else {
+            return;
+        };
+        if hot.add(len) {
+            if let Some(native) = hot.make(self.real_code()) {
+                self.set_native(native);
+            }
         }
-        if let Some(native) = hot.make(self.real_code()) {
-            self.set_native(native);
-        }
-        self.native.get()
     }
 
     /// Whether the pattern has native code.
@@ -676,12 +677,18 @@ pub trait Compiled<U: CodeUnit> {
         None
     }
 
-    /// Counts a search of `len` code units of a pattern without native
-    /// code. Gives the code that it was promised once it is hot.
+    /// Counts a search that looked at `len` code units, and gives the
+    /// pattern the native code that it was promised once it is hot.
     #[doc(hidden)]
     #[inline]
-    fn warm(&self, _len: usize) -> Option<&NativeCode> {
-        None
+    fn warm(&self, _len: usize) {}
+
+    /// Whether the searches of the pattern count for native code that it
+    /// was promised and does not have yet.
+    #[doc(hidden)]
+    #[inline]
+    fn warming(&self) -> bool {
+        false
     }
 }
 
@@ -697,8 +704,13 @@ impl<U: CodeUnit, M: Memory> Compiled<U> for Code<U, M> {
     }
 
     #[inline]
-    fn warm(&self, len: usize) -> Option<&NativeCode> {
+    fn warm(&self, len: usize) {
         Code::warm(self, len)
+    }
+
+    #[inline]
+    fn warming(&self) -> bool {
+        self.native.get().is_none() && self.hot.get().is_some()
     }
 }
 
@@ -724,8 +736,13 @@ macro_rules! compiled_through {
             }
 
             #[inline]
-            fn warm(&self, len: usize) -> Option<&NativeCode> {
+            fn warm(&self, len: usize) {
                 (**self).warm(len)
+            }
+
+            #[inline]
+            fn warming(&self) -> bool {
+                (**self).warming()
             }
         }
     )*};
