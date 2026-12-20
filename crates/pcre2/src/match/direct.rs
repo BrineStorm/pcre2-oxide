@@ -370,6 +370,19 @@ impl<U: CodeUnit> Starts<'_, U> {
                 Some(next) => start = next,
                 None => break MATCH_NOMATCH,
             }
+            // A start where the characters of the pattern are not is left
+            // without a call of the native code, as `fails_at_once()` does.
+            // The original fails there in its first frame, under any limit
+            // of two or more. Such a start needs no other look, once the
+            // code unit that a match must have was found.
+            let fits = !self.look || self.plan.starts_at(self.bytes, start);
+            if !fits && !anchored && (units.required.is_none() || req_cu_ptr.is_some()) {
+                start += 1;
+                if start > end {
+                    break MATCH_NOMATCH;
+                }
+                continue;
+            }
             if !units.may_match(at, start, anchored, &mut req_cu_ptr) {
                 break MATCH_NOMATCH;
             }
@@ -380,11 +393,7 @@ impl<U: CodeUnit> Starts<'_, U> {
             } else {
                 units.same_until(at, start, req_cu_ptr)
             };
-            // A start where the characters of the pattern are not is left
-            // without a call of the native code, as `fails_at_once()` does.
-            // The original fails there in its first frame, under any limit
-            // of two or more.
-            if !self.look || self.plan.starts_at(self.bytes, start) {
+            if fits {
                 // A failed try may rule out the starts after the last one
                 // that it may try, up to the end of a run it passed.
                 let (rc, done) = tries(start, last);
