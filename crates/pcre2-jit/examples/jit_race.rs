@@ -477,6 +477,7 @@ mod windows {
         let trace = std::env::var_os("TRACE").is_some();
         let head = "port   port jit   original  orig. jit   gain   jit/jit";
         println!("{:15}       {head}", "matches");
+        let mut searches = Vec::new();
         for case in &cases {
             let (subject, len, all) = (&case.subject[..], case.subject.len(), case.all);
             let mut interpreted = Port::new(case.pattern, case.options);
@@ -520,11 +521,13 @@ mod windows {
                 ],
             );
             line(case.name, times);
+            searches.push((case.name, len, times));
         }
         if trace {
             return;
         }
         println!("\n{:15}       {head}", "compilation");
+        let mut paybacks = Vec::new();
         for case in &cases {
             let (pattern, options) = (case.pattern, case.options);
             if Port::new(pattern, options).code.jit().is_err() {
@@ -549,6 +552,21 @@ mod windows {
                 ],
             );
             line(case.name, times);
+            paybacks.push((case.name, times[1] - times[0]));
+        }
+        // The text after which the native code makes up for its
+        // compilation against the interpreter of the port.
+        println!("\n{:15}  KB of text", "payback");
+        for (name, extra) in paybacks {
+            let Some(&(_, len, times)) = searches.iter().find(|one| one.0 == name) else {
+                continue;
+            };
+            let saved = times[0] - times[1];
+            if saved > 0.0 {
+                println!("{name:15} {:10.0}", extra / saved * len as f64 / 1024.0);
+            } else {
+                println!("{name:15}      never");
+            }
         }
     }
 }
