@@ -2609,6 +2609,24 @@ mod tests {
     }
 
     #[test]
+    fn a_newline_at_the_end_is_partial_where_the_match_can_go_on() {
+        // The results are the ones of the original. A CR at the end can
+        // start a CRLF, a LF cannot.
+        for (pattern, subject, rc, ovector) in [
+            (&br"\R{2}"[..], &b"\n\n"[..], 1, [0, 2]),
+            (br"\R{2}x", b"\n\n", PCRE2_ERROR_PARTIAL, [0, 2]),
+            (br"\R{2}", b"\r\n", PCRE2_ERROR_PARTIAL, [0, 2]),
+            (br"(*CRLF)a.", b"xa\r", PCRE2_ERROR_PARTIAL, [1, 3]),
+            (br"(*CRLF)a.{2}", b"ab\r", PCRE2_ERROR_PARTIAL, [0, 3]),
+            (br"(*CRLF)(?:a.)*", b"aba\r", PCRE2_ERROR_PARTIAL, [0, 4]),
+        ] {
+            let (found, offsets, _) = found_as(pattern, 0, subject, PCRE2_PARTIAL_HARD);
+            let name = pattern.escape_ascii();
+            assert_eq!((found, &offsets[..]), (rc, &ovector[..]), "{name}");
+        }
+    }
+
+    #[test]
     fn many_failed_starts_skip_only_what_cannot_match() {
         // The results are the ones of the original. A run of word
         // characters is skipped after a few tries, which must not skip the

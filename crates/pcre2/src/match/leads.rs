@@ -318,6 +318,7 @@ mod tests {
             (br"\d+!|[a-c]+!|\s+!", (2, false)),
             (br"\d+!|x", (1, false)),
             (br"\d+!|[x-z]!", (1, false)),
+            (br"\d+!|\D+-", (2, false)),
         ] {
             let name = String::from_utf8_lossy(pattern);
             assert_eq!(found(pattern, 0), Some(wanted), "{name}");
@@ -327,6 +328,7 @@ mod tests {
             // Another branch can start inside the run, or anywhere.
             &br"\w+!|a"[..],
             br"\d+!|[12]?-",
+            br"\d+!|[x-z]?5",
             // A repeat with a limit counts as one that can be empty.
             br"\d+!|[x-z]{2,3}!",
             br"\w+!|\w+-",
