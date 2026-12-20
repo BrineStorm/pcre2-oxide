@@ -45,6 +45,7 @@ pub trait Native: Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSa
 /// Native code with what it takes from its pattern.
 pub struct NativeCode {
     fit: Fit,
+    skips_runs: bool,
     native: Box<dyn Native>,
 }
 
@@ -53,6 +54,7 @@ impl NativeCode {
     pub fn new(program: &Program, native: Box<dyn Native>) -> NativeCode {
         NativeCode {
             fit: program.fit(),
+            skips_runs: program.skips_runs(),
             native,
         }
     }
@@ -61,6 +63,13 @@ impl NativeCode {
     #[inline]
     pub(crate) fn fits<U: CodeUnit>(&self, re: &RealCode<'_, U>) -> bool {
         self.fit.fits(re)
+    }
+
+    /// Whether a search skips runs at the start of the pattern. The native
+    /// code then tries one start at a time, so that the search can skip.
+    #[inline]
+    pub(crate) fn skips_runs(&self) -> bool {
+        self.skips_runs
     }
 }
 
@@ -78,10 +87,11 @@ pub(crate) const NOT_NATIVE: u32 = PCRE2_PARTIAL_HARD | PCRE2_PARTIAL_SOFT | PCR
 
 /// A try at a start position, and what the native code reports back.
 pub struct Attempt<'a> {
-    /// The subject up to its end, which a scan of a substring may put
-    /// before the true end.
+    /// The subject up to its end. Native code runs outside the scans of
+    /// substrings, so it is the whole subject.
     pub subject: &'a [u8],
-    /// The true end of the subject, where `$` and `\Z` look.
+    /// The true end of the subject, where `$` and `\Z` look. It is never
+    /// past the end of `subject`, or the try fails with an internal error.
     pub true_end: usize,
     /// The start position of the try.
     pub start: usize,

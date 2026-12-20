@@ -4,7 +4,8 @@
 //! `pcre2_jit_compile()` does in the original. The matches of the pattern
 //! then run each try in that code, and return what the interpreter
 //! returns. A pattern that the code generator does not cover stays on the
-//! interpreter.
+//! interpreter. So does a partial match, and a match with a budget of
+//! work, a function that stops it or a memory of failures.
 //!
 //! ```
 //! use pcre2_oxide::Regex;
@@ -209,6 +210,14 @@ mod tests {
         }
         let utf = RegexBuilder::new().utf(true).build("abc").unwrap();
         assert_eq!(utf.jit(), Err(JitError::Unsupported));
+    }
+
+    #[test]
+    fn a_pattern_with_too_many_items_stays_on_the_interpreter() {
+        let pattern = vec!["a"; 2000].join("|");
+        let re = Regex::new(&pattern).unwrap();
+        assert_eq!(re.jit(), Err(JitError::Unsupported));
+        assert!(re.is_match(b"xa").unwrap());
     }
 
     #[test]

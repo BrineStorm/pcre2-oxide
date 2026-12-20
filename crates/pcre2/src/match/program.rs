@@ -20,6 +20,12 @@ pub const NONE: u32 = u32::MAX;
 /// No maximum of a repeat.
 pub const UNLIMITED: u32 = u32::MAX;
 
+/// The most instructions of a program. The time of a compiler of native
+/// code grows faster than the size of the function, so a larger pattern
+/// stays on the interpreter. The limit also bounds the decoding, in which
+/// each alternative walks the rest of its group.
+pub const MAX_INSTS: usize = 1000;
+
 /// The counts and kinds of the repeats of a character or a type, from
 /// `OP_STAR` to `OP_POSUPTO`, `rep_min`, `rep_max` and `rep_typ` of the
 /// original with the repeats that have a count. A count of 1 is the
@@ -177,6 +183,9 @@ pub struct Program {
     insts: Vec<Inst>,
     classes: Vec<[u8; 32]>,
     fit: Fit,
+    /// A search skips runs at the start of the pattern, which the native
+    /// code does not do when it tries the starts by itself.
+    skips_runs: bool,
 }
 
 /// What a program takes from its pattern, which the pattern must still
@@ -224,6 +233,9 @@ impl Program {
         loop {
             *index.get_mut(pos)? = u32::try_from(starts.len()).ok().filter(|&i| i != NONE)?;
             starts.push(pos);
+            if starts.len() > MAX_INSTS {
+                return None;
+            }
             if reader::op(code, pos) == OP_END {
                 break;
             }
@@ -253,6 +265,7 @@ impl Program {
             insts: Vec::with_capacity(starts.len()),
             classes: Vec::new(),
             fit,
+            skips_runs: super::leads::skips_runs(re, false),
         };
         for &p in &starts {
             let op = reader::op(code, p);
@@ -369,6 +382,11 @@ impl Program {
     /// What the program takes from its pattern.
     pub(crate) fn fit(&self) -> Fit {
         self.fit
+    }
+
+    /// Whether a search skips runs at the start of the pattern.
+    pub(crate) fn skips_runs(&self) -> bool {
+        self.skips_runs
     }
 }
 

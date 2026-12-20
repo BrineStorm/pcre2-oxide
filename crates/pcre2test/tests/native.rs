@@ -175,7 +175,13 @@ fn the_native_code_gets_the_starts_that_it_may_try_by_itself() {
     assert_eq!(starts(r"\w\w\d", 0, b"abcdef", 0), [(0, 3)]);
     // The required code unit, after the first one or at the start.
     assert_eq!(starts(r"a\w*9", 0, b"aaa9aa", 0), [(0, 2)]);
-    assert_eq!(starts(r"\w*9", 0, b"aaa9aa", 0), [(0, 3)]);
+    assert_eq!(starts(r"\w9", 0, b"aaa9aa", 0), [(0, 3)]);
+    // A search that skips runs at the start of the pattern tries one start
+    // at a time, so that it can skip.
+    assert_eq!(
+        starts(r"\w*9", 0, b"aaa9aa", 0),
+        [(0, 0), (1, 1), (2, 2), (3, 3)]
+    );
     // One start at a time.
     assert_eq!(
         starts(r"\w+\d", PCRE2_FIRSTLINE, b"abc", 0),
@@ -214,6 +220,19 @@ fn partial_and_no_jit_matches_leave_the_native_code_out() {
         match_pattern(&code, b"ab", 0, PCRE2_NO_JIT, &mut data, None),
         1
     );
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    // The budget of work, the function that stops a match and the memory
+    // of failures are counted by the interpreter alone.
+    let mut context = MatchContext::new();
+    context.set_work_limit(1000);
+    let rc = match_pattern(&code, b"xa", 0, 0, &mut data, Some(&context));
+    let mut context = MatchContext::new();
+    context.set_interrupt(Some(Arc::new(|| 0)));
+    let rc2 = match_pattern(&code, b"xa", 0, 0, &mut data, Some(&context));
+    let mut context = MatchContext::new();
+    context.set_failure_memory(1024);
+    let rc3 = match_pattern(&code, b"xa", 0, 0, &mut data, Some(&context));
+    assert_eq!([rc, rc2, rc3], [PCRE2_ERROR_NOMATCH; 3]);
     assert_eq!(calls.load(Ordering::Relaxed), 0);
     // A copy of a pattern has no native code, as with JIT code.
     let copy = code.clone();

@@ -149,6 +149,14 @@ impl Native for JitCode {
     fn attempt(&self, at: &mut Attempt<'_>) -> i32 {
         let depth_limit = at.depth_limit as usize;
         let hot_limit = at.frames.grow_depth().min(depth_limit);
+        // The code reads the subject up to the true end and tries starts
+        // up to the last one without checks of its own in release builds.
+        if at.start > at.last_start
+            || at.last_start > at.subject.len()
+            || at.true_end > at.subject.len()
+        {
+            return PCRE2_ERROR_INTERNAL;
+        }
         let words = at.frames.words();
         if words.len() < at.base {
             return PCRE2_ERROR_INTERNAL;

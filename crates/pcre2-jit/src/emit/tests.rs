@@ -1,13 +1,14 @@
 //! The native code against the interpreter on the same pattern.
 
 use std::cell::RefCell;
+use std::sync::Arc;
 
 use pcre2_oxide::raw::{
-    compile, match_pattern, Code, CompileContext, MatchContext, MatchData, PCRE2_ANCHORED,
-    PCRE2_CASELESS, PCRE2_DOLLAR_ENDONLY, PCRE2_ENDANCHORED, PCRE2_ERROR_BADOPTION,
-    PCRE2_ERROR_INTERNAL, PCRE2_FIRSTLINE, PCRE2_NOTBOL, PCRE2_NOTEMPTY, PCRE2_NOTEMPTY_ATSTART,
-    PCRE2_NOTEOL, PCRE2_NO_AUTO_POSSESS, PCRE2_NO_JIT, PCRE2_NO_START_OPTIMIZE,
-    PCRE2_USE_OFFSET_LIMIT,
+    compile, match_pattern, substitute, Code, CompileContext, MatchContext, MatchData,
+    PCRE2_ANCHORED, PCRE2_CASELESS, PCRE2_DOLLAR_ENDONLY, PCRE2_ENDANCHORED, PCRE2_ERROR_BADOPTION,
+    PCRE2_ERROR_INTERNAL, PCRE2_ERROR_TIMEOUT, PCRE2_FIRSTLINE, PCRE2_NOTBOL, PCRE2_NOTEMPTY,
+    PCRE2_NOTEMPTY_ATSTART, PCRE2_NOTEOL, PCRE2_NO_AUTO_POSSESS, PCRE2_NO_JIT,
+    PCRE2_NO_START_OPTIMIZE, PCRE2_SUBSTITUTE_GLOBAL, PCRE2_USE_OFFSET_LIMIT,
 };
 
 use crate::guard::Guard;
@@ -62,12 +63,23 @@ thread_local! {
 
 /// Fails when the native code and the interpreter disagree on a subject.
 fn same(code: &Code, subject: &[u8], offset: usize, options: u32, mc: &MatchContext, what: &str) {
-    let (at_start, (rc, native)) = GUARD.with_borrow_mut(|guard| {
-        let guarded = guard.fill(subject, false).unwrap();
-        let at_start = run(code, guarded, offset, options, mc);
-        let guarded = guard.fill(subject, true).unwrap();
-        (at_start.1, run(code, guarded, offset, options, mc))
-    });
+    GUARD.with_borrow_mut(|guard| same_in(guard, code, subject, offset, options, mc, what));
+}
+
+/// `same()` with the pages of `guard`, which has room for the subject.
+fn same_in(
+    guard: &mut Guard,
+    code: &Code,
+    subject: &[u8],
+    offset: usize,
+    options: u32,
+    mc: &MatchContext,
+    what: &str,
+) {
+    let guarded = guard.fill(subject, false).unwrap();
+    let at_start = run(code, guarded, offset, options, mc).1;
+    let guarded = guard.fill(subject, true).unwrap();
+    let (rc, native) = run(code, guarded, offset, options, mc);
     let (_, interp) = run(code, subject, offset, options | PCRE2_NO_JIT, mc);
     let case = format!(
         "{what} on {:?} at {offset} with {options:#x}",
@@ -375,6 +387,78 @@ fn long_subjects_grow_the_buffer_as_in_the_interpreter() {
             let mut mc = MatchContext::new();
             mc.set_depth_limit(depth);
             same(&code, &subject, 0, 0, &mc, pattern);
+        }
+    }
+}
+
+#[test]
+fn the_budget_of_work_the_stop_and_the_failure_memory_count_as_in_the_interpreter() {
+    let subjects = [&b"abcabc abcabc9"[..], &b"ab".repeat(300), b"(a|a)"];
+    let mut patterns = LATE.to_vec();
+    patterns.extend(["(?:a|a)+b", "(?:a|b)*c"]);
+    for pattern in patterns {
+        let Some(code) = try_code(pattern.as_bytes(), 0, 2) else {
+            continue;
+        };
+        for subject in subjects.iter().copied() {
+            for limit in [0, 1, 5, 40, 1000] {
+                let mut mc = MatchContext::new();
+                mc.set_work_limit(limit);
+                same(&code, subject, 0, 0, &mc, pattern);
+            }
+            for rc in [0, PCRE2_ERROR_TIMEOUT] {
+                let mut mc = MatchContext::new();
+                mc.set_interrupt(Some(Arc::new(move || rc)));
+                same(&code, subject, 0, 0, &mc, pattern);
+            }
+            let mut mc = MatchContext::new();
+            mc.set_failure_memory(1024);
+            same(&code, subject, 0, 0, &mc, pattern);
+        }
+    }
+}
+
+#[test]
+fn a_long_run_at_the_start_is_skipped_as_in_the_interpreter() {
+    // A try at each start of the run would take time that grows with the
+    // square of its length.
+    let run = b"a".repeat(100_000);
+    let mut guard = Guard::new(run.len() + 2).unwrap();
+    let mc = MatchContext::new();
+    for pattern in [r"[a-z]+\d", r"\w+\d", "a+b", "(?:a|b)+9"] {
+        let code = code(pattern.as_bytes(), 0, 2);
+        for tail in [&b""[..], b" 1", b"b"] {
+            let subject = [&run[..], tail].concat();
+            same_in(&mut guard, &code, &subject, 0, 0, &mc, pattern);
+        }
+    }
+}
+
+#[test]
+fn substitutions_match_as_in_the_interpreter() {
+    let mc = MatchContext::new();
+    for pattern in LATE.iter().chain(PATTERNS) {
+        let Some(code) = try_code(pattern.as_bytes(), 0, 2) else {
+            continue;
+        };
+        for subject in LATE_SUBJECTS.iter().chain(SUBJECTS) {
+            let replace = |options| {
+                let mut buffer = [0; 512];
+                let mut length = buffer.len();
+                let rc = substitute(
+                    &code,
+                    subject,
+                    0,
+                    options | PCRE2_SUBSTITUTE_GLOBAL,
+                    None,
+                    Some(&mc),
+                    b"<$0>",
+                    &mut buffer,
+                    &mut length,
+                );
+                (rc, buffer[..length.min(buffer.len())].to_vec())
+            };
+            assert_eq!(replace(0), replace(PCRE2_NO_JIT), "{pattern}");
         }
     }
 }

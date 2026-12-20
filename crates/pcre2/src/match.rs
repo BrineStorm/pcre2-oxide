@@ -11,6 +11,7 @@ mod groups;
 mod hot;
 mod leads;
 pub(crate) mod native;
+use self::native::NativeCode;
 pub(crate) mod program;
 pub(crate) mod property;
 mod recurse;
@@ -274,6 +275,8 @@ pub(crate) struct Prepared<'a, U: CodeUnit = u8> {
     /// What the optimizations of the start know from the pattern,
     /// `pcre2_match()`.
     units: StartUnits<'a>,
+    /// The native code of the pattern, which `re` alone does not have.
+    native: Option<&'a NativeCode>,
 }
 
 impl<'a, U: CodeUnit> Prepared<'a, U> {
@@ -288,6 +291,15 @@ impl<'a, U: CodeUnit> Prepared<'a, U> {
             first_look,
             one_branch,
             units: StartUnits::of(*re, utf, ucp),
+            native: None,
+        }
+    }
+
+    /// The parts for a pattern with its native code.
+    pub(crate) fn with_native(re: &'a RealCode<'a, U>, native: Option<&'a NativeCode>) -> Self {
+        Prepared {
+            native,
+            ..Prepared::new(re)
         }
     }
 }
@@ -490,9 +502,17 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         None => first_look(re.code),
     };
     // Native code runs each try where it covers the pattern and the
-    // match. It keeps the captures at the start of the buffer.
-    let native = match code.native() {
-        Some(native) if partial == 0 && options & native::NOT_NATIVE == 0 && native.fits(&re) => {
+    // match. It keeps the captures at the start of the buffer. It counts
+    // neither the budget of work nor the failures, and never calls the
+    // function that stops a match, so such a match stays on the
+    // interpreter.
+    let plain = settings.work_limit == u64::MAX
+        && settings.interrupt.is_none()
+        && settings.failure_memory.kibibytes == 0;
+    let native = match code.native().or(prepared.and_then(|p| p.native)) {
+        Some(native)
+            if plain && partial == 0 && options & native::NOT_NATIVE == 0 && native.fits(&re) =>
+        {
             Some(native)
         }
         _ => None,
@@ -693,6 +713,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
                 (Some(rc), _) => rc,
                 (None, Some(native)) => {
                     let single = anchored
+                        || native.skips_runs()
                         || firstline
                         || re.flags & PCRE2_HASCRORLF == 0 && matcher.mb.newline.may_be_crlf()
                         || options & PCRE2_NOTEMPTY_ATSTART != 0 && start_match == start_offset;

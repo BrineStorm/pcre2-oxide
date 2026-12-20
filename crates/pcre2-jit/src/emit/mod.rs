@@ -33,16 +33,13 @@ use cranelift_codegen::ir::{
 };
 use cranelift_codegen::isa::OwnedTargetIsa;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
-use pcre2_oxide::raw::internal::{FirstUnits, Inst, Program, NATIVE_MATCH, NATIVE_NOMATCH};
+use pcre2_oxide::raw::internal::{
+    FirstUnits, Inst, Program, MAX_INSTS, NATIVE_MATCH, NATIVE_NOMATCH,
+};
 use pcre2_oxide::raw::{PCRE2_ERROR_DEPTHLIMIT, PCRE2_ERROR_INTERNAL, PCRE2_ERROR_MATCHLIMIT};
 
 pub(crate) use self::char::Newline;
 use crate::call::{off, F_EMPTY_FAILS, F_END_ANCHORED, REC};
-
-/// The most instructions of a program with native code. The time of
-/// Cranelift grows faster than the size of the function, and a larger
-/// program stays on the interpreter.
-const MAX_INSTS: usize = 1000;
 
 /// The trap of an access outside the subject or the buffer.
 const OUTSIDE: TrapCode = TrapCode::unwrap_user(1);

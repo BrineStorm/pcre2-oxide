@@ -25,6 +25,7 @@ use crate::match_data::{mark_name, Frames, InternalBlocks, MatchData, Results};
 use crate::match_next::next_match;
 use crate::memory::Heap;
 use crate::name_table::NameTable;
+use crate::r#match::native::NativeCode;
 use crate::r#match::{match_prepared, GlobalSearch, Prepared};
 use crate::substring::{substring_length_bynumber, substring_nametable_scan};
 use crate::ucd::{ucd_chartype, ucd_othercase, UCP_GENTYPE, UCP_L, UCP_LL, UCP_LU, UCP_ND};
@@ -562,6 +563,7 @@ fn read_name_subst<U: CodeUnit>(text: &[U], ptrptr: &mut usize, utf: bool, ctype
 /// The state of one call of `substitute()`.
 struct Substitution<'a, U: CodeUnit> {
     code: &'a RealCode<'a, U>,
+    native: Option<&'a NativeCode>,
     subject: &'a [U],
     replacement: &'a [U],
     /// The replacement as code units below 256 for the comparisons with
@@ -1224,7 +1226,7 @@ impl<'a, U: CodeUnit> Substitution<'a, U> {
                 let (mut fresh, mut made) = (None, None);
                 let mcontext = contexts.get(&mut fresh, &mut made, defaults);
                 match_prepared(
-                    prepared.get_or_insert_with(|| Prepared::new(code)),
+                    prepared.get_or_insert_with(|| Prepared::with_native(code, self.native)),
                     subject,
                     start_offset,
                     options | goptions,
@@ -1445,6 +1447,7 @@ pub fn substitute<U: CodeUnit, P: Compiled<U> + ?Sized>(
     let contexts = Contexts::<U, MatchContext<U>>::Fixed(&settings);
     substitute_in(
         &code.real_code(),
+        code.native(),
         subject,
         start_offset,
         options,
@@ -1474,6 +1477,7 @@ pub(crate) fn substitute_scan<U: CodeUnit, P: Compiled<U> + ?Sized>(
 ) -> i32 {
     substitute_in(
         &code.real_code(),
+        code.native(),
         subject,
         0,
         options,
@@ -1516,6 +1520,7 @@ pub fn substitute_live<
     let contexts = Contexts::Live(context);
     substitute_in(
         &code.real_code(),
+        code.native(),
         subject,
         start_offset,
         options,
@@ -1606,6 +1611,7 @@ fn substitute_in<
     S: LiveContext<U>,
 >(
     code: &RealCode<'_, U>,
+    native: Option<&NativeCode>,
     subject: &[U],
     start_offset: usize,
     options: u32,
@@ -1661,6 +1667,7 @@ fn substitute_in<
     let suboptions = options & SUBSTITUTE_OPTIONS;
     let mut substitution = Substitution {
         code,
+        native,
         subject,
         replacement,
         rview: ByteView::new(replacement),

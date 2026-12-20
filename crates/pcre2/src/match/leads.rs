@@ -87,10 +87,7 @@ impl Advance {
         start: usize,
     ) -> usize {
         let re = matcher.re;
-        let skips = matcher.mb.partial == 0
-            && re.optimization_flags & PCRE2_OPTIM_START_OPTIMIZE != 0
-            && re.flags & PCRE2_FIRSTSET == 0
-            && re.overall_options & PCRE2_FIRSTLINE == 0;
+        let skips = matcher.mb.partial == 0 && may_skip(re);
         if self.leads.is_none() && skips {
             self.leads = Leads::of(*re, matcher.utf);
         }
@@ -121,6 +118,21 @@ const MAX_BRANCHES: usize = 16;
 /// alone, which are whole characters in every width. A run of them is a
 /// part of the run of the item, and that is enough for a skip.
 type Map = [u8; 32];
+
+/// Whether a search that is not partial may skip runs at the start of the
+/// pattern. The ones in the first line are each a start, and a pattern with
+/// a first code unit has no repeat at its start.
+fn may_skip<U: CodeUnit>(re: &RealCode<'_, U>) -> bool {
+    re.optimization_flags & PCRE2_OPTIM_START_OPTIMIZE != 0
+        && re.flags & PCRE2_FIRSTSET == 0
+        && re.overall_options & PCRE2_FIRSTLINE == 0
+}
+
+/// Whether a search that is not partial skips runs at the start of the
+/// pattern after enough failed tries.
+pub(super) fn skips_runs<U: CodeUnit>(re: &RealCode<'_, U>, utf: bool) -> bool {
+    may_skip(re) && Leads::of(*re, utf).is_some()
+}
 
 /// The items that repeat at the start of the branches of a pattern.
 struct Leads {

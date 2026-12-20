@@ -138,7 +138,7 @@ fn a_scanned_substring_keeps_the_end_of_a_broken_subject() {
 }
 
 /// Only the crates of the C interface can have `unsafe` code, and no crate
-/// comes from outside of the repository.
+/// comes from outside of the repository but those of the native code.
 #[test]
 fn the_crates_are_safe_and_need_no_others() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -153,5 +153,46 @@ fn the_crates_are_safe_and_need_no_others() {
         assert!(text.contains("\n#![forbid(unsafe_code)]"), "{file}");
     }
     let lock = std::fs::read_to_string(root.join("Cargo.lock")).expect("Cargo.lock");
-    assert!(!lock.contains("\nsource = "), "a crate from outside");
+    // Each package of the lock file: its name, whether it comes from
+    // outside, and the names of its dependencies.
+    let packages: Vec<(&str, bool, Vec<&str>)> = lock
+        .split("[[package]]")
+        .skip(1)
+        .map(|block| {
+            let field = |key: &str| {
+                block
+                    .lines()
+                    .find_map(|line| line.strip_prefix(key))
+                    .map(|v| v.trim_matches('"'))
+            };
+            let deps = block
+                .split_once("dependencies = [")
+                .map(|(_, rest)| rest.split(']').next().unwrap_or(""))
+                .unwrap_or("")
+                .lines()
+                .filter_map(|line| {
+                    line.trim()
+                        .trim_matches(',')
+                        .trim_matches('"')
+                        .split(' ')
+                        .next()
+                })
+                .filter(|name| !name.is_empty())
+                .collect();
+            (
+                field("name = ").expect("a name"),
+                field("source = ").is_some(),
+                deps,
+            )
+        })
+        .collect();
+    let ours: Vec<&str> = packages.iter().filter(|p| !p.1).map(|p| p.0).collect();
+    for (name, outside, deps) in &packages {
+        if *outside || *name == "pcre2-oxide-jit" {
+            continue;
+        }
+        for dep in deps {
+            assert!(ours.contains(dep), "{name} needs {dep} from outside");
+        }
+    }
 }

@@ -45,7 +45,8 @@ pub(crate) fn isa() -> Option<&'static OwnedTargetIsa> {
 /// Compiles one function into executable memory. The code calls nothing
 /// by name, so it has no relocations. Cranelift panics on some invalid IR
 /// in place of an error, and a bug of the emitter must leave the pattern
-/// on the interpreter, so a panic becomes an error.
+/// on the interpreter, so a panic becomes an error. A build with
+/// `panic = "abort"` ends the process there.
 pub(crate) fn assemble(isa: &OwnedTargetIsa, func: Function) -> Result<ExecMemory, JitError> {
     let compiled = panic::catch_unwind(AssertUnwindSafe(|| {
         let mut ctx = Context::for_function(func);
