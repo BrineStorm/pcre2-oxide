@@ -56,6 +56,16 @@ fn run(
     (rc, text, used)
 }
 
+/// Fails when `f` never calls native code, as a test of native code that
+/// runs only the interpreter passes by itself.
+fn ran<R>(what: &str, f: impl FnOnce() -> R) -> R {
+    let calls = || crate::call::probe::ENTRIES.with(|n| n.get());
+    let before = calls();
+    let result = f();
+    assert!(calls() > before, "{what} never ran native code");
+    result
+}
+
 thread_local! {
     /// The pages without access around the subjects of a test.
     static GUARD: RefCell<Guard> = RefCell::new(Guard::new(1).unwrap());
@@ -196,32 +206,36 @@ const PATTERNS: &[&str] = &[
 fn characters_repeats_and_anchors_match_as_in_the_interpreter() {
     let mc = MatchContext::new();
     for newline in NEWLINES {
-        for &pattern in PATTERNS {
-            for options in [
-                0,
-                PCRE2_DOLLAR_ENDONLY,
-                PCRE2_CASELESS,
-                PCRE2_ENDANCHORED,
-                PCRE2_NO_START_OPTIMIZE,
-                PCRE2_NO_AUTO_POSSESS,
-            ] {
-                let code = code(pattern.as_bytes(), options, newline);
-                for subject in SUBJECTS {
-                    for offset in 0..=subject.len() {
-                        for moptions in [
-                            0,
-                            PCRE2_NOTBOL,
-                            PCRE2_NOTEOL,
-                            PCRE2_NOTEMPTY,
-                            PCRE2_NOTEMPTY_ATSTART,
-                            PCRE2_ANCHORED,
-                        ] {
-                            let what = format!("{pattern} nl {newline} opt {options:#x}");
-                            same(&code, subject, offset, moptions, &mc, &what);
+        for options in [
+            0,
+            PCRE2_DOLLAR_ENDONLY,
+            PCRE2_CASELESS,
+            PCRE2_ENDANCHORED,
+            PCRE2_NO_START_OPTIMIZE,
+            PCRE2_NO_AUTO_POSSESS,
+        ] {
+            // Some patterns match none of the subjects, so the code of
+            // each of them need not run.
+            ran(&format!("nl {newline} opt {options:#x}"), || {
+                for &pattern in PATTERNS {
+                    let code = code(pattern.as_bytes(), options, newline);
+                    let what = format!("{pattern} nl {newline} opt {options:#x}");
+                    for subject in SUBJECTS {
+                        for offset in 0..=subject.len() {
+                            for moptions in [
+                                0,
+                                PCRE2_NOTBOL,
+                                PCRE2_NOTEOL,
+                                PCRE2_NOTEMPTY,
+                                PCRE2_NOTEMPTY_ATSTART,
+                                PCRE2_ANCHORED,
+                            ] {
+                                same(&code, subject, offset, moptions, &mc, &what);
+                            }
                         }
                     }
                 }
-            }
+            });
         }
     }
 }
@@ -253,17 +267,19 @@ fn the_limits_stop_the_native_code_where_they_stop_the_interpreter() {
         ] {
             let options = PCRE2_NO_START_OPTIMIZE | PCRE2_NO_AUTO_POSSESS;
             let code = code(pattern.as_bytes(), options, 2);
-            for limit in 0..40 {
-                let mut mc = MatchContext::new();
-                mc.set_match_limit(limit);
-                same(&code, subject, 0, 0, &mc, pattern);
-                let mut mc = MatchContext::new();
-                mc.set_depth_limit(limit);
-                same(&code, subject, 0, 0, &mc, pattern);
-                // With both, the order of the two checks shows.
-                mc.set_match_limit(limit);
-                same(&code, subject, 0, 0, &mc, pattern);
-            }
+            ran(pattern, || {
+                for limit in 0..40 {
+                    let mut mc = MatchContext::new();
+                    mc.set_match_limit(limit);
+                    same(&code, subject, 0, 0, &mc, pattern);
+                    let mut mc = MatchContext::new();
+                    mc.set_depth_limit(limit);
+                    same(&code, subject, 0, 0, &mc, pattern);
+                    // With both, the order of the two checks shows.
+                    mc.set_match_limit(limit);
+                    same(&code, subject, 0, 0, &mc, pattern);
+                }
+            });
         }
     }
 }
@@ -439,13 +455,15 @@ fn the_offset_limit_stops_the_starts_of_the_native_code() {
     for pattern in LATE {
         for options in [0, PCRE2_NO_START_OPTIMIZE] {
             let code = code(pattern.as_bytes(), options | PCRE2_USE_OFFSET_LIMIT, 2);
-            for subject in LATE_SUBJECTS {
-                for limit in 0..=subject.len() {
-                    let mut mc = MatchContext::new();
-                    mc.set_offset_limit(limit);
-                    same(&code, subject, 0, 0, &mc, pattern);
+            ran(pattern, || {
+                for subject in LATE_SUBJECTS {
+                    for limit in 0..=subject.len() {
+                        let mut mc = MatchContext::new();
+                        mc.set_offset_limit(limit);
+                        same(&code, subject, 0, 0, &mc, pattern);
+                    }
                 }
-            }
+            });
         }
     }
 }
@@ -761,4 +779,18 @@ fn patterns_of_the_original_tests_compile_and_match_as_in_the_interpreter() {
     }
     // A change that leaves most patterns without native code shows here.
     assert!(jitted > 100, "only {jitted} patterns have native code");
+}
+
+#[test]
+fn native_code_runs_with_any_newline_convention() {
+    // The direct way leaves out a pattern whose start may move past the
+    // LF of a CRLF, and the long way runs its code.
+    let subject = [b"word ".repeat(40), b"x1".to_vec()].concat();
+    for newline in NEWLINES {
+        for pattern in [r"\w+\d", r"[a-z]+\d", "x1", r"(\w)+?1"] {
+            let code = code(pattern.as_bytes(), 0, newline);
+            let mc = MatchContext::new();
+            ran(pattern, || same(&code, &subject, 0, 0, &mc, pattern));
+        }
+    }
 }

@@ -138,6 +138,12 @@ impl NativeCode {
         self.direct = Direct::of(re, self.skips_runs);
     }
 
+    /// Whether the code turns back where the direct way does not run it.
+    #[inline]
+    pub(crate) fn needs_direct(&self) -> bool {
+        self.short_only
+    }
+
     /// The plan of the direct way, if the matches of the pattern can take it.
     #[inline]
     pub(crate) fn direct(&self) -> Option<&Direct> {
@@ -180,6 +186,15 @@ impl NativeCode {
     #[inline]
     pub(crate) fn short_only(&self) -> bool {
         self.short_only
+    }
+}
+
+impl Program {
+    /// Whether the matches of `re`, the pattern of the program, can take
+    /// the direct way. Only there runs code that turns back to the
+    /// interpreter, the code of the second scheme.
+    pub fn takes_direct_way(&self, re: RealCode<'_, u8>) -> bool {
+        Direct::of(re, self.skips_runs()).is_some()
     }
 }
 

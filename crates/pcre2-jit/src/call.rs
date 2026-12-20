@@ -352,9 +352,13 @@ impl Native for JitCode {
         let Some(needs) = self.second.as_ref().filter(|needs| needs.stackless) else {
             return BAIL;
         };
+        #[cfg(test)]
+        probe::ENTRIES.with(|n| n.set(n.get() + 1));
         // The code tries starts up to the last one without checks of its
-        // own in release builds.
-        if call.start() > call.last_start() || call.last_start() > call.len() {
+        // own in release builds, and reads the code unit at each start but
+        // the one at the end.
+        let (start, last) = (call.start(), call.last_start());
+        if start > last || last > call.len() || last == call.len() && start < last {
             return PCRE2_ERROR_INTERNAL;
         }
         // Any limit turns back, as in `attempt2()`.
@@ -382,10 +386,14 @@ impl Native for JitCode {
     }
 
     fn attempt(&self, at: &mut Attempt<'_>) -> i32 {
+        #[cfg(test)]
+        probe::ENTRIES.with(|n| n.set(n.get() + 1));
         // The code reads the subject up to the true end and tries starts
-        // up to the last one without checks of its own in release builds.
+        // up to the last one without checks of its own in release builds,
+        // and reads the code unit at each start but the one at the end.
         if at.start > at.last_start
             || at.last_start > at.subject.len()
+            || at.last_start == at.subject.len() && at.start < at.last_start
             || at.true_end > at.subject.len()
             || at.frames.words().len() < at.base
         {
@@ -473,4 +481,23 @@ extern "C" fn room(ctx: *mut Ctx, depth: usize, top: usize) -> i32 {
     ctx.buf = words.as_mut_ptr().cast();
     ctx.cap = words.len();
     0
+}
+
+#[cfg(test)]
+pub(crate) mod probe {
+    use std::cell::Cell;
+
+    // The initializer is const, and the lint fires on it all the same.
+    #[allow(clippy::missing_const_for_thread_local)]
+    mod counter {
+        use super::Cell;
+
+        thread_local! {
+            /// The calls of native code on this thread, which tests check
+            /// to see that the code ran.
+            pub(crate) static ENTRIES: Cell<usize> = const { Cell::new(0) };
+        }
+    }
+
+    pub(crate) use counter::ENTRIES;
 }

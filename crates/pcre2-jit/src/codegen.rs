@@ -68,7 +68,13 @@ pub(crate) fn compile(re: RealCode<'_, u8>, program: &Program) -> Result<NativeC
     let convention = u32::from(re.header.newline_convention);
     let newline = Newline::of_convention(convention).ok_or(JitError::Unsupported)?;
     let tables = &re.tables[..];
-    let (func, second) = match emit::second(isa, program, newline, tables) {
+    // The code of the second scheme runs only on the direct way, so a
+    // pattern whose matches never take it gets that of the first one.
+    let two = match program.takes_direct_way(re) {
+        true => emit::second(isa, program, newline, tables),
+        false => None,
+    };
+    let (func, second) = match two {
         Some(two) => (two.func, Some(two.needs)),
         None => {
             let func = emit::function(isa, program, newline).ok_or(JitError::Unsupported)?;
