@@ -4,7 +4,6 @@
 
 #![no_main]
 
-#[allow(dead_code)]
 mod common;
 
 use std::cell::RefCell;
@@ -21,8 +20,7 @@ fuzz_target!(|data: &[u8]| {
     let Some(input) = common::split(data, 2) else {
         return;
     };
-    let pattern = input.parts[0];
-    let subject = input.parts.get(1).copied().unwrap_or_default();
+    let (pattern, subject) = (input.bytes(0), input.bytes(1));
     let Ok(code) = compile(pattern, input.compile_options, None) else {
         return;
     };
