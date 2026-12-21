@@ -8,7 +8,7 @@ matching.
 
 The port follows PCRE2 10.50. The original is PCRE2 10.49 as Git for Windows ships it,
 `libpcre2-8-0.dll`. It has JIT, which the benchmarks leave off. With JIT the original
-matches much faster. The port has no JIT.
+matches much faster. The benchmarks leave out the native code of `pcre2-oxide-jit` too.
 
 ## Method
 

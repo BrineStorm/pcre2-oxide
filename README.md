@@ -69,8 +69,10 @@ fn main() -> Result<(), pcre2_oxide::Error> {
   that replaces `libpcre2-8`, `libpcre2-16`, `libpcre2-32` and `libpcre2-posix`.
 - `pcre2grep` and the test program `pcre2test`.
 
-The port has no JIT. Every crate but the C interface forbids `unsafe` code, and no crate has
-dependencies outside the standard library.
+`pcre2-oxide-jit` turns common 8-bit patterns into native code on x86-64 and ARM64. It uses
+Cranelift, is built from this repository and is not on crates.io yet. Without it the port has
+no JIT. The other crates have no dependencies outside the standard library, and only this
+crate and the C interface have `unsafe` code.
 
 ## How the port is checked
 

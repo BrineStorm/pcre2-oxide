@@ -146,10 +146,10 @@ Native code for the common patterns of 8 bits, in the crate `pcre2-oxide-jit` on
    and without native code.
 9. Done. Native code goes from one start position to the next by itself, skips the ones
    whose first code unit cannot start a match and the runs of a leading repeat. On the
-   geometric mean of the patterns of `jit_race` a match takes 0.27 of the time of the
-   interpreter and 0.92 to 0.98 of the time of the JIT of the original. The JIT of the
-   original stays up to two times faster on very short searches and on searches for
-   all the matches of a text. A pattern takes 0.2 to 0.7 ms to compile,
+   geometric mean of the patterns of `jit_race` a match takes 0.21 to 0.22 of the time of
+   the interpreter and 0.73 to 0.79 of the time of the JIT of the original. The JIT of the
+   original stays up to 1.5 times faster on some short searches and nested groups, and two
+   times faster on a lazy dot. A pattern takes 0.1 to 0.7 ms to compile,
    most of it in Cranelift, and `jit_when_hot()` makes native code only for a pattern
    whose searches looked at enough text.
 
