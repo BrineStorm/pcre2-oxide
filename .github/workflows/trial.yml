@@ -9,6 +9,7 @@ permissions:
 
 env:
   GREP_COMMIT: 657f22c8dd41fb1b3c7d385630640bbed7745d78
+  PER_TEST_TIMEOUT: 120
 
 jobs:
   msrv:
