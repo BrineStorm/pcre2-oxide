@@ -631,6 +631,12 @@ enum Whole {
     Callout,
 }
 
+/// Marks the branch that calls it as a rare one, as `std::hint::cold_path()`
+/// of Rust 1.95 does.
+#[cold]
+#[inline(always)]
+fn cold_path() {}
+
 /// Sets up a frame to go on at `ecode`, `NEW_FRAME` of the original.
 /// `place` is the offset of the frame in the buffer and the count of
 /// words of a frame.
@@ -665,13 +671,13 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
             match frames.ready_mut().get_mut(HEADER_WORDS..frame_words) {
                 Some(captures) => unset_captures(captures),
                 None => {
-                    std::hint::cold_path();
+                    cold_path();
                     return PCRE2_ERROR_INTERNAL;
                 }
             }
         }
         let Some(mut first) = first_frame(frames.ready_mut()) else {
-            std::hint::cold_path();
+            cold_path();
             return PCRE2_ERROR_INTERNAL;
         };
         first.set_rdepth(0);
@@ -688,11 +694,11 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         // `start_count()` leaves room in the count for the first two frames
         // of a try, unless the match limit is below that.
         if !self.can_count() {
-            std::hint::cold_path();
+            cold_path();
             return PCRE2_ERROR_MATCHLIMIT;
         }
         if let Err(rc) = self.count_frame(0) {
-            std::hint::cold_path();
+            cold_path();
             return rc;
         }
 
@@ -706,7 +712,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         match start.first_branch() {
             Some((ecode, eptr)) if frame_words < self.frames_ready => {
                 if !self.can_count() {
-                    std::hint::cold_path();
+                    cold_path();
                     return PCRE2_ERROR_MATCHLIMIT;
                 }
                 if self.first_in_place {
@@ -715,7 +721,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                     // for a group. The branch counts as a frame that is
                     // made.
                     if let Err(rc) = self.count_frame(1) {
-                        std::hint::cold_path();
+                        cold_path();
                         return rc;
                     }
                     first.set_rdepth(1);

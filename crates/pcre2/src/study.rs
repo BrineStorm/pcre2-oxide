@@ -808,7 +808,7 @@ fn use_start_bits<U: CodeUnit>(
                 continue;
             }
             // More than one bit in a byte means more than two characters.
-            if x.isolate_lowest_one() != x {
+            if !x.is_power_of_two() {
                 break 'scan false;
             }
             // In 16 and 32 bits the bit of 255 stands for every code unit
