@@ -180,6 +180,9 @@ pub enum FirstUnits {
 #[derive(Clone, Debug)]
 pub struct Program {
     first: FirstUnits,
+    /// The code unit that every match has after its first one, in its two
+    /// cases.
+    required: Option<(u8, u8)>,
     insts: Vec<Inst>,
     classes: Vec<[u8; 32]>,
     fit: Fit,
@@ -266,8 +269,14 @@ impl Program {
         };
 
         let runs = super::leads::native_runs(re);
+        let units = StartUnits::of(*re, false, false);
+        let optimized = re.optimization_flags & PCRE2_OPTIM_START_OPTIMIZE != 0;
         let mut prog = Program {
-            first: StartUnits::of(*re, false, false).program(re.header),
+            first: units.program(re.header),
+            required: units
+                .required
+                .filter(|_| optimized)
+                .map(|(cu, cu2)| (cu as u8, cu2 as u8)),
             insts: Vec::with_capacity(starts.len()),
             classes: Vec::new(),
             fit,
@@ -388,6 +397,12 @@ impl Program {
     /// The code units that can start a match.
     pub fn first(&self) -> FirstUnits {
         self.first
+    }
+
+    /// The code unit that every match has after its first one, in its two
+    /// cases, `PCRE2_LASTSET`.
+    pub fn required(&self) -> Option<(u8, u8)> {
+        self.required
     }
 
     /// What the program takes from its pattern.

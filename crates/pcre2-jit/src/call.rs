@@ -8,7 +8,9 @@ use std::ffi::c_void;
 use std::mem::offset_of;
 use std::ptr;
 
-use pcre2_oxide::raw::internal::{Attempt, Call, Native, CALL_FIELDS, NATIVE_BAIL, NATIVE_MATCH};
+use pcre2_oxide::raw::internal::{
+    Attempt, Call, Native, StackNeeds, CALL_FIELDS, NATIVE_BAIL, NATIVE_MATCH, NATIVE_ROOM,
+};
 use pcre2_oxide::raw::{
     PCRE2_DOLLAR_ENDONLY, PCRE2_ENDANCHORED, PCRE2_ERROR_INTERNAL, PCRE2_NOTBOL, PCRE2_NOTEMPTY,
     PCRE2_NOTEMPTY_ATSTART, PCRE2_NOTEOL,
@@ -22,7 +24,7 @@ use crate::exec::ExecMemory;
 /// interpreter.
 pub(crate) const BAIL: i32 = NATIVE_BAIL;
 /// The code of the second scheme needs a longer stack.
-pub(crate) const ROOM: i32 = i32::MIN + 1;
+pub(crate) const ROOM: i32 = NATIVE_ROOM;
 
 /// The words of a backtracking point in the buffer of the frames.
 pub(crate) const REC: usize = 4;
@@ -84,6 +86,9 @@ pub(crate) struct Ctx {
     /// The stack of the second scheme and its end.
     pub stack: usize,
     pub stack_end: usize,
+    /// The place after a code unit that a match must have, up to which a
+    /// try needs no search for one.
+    pub req: usize,
     /// The ready words of the buffer, which the code reads again after
     /// each call of `room`.
     pub cap: usize,
@@ -131,6 +136,7 @@ const _: () = {
         offset_of!(Ctx, last_used),
         offset_of!(Ctx, stack),
         offset_of!(Ctx, stack_end),
+        offset_of!(Ctx, req),
     ];
     let mut k = 0;
     while k < ctx.len() {
@@ -175,6 +181,7 @@ pub(crate) mod off {
     pub const ROOM: i32 = at(offset_of!(Ctx, room));
     pub const STACK: i32 = at(offset_of!(Ctx, stack));
     pub const STACK_END: i32 = at(offset_of!(Ctx, stack_end));
+    pub const REQ: i32 = at(offset_of!(Ctx, req));
 }
 
 /// What the code of the second scheme needs of its caller.
@@ -192,6 +199,9 @@ pub(crate) struct Needs {
     /// Whether the code pushes nothing and reads and writes only the fields
     /// of a `Call`, so that it runs by `quick()`.
     pub stackless: bool,
+    /// Whether the code reads and writes only the fields of a `Call`, so
+    /// that it runs by `quick()` with a stack in them.
+    pub call_only: bool,
 }
 
 /// The native code of a pattern and the data that it reads.
@@ -279,6 +289,7 @@ impl JitCode {
                 attempt: ptr::null_mut(),
                 stack: buf as usize + 8 * at.base,
                 stack_end: buf as usize + 8 * cap.min(most),
+                req: usize::MAX,
             };
             // SAFETY: the memory has the code of such a function, as `new`
             // requires.
@@ -348,10 +359,23 @@ impl Native for JitCode {
             .and_then(|needs| needs.stackless.then_some(needs.depth))
     }
 
+    fn stack_needs(&self) -> Option<StackNeeds> {
+        let needs = self.second.as_ref()?;
+        (needs.call_only && !needs.stackless).then_some(StackNeeds {
+            reserve: needs.reserve,
+            depth: needs.depth,
+            iteration: needs.iteration,
+        })
+    }
+
     fn quick(&self, call: &mut Call<'_>) -> i32 {
-        let Some(needs) = self.second.as_ref().filter(|needs| needs.stackless) else {
+        let Some(needs) = self.second.as_ref().filter(|needs| needs.call_only) else {
             return BAIL;
         };
+        // Code that pushes has the words of a try on its stack.
+        if !needs.stackless && call.stack_words() < needs.reserve {
+            return PCRE2_ERROR_INTERNAL;
+        }
         #[cfg(test)]
         probe::ENTRIES.with(|n| n.set(n.get() + 1));
         // The code tries starts up to the last one without checks of its
@@ -366,8 +390,18 @@ impl Native for JitCode {
         if limit <= u64::from(needs.spare) {
             return BAIL;
         }
+        // Most matches have none of the options that the code looks at.
+        const LOOKED_AT: u32 = PCRE2_NOTBOL
+            | PCRE2_NOTEOL
+            | PCRE2_NOTEMPTY
+            | PCRE2_NOTEMPTY_ATSTART
+            | PCRE2_ENDANCHORED
+            | PCRE2_DOLLAR_ENDONLY;
         let (moptions, poptions) = call.options();
-        let flags = bits(moptions, poptions, call.start() == call.start_offset());
+        let flags = match (moptions | poptions) & LOOKED_AT {
+            0 => 0,
+            _ => bits(moptions, poptions, call.start() == call.start_offset()),
+        };
         call.prepare(
             self.classes.as_ptr().cast(),
             flags,
@@ -377,11 +411,14 @@ impl Native for JitCode {
         // requires.
         let entry: unsafe extern "C" fn(*mut Ctx) -> i32 =
             unsafe { std::mem::transmute(self.mem.addr()) };
-        // SAFETY: code without a stack reads and writes only the fields of
-        // a `Call`, the start of a `Ctx`, as the emitter checked. Their
-        // pointers are those of the slices that made the `Call`, with
-        // their lengths, and of the classes of this code. The starts are
-        // checked above.
+        // SAFETY: the code reads and writes only the fields of a `Call`, the
+        // start of a `Ctx`, as the emitter checked. Their pointers are
+        // those of the slices that made the `Call`, with their lengths, and
+        // of the classes of this code. The starts are checked above. Code
+        // that pushes writes the words from `stack` to `stack_end` too,
+        // which are a part of the slice of the captures that the `Call`
+        // borrows. It has the words of a try there, as checked above, and
+        // compares with the end before it takes more.
         unsafe { entry(call.as_mut_ptr().cast()) }
     }
 
@@ -438,6 +475,7 @@ impl Native for JitCode {
             attempt: ptr::from_mut(at).cast(),
             stack: 0,
             stack_end: 0,
+            req: usize::MAX,
         };
         // SAFETY: the memory has the code of such a function, as `new`
         // requires.

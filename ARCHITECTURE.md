@@ -86,7 +86,7 @@ or a partial match.
 
 | Part | File |
 |---|---|
-| The hook for native code and the short call | crates/pcre2/src/match/native.rs, direct.rs |
+| The hook for native code and the short call | crates/pcre2/src/match/native.rs, direct.rs, direct/lean.rs |
 | The program of a pattern | crates/pcre2/src/match/program.rs |
 | Code for each group of opcodes | crates/pcre2-jit/src/emit/ |
 | Backtracking in the code | crates/pcre2-jit/src/emit/two.rs |

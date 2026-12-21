@@ -336,14 +336,13 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     data: &mut D,
     scan: &mut GlobalSearch,
 ) -> Result<i32, i32> {
-    let re = code.real_code();
     // A plain match with native code takes the direct way, and goes on
     // here when that way gives it back.
     let native = code.native().or(prepared.and_then(|p| p.native));
     if let Some(native) = native {
         if let Some(plan) = native.direct() {
             let way = direct::run(
-                &re,
+                code,
                 native,
                 plan,
                 subject,
@@ -358,6 +357,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             }
         }
     }
+    let re = code.real_code();
     let original_options = options;
     let mut options = options;
     if options & !PUBLIC_MATCH_OPTIONS != 0 {

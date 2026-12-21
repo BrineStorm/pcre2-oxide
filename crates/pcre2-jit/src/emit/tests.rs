@@ -417,6 +417,157 @@ fn code_without_a_stack_matches_as_in_the_interpreter() {
     }
 }
 
+/// Fails when a match of `code` in `data` and one of the interpreter in
+/// `interp` leave other results or buffers. The slots that a match leaves
+/// alone show in the values from before it.
+fn same_data(
+    code: &Code,
+    subject: &[u8],
+    offset: usize,
+    options: u32,
+    mc: &MatchContext,
+    [data, interp]: &mut [MatchData; 2],
+    what: &str,
+) {
+    const STALE: usize = 7777;
+    let mut results =
+        [(&mut *data, options), (interp, options | PCRE2_NO_JIT)].map(|(data, options)| {
+            data.fill_ovector(STALE);
+            let rc = match_pattern(code, subject, offset, options, data, Some(mc));
+            (
+                rc,
+                data.ovector().to_vec(),
+                data.startchar(),
+                data.heapframes_size(),
+            )
+        });
+    if results[0].0 <= 0 {
+        // Only a match tells its start.
+        results[0].2 = results[1].2;
+    }
+    let text = String::from_utf8_lossy(&subject[..subject.len().min(60)]);
+    assert_eq!(
+        results[0],
+        results[1],
+        "{what} on {text:?} of {} at {offset} with {options:#x}",
+        subject.len()
+    );
+}
+
+/// Patterns whose code has a stack, some with a code unit that every match
+/// must have and some that match the empty string.
+const DEEP: &[(&str, u32)] = &[
+    ("(a|b|ab)*c", 0),
+    ("(?:x[a-z])+y", 0),
+    ("(x[a-z]+)+y", 0),
+    ("(?:a|b)*", PCRE2_NO_AUTO_POSSESS),
+    ("(?:(a)|b)+c", 0),
+    ("(?:[xz][a-z]+)+Y", PCRE2_CASELESS),
+    ("(?:a|ab)+$", 0),
+    ("(?:a|ab)*?(?:b|$)", 0),
+];
+
+#[test]
+fn code_with_a_stack_matches_as_in_the_interpreter() {
+    let mut subjects = [
+        &b""[..],
+        b"a",
+        b"abc",
+        b"cab",
+        b"..xaby..",
+        b"xabx",
+        b"..xab",
+    ]
+    .map(<[u8]>::to_vec)
+    .to_vec();
+    subjects.push(b"ab".repeat(12));
+    subjects.push([b"ab".repeat(12), b"c".to_vec()].concat());
+    // The code unit that a match must have at both sides of 16 bytes from
+    // the end, where the wide search stops.
+    for after in [14, 15, 16] {
+        subjects.push([&[b'.'; 20][..], b"xqy", &vec![b'.'; after]].concat());
+    }
+    for &(pattern, compiled) in DEEP {
+        let code = code(pattern.as_bytes(), compiled, 2);
+        assert!(!stackless(&code), "{pattern}");
+        for subject in &subjects {
+            for options in [
+                0,
+                PCRE2_NOTBOL,
+                PCRE2_NOTEOL,
+                PCRE2_NOTEMPTY,
+                PCRE2_NOTEMPTY_ATSTART,
+                PCRE2_ANCHORED,
+                PCRE2_ENDANCHORED,
+            ] {
+                for limit in [0, 1, 2, 3, 10, 10_000_000] {
+                    let mut limits = [MatchContext::new(), MatchContext::new()];
+                    limits[0].set_match_limit(limit);
+                    limits[1].set_depth_limit(limit);
+                    for mc in &limits {
+                        same(&code, subject, 0, options, mc, pattern);
+                        // A small ovector has no room for the captures.
+                        for pairs in 1..=2 {
+                            let mut data = [MatchData::new(pairs), MatchData::new(pairs)];
+                            for offset in [0, subject.len() / 2, subject.len()] {
+                                same_data(&code, subject, offset, options, mc, &mut data, pattern);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_stack_that_runs_out_grows_the_buffer_as_in_the_interpreter() {
+    // One match data for all the subjects, so that a later match meets the
+    // buffer that an earlier one left.
+    for &(pattern, compiled) in DEEP {
+        let code = code(pattern.as_bytes(), compiled, 2);
+        let mut data = [
+            MatchData::from_pattern(&code),
+            MatchData::from_pattern(&code),
+        ];
+        for count in [3, 40, 90, 200, 600, 300, 5] {
+            for unit in [&b"ab"[..], b"xa"] {
+                for end in [&b""[..], b"c", b"y"] {
+                    let subject = [&b".."[..], &unit.repeat(count), end].concat();
+                    let mut mc = MatchContext::new();
+                    mc.set_match_limit(2_000);
+                    same_data(&code, &subject, 0, 0, &mc, &mut data, pattern);
+                    mc.set_heap_limit(30);
+                    same_data(&code, &subject, 0, 0, &mc, &mut data, pattern);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_far_code_unit_is_not_looked_for_as_in_the_interpreter() {
+    // `REQ_CU_MAX` times 1000. A subject of this length is not searched for
+    // the code unit that a match must have, so the first try meets the
+    // limit, and in a shorter one there is no try.
+    const FAR: usize = 5_000_000;
+    let mut mc = MatchContext::new();
+    mc.set_match_limit(2);
+    for pattern in ["x[a-z]+y", "(?:x[a-z])+y"] {
+        let code = code(pattern.as_bytes(), 0, 2);
+        let mut subject = b"xaxaxa".to_vec();
+        let mut data = [
+            MatchData::from_pattern(&code),
+            MatchData::from_pattern(&code),
+        ];
+        for len in [FAR - 1, FAR, FAR + 1] {
+            subject.resize(len, b'.');
+            same_data(&code, &subject, 0, 0, &mc, &mut data, pattern);
+            same_data(&code, &subject, 1, 0, &mc, &mut data, pattern);
+        }
+    }
+}
+
 #[test]
 fn the_starts_after_a_failed_try_match_as_in_the_interpreter() {
     let mc = MatchContext::new();

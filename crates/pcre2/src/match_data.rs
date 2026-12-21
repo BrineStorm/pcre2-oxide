@@ -419,6 +419,7 @@ impl<U: CodeUnit, M: Memory> MatchData<U, M> {
 
     /// The offsets for a caller that may change them, such as a C program
     /// with the pointer of `pcre2_get_ovector_pointer()`.
+    #[inline(always)]
     pub fn ovector_mut(&mut self) -> &mut [usize] {
         let count = 2 * usize::from(self.oveccount);
         &mut self.block.ready_mut()[..count]
@@ -554,6 +555,7 @@ impl<U: CodeUnit, M: Memory> Results<U> for MatchData<U, M> {
                 || self.copied_subject() == Some(subject))
     }
 
+    #[inline(always)]
     fn release_subject(&mut self) {
         match std::mem::replace(&mut self.kept, Kept::No) {
             Kept::No => {}
@@ -603,6 +605,7 @@ impl<U: CodeUnit, M: Memory> Results<U> for MatchData<U, M> {
         self.rightchar = rightchar;
     }
 
+    #[inline(always)]
     fn offsets(&mut self) -> &[Cell<usize>] {
         Cell::from_mut(self.ovector_mut()).as_slice_of_cells()
     }

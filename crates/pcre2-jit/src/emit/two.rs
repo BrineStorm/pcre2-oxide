@@ -50,6 +50,9 @@ struct Two<'p, 'f> {
     start: Variable,
     /// The last start that the failed try rules out.
     skip: Variable,
+    /// The place after the code unit that a match must have, up to which
+    /// a try is known to have one.
+    req: Variable,
     sp: Variable,
     buf: Value,
     stack_end: Value,
@@ -129,10 +132,12 @@ pub(crate) fn second(
     let stack = load(off::STACK);
     let stack_end = load(off::STACK_END);
     let first = load(off::START);
+    let known = load(off::REQ);
     let eptr = b.declare_var(I64);
     let left = b.declare_var(I64);
     let start = b.declare_var(I64);
     let skip = b.declare_var(I64);
+    let req = b.declare_var(I64);
     let sp = b.declare_var(I64);
     let peeks = insts
         .iter()
@@ -184,6 +189,7 @@ pub(crate) fn second(
         left,
         start,
         skip,
+        req,
         sp,
         buf,
         stack_end,
@@ -212,6 +218,7 @@ pub(crate) fn second(
         insts.len() as u32 + 2
     };
     two.set(start, first);
+    two.set(req, known);
     two.set(sp, stack);
     two.tries()?;
     let needs = Needs {
@@ -220,6 +227,7 @@ pub(crate) fn second(
         depth: two.most,
         iteration: two.iteration,
         stackless: !two.pushed && !two.room_used && two.em.reach <= CALL_BYTES,
+        call_only: two.em.reach <= CALL_BYTES,
     };
     two.em.b.seal_all_blocks();
     two.em.b.finalize(isa.frontend_config());
@@ -445,6 +453,7 @@ impl<'p> Two<'p, '_> {
             self.set(lo, s);
             self.set(hi, s);
         }
+        self.required(s);
         // Already less one for the first frame.
         let limit = self.em.ctx_load(off::MATCH_LIMIT);
         self.set(self.left, limit);
@@ -490,6 +499,46 @@ impl<'p> Two<'p, '_> {
             self.ret(ROOM);
         }
         Some(())
+    }
+
+    /// The search for the code unit that every match has after its first
+    /// one, before a try at `s`, as `pcre2_match()` has it before a call of
+    /// `match()`. A try before the place where one was found needs none.
+    /// Without one no later start matches either.
+    fn required(&mut self, s: Value) {
+        let Some((a, b)) = self.em.prog.required() else {
+            return;
+        };
+        let after = i64::from(matches!(self.em.prog.first(), FirstUnits::Unit(..)));
+        let (ok, seek, inside, none) = (self.block(), self.block(), self.block(), self.block());
+        let found = self.with_param();
+        let from = self.add(s, after);
+        let known = self.get(self.req);
+        let have = self.cmp(IntCC::UnsignedLessThan, from, known);
+        self.br(have, ok, seek);
+
+        self.at(seek);
+        let len = self.em.e.len;
+        let before = self.cmp(IntCC::UnsignedLessThan, from, len);
+        self.br(before, inside, none);
+        self.at(inside);
+        let last = self.add(len, -1);
+        let set: Set = std::array::from_fn(|c| c == usize::from(a) || c == usize::from(b));
+        let tail = self.wide_scan(from, last, &ranges(&set), &[], found);
+        self.scan(tail, last, Some(&set), found);
+        self.jump(none);
+
+        self.em.b.set_cold_block(none);
+        self.at(none);
+        self.em.ctx_store(len, off::START);
+        self.ret(NATIVE_NOMATCH);
+
+        self.at(found);
+        let at = self.param(found);
+        let next = self.add(at, 1);
+        self.set(self.req, next);
+        self.jump(ok);
+        self.at(ok);
     }
 
     /// The end of a branch of the pattern.

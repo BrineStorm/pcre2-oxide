@@ -34,6 +34,25 @@ pub const NATIVE_NOMATCH: i32 = super::engine::MATCH_NOMATCH;
 /// takes it from its beginning.
 pub const NATIVE_BAIL: i32 = i32::MIN;
 
+/// The result of tries of code that runs by `Native::quick()` with a stack
+/// and needs a longer one. The start of the try that ran out of it is in
+/// the `Call`, and that try may have set captures.
+pub const NATIVE_ROOM: i32 = i32::MIN + 1;
+
+/// What code that runs by `Native::quick()` with a stack needs of its
+/// caller.
+#[derive(Clone, Copy, Debug)]
+pub struct StackNeeds {
+    /// The words that the stack has to have free at the start of a try.
+    pub reserve: usize,
+    /// The most frames that the interpreter has at once, those of finished
+    /// iterations aside.
+    pub depth: usize,
+    /// The most frames of a finished iteration and the least words that it
+    /// leaves on the stack, for the group with the most frames to a word.
+    pub iteration: (usize, usize),
+}
+
 /// The text, in code units, that the searches of a small pattern look at
 /// before it gets native code that it was promised. Native code costs
 /// about as much time to make as the interpreter takes for this much text,
@@ -104,10 +123,17 @@ pub trait Native: Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSa
         None
     }
 
-    /// The tries of `attempt()` for code that needs no stack, with all
-    /// that they read in `call`. Returns `NATIVE_MATCH` with the end of the
-    /// match and the captures in `call`, `NATIVE_NOMATCH`, `NATIVE_BAIL`,
-    /// or a negative error code.
+    /// What the code needs of its stack, when it has one and runs by
+    /// `quick()` all the same.
+    fn stack_needs(&self) -> Option<StackNeeds> {
+        None
+    }
+
+    /// The tries of `attempt()` for code that `stackless()` or
+    /// `stack_needs()` tells of, with all that they read in `call`. Returns
+    /// `NATIVE_MATCH` with the end of the match and the captures in `call`,
+    /// `NATIVE_NOMATCH`, `NATIVE_BAIL`, `NATIVE_ROOM`, or a negative error
+    /// code.
     fn quick(&self, call: &mut Call<'_>) -> i32 {
         let _ = call;
         NATIVE_BAIL
@@ -120,6 +146,7 @@ pub struct NativeCode {
     skips_runs: bool,
     short_only: bool,
     stackless: Option<usize>,
+    stack: Option<StackNeeds>,
     /// The plan of the direct way, which the pattern gives it.
     direct: Option<Direct>,
     native: Box<dyn Native>,
@@ -133,6 +160,7 @@ impl NativeCode {
             skips_runs: program.skips_runs(),
             short_only: native.short_only(),
             stackless: native.stackless(),
+            stack: native.stack_needs(),
             direct: None,
             native,
         }
@@ -140,7 +168,7 @@ impl NativeCode {
 
     /// Works out the plan of the direct way for the pattern of the code.
     pub(crate) fn plan<U: CodeUnit>(&mut self, re: RealCode<'_, U>) {
-        self.direct = Direct::of(re, self.skips_runs);
+        self.direct = Direct::of(re, self.skips_runs, self.stackless, self.stack);
     }
 
     /// Whether the code turns back where the direct way does not run it.
@@ -161,13 +189,7 @@ impl NativeCode {
         self.native.attempt(at)
     }
 
-    /// The most points of a try of code that runs by `quick()`.
-    #[inline]
-    pub(crate) fn stackless(&self) -> Option<usize> {
-        self.stackless
-    }
-
-    /// Tries of code that needs no stack.
+    /// Tries of code that runs by `Native::quick()`.
     #[inline]
     pub(crate) fn quick(&self, call: &mut Call<'_>) -> i32 {
         self.native.quick(call)
@@ -199,7 +221,7 @@ impl Program {
     /// the direct way. Only there runs code that turns back to the
     /// interpreter, the code of the second scheme.
     pub fn takes_direct_way(&self, re: RealCode<'_, u8>) -> bool {
-        Direct::of(re, self.skips_runs()).is_some()
+        Direct::of(re, self.skips_runs(), None, None).is_some()
     }
 }
 
@@ -290,12 +312,16 @@ pub struct Call<'a> {
     last_used: usize,
     stack: usize,
     stack_end: usize,
+    /// The place after a code unit that a match must have, up to which
+    /// the code knows that a try has one. Zero lets the code look for it,
+    /// and `usize::MAX` tells that the caller did.
+    req: usize,
     life: std::marker::PhantomData<&'a mut [Word]>,
 }
 
 /// The offsets of the fields of `Call`, for the code generator to check
 /// against its own structure.
-pub const CALL_FIELDS: [usize; 18] = {
+pub const CALL_FIELDS: [usize; 19] = {
     use std::mem::offset_of;
     type C = Call<'static>;
     [
@@ -317,6 +343,7 @@ pub const CALL_FIELDS: [usize; 18] = {
         offset_of!(C, last_used),
         offset_of!(C, stack),
         offset_of!(C, stack_end),
+        offset_of!(C, req),
     ]
 };
 
@@ -347,8 +374,39 @@ impl<'a> Call<'a> {
             last_used: start_offset,
             stack: 0,
             stack_end: 0,
+            req: usize::MAX,
             life: std::marker::PhantomData,
         }
+    }
+
+    /// The call for a match in `subject` of code with a stack. The
+    /// captures are the first `base` of `words`, and the stack is the
+    /// words after them up to `top`.
+    pub(crate) fn with_stack(
+        subject: &'a [u8],
+        start_offset: usize,
+        tables: &'a [u8; TABLES_LENGTH],
+        words: &'a mut [Word],
+        base: usize,
+        top: usize,
+    ) -> Option<Call<'a>> {
+        if base > top || top > words.len() {
+            return None;
+        }
+        let buf = words.as_mut_ptr();
+        let mut call = Call::new(subject, start_offset, tables, &mut []);
+        call.buf = buf;
+        call.base = base;
+        let at = buf.expose_provenance();
+        call.stack = at + WORD_BYTES * base;
+        call.stack_end = at + WORD_BYTES * top;
+        Some(call)
+    }
+
+    /// The words of the stack.
+    #[inline]
+    pub fn stack_words(&self) -> usize {
+        (self.stack_end - self.stack) / WORD_BYTES
     }
 
     /// Sets the starts of the next tries, the options of the match and of
@@ -365,6 +423,21 @@ impl<'a> Call<'a> {
         self.last_start = last_start;
         self.flags = u64::from(options.0) | u64::from(options.1) << 32;
         self.match_limit = u64::from(limit);
+        self.req = usize::MAX;
+    }
+
+    /// Lets the code look for the code unit that a match must have, which
+    /// the caller did not look for.
+    #[inline]
+    pub(crate) fn seek_required(&mut self) {
+        self.req = 0;
+    }
+
+    /// Lets the code look for the code unit that a match must have after
+    /// the one at `found`, which the caller found.
+    #[inline]
+    pub(crate) fn seek_required_after(&mut self, found: usize) {
+        self.req = found + 1;
     }
 
     /// The end of the match, and the earliest and the furthest positions
