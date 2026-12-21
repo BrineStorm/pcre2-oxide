@@ -150,7 +150,7 @@ mod tests {
     fn a_covered_pattern_agrees_and_another_one_is_left_out() {
         let mut subjects = Subjects::default();
         for (pattern, native) in [
-            (r"(a|b)+?c\b", true),
+            (r"(a|b)+?c\b", crate::NATIVE),
             (r"(a)\1", false),
             ("(*NO_JIT)a", false),
         ] {

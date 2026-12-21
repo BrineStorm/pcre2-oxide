@@ -264,6 +264,20 @@ fn native(_re: RealCode<'_, u8>, _program: &Program) -> Result<NativeCode, JitEr
     Err(JitError::Unsupported)
 }
 
+/// Whether this target has native code. Elsewhere a pattern that is
+/// promised native code stays on the interpreter.
+#[cfg(test)]
+const NATIVE: bool = cfg!(any(
+    all(
+        target_arch = "x86_64",
+        any(windows, target_os = "linux", target_os = "macos")
+    ),
+    all(
+        target_arch = "aarch64",
+        any(target_os = "linux", target_os = "macos")
+    )
+));
+
 /// Whether the text that native code says a match looked at lies inside
 /// the text that the interpreter looked at.
 #[cfg(any(test, feature = "fuzzing"))]
@@ -321,10 +335,10 @@ mod tests {
         let start = 2;
         let len = subject.len() - start;
         for k in 0..HOT / len + 3 {
-            assert_eq!(re.is_jit(), k * len >= HOT, "search {k}");
+            assert_eq!(re.is_jit(), NATIVE && k * len >= HOT, "search {k}");
             assert_eq!(found(&re, &subject, start), found(&plain, &subject, start));
         }
-        assert!(clone.is_jit());
+        assert_eq!(clone.is_jit(), NATIVE);
         assert!(!plain.is_jit());
     }
 
@@ -334,7 +348,7 @@ mod tests {
         re.jit_when_hot().unwrap();
         let subject = [b"ab ".to_vec(), vec![b' '; 2 * HOT]].concat();
         for k in 0..HOT / 2 + 2 {
-            assert_eq!(re.is_jit(), k * 2 >= HOT, "search {k}");
+            assert_eq!(re.is_jit(), NATIVE && k * 2 >= HOT, "search {k}");
             assert_eq!(found(&re, &subject, 0), Some(0..2));
         }
     }
@@ -352,7 +366,11 @@ mod tests {
         re.jit_when_hot().unwrap();
         let subject = vec![b'w'; 4096];
         for k in 0..limit / subject.len() + 2 {
-            assert_eq!(re.is_jit(), k * subject.len() >= limit, "search {k}");
+            assert_eq!(
+                re.is_jit(),
+                NATIVE && k * subject.len() >= limit,
+                "search {k}"
+            );
             assert_eq!(found(&re, &subject, 0), None);
         }
     }
@@ -362,7 +380,7 @@ mod tests {
         let re = Regex::new(r"(a)(b)").unwrap();
         re.jit_when_hot().unwrap();
         for k in 0..HOT / 3 + 2 {
-            assert_eq!(re.is_jit(), k * 3 >= HOT, "search {k}");
+            assert_eq!(re.is_jit(), NATIVE && k * 3 >= HOT, "search {k}");
             assert_eq!(found(&re, b"xab", 0), Some(1..3));
         }
     }
@@ -381,7 +399,7 @@ mod tests {
                 });
             }
         });
-        assert!(re.is_jit());
+        assert_eq!(re.is_jit(), NATIVE);
     }
 
     #[test]
@@ -406,7 +424,7 @@ mod tests {
             for _ in 0..2 * HOT / subject.len() {
                 re.find(&subject).unwrap();
             }
-            assert!(re.is_jit(), "{pattern}");
+            assert_eq!(re.is_jit(), NATIVE, "{pattern}");
         }
     }
 
