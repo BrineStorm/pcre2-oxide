@@ -13,7 +13,7 @@ best() { python3 - "$@" <<'PY'
 import subprocess, sys, time
 t = []
 for _ in range(5):
-    a = time.perf_counter(); subprocess.run(sys.argv[1:], stdout=subprocess.DEVNULL); t.append(time.perf_counter() - a)
+    a = time.perf_counter(); subprocess.run(sys.argv[1:], stdout=open("out.txt", "wb")); t.append(time.perf_counter() - a)
 print(f"{min(t)*1000:.1f}", end="")
 PY
 }
@@ -36,3 +36,7 @@ done <<'CASES'
 -cP '[[:alpha:]]+ in 7'
 -c 'NON[0-9]EXISTENT'
 CASES
+
+# A search that ends at the match limit.
+printf '%s\n' "$(printf 'm%.0s' $(seq 45))n" > limit.log
+for g in "$@"; do echo "limit $(best "$g" -P '((m+)*)+$' limit.log) ms"; done 2>/dev/null

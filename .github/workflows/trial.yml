@@ -37,6 +37,7 @@ jobs:
           GNU_GREP_DIR=../gnu.grep ./util/run-gnu-testsuite.sh --json-output ../base.json > ../base-gnu.txt 2>&1 || true
           git apply ../port/trial/matcher.patch
           cargo add --path ../port/crates/pcre2
+          printf '\n[profile.dev.package.pcre2-oxide]\nopt-level = 3\n' >> Cargo.toml
           cargo build --release && cp target/release/grep ../bin/trial/grep
           cargo clippy --all-targets -- -D warnings
           ls -l ../bin/*/grep
