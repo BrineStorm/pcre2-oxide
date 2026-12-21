@@ -1,0 +1,58 @@
+name: Trial
+
+on:
+  push:
+    branches: [grep-trial]
+
+permissions:
+  contents: read
+
+env:
+  GREP_COMMIT: 657f22c8dd41fb1b3c7d385630640bbed7745d78
+
+jobs:
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88
+      - run: cargo check -p pcre2-oxide --lib --ignore-rust-version
+
+  grep:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: port }
+      - uses: actions/checkout@v4
+        with: { repository: uutils/grep, ref: "${{ env.GREP_COMMIT }}", path: grep }
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -yq valgrind grep
+      - name: Build both
+        run: |
+          mkdir -p bin/base bin/trial gnu.grep
+          (cd gnu.grep && bash ../grep/util/fetch-gnu.sh)
+          cd grep
+          cargo build --release && cp target/release/grep ../bin/base/grep
+          cargo test --no-fail-fast 2>&1 | grep -E "^test result|FAILED|failed" > ../base-tests.txt || true
+          GNU_GREP_DIR=../gnu.grep ./util/run-gnu-testsuite.sh --json-output ../base.json > ../base-gnu.txt 2>&1 || true
+          git apply ../port/trial/matcher.patch
+          cargo add --path ../port/crates/pcre2
+          cargo build --release && cp target/release/grep ../bin/trial/grep
+          cargo clippy --all-targets -- -D warnings
+          ls -l ../bin/*/grep
+      - name: Tests
+        run: |
+          cd grep
+          cargo test --no-fail-fast 2>&1 | tee ../trial-tests-full.txt | grep -E "^test result|FAILED|failed" > ../trial-tests.txt || true
+          GNU_GREP_DIR=../gnu.grep ./util/run-gnu-testsuite.sh --json-output ../trial.json > ../trial-gnu.txt 2>&1 || true
+          cd ..
+          echo "== base"; cat base-tests.txt; tail -6 base-gnu.txt
+          echo "== trial"; cat trial-tests.txt; tail -6 trial-gnu.txt
+          grep -A12 "^---- " trial-tests-full.txt | head -80 || true
+          diff base-gnu.txt trial-gnu.txt || true
+      - name: Probes
+        run: |
+          G=$(command -v grep); "$G" --version | head -1; "$G" --version | tail -3
+          python3 port/trial/probe.py gnu="$G" base="$PWD/bin/base/grep" trial="$PWD/bin/trial/grep"
+      - name: Speed
+        run: bash port/trial/speed.sh "$(command -v grep)" "$PWD/bin/base/grep" "$PWD/bin/trial/grep"

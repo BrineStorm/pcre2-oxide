@@ -1,0 +1,146 @@
+diff --git a/src/matcher.rs b/src/matcher.rs
+index b574939..3f593d6 100644
+--- a/src/matcher.rs
++++ b/src/matcher.rs
+@@ -11,6 +11,10 @@ use onig_sys::{
+     ONIGERR_RETRY_LIMIT_IN_MATCH_OVER, OnigEncCtype_ONIGENC_CTYPE_WORD, OnigEncoding,
+     OnigEncodingASCII, OnigEncodingUTF8,
+ };
++use pcre2_oxide::raw::{
++    PCRE2_CASELESS, PCRE2_DOLLAR_ENDONLY, PCRE2_ERROR_MATCHLIMIT, PCRE2_EXTRA_ASCII_BSD,
++    PCRE2_EXTRA_MATCH_LINE, PCRE2_MATCH_INVALID_UTF, PCRE2_UCP, PCRE2_UTF,
++};
+ use std::io;
+ use std::ptr::{null, null_mut};
+ use std::sync::Mutex;
+@@ -56,10 +60,9 @@ impl<'a> Matcher<'a> {
+             .into_iter()
+             .find_map(|name| std::env::var_os(name).filter(|value| !value.is_empty()));
+         let byte_locale = locale.is_some_and(|value| value == "C" || value == "POSIX");
+-        let encoding = regex_encoding(byte_locale);
+         let mut patterns = Vec::with_capacity(config.patterns.len());
+         for raw in config.patterns {
+-            patterns.push(CompiledPattern::compile(raw, config, encoding)?);
++            patterns.push(CompiledPattern::compile(raw, config, byte_locale)?);
+         }
+ 
+         // If we can reduce the whole pattern set to literal needles, keep a
+@@ -99,16 +102,19 @@ impl<'a> Matcher<'a> {
+         let mut any_seen = false;
+         let mut any_selected = false;
+         let mut positions = Vec::new();
++        // The Perl engine applies `-x` and `-w` itself, so that it can backtrack
++        // into another match.
++        let filter = self.config.regex_mode != RegexMode::Perl;
+         let mut iter = MatchIter::new(&self.patterns, line, self.byte_locale)
+             .map_err(|e| self.to_io_error(e))?;
+         while let Some((start, end)) = iter.next_match().map_err(|e| self.to_io_error(e))? {
+             any_seen = true;
+             // Drop matches that don't span the whole line if `-x` was requested.
+-            if self.config.line_regexp && !(start == 0 && end == line.len()) {
++            if filter && self.config.line_regexp && !(start == 0 && end == line.len()) {
+                 continue;
+             }
+             // Drop matches that aren't word matches if `-w` was requested.
+-            if self.config.word_regexp && !self.is_word_match(line, start, end) {
++            if filter && self.config.word_regexp && !self.is_word_match(line, start, end) {
+                 continue;
+             }
+             any_selected = true;
+@@ -343,7 +349,86 @@ fn plain_literal(pattern: &str, ignore_case: bool, mode: RegexMode) -> Option<Ve
+     plain.then(|| pattern.as_bytes().to_vec())
+ }
+ 
+-struct CompiledPattern {
++enum CompiledPattern {
++    Posix(PosixPattern),
++    Perl(pcre2_oxide::Regex),
++}
++
++impl CompiledPattern {
++    fn compile(pattern: &str, config: &Config, byte_locale: bool) -> UResult<Self> {
++        if config.regex_mode == RegexMode::Perl {
++            compile_perl(pattern, config, byte_locale).map(Self::Perl)
++        } else {
++            PosixPattern::compile(pattern, config, regex_encoding(byte_locale)).map(Self::Posix)
++        }
++    }
++
++    /// Find the leftmost match starting at or after `offset`.
++    fn search_leftmost(
++        &self,
++        line: &[u8],
++        offset: usize,
++    ) -> Result<Option<(usize, usize)>, MatchError> {
++        match self {
++            Self::Posix(p) => p.search_leftmost(line, offset),
++            Self::Perl(p) => Ok(p.find_at(line, offset)?.map(|m| (m.start(), m.end()))),
++        }
++    }
++
++    /// The end of the longest match at `start`. `None` with `-P`, where the
++    /// first match counts.
++    fn longest_end_at(&self, line: &[u8], start: usize) -> Result<Option<usize>, MatchError> {
++        match self {
++            Self::Posix(p) => p.longest_end_at(line, start),
++            Self::Perl(_) => Ok(None),
++        }
++    }
++
++    /// True if any match exists in `line` (including zero-length).
++    fn is_match(&self, line: &[u8]) -> Result<bool, MatchError> {
++        match self {
++            Self::Posix(p) => p.is_match(line),
++            Self::Perl(p) => Ok(p.is_match(line)?),
++        }
++    }
++}
++
++impl From<pcre2_oxide::Error> for MatchError {
++    fn from(err: pcre2_oxide::Error) -> Self {
++        if err.code() == PCRE2_ERROR_MATCHLIMIT {
++            Self::RetryLimit
++        } else {
++            Self::Other(err.message().to_string())
++        }
++    }
++}
++
++fn compile_perl(pattern: &str, config: &Config, byte_locale: bool) -> UResult<pcre2_oxide::Regex> {
++    // Only the end of a record is an end for `$`, also with `-z`.
++    let mut options = PCRE2_DOLLAR_ENDONLY;
++    let mut extra = 0;
++    if !byte_locale {
++        options |= PCRE2_UTF | PCRE2_UCP | PCRE2_MATCH_INVALID_UTF;
++        // `\d` matches the ASCII digits only.
++        extra |= PCRE2_EXTRA_ASCII_BSD;
++    }
++    if config.ignore_case {
++        options |= PCRE2_CASELESS;
++    }
++    let mut wrapped = None;
++    if config.line_regexp {
++        extra |= PCRE2_EXTRA_MATCH_LINE;
++    } else if config.word_regexp {
++        wrapped = Some(format!(r"(?<!\w)(?:{pattern})(?!\w)"));
++    }
++    pcre2_oxide::RegexBuilder::new()
++        .options(options)
++        .extra_options(extra)
++        .build(wrapped.as_deref().unwrap_or(pattern))
++        .map_err(|err| USimpleError::new(2, err.message().to_string()))
++}
++
++struct PosixPattern {
+     /// Default semantics. It's decently fast and used for searching.
+     leftmost: OnigRegex,
+     /// Compiled with `FIND_LONGEST`. If used for a search, it'll search the
+@@ -352,7 +437,7 @@ struct CompiledPattern {
+     longest_anchored: OnigRegex,
+ }
+ 
+-impl CompiledPattern {
++impl PosixPattern {
+     fn compile(pattern: &str, config: &Config, encoding: OnigEncoding) -> UResult<Self> {
+         let mut syntax = *match config.regex_mode {
+             RegexMode::Fixed => Syntax::asis(),
