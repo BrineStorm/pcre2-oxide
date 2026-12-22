@@ -61,6 +61,46 @@ fn find_byte(bytes: &[u8], a: u8, b: u8) -> Option<usize> {
         .map(|found| offset + found)
 }
 
+/// The first place of a text of bytes in the units. The text is not empty.
+/// Blocks of places are tested for its first and its last byte at once, and
+/// the places that pass for all of it.
+#[inline(never)]
+pub(crate) fn find_text<U: CodeUnit>(units: &[U], text: &[u8]) -> Option<usize> {
+    let (Some(&first), Some(&last)) = (text.first(), text.last()) else {
+        return Some(0);
+    };
+    let Some(bytes) = U::as_bytes(units) else {
+        return units.windows(text.len()).position(|window| {
+            let mut pairs = window.iter().zip(text);
+            pairs.all(|(unit, &byte)| unit.to_u32() == u32::from(byte))
+        });
+    };
+    let lasts = bytes.get(text.len() - 1..)?;
+    let firsts = &bytes[..lasts.len()];
+    let whole = |place: usize| bytes[place..].starts_with(text);
+    let mut offset = 0;
+    let blocks = firsts.as_chunks::<32>().0.iter();
+    for (block, ends) in blocks.zip(lasts.as_chunks::<32>().0) {
+        let mut hits = 0u32;
+        for (bit, (&a, &b)) in block.iter().zip(ends).enumerate() {
+            hits |= u32::from((a == first) & (b == last)) << bit;
+        }
+        while hits != 0 {
+            let place = offset + hits.trailing_zeros() as usize;
+            if whole(place) {
+                return Some(place);
+            }
+            hits &= hits - 1;
+        }
+        offset += 32;
+    }
+    let rest = firsts[offset..].iter().zip(&lasts[offset..]);
+    rest.enumerate()
+        .filter(|&(_, (&a, &b))| a == first && b == last)
+        .map(|(place, _)| offset + place)
+        .find(|&place| whole(place))
+}
+
 /// The units that a search in a map looks at one by one before it goes on
 /// by blocks, which takes the ranges of the map first.
 const MAP_UNITS_FIRST: usize = 32;
@@ -195,6 +235,29 @@ mod tests {
         let wide: Vec<u16> = vec![1, 2, 0x100, 3];
         assert_eq!(find_unit(&wide, 0x100, 0x100), Some(2));
         assert_eq!(find_unit(&wide, 7, 3), Some(3));
+    }
+
+    #[test]
+    fn finds_a_text_at_each_place() {
+        // The fill has parts of the texts, so that places pass the first
+        // test and fail the second one.
+        for text in [&b"ms"[..], b"aXa", b"m", b"reset at 12:00:0"] {
+            for length in 0..100 {
+                for place in 0..=length {
+                    let mut units: Vec<u8> =
+                        b"aYamrs".iter().copied().cycle().take(place).collect();
+                    units.extend(text);
+                    units.resize(length + text.len(), b's');
+                    let expected = units.windows(text.len()).position(|part| part == text);
+                    assert_eq!(find_text(&units, text), expected);
+                    let wide: Vec<u16> = units.iter().map(|&byte| byte.into()).collect();
+                    assert_eq!(find_text(&wide, text), expected);
+                    let cut = &units[..place + text.len() - 1];
+                    let expected = cut.windows(text.len()).position(|part| part == text);
+                    assert_eq!(find_text(cut, text), expected);
+                }
+            }
+        }
     }
 
     fn map_of(test: impl Fn(u8) -> bool) -> [u8; 32] {

@@ -12,6 +12,7 @@ mod groups;
 mod hot;
 mod leads;
 pub(crate) mod native;
+pub(crate) mod needle;
 use self::native::NativeCode;
 pub(crate) mod program;
 pub(crate) mod property;
@@ -41,6 +42,7 @@ use failures::Failures;
 use frame::unset_captures;
 use hot::{first_look, FirstLook};
 use leads::Advance;
+use needle::Seek;
 use program::FirstUnits;
 use work::{Tally, Work};
 
@@ -662,6 +664,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     }
     let mut req_cu_ptr = None;
     let mut advance = Advance::new(&re);
+    let mut seek = Seek::new(code.needle(), start_match, !plain);
     let mut start_partial;
     let mut match_partial;
     let mut rc;
@@ -719,6 +722,24 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
                         scan.over = anchored && start_match < end_subject;
                         rc = MATCH_NOMATCH;
                         break;
+                    }
+                }
+                // The start has come to where the text that every match has
+                // is looked for.
+                if start_match >= seek.until {
+                    let from = start_match;
+                    let uses_text = native.is_none() && stream.is_none() && !firstline;
+                    let place = code.needle();
+                    match seek.next_start(&mut matcher, &at, place, from, uses_text) {
+                        Some(next) if next == from => {}
+                        Some(next) if !anchored => {
+                            start_match = next;
+                            continue;
+                        }
+                        _ => {
+                            rc = MATCH_NOMATCH;
+                            break;
+                        }
                     }
                 }
                 if partial == 0 && !units.may_match(&at, start_match, anchored, &mut req_cu_ptr) {
@@ -817,14 +838,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
 
             // A start after CR goes past the LF of a CRLF, unless the pattern
             // has an explicit CR or LF.
-            let nl = matcher.mb.newline;
-            if start_match > origin
-                && subject[start_match - 1].to_u32() == 0x0d
-                && start_match < end_subject
-                && subject[start_match].to_u32() == 0x0a
-                && re.flags & PCRE2_HASCRORLF == 0
-                && nl.may_be_crlf()
-            {
+            if start_match > origin && at.inside_crlf(start_match) {
                 start_match += 1;
             }
             matcher.mb.mark = None;
@@ -860,6 +874,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
                     }
                 }
                 matcher.mb.end_subject = end_subject;
+                seek.restart(start_match);
                 continue 'fragments;
             }
         }
@@ -937,6 +952,20 @@ pub(crate) struct StartSubject<'a, U: CodeUnit = u8> {
     /// The kind of partial match, as in `MatchBlock`.
     pub partial: u16,
     pub newline: Newline,
+}
+
+impl<U: CodeUnit> StartSubject<'_, U> {
+    /// Whether a place after the first one is between the CR and the LF of
+    /// a CRLF that counts as one newline for a pattern without an explicit
+    /// CR or LF.
+    #[inline(always)]
+    fn inside_crlf(&self, place: usize) -> bool {
+        self.subject[place - 1].to_u32() == 0x0d
+            && place < self.end_subject
+            && self.subject[place].to_u32() == 0x0a
+            && self.re.flags & PCRE2_HASCRORLF == 0
+            && self.newline.may_be_crlf()
+    }
 }
 
 /// The place of the first newline from `at` on, or the end of the subject.
