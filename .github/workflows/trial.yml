@@ -31,7 +31,7 @@ jobs:
           (cd gnu.grep && bash ../grep/util/fetch-gnu.sh)
           cd grep
           case ${{ matrix.engine }} in
-            pcre2) git apply ../port/trial/matcher.patch; cargo add pcre2-oxide --git https://github.com/BrineStorm/pcre2-oxide --rev efd314d206b108e10628ff2f7455302cc0ad952c
+            pcre2) git apply ../port/trial/matcher.patch; cargo add pcre2-oxide --git https://github.com/BrineStorm/pcre2-oxide --rev fe35a5826047ade65476b73c7f6d9356743012ec
               printf '\n[profile.dev.package.pcre2-oxide]\nopt-level = 3\n' >> Cargo.toml ;;
             fancy) git apply ../port/trial/fancy.patch; cargo add fancy-regex@=0.22.0 ;;
           esac
