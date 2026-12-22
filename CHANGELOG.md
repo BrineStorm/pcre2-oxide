@@ -1,15 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.1.5
 
 - `Regex::split` and `Regex::splitn` give the parts of a subject between the matches
 - `Regex::replace_with` and `Regex::replace_all_with` take the replacement from a function
-- `Regex::from_bytes` and `RegexBuilder::build_bytes` compile patterns that are no UTF-8
+- `Regex::from_bytes` and `RegexBuilder::build_bytes` compile patterns that are no UTF-8, and
+  `Regex::as_bytes` gives them back
+- `Regex::searcher` searches a long UTF-8 subject from many offsets and checks it only once
 - `Regex::work` measures a search in the units of `RegexBuilder::work_limit`
 - `Regex::find_reader` searches a file that is larger than memory, and `Regex::stream` a text
   that comes in parts
 - `RegexBuilder::failure_memory` lets patterns such as `(?:a|a)+b` fail in time that no longer
   doubles with each character
+- `pcre2-oxide` needs Rust 1.88 or newer, down from 1.97
 - The C interface and `pcre2grep` run on 32-bit and on big-endian targets
 - Serialized patterns from `raw` work on machines of either byte order
 - A search for a class such as `[0-9]{4}` passes text without it in blocks of 32 bytes

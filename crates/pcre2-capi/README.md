@@ -14,7 +14,7 @@ It exports the same symbols as the `pcre2-sys` crate, so the two cannot link int
 binary. The package has no `pcre2.h`, and C code takes the header of PCRE2 10.50.
 
 The port has no JIT. `pcre2_jit_compile()` gives the error of a build of PCRE2 without JIT.
-This is the only crate of the port with `unsafe` code, and every exported function trusts
-the pointers of the caller as `pcre2.h` describes them.
+This crate has `unsafe` code, because every exported function trusts the pointers of the
+caller as `pcre2.h` describes them.
 
 Licensed under the BSD licence of PCRE2 with its exception for binaries, see `LICENCE.md`.
