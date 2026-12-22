@@ -37,6 +37,11 @@ done <<'CASES'
 -c 'NON[0-9]EXISTENT'
 CASES
 
+# One long line with many matches. The time has to double with the line.
+for n in 25000 50000 100000; do
+  python3 -c "print('\u00e9ab cd ' * $n)" > long.log
+  for g in "$@"; do echo "long $n $(best "$g" -oP '\w+' long.log) ms"; done
+done
 # A search that ends at the match limit.
 printf '%s\n' "$(printf 'm%.0s' $(seq 45))n" > limit.log
 for g in "$@"; do echo "limit $(best "$g" -P '((m+)*)+$' limit.log) ms"; done 2>/dev/null

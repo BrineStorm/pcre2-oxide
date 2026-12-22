@@ -17,7 +17,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.88
-      - run: cargo check -p pcre2-oxide --lib --ignore-rust-version
+      - run: cargo check --locked -p pcre2-oxide --all-targets
+      - run: cargo test --locked -p pcre2-oxide --lib
 
   grep:
     runs-on: ubuntu-26.04

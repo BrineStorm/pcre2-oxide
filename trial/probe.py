@@ -88,6 +88,8 @@ CASES = [  # (arguments, input)
     ([P, "-a", r"(?<=a)b"], b"\xffab\n"), ([P, "-a", "-x", "a"], b"a\xff\na\n"),
     ([P, "-a", "-w", "a"], b"a\xff\nba\n"), ([P, "-a", "-o", "é"], b"\xc3\xc3\xa9\n"),
     ([P, "b"], b"a\xffb\n"),
+    ([P, "-a", ".*$"], b"caf\xe9\n"), ([P, "-a", "x|$"], b"caf\xe9\n"),
+    ([P, "-a", r"\z"], b"caf\xe9\n"), ([P, "-a", r"\s*$"], b"caf\xe9\n"),
     # Records that end with a NUL.
     ([P, "-z", "-o", "a.b"], b"a\nb\0a.b\0"), ([P, "-z", "^b"], b"a\nb\0"),
     ([P, "-z", "a$"], b"a\nb\0"), ([P, "-z", "b$"], b"a\nb\n\0"),
