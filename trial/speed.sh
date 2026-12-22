@@ -1,5 +1,5 @@
 #!/bin/bash
-# speed.sh GNU BASE TRIAL: seconds of the best of five runs, and instructions.
+# speed.sh GNU BASE PCRE2 FANCY: seconds of the best of five runs, and instructions.
 export LC_ALL=C.UTF-8
 python3 - > app.log <<'PY'
 for i in range(80000):
@@ -18,10 +18,10 @@ print(f"{min(t)*1000:.1f}", end="")
 PY
 }
 count() { valgrind --tool=callgrind --callgrind-out-file=/dev/null "$@" 2>&1 >/dev/null | awk '/Collected/ {printf "%.1f", $4/1e6}'; }
-echo "| case | ms gnu | ms base | ms trial | Minstr base | Minstr trial |"; echo "|---|---|---|---|---|---|"
+echo "| case | ms gnu | ms base | ms pcre2 | ms fancy | Minstr base | Minstr pcre2 | Minstr fancy |"; echo "|---|---|---|---|---|---|---|---|"
 while IFS= read -r line; do
   eval "a=($line)"
-  echo "| \`${line//|/\\|}\` | $(best $1 "${a[@]}" app.log) | $(best $2 "${a[@]}" app.log) | $(best $3 "${a[@]}" app.log) | $(count $2 "${a[@]}" small.log) | $(count $3 "${a[@]}" small.log) |"
+  echo "| \`${line//|/\\|}\` | $(best $1 "${a[@]}" app.log) | $(best $2 "${a[@]}" app.log) | $(best $3 "${a[@]}" app.log) | $(best $4 "${a[@]}" app.log) | $(count $2 "${a[@]}" small.log) | $(count $3 "${a[@]}" small.log) | $(count $4 "${a[@]}" small.log) |"
 done <<'CASES'
 -cP 'NON[0-9]EXISTENT'
 -cP '\d+ms'
