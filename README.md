@@ -8,7 +8,7 @@
 [![docs.rs](https://img.shields.io/docsrs/pcre2-oxide?logo=docsdotrs)](https://docs.rs/pcre2-oxide)
 [![CI](https://github.com/BrineStorm/pcre2-oxide/actions/workflows/ci.yml/badge.svg)](https://github.com/BrineStorm/pcre2-oxide/actions/workflows/ci.yml)
 [![PCRE2 10.50](https://img.shields.io/badge/PCRE2-10.50-informational)](https://github.com/PCRE2Project/pcre2/releases/tag/pcre2-10.50)
-[![Rust 1.97+](https://img.shields.io/badge/rust-1.97%2B-orange?logo=rust)](https://blog.rust-lang.org/)
+[![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange?logo=rust)](https://blog.rust-lang.org/)
 [![Licence](https://img.shields.io/badge/licence-BSD--3--Clause%20WITH%20PCRE2--exception-blue)](LICENCE.md)
 
 Every test file of PCRE2 10.50 passes in 8, 16 and 32 bits · Same bytecode and serialized data as the C library · 0.74× the time of the C library without its JIT

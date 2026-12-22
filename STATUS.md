@@ -33,9 +33,10 @@ those of a build for Windows, and the sizes of match contexts there are those of
 - `match/leads.rs` passes the rest of a run, also of a Unicode property, after a failed try, which the original does not do.
   `pcre2_dfa_match` tries each start, because its match limit counts over all of them.
 - The core crate is `pcre2-oxide`. The interface of the C library is in its module `raw`,
-  and the workspace needs Rust 1.97 or newer. `Error` gives the number, the offset and the
+  and it needs Rust 1.88 or newer, the other crates 1.97. `Error` gives the number, the offset and the
   message of the original, with `Display` and `std::error::Error`. `Regex` and `RegexBuilder`
-  compile with options and limits, find the first match from any offset and give its groups
+  compile with options and limits, find the first match from any offset, also many times in one subject with
+  `Regex::searcher`, and give its groups
   by number and by name. `RegexBuilder::callout` sets a callout function for all searches of
   the pattern. `RegexBuilder::timeout`, `RegexBuilder::work_limit` and `Regex::until` end a
   long search. `RegexBuilder::failure_memory` remembers failed places, see `match/failures.rs`.
@@ -57,7 +58,7 @@ those of a build for Windows, and the sizes of match contexts there are those of
 - `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and `pcre2-oxide-sys-cdylib` 0.1.4
   are packaged. The tests that read the original and its corpora do nothing in an
   unpacked package. `pcre2grep` and `pcre2test` stay out of crates.io.
-- CI runs fmt, clippy, the tests on Linux and Windows, a build with Rust 1.97, Miri for the C
+- CI runs fmt, clippy, the tests on Linux and Windows, a build with Rust 1.97 and one of the core with 1.88, Miri for the C
   interface and `cargo package`. On Linux with the French locale `testinput3` passes in full.
 - The workspace runs on 32-bit and on big-endian targets, and the core, the compat crate and
   `pcre2test` run on wasm. On `i686-unknown-linux-musl` and `wasm32-wasip1` every test file
@@ -211,8 +212,8 @@ check the fixes.
 
 - With `PCRE2_MATCH_INVALID_UTF` a single search checks the subject from its start offset
   to the end, as the original does without JIT. The iterators, `replace_all` and
-  `pcre2_substitute()` keep the check over their matches, while a loop of `find_at` calls
-  on one subject checks it again at each call.
+  `pcre2_substitute()` keep the check over their matches, and so does `Regex::searcher` for
+  a loop with offsets of its own. A loop of `Regex::find_at` calls checks it at each call.
 - The frames of a match keep the layout of the 64-bit original on every target. On a
   32-bit target a frame and the counts of the heap limit are larger than in the 32-bit
   original, and the tests of memory sizes run on 64-bit targets alone. The C interface reports

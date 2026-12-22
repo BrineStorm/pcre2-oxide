@@ -7,6 +7,7 @@ mod error;
 mod iter;
 mod pool;
 mod replace;
+mod searcher;
 mod split;
 mod stop;
 mod stream;
@@ -24,6 +25,7 @@ pub use builder::RegexBuilder;
 pub use captures::{CaptureLocations, CaptureNames, Captures};
 pub use error::{Error, ErrorKind};
 pub use iter::{CaptureMatches, Matches};
+pub use searcher::Searcher;
 pub use split::{Split, SplitN};
 pub use stop::{Stop, Until};
 pub use stream::{Stream, StreamMatch, StreamReader};
@@ -227,6 +229,28 @@ impl Regex {
     /// the end of the subject gives the error `PCRE2_ERROR_BADOFFSET`.
     pub fn find_at<'s>(&self, subject: &'s [u8], start: usize) -> Result<Option<Match<'s>>, Error> {
         self.searches().find_at(subject, start)
+    }
+
+    /// Searches of `subject` from offsets that the caller picks, for a loop
+    /// with its own rule for where the next search starts. In UTF mode each
+    /// [`find_at`](Regex::find_at) checks the subject up to its end, and a
+    /// searcher keeps that check for its next searches.
+    ///
+    /// ```
+    /// use pcre2_oxide::RegexBuilder;
+    ///
+    /// // Matches that may overlap.
+    /// let pair = RegexBuilder::new().utf(true).build(r"\w\w").unwrap();
+    /// let mut searcher = pair.searcher(b"abc");
+    /// let (mut start, mut found) = (0, Vec::new());
+    /// while let Some(m) = searcher.find_at(start).unwrap() {
+    ///     found.push(m.range());
+    ///     start = m.start() + 1;
+    /// }
+    /// assert_eq!(found, [0..2, 1..3]);
+    /// ```
+    pub fn searcher<'r, 's>(&'r self, subject: &'s [u8]) -> Searcher<'r, 's> {
+        self.searches().searcher(subject)
     }
 
     /// `find_at` with options of `pcre2_match()` and the check of the
