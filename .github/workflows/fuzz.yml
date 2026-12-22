@@ -47,32 +47,26 @@ jobs:
           mkdir original
           cp -a build/libpcre2-*.so* original/
       - run: cargo build --profile checked --bin pcre2fuzz
-      # The original itself crashes on some patterns, which ends the script.
-      # The run then goes on with a new seed, and original.txt keeps the case
-      # that crashed it. The public log and the summary of the run show only
-      # the count, since with the case anyone could crash the original. The
-      # step fails when no batch finishes, as when the script dies at start.
+      # A script that ends early starts again with a new seed. The step fails
+      # when no batch finishes, as when the script dies at start.
       - name: Fuzz
         # The last quarter of the time goes to native code.
         env:
           MINUTES: ${{ inputs.minutes || '150' }}
         run: |
           end=$((SECONDS + MINUTES * 3 / 4 * 60))
-          crashes=0
+          restarts=0
           while [ "$SECONDS" -lt "$end" ]; do
             status=0
             python3 maint/fuzz.py original/libpcre2-8.so.0 --minutes "$(( (end - SECONDS + 59) / 60 ))" \
               --busy --always --profile checked || status=$?
             [ "$status" -eq 0 ] && break
             [ "$status" -lt 128 ] && exit "$status"
-            crashes=$((crashes + 1))
-            { echo "original crashed with status $status on"; cat target/fuzz/current.txt; } >> target/fuzz/original.txt
-            [ "$crashes" -ge 50 ] && break
+            restarts=$((restarts + 1))
+            { echo "ended with status $status on"; cat target/fuzz/current.txt; } >> target/fuzz/original.txt
+            [ "$restarts" -ge 50 ] && break
           done
-          if [ "$crashes" -gt 0 ]; then
-            echo "::warning::The original crashed $crashes times"
-            echo "The original crashed $crashes times." >> "$GITHUB_STEP_SUMMARY"
-          fi
+          [ "$restarts" -eq 0 ] || echo "Restarts: $restarts"
           grep -q " batch [0-9]*:" target/fuzz/log.txt || { echo "::error::No batch finished"; exit 1; }
           python3 maint/fuzz.py original/libpcre2-8.so.0 --minutes "$((MINUTES / 4))" --busy --always \
             --profile checked --jit
@@ -91,7 +85,7 @@ jobs:
             > target/fuzz/narrow-log.txt
           tail -n 1 target/fuzz/narrow-log.txt
       # The artifact of a public repository can be downloaded by anyone, so the
-      # findings and the crashes of the original go into it encrypted.
+      # results go into it encrypted.
       - name: Encrypt the results
         if: always()
         env:

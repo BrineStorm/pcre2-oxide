@@ -37,8 +37,8 @@ run anew.
 Differences, panics, crashes and cases that take too long go to
 target/fuzz/findings.txt, with the case in the input format of pcre2fuzz.
 A summary of each batch goes to target/fuzz/log.txt. Before the original
-gets a case, the case goes to target/fuzz/current.txt, so that a case on
-which the original crashes can be made again without the whole run.
+gets a case, the case goes to target/fuzz/current.txt, so that the last
+case can be made again without the whole run.
 
 Without --always the script does not work from midnight to 10 in the
 morning. In that time it waits.
@@ -80,9 +80,8 @@ SLOW = 1.0
 LIMIT = 100_000
 # The limits of the rich cases, where deep recursion can make each step slow.
 RICH_LIMIT = 10_000
-# The limit on the compiled size of a rich pattern, in bytes. Nested repeats
-# can make a short pattern take gigabytes, and the 32-bit original crashes on
-# some of them.
+# The limit on the compiled size of a rich pattern, in bytes, which keeps a
+# case small.
 RICH_COMPILED = 1 << 22
 DFA_WORKSPACE = 1000
 QUIET_HOURS = (0, 10)

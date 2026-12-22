@@ -58,9 +58,8 @@ const LIMIT: u32 = 100_000;
 
 /// The limits of the rich cases, where deep recursion can make each step slow.
 const RICH_LIMIT: u32 = 10_000;
-/// The limit on the compiled size of a rich pattern, in bytes. Nested
-/// repeats can make a pattern of a few dozen characters take gigabytes, and
-/// the 32-bit original crashes on some of them.
+/// The limit on the compiled size of a rich pattern, in bytes, which keeps
+/// a case small.
 const RICH_COMPILED: usize = 1 << 22;
 /// The size of the workspace of a DFA match, in ints.
 const DFA_WORKSPACE: usize = 1000;

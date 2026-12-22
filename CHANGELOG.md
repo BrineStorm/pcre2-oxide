@@ -5,12 +5,14 @@
 - `Regex` now can split text, build replacements with a function and take patterns that are no
   UTF-8
 - Files larger than memory and texts that come in parts can be searched
-- Patterns such as `(?:a|a)+b` can fail in time that no longer doubles with each character
+- An optional memory of failures lets patterns such as `(?:a|a)+b` fail in time that no longer
+  doubles with each character
 - Searches for classes, long words and numbers are several times faster, and UTF-8 checks take
   about half the time
 - `pcre2-oxide` needs Rust 1.88 or newer, down from 1.97
 - The C interface and `pcre2grep` run on 32-bit and big-endian targets
 - Fixed a back reference in `(*scan_substring:)`
+- Refactoring, optimizations and security improvements
 
 ## 0.1.4
 
