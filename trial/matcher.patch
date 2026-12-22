@@ -1,5 +1,5 @@
 diff --git a/src/matcher.rs b/src/matcher.rs
-index b574939..bd70880 100644
+index b574939..d82e984 100644
 --- a/src/matcher.rs
 +++ b/src/matcher.rs
 @@ -11,6 +11,11 @@ use onig_sys::{
@@ -48,7 +48,19 @@ index b574939..bd70880 100644
                  continue;
              }
              any_selected = true;
-@@ -206,6 +213,7 @@ impl<'a> MatchIter<'a> {
+@@ -136,7 +143,10 @@ impl<'a> Matcher<'a> {
+     /// Cheap match check that doesn't enumerate positions.
+     pub fn is_match(&self, line: &[u8]) -> io::Result<Option<Vec<(usize, usize)>>> {
+         // `-w` / `-x` need positions to filter, so we fall back to `match_line`.
+-        if self.config.line_regexp || self.config.word_regexp {
++        // The Perl engine applies them itself.
++        if self.config.regex_mode != RegexMode::Perl
++            && (self.config.line_regexp || self.config.word_regexp)
++        {
+             self.match_line(line)
+         } else {
+             for p in &self.patterns {
+@@ -206,6 +216,7 @@ impl<'a> MatchIter<'a> {
              let mut c = Cursor {
                  pattern,
                  line,
@@ -56,7 +68,7 @@ index b574939..bd70880 100644
                  byte_locale,
                  offset: 0,
                  pending: None,
-@@ -253,6 +261,8 @@ impl<'a> MatchIter<'a> {
+@@ -253,6 +264,8 @@ impl<'a> MatchIter<'a> {
  struct Cursor<'a> {
      pattern: &'a CompiledPattern,
      line: &'a [u8],
@@ -65,7 +77,7 @@ index b574939..bd70880 100644
      byte_locale: bool,
      /// Where the next `search_leftmost` call should start.
      offset: usize,
-@@ -267,8 +277,17 @@ impl Cursor<'_> {
+@@ -267,8 +280,17 @@ impl Cursor<'_> {
              self.pending = None;
              return Ok(());
          }
@@ -85,7 +97,7 @@ index b574939..bd70880 100644
              self.pending = None;
              return Ok(());
          };
-@@ -324,6 +343,16 @@ fn utf8_char_step(line: &[u8], start: usize) -> usize {
+@@ -324,6 +346,16 @@ fn utf8_char_step(line: &[u8], start: usize) -> usize {
      len
  }
  
@@ -102,7 +114,7 @@ index b574939..bd70880 100644
  /// Return the literal bytes of `pattern` when a raw byte-for-byte substring
  /// search is *exactly* equivalent to matching it, otherwise `None`.
  ///
-@@ -343,7 +372,121 @@ fn plain_literal(pattern: &str, ignore_case: bool, mode: RegexMode) -> Option<Ve
+@@ -343,7 +375,121 @@ fn plain_literal(pattern: &str, ignore_case: bool, mode: RegexMode) -> Option<Ve
      plain.then(|| pattern.as_bytes().to_vec())
  }
  
@@ -225,7 +237,7 @@ index b574939..bd70880 100644
      /// Default semantics. It's decently fast and used for searching.
      leftmost: OnigRegex,
      /// Compiled with `FIND_LONGEST`. If used for a search, it'll search the
-@@ -352,7 +495,7 @@ struct CompiledPattern {
+@@ -352,7 +498,7 @@ struct CompiledPattern {
      longest_anchored: OnigRegex,
  }
  

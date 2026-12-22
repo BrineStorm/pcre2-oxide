@@ -1,5 +1,5 @@
 diff --git a/src/matcher.rs b/src/matcher.rs
-index b574939..eb7a238 100644
+index b574939..4b62a22 100644
 --- a/src/matcher.rs
 +++ b/src/matcher.rs
 @@ -11,6 +11,7 @@ use onig_sys::{
@@ -44,7 +44,19 @@ index b574939..eb7a238 100644
                  continue;
              }
              any_selected = true;
-@@ -267,8 +270,8 @@ impl Cursor<'_> {
+@@ -136,7 +139,10 @@ impl<'a> Matcher<'a> {
+     /// Cheap match check that doesn't enumerate positions.
+     pub fn is_match(&self, line: &[u8]) -> io::Result<Option<Vec<(usize, usize)>>> {
+         // `-w` / `-x` need positions to filter, so we fall back to `match_line`.
+-        if self.config.line_regexp || self.config.word_regexp {
++        // The Perl engine applies them itself.
++        if self.config.regex_mode != RegexMode::Perl
++            && (self.config.line_regexp || self.config.word_regexp)
++        {
+             self.match_line(line)
+         } else {
+             for p in &self.patterns {
+@@ -267,8 +273,8 @@ impl Cursor<'_> {
              self.pending = None;
              return Ok(());
          }
@@ -55,7 +67,7 @@ index b574939..eb7a238 100644
              self.pending = None;
              return Ok(());
          };
-@@ -343,7 +346,129 @@ fn plain_literal(pattern: &str, ignore_case: bool, mode: RegexMode) -> Option<Ve
+@@ -343,7 +349,129 @@ fn plain_literal(pattern: &str, ignore_case: bool, mode: RegexMode) -> Option<Ve
      plain.then(|| pattern.as_bytes().to_vec())
  }
  
@@ -186,7 +198,7 @@ index b574939..eb7a238 100644
      /// Default semantics. It's decently fast and used for searching.
      leftmost: OnigRegex,
      /// Compiled with `FIND_LONGEST`. If used for a search, it'll search the
-@@ -352,7 +477,7 @@ struct CompiledPattern {
+@@ -352,7 +480,7 @@ struct CompiledPattern {
      longest_anchored: OnigRegex,
  }
  
