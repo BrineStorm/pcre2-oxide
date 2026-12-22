@@ -89,6 +89,13 @@ CASES = [  # (arguments, input)
     ([P, "-a", "-w", "a"], b"a\xff\nba\n"), ([P, "-a", "-o", "é"], b"\xc3\xc3\xa9\n"),
     ([P, "b"], b"a\xffb\n"),
     ([P, "-a", ".*$"], b"caf\xe9\n"), ([P, "-a", "x|$"], b"caf\xe9\n"),
+    ([P, "-a", r"^.*$"], b"caf\xe9\n"), ([P, "-a", r"^caf$"], b"caf\xe9\n"),
+    ([P, "-a", r"f$"], b"caf\xe9\n"), ([P, "-a", r"(?<=f)$"], b"caf\xe9\n"),
+    ([P, "-a", r"(?<!f)$"], b"caf\xe9\n"), ([P, "-a", r"\b$"], b"caf\xe9\n"),
+    ([P, "-a", r"\Gx*$"], b"caf\xe9\n"), ([P, "-a", "-x", "x*"], b"caf\xe9\n"),
+    ([P, "-a", "-w", "x*"], b"caf\xe9\n"), ([P, "-a", "-v", "x|$"], b"caf\xe9\n"),
+    ([P, "-a", "-c", "$"], b"\xe2\x82\n\x80\x80\x80\x80\x80\ncaf\xc3\xa9\n"),
+    ([P, "-a", "-o", "f|$"], b"caf\xe9\n"), ([P, "-a", "x|$"], b"caf\xe9\xe9\n"),
     ([P, "-a", r"\z"], b"caf\xe9\n"), ([P, "-a", r"\s*$"], b"caf\xe9\n"),
     # Records that end with a NUL.
     ([P, "-z", "-o", "a.b"], b"a\nb\0a.b\0"), ([P, "-z", "^b"], b"a\nb\0"),
