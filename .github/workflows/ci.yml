@@ -164,6 +164,8 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+      - name: Clone the original
+        run: git clone --depth 1 --branch "$PCRE2_TAG" -c core.autocrlf=false https://github.com/PCRE2Project/pcre2 upstream
       - run: cargo check --locked -p pcre2-oxide --all-targets
       - run: cargo check --locked -p pcre2-oxide --target wasm32-unknown-unknown
       - run: cargo test --locked -p pcre2-oxide --lib
