@@ -55,7 +55,7 @@ those of a build for Windows, and the sizes of match contexts there are those of
 - The core and the compat crate contain copies of `LICENCE.md` and `AUTHORS.md`. The core names
   the licence of Unicode for its tables, and `pcre2grep` the licences of zlib and bzip2 for
   its decoders.
-- `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and `pcre2-oxide-sys-cdylib` 0.1.4
+- `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and `pcre2-oxide-sys-cdylib` 0.1.5
   are packaged. The tests that read the original and its corpora do nothing in an
   unpacked package. `pcre2grep` and `pcre2test` stay out of crates.io.
 - CI runs fmt, clippy, the tests on Linux and Windows, a build with Rust 1.97 and one of the core with 1.88, Miri for the C
@@ -117,9 +117,9 @@ those of a build for Windows, and the sizes of match contexts there are those of
 
 ## Next
 
-Version 0.1.4 of `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and
-`pcre2-oxide-sys-cdylib` is on crates.io, with the tag `v0.1.4` and a release archive of
-`pcre2.dll` and `pcre2grep.exe` on GitHub. It follows PCRE2 10.50.
+Version 0.1.5 of `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and
+`pcre2-oxide-sys-cdylib` is on crates.io, with the tag `v0.1.5` and release archives for
+Windows, Linux and macOS on GitHub. It follows PCRE2 10.50.
 
 Each change that the first run of `mutants.yml` lists as missed has a test or changes no
 result.
