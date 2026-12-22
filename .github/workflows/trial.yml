@@ -57,7 +57,11 @@ jobs:
       - run: sudo apt-get update -q && sudo apt-get install -yq grep
       - run: |
           chmod +x bin/*; ls -l bin; G=$(command -v grep); "$G" --version | head -1; "$G" --version | tail -3
-          python3 trial/probe.py gnu="$G" base="$PWD/bin/grep-base" pcre2="$PWD/bin/grep-pcre2" fancy="$PWD/bin/grep-fancy"
+          for v in "onig TRIAL_ONIG" "noseek TRIAL_NO_SEEK"; do set -- $v
+            printf '#!/bin/sh\nexec env %s=1 "%s" "$@"\n' "$2" "$PWD/bin/grep-fancy" > bin/fancy-$1; chmod +x bin/fancy-$1; done
+          set -- gnu="$G" base="$PWD/bin/grep-base" pcre2="$PWD/bin/grep-pcre2" fancy="$PWD/bin/grep-fancy" fancy-onig="$PWD/bin/fancy-onig" fancy-noseek="$PWD/bin/fancy-noseek"
+          python3 trial/probe.py "$@" || true
+          echo "== probe2"; python3 trial/probe2.py "$@"
   speed:
     needs: build
     runs-on: ubuntu-26.04

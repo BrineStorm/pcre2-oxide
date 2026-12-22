@@ -55,7 +55,7 @@ index b574939..eb7a238 100644
              self.pending = None;
              return Ok(());
          };
-@@ -343,7 +346,110 @@ fn plain_literal(pattern: &str, ignore_case: bool, mode: RegexMode) -> Option<Ve
+@@ -343,7 +346,129 @@ fn plain_literal(pattern: &str, ignore_case: bool, mode: RegexMode) -> Option<Ve
      plain.then(|| pattern.as_bytes().to_vec())
  }
  
@@ -150,15 +150,34 @@ index b574939..eb7a238 100644
 +    } else {
 +        pattern
 +    };
-+    let regex = RegexBuilder::new(&pattern)
-+        .bytes_mode(if byte_locale {
-+            BytesMode::Ascii
-+        } else {
-+            BytesMode::UnicodeBytes
++    let build = |pattern: &str| {
++        RegexBuilder::new(pattern)
++            .bytes_mode(if byte_locale {
++                BytesMode::Ascii
++            } else {
++                BytesMode::UnicodeBytes
++            })
++            .case_insensitive(config.ignore_case)
++            // The limit of PCRE2 and of Oniguruma.
++            .backtrack_limit(10_000_000)
++            // The trial compares both kinds of syntax with one program.
++            .oniguruma_mode(std::env::var_os("TRIAL_ONIG").is_some())
++            .seek(std::env::var_os("TRIAL_NO_SEEK").is_none())
++            .build()
++    };
++    // A comment at the end of an extended pattern hides the end of the wrapper.
++    let regex = build(&pattern)
++        .or_else(|err| match pattern.rfind(')') {
++            Some(end) if config.line_regexp || config.word_regexp => {
++                let end = if config.word_regexp && !config.line_regexp {
++                    pattern.len() - r")(?!\w)".len()
++                } else {
++                    end
++                };
++                build(&format!("{}\n{}", &pattern[..end], &pattern[end..])).map_err(|_| err)
++            }
++            _ => Err(err),
 +        })
-+        .case_insensitive(config.ignore_case)
-+        .seek(true)
-+        .build()
 +        .map_err(|err| USimpleError::new(2, err.to_string()))?;
 +    Ok(PerlPattern { regex })
 +}
@@ -167,7 +186,7 @@ index b574939..eb7a238 100644
      /// Default semantics. It's decently fast and used for searching.
      leftmost: OnigRegex,
      /// Compiled with `FIND_LONGEST`. If used for a search, it'll search the
-@@ -352,7 +458,7 @@ struct CompiledPattern {
+@@ -352,7 +477,7 @@ struct CompiledPattern {
      longest_anchored: OnigRegex,
  }
  
