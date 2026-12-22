@@ -75,30 +75,54 @@ pub(crate) fn find_text<U: CodeUnit>(units: &[U], text: &[u8]) -> Option<usize> 
             pairs.all(|(unit, &byte)| unit.to_u32() == u32::from(byte))
         });
     };
-    let lasts = bytes.get(text.len() - 1..)?;
-    let firsts = &bytes[..lasts.len()];
-    let whole = |place: usize| bytes[place..].starts_with(text);
-    let mut offset = 0;
-    let blocks = firsts.as_chunks::<32>().0.iter();
-    for (block, ends) in blocks.zip(lasts.as_chunks::<32>().0) {
-        let mut hits = 0u32;
-        for (bit, (&a, &b)) in block.iter().zip(ends).enumerate() {
-            hits |= u32::from((a == first) & (b == last)) << bit;
-        }
+    let places = (bytes.len() + 1).checked_sub(text.len())?;
+    // The places of a block that have the first and the last byte are
+    // tested for all of the text.
+    let look = |at: usize, mut hits: u32| {
         while hits != 0 {
-            let place = offset + hits.trailing_zeros() as usize;
-            if whole(place) {
+            let place = at + hits.trailing_zeros() as usize;
+            if bytes[place..].starts_with(text) {
                 return Some(place);
             }
             hits &= hits - 1;
         }
-        offset += 32;
+        None
+    };
+    let block = |at| look(at, pairs::<32>(bytes, at, text.len(), first, last));
+    let small = |at| look(at, pairs::<16>(bytes, at, text.len(), first, last));
+    // The last block covers some places again.
+    if places >= 32 {
+        let mut at = 0;
+        while at + 32 < places {
+            if let Some(found) = block(at) {
+                return Some(found);
+            }
+            at += 32;
+        }
+        return block(places - 32);
     }
-    let rest = firsts[offset..].iter().zip(&lasts[offset..]);
-    rest.enumerate()
-        .filter(|&(_, (&a, &b))| a == first && b == last)
-        .map(|(place, _)| offset + place)
-        .find(|&place| whole(place))
+    if places >= 16 {
+        return small(0).or_else(|| small(places - 16));
+    }
+    (0..places).find(|&at| bytes[at] == first && bytes[at..].starts_with(text))
+}
+
+/// The places of a block of `N` from `at` on where the first byte of a text
+/// stands and the last one at its distance, a bit for each.
+#[inline(always)]
+fn pairs<const N: usize>(bytes: &[u8], at: usize, len: usize, first: u8, last: u8) -> u32 {
+    let firsts = bytes.get(at..).and_then(|rest| rest.first_chunk::<N>());
+    let lasts = bytes
+        .get(at + len - 1..)
+        .and_then(|rest| rest.first_chunk::<N>());
+    let (Some(firsts), Some(lasts)) = (firsts, lasts) else {
+        return 0;
+    };
+    let mut hits = 0;
+    for (bit, (&a, &b)) in firsts.iter().zip(lasts).enumerate() {
+        hits |= u32::from((a == first) & (b == last)) << bit;
+    }
+    hits
 }
 
 /// The units that a search in a map looks at one by one before it goes on

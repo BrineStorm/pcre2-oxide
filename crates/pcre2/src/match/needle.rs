@@ -3,6 +3,11 @@
 //! all of it rules out a subject without it at once, and where it is found,
 //! the items before it tell how far to the left of it a match can start.
 //!
+//! A pattern with a choice, such as `ERROR|FATAL`, has one text for each of
+//! its branches. A subject without any of them has no match. This is known
+//! before a search is set up, which costs more than the look at a short
+//! subject.
+//!
 //! The starts that this passes are ones whose try finds no match. A try can
 //! also end with an error of a limit, so the text is used only when the
 //! count of the frames of a try cannot come to a limit. This leaves out a
@@ -20,6 +25,7 @@ use crate::match_data::{Results, WORD_BYTES};
 use crate::reader::{group_end, imm2, link, next_item, op, unit};
 use crate::ucd::ucd_othercase;
 use crate::xclass::class_matches;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 /// The most code units of the text that are kept, and the least that are
@@ -36,13 +42,68 @@ const UNITS_ALONE: usize = 1024;
 /// The most repeats without a count of a pattern that uses its needle.
 const MAX_REPEATS: u32 = 8;
 
-/// The text and what the pattern has before it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The most texts of a pattern with a choice, and the most groups inside
+/// each other that are looked at for them.
+const MOST_TEXTS: usize = 4;
+const MOST_DEPTH: usize = 4;
+
+/// The code units that are searched for one of several texts after another.
+const PART: usize = 512;
+
+/// The texts of a pattern. A match has one of them at least.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Needle {
-    text: [u8; MOST],
+    texts: Vec<Text>,
+    cost: Cost,
+}
+
+/// Characters in a row and what the pattern has before them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Text {
+    units: [u8; MOST],
     len: usize,
     before: Before,
-    cost: Cost,
+}
+
+/// The place where a pattern keeps its texts. A pattern that is used once
+/// does not look for them, so the first search without a match leaves a note
+/// and the second one looks.
+#[derive(Default)]
+pub struct Place {
+    needle: OnceLock<Option<Needle>>,
+    failed: AtomicBool,
+}
+
+impl Place {
+    /// The texts, once a search has looked for them and found some.
+    #[inline(always)]
+    pub(super) fn known(&self) -> Option<&Needle> {
+        self.needle.get().and_then(Option::as_ref)
+    }
+
+    /// The texts, which this looks for when no search did.
+    pub(crate) fn look<U: CodeUnit>(&self, re: &RealCode<'_, U>) -> Option<&Needle> {
+        self.needle.get_or_init(|| Needle::of(re, 0)).as_ref()
+    }
+
+    /// Takes note of a search without a match in a subject of a length.
+    #[inline(always)]
+    pub(super) fn note<U: CodeUnit>(&self, re: &RealCode<'_, U>, length: usize) {
+        if length >= UNITS_FIRST && self.needle.get().is_none() {
+            self.note_first(re);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn note_first<U: CodeUnit>(&self, re: &RealCode<'_, U>) {
+        // A pattern without the optimizations of the start keeps nothing.
+        if re.optimization_flags & PCRE2_OPTIM_START_OPTIMIZE != 0
+            && self.failed.swap(true, Ordering::Relaxed)
+        {
+            self.look(re);
+        }
+    }
 }
 
 /// What a match has from its start up to the text.
@@ -318,9 +379,6 @@ impl Before {
     }
 }
 
-/// The place where a pattern keeps its text.
-type Place = OnceLock<Option<Needle>>;
-
 /// The use of the text in one search. The search pays for one comparison at
 /// each start until it has come to `until`.
 pub(super) struct Seek {
@@ -335,9 +393,12 @@ impl Seek {
     /// read what the pattern keeps.
     #[inline(always)]
     pub fn new(place: Option<&Place>, start: usize, counts: bool) -> Seek {
-        let wait = match place.map(|place| place.get().filter(|_| !counts)) {
+        let wait = match place.map(|place| place.needle.get().filter(|_| !counts)) {
             // A long try is worth a look at the text before it.
-            Some(Some(Some(needle))) => usize::from(!needle.before.long),
+            Some(Some(Some(needle))) => match needle.texts[..] {
+                [text] => usize::from(!text.before.long),
+                _ => usize::MAX,
+            },
             Some(Some(None)) => usize::MAX,
             Some(None) => UNITS_FIRST,
             None => UNITS_ALONE,
@@ -373,15 +434,26 @@ impl Seek {
         let hunt = match &mut self.hunt {
             Some(hunt) => hunt,
             none => {
-                let look = || Needle::of(matcher.re);
+                let own;
                 let needle = match place {
                     _ if !uses_text || at.partial != 0 => None,
-                    Some(place) => *place.get_or_init(look),
-                    None => look(),
-                };
-                match needle.filter(|needle| needle.fits(matcher, subject.len())) {
-                    Some(needle) => none.insert(Hunt { needle, known: 0 }),
+                    Some(place) => place.look(matcher.re),
                     None => {
+                        // A search of its own has no use for several texts.
+                        own = Needle::of(matcher.re, MOST_DEPTH);
+                        own.as_ref()
+                    }
+                };
+                let mb = &matcher.mb;
+                let room = Room {
+                    frames: mb.match_limit.min(mb.match_limit_depth),
+                    heap: mb.heap_limit,
+                    frame_words: matcher.frame_words,
+                };
+                match needle.map(|needle| (&needle.texts[..], needle.fits(room, subject.len()))) {
+                    Some((&[text], true)) => none.insert(Hunt { text, known: 0 }),
+                    // Several texts do not tell the start of a match.
+                    _ => {
                         self.until = usize::MAX;
                         return Some(start);
                     }
@@ -398,32 +470,17 @@ impl Seek {
     }
 }
 
-/// Looks for the text of a pattern after a try failed in a subject of a
-/// length, when the pattern can keep it for the next search. A search with
-/// one try never comes to `Seek::until`.
-#[inline(always)]
-pub(super) fn look_for_next<U: CodeUnit>(
-    re: &RealCode<'_, U>,
-    place: Option<&Place>,
-    length: usize,
-) {
-    if let Some(place) = place.filter(|place| length >= UNITS_FIRST && place.get().is_none()) {
-        look(re, place);
-    }
-}
-
-#[cold]
-#[inline(never)]
-fn look<U: CodeUnit>(re: &RealCode<'_, U>, place: &Place) {
-    // A pattern that is searched without the optimizations keeps nothing.
-    if re.optimization_flags & PCRE2_OPTIM_START_OPTIMIZE != 0 {
-        place.get_or_init(|| Needle::of(re));
-    }
+/// The limits of a match, for `Needle::fits()`.
+#[derive(Clone, Copy)]
+pub(super) struct Room {
+    pub frames: u32,
+    pub heap: u32,
+    pub frame_words: usize,
 }
 
 /// The search for the text in one subject.
 struct Hunt {
-    needle: Needle,
+    text: Text,
     /// The code units from the last start up to here are all ones that a
     /// match can have before the text.
     known: usize,
@@ -444,10 +501,8 @@ impl Hunt {
     /// place where a match from it can have it. Gives nothing when none is
     /// left.
     fn next_start<U: CodeUnit>(&mut self, subject: &[U], mut start: usize) -> Option<Lead> {
-        let Needle {
-            text, len, before, ..
-        } = &self.needle;
-        let text = text.get(..*len)?;
+        let text = self.text.units();
+        let before = &self.text.before;
         let all = before.has_all();
         let mut passed = 0;
         let mut from = start.saturating_add(before.least);
@@ -481,20 +536,57 @@ impl Hunt {
 }
 
 impl Needle {
-    /// Finds the best text of a pattern with one branch.
-    pub(crate) fn of<U: CodeUnit>(re: &RealCode<'_, U>) -> Option<Needle> {
-        let code = re.code;
+    /// Finds the texts of a pattern. The groups at a depth of `MOST_DEPTH`
+    /// are left out.
+    pub(crate) fn of<U: CodeUnit>(re: &RealCode<'_, U>, depth: usize) -> Option<Needle> {
         let utf = re.overall_options & crate::consts::PCRE2_UTF != 0;
-        if op(code, 0) != OP_BRA || op(code, link(code, 1)) != OP_KET {
+        // Most patterns without a text end here, before the cost is read.
+        let texts = Self::texts(re, utf, 0, re.code.len(), depth)?;
+        let cost = Cost::of(re.code, utf)?;
+        Some(Needle { texts, cost })
+    }
+
+    /// The texts of the branches of a group that does not repeat.
+    fn of_branches<U: CodeUnit>(
+        re: &RealCode<'_, U>,
+        utf: bool,
+        mut branch: usize,
+        depth: usize,
+    ) -> Option<Vec<Text>> {
+        let code = re.code;
+        if depth == MOST_DEPTH || op(code, group_end(code, branch)?) != OP_KET {
             return None;
         }
-        // Most patterns without a text end here, before the cost is read.
+        let mut texts = Vec::new();
+        while op(code, branch) != OP_KET {
+            let next = branch + link(code, branch + 1);
+            let from = next_item(code, branch, utf);
+            texts.append(&mut Self::texts(re, utf, from, next, depth + 1)?);
+            if texts.len() > MOST_TEXTS {
+                return None;
+            }
+            branch = next;
+        }
+        Some(texts)
+    }
+
+    /// The best text of the items from one index to another, or else the
+    /// best texts of a group in them.
+    fn texts<U: CodeUnit>(
+        re: &RealCode<'_, U>,
+        utf: bool,
+        from: usize,
+        to: usize,
+        depth: usize,
+    ) -> Option<Vec<Text>> {
+        let code = re.code;
         let mut found = None;
+        let mut choice: Option<Vec<Text>> = None;
         let mut text = Text::new(Before::NOTHING);
         let mut now = Before::NOTHING;
         let mut asserted = false;
-        let mut at = 0;
-        loop {
+        let mut at = from;
+        while at < to {
             let c = op(code, at);
             let mut next = next_item(code, at, utf);
             match c {
@@ -546,6 +638,13 @@ impl Needle {
                             now.long = true;
                         }
                         OP_BRA..=OP_SCOND | OP_ONCE => {
+                            if matches!(c, OP_BRA | OP_CBRA | OP_ONCE) && found.is_none() {
+                                let texts = Self::of_branches(re, utf, at, depth);
+                                let least = |texts: &Vec<Text>| texts.iter().map(|t| t.len).min();
+                                if texts.as_ref().map(least) > choice.as_ref().map(least) {
+                                    choice = texts;
+                                }
+                            }
                             end = group_end(code, at)?;
                             next = next_item(code, end, utf);
                             least = 0;
@@ -577,27 +676,35 @@ impl Needle {
             at = next;
         }
         text.end(&mut found, now);
-        let (text, len, before) = found?;
-        Some(Needle {
-            text,
-            len,
-            before,
-            cost: Cost::of(code, utf)?,
-        })
+        found.map(|text| vec![text]).or(choice)
     }
 
     /// Whether a search in a subject of a length may use the text under the
     /// limits of the match.
-    fn fits<U: CodeUnit, D: Frames + Results<U>>(
-        &self,
-        matcher: &Matcher<'_, U, D>,
-        length: usize,
-    ) -> bool {
-        let mb = &matcher.mb;
-        let frame = (matcher.frame_words * WORD_BYTES) as u64;
+    #[inline]
+    fn fits(&self, room: Room, length: usize) -> bool {
+        let frame = (room.frame_words * WORD_BYTES) as u64;
         let heap = (self.cost.items + 2).saturating_mul(frame);
-        let frames = mb.match_limit.min(mb.match_limit_depth);
-        heap <= u64::from(mb.heap_limit) * 1024 && self.cost.below(frames, length)
+        heap <= u64::from(room.heap) * 1024 && self.cost.below(room.frames, length)
+    }
+
+    /// Whether a search of a subject finds no match, as none of the texts is
+    /// there. The subject can have invalid UTF. Each part of it is searched
+    /// for all texts before the next one, so that a text at hand ends the
+    /// look.
+    #[inline(never)]
+    pub(super) fn rules_out<U: CodeUnit>(&self, subject: &[U], start: usize, room: Room) -> bool {
+        let rest = subject.get(start..).unwrap_or_default();
+        let lacks = match &self.texts[..] {
+            [text] => find_text(rest, text.units()).is_none(),
+            texts => (0..rest.len()).step_by(PART).all(|at| {
+                texts.iter().all(|text| {
+                    let end = rest.len().min(at + PART + text.len - 1);
+                    find_text(&rest[at..end], text.units()).is_none()
+                })
+            }),
+        };
+        lacks && self.fits(room, subject.len())
     }
 }
 
@@ -616,17 +723,11 @@ fn has_group<U: CodeUnit>(code: &[U], mut at: usize, end: usize, utf: bool) -> b
     false
 }
 
-/// The characters in a row that the walk is in.
-struct Text {
-    units: [u8; MOST],
-    len: usize,
-    before: Before,
-}
-
-/// The best text so far.
-type Found = Option<([u8; MOST], usize, Before)>;
-
 impl Text {
+    fn units(&self) -> &[u8] {
+        &self.units[..self.len.min(MOST)]
+    }
+
     fn new(before: Before) -> Text {
         Text {
             units: [0; MOST],
@@ -650,13 +751,10 @@ impl Text {
     /// Ends the text before an item that is no character. A longer text is
     /// better, and one that tells the start of a match is as good as one
     /// with a code unit more.
-    fn end(&mut self, found: &mut Found, now: Before) {
-        let worth = |len: usize, before: &Before| 2 * len + usize::from(!before.has_all()) * 3;
-        let best = found
-            .as_ref()
-            .map_or(0, |(_, len, before)| worth(*len, before));
-        if self.len >= LEAST && worth(self.len, &self.before) > best {
-            *found = Some((self.units, self.len, self.before));
+    fn end(&mut self, found: &mut Option<Text>, now: Before) {
+        let worth = |text: &Text| 2 * text.len + usize::from(!text.before.has_all()) * 3;
+        if self.len >= LEAST && worth(self) > found.as_ref().map_or(0, worth) {
+            *found = Some(*self);
         }
         *self = Text::new(now);
     }
@@ -674,13 +772,15 @@ mod tests {
 
     fn needle(pattern: &str, options: u32) -> Option<Needle> {
         let code = compile(pattern.as_bytes(), options, None).unwrap();
-        Needle::of(&code.real_code())
+        Needle::of(&code.real_code(), 0)
     }
 
     fn text_of(pattern: &str) -> Option<(String, usize, bool)> {
         let found = needle(pattern, 0)?;
-        let text = String::from_utf8(found.text[..found.len].to_vec()).unwrap();
-        Some((text, found.before.least, found.before.has_all()))
+        let text = String::from_utf8(found.texts[0].units().to_vec()).unwrap();
+        let before = found.texts[0].before;
+        assert_eq!(found.texts.len(), 1, "{pattern}");
+        Some((text, before.least, before.has_all()))
     }
 
     #[test]
@@ -705,7 +805,10 @@ mod tests {
         }
         for pattern in [
             r"\d+m",
-            r"abc|abd",
+            r"abc|a",
+            r"ab|cd|ef|gh|ij",
+            r"(?:ab|cd)?",
+            r"(?:ab|cd)*",
             r"(?:abc)?\d",
             r"\d(?!abc)x",
             r"\d+(?i)ms",
@@ -716,6 +819,36 @@ mod tests {
             r"(*ACCEPT)\dms",
         ] {
             assert_eq!(text_of(pattern), None, "{pattern}");
+        }
+    }
+
+    #[test]
+    fn finds_a_text_of_each_branch() {
+        for (pattern, texts) in [
+            (r"ERROR|RAREHIT", &["ERROR", "RAREHIT"][..]),
+            (r"(?<!\w)(?:abc|\d+ab)(?!\w)", &["abc", "ab"]),
+            (r"\d(ab|x(?:cd|\wef))+?|gh", &[]),
+            (r"\d(ab|x(?:cd|\wef))|gh", &["ab", "cd", "ef", "gh"]),
+            (r"(?:ab|cd)(?>abc|cde)", &["abc", "cde"]),
+            (r"(?:ab|cd)\d+xy", &["xy"]),
+        ] {
+            let found = needle(pattern, 0).map_or(Vec::new(), |needle| needle.texts);
+            let found: Vec<_> = found.iter().map(|text| text.units().to_vec()).collect();
+            let texts: Vec<_> = texts.iter().map(|text| text.as_bytes().to_vec()).collect();
+            assert_eq!(found, texts, "{pattern}");
+        }
+        let needle = needle("abc|xy", 0).unwrap();
+        let room = Room {
+            frames: 1000,
+            heap: 1000,
+            frame_words: 10,
+        };
+        for place in 0..1200 {
+            let mut subject = vec![b'a'; 1200];
+            assert!(needle.rules_out(&subject, 0, room));
+            subject.splice(place..place, *b"xy");
+            assert!(!needle.rules_out(&subject, place, room));
+            assert!(needle.rules_out(&subject, place + 1, room));
         }
     }
 
@@ -735,7 +868,7 @@ mod tests {
         }
     }
 
-    const PARTS: [&str; 46] = [
+    const PARTS: [&str; 48] = [
         "ab",
         "ab",
         "ba",
@@ -782,6 +915,8 @@ mod tests {
         r"\X",
         r"(?(1)ab|b)",
         "(?=(a))",
+        "(?:ab|ba|1a)",
+        "(ab|b(?:a1|xx))",
     ];
 
     fn result<U: CodeUnit>(code: &Code<U>, subject: &[U], start: usize) -> (i32, Vec<usize>) {
@@ -805,7 +940,7 @@ mod tests {
             };
             let each = compile(&wide, options | PCRE2_NO_START_OPTIMIZE, None).unwrap();
             // The text is there from the first start on.
-            if fast.needle_now().is_none() {
+            if !fast.needle_now() {
                 continue;
             }
             texts += 1;
@@ -853,7 +988,7 @@ mod tests {
         let options = PCRE2_UTF | PCRE2_MATCH_INVALID_UTF;
         for pattern in [r"\d+ab", r"é\w*ab", r"(?<=1)\w+ab"] {
             let fast = compile(pattern.as_bytes(), options, None).unwrap();
-            assert!(fast.needle_now().is_some());
+            assert!(fast.needle_now());
             let each = options | PCRE2_NO_START_OPTIMIZE;
             let each = compile(pattern.as_bytes(), each, None).unwrap();
             for subject in [
@@ -874,9 +1009,10 @@ mod tests {
     fn an_anchored_search_leaves_the_text_to_the_next_one() {
         let code = compile(&br"^\d+-.*reset$"[..], 0, None).unwrap();
         let failing = b"2024-01-15 10:30:00 INFO request handled";
-        for _ in 0..2 {
+        for known in [false, true, true] {
             assert_eq!(result(&code, failing, 0).0, PCRE2_ERROR_NOMATCH);
-            assert!(code.needle().is_some_and(|place| place.get().is_some()));
+            let place = code.needle().unwrap();
+            assert_eq!(place.known().is_some(), known);
         }
         let matching = b"2024-01-15 10:30:00 reset";
         assert_eq!(result(&code, matching, 0), (1, vec![0, 25]));
@@ -890,7 +1026,7 @@ mod tests {
         let subject = [&b"1".repeat(200)[..], b"-s"].concat();
         let search = |limit, heap| {
             let code = compile(&br"\d+\d+x?ms"[..], 0, None).unwrap();
-            assert!(code.needle_now().is_some());
+            assert!(code.needle_now());
             let mut context = MatchContext::new();
             context.set_match_limit(limit);
             context.set_heap_limit(heap);
@@ -905,7 +1041,7 @@ mod tests {
     fn a_text_that_is_not_there_ends_a_search_at_once() {
         // The tries of each start would take the square of the length.
         let code = compile(&br"[a-c]+[a-d]*ms"[..], 0, None).unwrap();
-        assert!(code.needle_now().is_some());
+        assert!(code.needle_now());
         let mut context = MatchContext::new();
         context.set_work_limit(2000);
         let subject = b"abcd".repeat(500);

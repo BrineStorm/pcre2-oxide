@@ -47,7 +47,7 @@ use crate::internal::{
 use crate::memory::{Block, Heap, Memory};
 use crate::newline::Newline;
 use crate::r#match::native::{Hot, NativeCode};
-use crate::r#match::needle::Needle;
+use crate::r#match::needle::Place;
 use crate::reader;
 use crate::tables::{Tables, DEFAULT_TABLES};
 use crate::ucd::ucd_othercase;
@@ -208,7 +208,7 @@ pub struct Code<U: CodeUnit = u8, M: Memory = Heap> {
     /// The native code that the pattern gets once it is hot.
     hot: OnceLock<Hot<U>>,
     /// The text that every match has, once a search has looked for it.
-    needle: OnceLock<Option<Needle>>,
+    needle: Place,
 }
 
 // A pattern in the memory of Rust can go to another thread and be shared
@@ -326,7 +326,7 @@ impl<U: CodeUnit, M: Memory> Code<U, M> {
             layout,
             native: OnceLock::new(),
             hot: OnceLock::new(),
-            needle: OnceLock::new(),
+            needle: Place::default(),
         })
     }
 
@@ -362,7 +362,7 @@ impl<U: CodeUnit, M: Memory> Code<U, M> {
             layout: self.layout,
             native: OnceLock::new(),
             hot: OnceLock::new(),
-            needle: OnceLock::new(),
+            needle: Place::default(),
         })
     }
 
@@ -382,7 +382,7 @@ impl<U: CodeUnit, M: Memory> Code<U, M> {
     pub fn allow_invalid_utf(&mut self) {
         self.header.overall_options |= PCRE2_MATCH_INVALID_UTF;
         self.native = OnceLock::new();
-        self.needle = OnceLock::new();
+        self.needle = Place::default();
     }
 
     /// Gives the pattern native code, made from its program, which
@@ -430,9 +430,8 @@ impl<U: CodeUnit, M: Memory> Code<U, M> {
 
     /// Looks for the text that every match has before any search does.
     #[cfg(test)]
-    pub(crate) fn needle_now(&self) -> Option<&Needle> {
-        let look = || Needle::of(&self.real_code());
-        self.needle.get_or_init(look).as_ref()
+    pub(crate) fn needle_now(&self) -> bool {
+        self.needle.look(&self.real_code()).is_some()
     }
 
     /// Whether the pattern has native code.
@@ -470,7 +469,7 @@ impl<U: CodeUnit, M: Memory> Code<U, M> {
     pub fn header_mut(&mut self) -> &mut Header {
         // A change of the header may leave the native code behind.
         self.native = OnceLock::new();
-        self.needle = OnceLock::new();
+        self.needle = Place::default();
         &mut self.header
     }
 
@@ -536,7 +535,7 @@ impl<U: CodeUnit> Code<U> {
             layout,
             native: OnceLock::new(),
             hot: OnceLock::new(),
-            needle: OnceLock::new(),
+            needle: Place::default(),
         }
     }
 }
@@ -709,7 +708,7 @@ pub trait Compiled<U: CodeUnit> {
     /// The place where the pattern keeps the text that every match has.
     #[doc(hidden)]
     #[inline]
-    fn needle(&self) -> Option<&OnceLock<Option<Needle>>> {
+    fn needle(&self) -> Option<&Place> {
         None
     }
 }
@@ -736,7 +735,7 @@ impl<U: CodeUnit, M: Memory> Compiled<U> for Code<U, M> {
     }
 
     #[inline]
-    fn needle(&self) -> Option<&OnceLock<Option<Needle>>> {
+    fn needle(&self) -> Option<&Place> {
         Some(&self.needle)
     }
 }
@@ -773,7 +772,7 @@ macro_rules! compiled_through {
             }
 
             #[inline]
-            fn needle(&self) -> Option<&OnceLock<Option<Needle>>> {
+            fn needle(&self) -> Option<&Place> {
                 (**self).needle()
             }
         }

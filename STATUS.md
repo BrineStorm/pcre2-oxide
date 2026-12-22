@@ -35,6 +35,7 @@ those of a build for Windows, and the sizes of match contexts there are those of
 - `match/needle.rs` finds the text that every match has, such as the `ms` of `\d+ms`, and starts tries only
   where one can reach it. The original knows the last code unit of such a text alone. The text is left out
   where a try could come to a limit.
+  A pattern with a choice has a text for each branch, and a subject without them fails before the search is set up.
 - The core crate is `pcre2-oxide`. The interface of the C library is in its module `raw`,
   and it needs Rust 1.88 or newer, the other crates 1.97. `Error` gives the number, the offset and the
   message of the original, with `Display` and `std::error::Error`. `Regex` and `RegexBuilder`

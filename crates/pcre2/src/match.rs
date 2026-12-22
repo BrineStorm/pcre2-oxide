@@ -42,7 +42,7 @@ use failures::Failures;
 use frame::unset_captures;
 use hot::{first_look, FirstLook};
 use leads::Advance;
-use needle::Seek;
+use needle::{Needle, Place, Room, Seek};
 use program::FirstUnits;
 use work::{Tally, Work};
 
@@ -360,6 +360,26 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         }
     }
     let re = code.real_code();
+    if let Some(needle) = code.needle().and_then(Place::known) {
+        if native.is_none()
+            && scan.stream.is_none()
+            && never_matches(&re, needle, subject, start_offset, options, settings)
+        {
+            data.release_subject();
+            data.set(&Outcome {
+                rc: PCRE2_ERROR_NOMATCH,
+                code_id: re.id(),
+                mark: None,
+                options,
+                subject,
+                start_offset,
+                startchar: 0,
+                used: None,
+                dfa: false,
+            });
+            return Ok(PCRE2_ERROR_NOMATCH);
+        }
+    }
     let original_options = options;
     let mut options = options;
     if options & !PUBLIC_MATCH_OPTIONS != 0 {
@@ -832,11 +852,6 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             }
             start_match = new_start_match;
             if anchored || start_match > end_subject {
-                // The one try of an anchored search leaves the text to the
-                // searches after it.
-                if anchored && plain && native.is_none() && partial == 0 {
-                    needle::look_for_next(&re, code.needle(), end_subject - start_offset);
-                }
                 scan.over = anchored;
                 break;
             }
@@ -884,6 +899,13 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             }
         }
         break;
+    }
+
+    // The searches after this one may know at once that they fail.
+    if rc == MATCH_NOMATCH && plain && native.is_none() && partial == 0 {
+        if let Some(place) = code.needle() {
+            place.note(&re, end_subject.saturating_sub(start_offset));
+        }
     }
 
     // The buffer of the frames goes back to the block for the next match.
@@ -937,6 +959,43 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     }
     data.set(&outcome);
     Ok(outcome.rc)
+}
+
+/// Whether a search has no match because its subject lacks the texts of the
+/// pattern. A search with an error of its arguments, of the check of its
+/// subject or of a budget is left to `run_match()`, and so is a partial one.
+#[inline(always)]
+fn never_matches<U: CodeUnit>(
+    re: &RealCode<'_, U>,
+    needle: &Needle,
+    subject: &[U],
+    start_offset: usize,
+    options: u32,
+    settings: &MatchSettings<'_, U>,
+) -> bool {
+    const PARTIAL: u32 = PCRE2_PARTIAL_HARD | PCRE2_PARTIAL_SOFT;
+    let checks_utf = re.overall_options & (PCRE2_UTF | PCRE2_MATCH_INVALID_UTF) == PCRE2_UTF
+        && options & PCRE2_NO_UTF_CHECK == 0;
+    options & (!PUBLIC_MATCH_OPTIONS | PARTIAL) == 0
+        && !checks_utf
+        && start_offset <= subject.len()
+        && settings.offset_limit == PCRE2_UNSET
+        && settings.work_limit == u64::MAX
+        && settings.interrupt.is_none()
+        && settings.failure_memory.kibibytes == 0
+        && needle.rules_out(
+            subject,
+            start_offset,
+            Room {
+                frames: settings
+                    .match_limit
+                    .min(re.limit_match)
+                    .min(settings.depth_limit)
+                    .min(re.limit_depth),
+                heap: settings.heap_limit.min(re.limit_heap),
+                frame_words: HEADER_WORDS + 2 * usize::from(re.top_bracket),
+            },
+        )
 }
 
 /// `MatchBlock::partial` for the part of a stream that came so far.
