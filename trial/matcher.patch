@@ -1,19 +1,20 @@
 diff --git a/src/matcher.rs b/src/matcher.rs
-index b574939..9d0a2d3 100644
+index b574939..bd70880 100644
 --- a/src/matcher.rs
 +++ b/src/matcher.rs
-@@ -11,6 +11,10 @@ use onig_sys::{
+@@ -11,6 +11,11 @@ use onig_sys::{
      ONIGERR_RETRY_LIMIT_IN_MATCH_OVER, OnigEncCtype_ONIGENC_CTYPE_WORD, OnigEncoding,
      OnigEncodingASCII, OnigEncodingUTF8,
  };
 +use pcre2_oxide::raw::{
 +    PCRE2_CASELESS, PCRE2_DOLLAR_ENDONLY, PCRE2_ERROR_MATCHLIMIT, PCRE2_EXTRA_ASCII_BSD,
-+    PCRE2_EXTRA_MATCH_LINE, PCRE2_MATCH_INVALID_UTF, PCRE2_UCP, PCRE2_UTF,
++    PCRE2_EXTRA_MATCH_LINE, PCRE2_INFO_FIRSTCODETYPE, PCRE2_MATCH_INVALID_UTF, PCRE2_UCP,
++    PCRE2_UTF, PatternInfo, pattern_info,
 +};
  use std::io;
  use std::ptr::{null, null_mut};
  use std::sync::Mutex;
-@@ -56,10 +60,9 @@ impl<'a> Matcher<'a> {
+@@ -56,10 +61,9 @@ impl<'a> Matcher<'a> {
              .into_iter()
              .find_map(|name| std::env::var_os(name).filter(|value| !value.is_empty()));
          let byte_locale = locale.is_some_and(|value| value == "C" || value == "POSIX");
@@ -25,7 +26,7 @@ index b574939..9d0a2d3 100644
          }
  
          // If we can reduce the whole pattern set to literal needles, keep a
-@@ -99,16 +102,19 @@ impl<'a> Matcher<'a> {
+@@ -99,16 +103,19 @@ impl<'a> Matcher<'a> {
          let mut any_seen = false;
          let mut any_selected = false;
          let mut positions = Vec::new();
@@ -47,7 +48,7 @@ index b574939..9d0a2d3 100644
                  continue;
              }
              any_selected = true;
-@@ -206,6 +212,7 @@ impl<'a> MatchIter<'a> {
+@@ -206,6 +213,7 @@ impl<'a> MatchIter<'a> {
              let mut c = Cursor {
                  pattern,
                  line,
@@ -55,7 +56,7 @@ index b574939..9d0a2d3 100644
                  byte_locale,
                  offset: 0,
                  pending: None,
-@@ -253,6 +260,8 @@ impl<'a> MatchIter<'a> {
+@@ -253,6 +261,8 @@ impl<'a> MatchIter<'a> {
  struct Cursor<'a> {
      pattern: &'a CompiledPattern,
      line: &'a [u8],
@@ -64,7 +65,7 @@ index b574939..9d0a2d3 100644
      byte_locale: bool,
      /// Where the next `search_leftmost` call should start.
      offset: usize,
-@@ -267,8 +276,17 @@ impl Cursor<'_> {
+@@ -267,8 +277,17 @@ impl Cursor<'_> {
              self.pending = None;
              return Ok(());
          }
@@ -73,7 +74,7 @@ index b574939..9d0a2d3 100644
 +        let found = match &mut self.searcher {
 +            Some(searcher) => {
 +                let mut found = searcher.find_at(self.offset)?;
-+                if found.is_none() && ends_in_invalid_utf8(self.line) {
++                if found.is_none() && self.pattern.tries_end_of(self.line) {
 +                    found = searcher.find_at(self.line.len())?;
 +                }
 +                found.map(|m| (m.start(), m.end()))
@@ -84,12 +85,11 @@ index b574939..9d0a2d3 100644
              self.pending = None;
              return Ok(());
          };
-@@ -324,6 +342,17 @@ fn utf8_char_step(line: &[u8], start: usize) -> usize {
+@@ -324,6 +343,16 @@ fn utf8_char_step(line: &[u8], start: usize) -> usize {
      len
  }
  
-+/// Whether the last character of `line` is not valid UTF-8. PCRE2 does not try
-+/// the end of such a line, where GNU grep still finds an empty match.
++/// Whether the last character of `line` is not valid UTF-8.
 +fn ends_in_invalid_utf8(line: &[u8]) -> bool {
 +    if line.last().is_none_or(u8::is_ascii) {
 +        return false;
@@ -102,14 +102,14 @@ index b574939..9d0a2d3 100644
  /// Return the literal bytes of `pattern` when a raw byte-for-byte substring
  /// search is *exactly* equivalent to matching it, otherwise `None`.
  ///
-@@ -343,7 +372,94 @@ fn plain_literal(pattern: &str, ignore_case: bool, mode: RegexMode) -> Option<Ve
+@@ -343,7 +372,121 @@ fn plain_literal(pattern: &str, ignore_case: bool, mode: RegexMode) -> Option<Ve
      plain.then(|| pattern.as_bytes().to_vec())
  }
  
 -struct CompiledPattern {
 +enum CompiledPattern {
 +    Posix(PosixPattern),
-+    Perl(pcre2_oxide::Regex),
++    Perl(PerlPattern),
 +}
 +
 +impl CompiledPattern {
@@ -129,15 +129,19 @@ index b574939..9d0a2d3 100644
 +    ) -> Result<Option<(usize, usize)>, MatchError> {
 +        match self {
 +            Self::Posix(p) => p.search_leftmost(line, offset),
-+            Self::Perl(p) => Ok(p.find_at(line, offset)?.map(|m| (m.start(), m.end()))),
++            Self::Perl(p) => Ok(p.regex.find_at(line, offset)?.map(|m| (m.start(), m.end()))),
 +        }
 +    }
 +
 +    fn searcher<'a>(&'a self, line: &'a [u8]) -> Option<pcre2_oxide::Searcher<'a, 'a>> {
 +        match self {
 +            Self::Posix(_) => None,
-+            Self::Perl(p) => Some(p.searcher(line)),
++            Self::Perl(p) => Some(p.regex.searcher(line)),
 +        }
++    }
++
++    fn tries_end_of(&self, line: &[u8]) -> bool {
++        matches!(self, Self::Perl(p) if p.tries_end_of(line))
 +    }
 +
 +    /// The end of the longest match at `start`. `None` with `-P`, where the
@@ -153,8 +157,8 @@ index b574939..9d0a2d3 100644
 +    fn is_match(&self, line: &[u8]) -> Result<bool, MatchError> {
 +        match self {
 +            Self::Posix(p) => p.is_match(line),
-+            Self::Perl(p) => Ok(p.is_match(line)?
-+                || ends_in_invalid_utf8(line) && p.is_match_at(line, line.len())?),
++            Self::Perl(p) => Ok(p.regex.is_match(line)?
++                || p.tries_end_of(line) && p.regex.is_match_at(line, line.len())?),
 +        }
 +    }
 +}
@@ -169,7 +173,22 @@ index b574939..9d0a2d3 100644
 +    }
 +}
 +
-+fn compile_perl(pattern: &str, config: &Config, byte_locale: bool) -> UResult<pcre2_oxide::Regex> {
++struct PerlPattern {
++    regex: pcre2_oxide::Regex,
++    /// A match can start at the end of a line in UTF-8.
++    starts_at_end: bool,
++}
++
++impl PerlPattern {
++    /// Whether a search of `line` without a match has to go on at its end.
++    /// PCRE2 does not try the end after invalid UTF-8, where GNU grep still
++    /// finds an empty match.
++    fn tries_end_of(&self, line: &[u8]) -> bool {
++        self.starts_at_end && ends_in_invalid_utf8(line)
++    }
++}
++
++fn compile_perl(pattern: &str, config: &Config, byte_locale: bool) -> UResult<PerlPattern> {
 +    // Only the end of a record is an end for `$`, also with `-z`.
 +    let mut options = PCRE2_DOLLAR_ENDONLY;
 +    let mut extra = 0;
@@ -187,18 +206,26 @@ index b574939..9d0a2d3 100644
 +    } else if config.word_regexp {
 +        wrapped = Some(format!(r"(?<!\w)(?:{pattern})(?!\w)"));
 +    }
-+    pcre2_oxide::RegexBuilder::new()
++    let regex = pcre2_oxide::RegexBuilder::new()
 +        .options(options)
 +        .extra_options(extra)
 +        .build(wrapped.as_deref().unwrap_or(pattern))
-+        .map_err(|err| USimpleError::new(2, err.message().to_string()))
++        .map_err(|err| USimpleError::new(2, err.message().to_string()))?;
++    // The type 2 is a pattern such as `.*a`, which starts only at the start of
++    // a line.
++    let start = pattern_info(regex.code(), PCRE2_INFO_FIRSTCODETYPE);
++    let starts_at_end = !byte_locale && !matches!(start, Ok(PatternInfo::Number(2)));
++    Ok(PerlPattern {
++        regex,
++        starts_at_end,
++    })
 +}
 +
 +struct PosixPattern {
      /// Default semantics. It's decently fast and used for searching.
      leftmost: OnigRegex,
      /// Compiled with `FIND_LONGEST`. If used for a search, it'll search the
-@@ -352,7 +468,7 @@ struct CompiledPattern {
+@@ -352,7 +495,7 @@ struct CompiledPattern {
      longest_anchored: OnigRegex,
  }
  
