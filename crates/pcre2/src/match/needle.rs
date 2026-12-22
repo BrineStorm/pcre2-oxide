@@ -398,6 +398,29 @@ impl Seek {
     }
 }
 
+/// Looks for the text of a pattern after a try failed in a subject of a
+/// length, when the pattern can keep it for the next search. A search with
+/// one try never comes to `Seek::until`.
+#[inline(always)]
+pub(super) fn look_for_next<U: CodeUnit>(
+    re: &RealCode<'_, U>,
+    place: Option<&Place>,
+    length: usize,
+) {
+    if let Some(place) = place.filter(|place| length >= UNITS_FIRST && place.get().is_none()) {
+        look(re, place);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn look<U: CodeUnit>(re: &RealCode<'_, U>, place: &Place) {
+    // A pattern that is searched without the optimizations keeps nothing.
+    if re.optimization_flags & PCRE2_OPTIM_START_OPTIMIZE != 0 {
+        place.get_or_init(|| Needle::of(re));
+    }
+}
+
 /// The search for the text in one subject.
 struct Hunt {
     needle: Needle,
@@ -643,7 +666,7 @@ impl Text {
 mod tests {
     use super::*;
     use crate::code_unit::skip_continuation;
-    use crate::compile::{compile, Code};
+    use crate::compile::{compile, Code, Compiled};
     use crate::consts::*;
     use crate::context::MatchContext;
     use crate::match_data::MatchData;
@@ -845,6 +868,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn an_anchored_search_leaves_the_text_to_the_next_one() {
+        let code = compile(&br"^\d+-.*reset$"[..], 0, None).unwrap();
+        let failing = b"2024-01-15 10:30:00 INFO request handled";
+        for _ in 0..2 {
+            assert_eq!(result(&code, failing, 0).0, PCRE2_ERROR_NOMATCH);
+            assert!(code.needle().is_some_and(|place| place.get().is_some()));
+        }
+        let matching = b"2024-01-15 10:30:00 reset";
+        assert_eq!(result(&code, matching, 0), (1, vec![0, 25]));
+        // The text is there, and the pattern does not match before it.
+        assert_eq!(result(&code, b"x2024-reset", 0).0, PCRE2_ERROR_NOMATCH);
+        assert_eq!(result(&code, b"reset 2024", 0).0, PCRE2_ERROR_NOMATCH);
     }
 
     #[test]

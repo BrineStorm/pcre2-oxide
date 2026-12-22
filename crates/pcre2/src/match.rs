@@ -832,6 +832,11 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             }
             start_match = new_start_match;
             if anchored || start_match > end_subject {
+                // The one try of an anchored search leaves the text to the
+                // searches after it.
+                if anchored && plain && native.is_none() && partial == 0 {
+                    needle::look_for_next(&re, code.needle(), end_subject - start_offset);
+                }
                 scan.over = anchored;
                 break;
             }
