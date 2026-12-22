@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     match_error, replace, whole, CaptureLocations, CaptureMatches, Captures, Error, ErrorKind,
-    Match, Matches, Regex, Split, SplitN, Stream, StreamReader,
+    Match, Matches, Regex, Searcher, Split, SplitN, Stream, StreamReader,
 };
 use crate::consts::*;
 use crate::context::MatchSettings;
@@ -210,6 +210,11 @@ impl<'r> Until<'r> {
             locs.set(data, matched == Ok(true));
             Ok(matched?.then(|| whole(data, subject)))
         })
+    }
+
+    /// [`Regex::searcher`] until the stop.
+    pub fn searcher<'s>(self, subject: &'s [u8]) -> Searcher<'r, 's> {
+        Searcher::new(self, subject)
     }
 
     /// [`Regex::find_iter`] until the stop. The time of [`Stop::after`] is

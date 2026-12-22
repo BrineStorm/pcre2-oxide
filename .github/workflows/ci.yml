@@ -155,6 +155,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --workspace --all-targets
 
+  # The core needs less than the rest of the workspace.
+  msrv-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --locked -p pcre2-oxide --all-targets
+      - run: cargo check --locked -p pcre2-oxide --target wasm32-unknown-unknown
+      - run: cargo test --locked -p pcre2-oxide --lib
+
   miri:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
