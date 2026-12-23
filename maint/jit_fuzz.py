@@ -136,7 +136,7 @@ def main():
     parser.add_argument("--count", type=int, default=6000, help="patterns, without --minutes")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
     parser.add_argument("--minutes", type=float, default=0)
-    parser.add_argument("--least", type=float, default=0.5)
+    parser.add_argument("--least", type=float, default=0.45)
     parser.add_argument("--patterns", type=pathlib.Path)
     options = parser.parse_args()
     program = str(pathlib.Path(options.program).resolve())

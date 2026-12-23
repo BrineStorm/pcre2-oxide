@@ -1,8 +1,8 @@
 name: Fuzz
 
 # Compares the port with the original on random cases for three hours every
-# six hours. One Linux runner at half of the day leaves the other slots of the
-# account to other projects.
+# six hours. Two Linux runners at half of the day, one of them on ARM, leave
+# the other slots of the account to other projects.
 on:
   schedule:
     - cron: "17 3,9,15,21 * * *"
@@ -106,3 +106,35 @@ jobs:
       # A finding fails the run, so that GitHub sends a mail about it.
       - name: No findings
         run: test ! -s target/fuzz/findings.txt
+
+  # Native code on ARM against the interpreter, which needs no original.
+  native-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 220
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --profile checked --bin pcre2fuzz
+      - name: Fuzz native code
+        env:
+          MINUTES: ${{ inputs.minutes || '150' }}
+        run: |
+          mkdir -p target/fuzz
+          python3 maint/jit_fuzz.py target/checked/pcre2fuzz --minutes "$MINUTES" > target/fuzz/jit-log.txt
+          tail -n 1 target/fuzz/jit-log.txt
+      - name: Encrypt the results
+        if: always()
+        env:
+          FUZZ_KEY: ${{ secrets.FUZZ_KEY }}
+        run: |
+          test -n "$FUZZ_KEY" || exit 0
+          cd target/fuzz
+          tar czf - --ignore-failed-read jit.txt jit-log.txt |
+            openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:FUZZ_KEY -out ../../fuzz.tar.gz.enc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fuzz-arm64-${{ github.run_id }}
+          path: fuzz.tar.gz.enc
+          if-no-files-found: ignore
