@@ -1941,6 +1941,18 @@ fn matching_takes_no_memory_of_rust() {
     assert_eq!(corpus_requests(&corpus, false), 0);
 }
 
+/// A long search looks for the texts that every match has.
+#[test]
+fn a_long_search_takes_no_memory_of_rust() {
+    let text = |text: &str| text.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+    let subject = text(&"12 ab 7m ".repeat(2000));
+    let corpus: String = [r"\d+ms", r"\d(?:abc|xyz)", r"(\d)\1(?:ab|cd)?ms"]
+        .iter()
+        .map(|pattern| format!("P 0 {}\nS 0 0 {subject}\n", text(pattern)))
+        .collect();
+    assert_eq!(corpus_requests(&corpus, false), 0);
+}
+
 #[test]
 #[cfg_attr(miri, ignore = "the corpus is too long for Miri")]
 fn dfa_matching_takes_no_memory_of_rust() {

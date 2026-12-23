@@ -360,7 +360,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         }
     }
     let re = code.real_code();
-    if let Some(needle) = code.needle().and_then(Place::known) {
+    if let Some(needle) = code.needle().and_then(Place::expected) {
         if native.is_none()
             && scan.stream.is_none()
             && never_matches(&re, needle, subject, start_offset, options, settings)
@@ -684,7 +684,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     }
     let mut req_cu_ptr = None;
     let mut advance = Advance::new(&re);
-    let mut seek = Seek::new(code.needle(), start_match, !plain);
+    let mut seek = Seek::new(code.needle(), start_match, !plain, re.code.len());
     let mut start_partial;
     let mut match_partial;
     let mut rc;
@@ -748,7 +748,13 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
                 // is looked for.
                 if start_match >= seek.until {
                     let from = start_match;
-                    let uses_text = native.is_none() && stream.is_none() && !firstline;
+                    // A search that ends before the subject does not look
+                    // through all of it.
+                    let uses_text = native.is_none()
+                        && stream.is_none()
+                        && !firstline
+                        && settings.offset_limit == PCRE2_UNSET
+                        && (!anchored || end_subject - from <= needle::MOST_ANCHORED);
                     let place = code.needle();
                     match seek.next_start(&mut matcher, &at, place, from, uses_text) {
                         Some(next) if next == from => {}
@@ -894,7 +900,6 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
                     }
                 }
                 matcher.mb.end_subject = end_subject;
-                seek.restart(start_match);
                 continue 'fragments;
             }
         }
@@ -905,6 +910,10 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     if rc == MATCH_NOMATCH && plain && native.is_none() && partial == 0 {
         if let Some(place) = code.needle() {
             place.note(&re, end_subject.saturating_sub(start_offset));
+        }
+    } else if rc == MATCH_MATCH {
+        if let Some(place) = code.needle() {
+            place.note_match();
         }
     }
 
@@ -983,9 +992,11 @@ fn never_matches<U: CodeUnit>(
         && settings.work_limit == u64::MAX
         && settings.interrupt.is_none()
         && settings.failure_memory.kibibytes == 0
+        && re.overall_options & PCRE2_FIRSTLINE == 0
         && needle.rules_out(
             subject,
             start_offset,
+            (re.overall_options | options) & PCRE2_ANCHORED != 0,
             Room {
                 frames: settings
                     .match_limit
