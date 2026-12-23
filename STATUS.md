@@ -84,8 +84,8 @@ those of a build for Windows, and the sizes of match contexts there are those of
   cases also have start offsets, callouts, marks and subjects with broken UTF.
   `tests/regressions.txt`, written by `maint/regressions.py`, collects the cases of reviews
   and fuzzing.
-- `maint/narrow_fuzz.py` runs the six fuzzers of `maint/` that each cover one part of the
-  matcher, such as the repeats of one character and the lookaheads. `fuzz.yml` runs it after
+- `maint/narrow_fuzz.py` runs the seven fuzzers of `maint/` that each cover one part of the
+  matcher, such as the repeats of one character, the lookaheads and many searches with one pattern. `fuzz.yml` runs it after
   the random cases.
 - `coverage.yml` measures once a week which lines and branches the tests reach.
 - `crates/pcre2test/tests/extras/` tests what the port adds to PCRE2. On the patterns and

@@ -17,7 +17,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 FINDINGS = HERE.parent / "target" / "fuzz" / "narrow.txt"
 FAMILIES = [["repeat_fuzz.py", "8"], ["repeat_fuzz.py", "16"], ["repeat_fuzz.py", "32"], ["used_fuzz.py"]]
 FAMILIES += [["lookahead_fuzz.py", family] for family in ("places", "after", "limits", "accept", "room")]
-RANDOM = ["match_fuzz.py", "group_fuzz.py", "substitute_fuzz.py"]
+RANDOM = ["match_fuzz.py", "group_fuzz.py", "substitute_fuzz.py", "needle_fuzz.py"]
 CASES = "40000"
 # A run of a random fuzzer takes seconds, and the largest family two minutes.
 HANG = 900
