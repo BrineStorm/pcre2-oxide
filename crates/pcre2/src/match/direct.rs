@@ -288,7 +288,10 @@ pub(super) fn run<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             return None;
         }
         let from = behind(subject, start_offset, re.max_lookbehind);
-        if options & PCRE2_NO_UTF_CHECK == 0 && scan.check(subject, from).is_err() {
+        // As in `run_match()`, a pattern for invalid UTF always has the check.
+        let checks =
+            options & PCRE2_NO_UTF_CHECK == 0 || re.overall_options & PCRE2_MATCH_INVALID_UTF != 0;
+        if checks && scan.check(subject, from).is_err() {
             return None;
         }
     }

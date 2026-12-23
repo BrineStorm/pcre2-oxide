@@ -49,6 +49,8 @@ fn run(
     let ov = data.ovector();
     let used = (data.leftchar(), data.rightchar());
     let text = if rc > 0 {
+        let covered = used.0 <= data.startchar() && ov[1] <= used.1;
+        assert!(covered, "{used:?} of {ov:?} from {}", data.startchar());
         format!("{rc} {:?}", &ov[..2 * rc as usize])
     } else {
         format!("{rc}")
@@ -784,6 +786,47 @@ fn a_long_run_at_the_start_is_skipped_as_in_the_interpreter() {
 }
 
 #[test]
+fn a_long_run_is_skipped_in_a_pattern_of_two_branches() {
+    use pcre2_oxide::raw::PCRE2_UTF;
+    let subject = [b"a1", &b"a".repeat(100_000)[..], b"-:;"].concat();
+    let mut guard = Guard::new(subject.len()).unwrap();
+    let mc = MatchContext::new();
+    let cases = [
+        (r"\p{L}+:|\p{N}+;", PCRE2_UTF),
+        (r"\d+!|[a-c]*!", 0),
+        (r"\d+!|[a-c]*x?!", 0),
+    ];
+    for (pattern, options) in cases {
+        let code = code(pattern.as_bytes(), options, 2);
+        same_in(&mut guard, &code, &subject, 0, 0, &mc, pattern);
+    }
+    // The branches share a character, and the second one matches in a run
+    // of the first.
+    for (pattern, options) in [
+        (r"\w+:|[a-c]*!", 0),
+        (r"[ab]+:|x?b!", 0),
+        (r"\p{L}+:|\p{Ll}*!", PCRE2_UTF),
+        (r"\D+=|\p{L}!", PCRE2_UTF),
+    ] {
+        let code = code(pattern.as_bytes(), options, 2);
+        for subject in ["aabb!", "abxb!", "1ab!", "é!aé!", "!", "ab:"] {
+            same(&code, subject.as_bytes(), 0, 0, &mc, pattern);
+        }
+    }
+}
+
+#[test]
+fn the_text_of_a_word_boundary_has_whole_characters() {
+    use pcre2_oxide::raw::PCRE2_UTF;
+    let mc = MatchContext::new();
+    for (pattern, subject, wanted) in [(r"\bfoo", "éfoo", (0, 5)), (r"foo\b", "xfooé", (1, 6))] {
+        let code = code(pattern.as_bytes(), PCRE2_UTF, 2);
+        let (_, _, used) = ran(pattern, || run(&code, subject.as_bytes(), 0, 0, &mc));
+        assert_eq!(used, wanted, "{pattern}");
+    }
+}
+
+#[test]
 fn a_test_of_the_place_before_a_leading_run_keeps_the_matches() {
     // The native code skips the run after a failed try, also when the run
     // has characters of both kinds around a word boundary.
@@ -1311,5 +1354,41 @@ fn assertions_stop_at_the_limits_of_the_interpreter() {
             mc.set_depth_limit(limit);
             same(&code, b"xaab aab1", 0, 0, &mc, pattern);
         }
+    }
+}
+
+/// The library sets `PCRE2_NO_UTF_CHECK` after the first match of a global
+/// search, and a pattern for invalid UTF must still see the bad bytes.
+#[test]
+fn later_searches_of_invalid_utf_match_as_in_the_interpreter() {
+    use pcre2_oxide::raw::{PCRE2_MATCH_INVALID_UTF, PCRE2_NO_UTF_CHECK, PCRE2_UTF};
+    use pcre2_oxide::{Regex, RegexBuilder};
+    let cases: [(&str, &[u8]); 4] = [
+        ("[^,]+", b"one,two\xff,three"),
+        ("[^,]+,", b"ab,c\xc3,d"),
+        (r"key=\K\S+", b"key=1 key=a\xffb"),
+        ("(?<=[^a])b", b"xb\xffb \xe2\x82b"),
+    ];
+    let mc = MatchContext::new();
+    for (pattern, subject) in cases {
+        let options = PCRE2_UTF | PCRE2_MATCH_INVALID_UTF;
+        let code = code(pattern.as_bytes(), options, 2);
+        for offset in 0..=subject.len() {
+            same(&code, subject, offset, PCRE2_NO_UTF_CHECK, &mc, pattern);
+        }
+        let build = || {
+            let mut builder = RegexBuilder::new();
+            builder.utf(true).options(PCRE2_MATCH_INVALID_UTF);
+            builder.build(pattern).unwrap()
+        };
+        let (native, plain) = (build(), build());
+        native.jit().unwrap();
+        let all = |re: &Regex| {
+            let found = re.find_iter(subject);
+            found.map(|m| m.unwrap().range()).collect::<Vec<_>>()
+        };
+        assert_eq!(all(&native), all(&plain), "{pattern}");
+        let replace = |re: &Regex| re.replace_all(subject, b"<$0>").unwrap().into_owned();
+        assert_eq!(replace(&native), replace(&plain), "{pattern}");
     }
 }

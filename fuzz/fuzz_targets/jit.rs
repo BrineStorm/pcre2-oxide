@@ -9,7 +9,7 @@ mod common;
 use std::cell::RefCell;
 
 use libfuzzer_sys::fuzz_target;
-use pcre2_oxide::raw::compile;
+use pcre2_oxide::raw::{compile, PCRE2_MATCH_INVALID_UTF};
 use pcre2_oxide_jit::fuzzing::{compare, Subjects};
 
 thread_local! {
@@ -24,8 +24,15 @@ fuzz_target!(|data: &[u8]| {
     let Ok(code) = compile(pattern, input.compile_options, None) else {
         return;
     };
+    // Two searches of invalid UTF without the check may differ. A pattern
+    // for such text has the check always.
+    let mut options = input.match_options;
+    if input.compile_options & PCRE2_MATCH_INVALID_UTF == 0 && std::str::from_utf8(subject).is_err()
+    {
+        options &= !common::NO_CHECK;
+    }
     SUBJECTS.with_borrow_mut(|subjects| {
-        if let Err(why) = compare(&code, pattern, subject, input.match_options, subjects) {
+        if let Err(why) = compare(&code, pattern, subject, options, subjects) {
             panic!("{why}");
         }
     });

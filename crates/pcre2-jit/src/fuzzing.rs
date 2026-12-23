@@ -185,7 +185,15 @@ fn outcome(
         return (rc.to_string(), (0, 0));
     };
     let ovector = data.ovector();
-    let text = format!("{rc} {:?}", ovector.get(..2 * pairs).unwrap_or(ovector));
+    let start = data.startchar();
+    let mut text = format!(
+        "{rc} {:?} from {start}",
+        ovector.get(..2 * pairs).unwrap_or(ovector)
+    );
+    // The text that a match looked at covers the match and its try.
+    if used.0 > start || used.1 < ovector[1] {
+        text += " with less text";
+    }
     (text, used)
 }
 

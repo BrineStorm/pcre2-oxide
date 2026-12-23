@@ -275,7 +275,8 @@ pub struct Attempt<'a> {
     /// The furthest position that the try looked at.
     pub last_used: usize,
     /// The earliest position that the try looked at, which `\b` moves
-    /// before the start.
+    /// before the start. After a match of a pattern with `\K` it is the
+    /// start that `\K` set.
     pub start_used: usize,
     /// The end of the match.
     pub end: usize,
@@ -441,7 +442,8 @@ impl<'a> Call<'a> {
     }
 
     /// The end of the match, and the earliest and the furthest positions
-    /// that the try looked at.
+    /// that the try looked at. With `\K` the earliest one is the start that
+    /// it set.
     #[inline]
     pub(crate) fn ends(&self) -> (usize, usize, usize) {
         (self.end, self.start_used, self.last_used)

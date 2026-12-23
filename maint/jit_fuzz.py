@@ -24,7 +24,10 @@ HANG = 300
 FINDINGS = pathlib.Path(__file__).resolve().parent.parent / "target" / "fuzz" / "jit.txt"
 
 
-UTF = 0x00080000
+UTF, MATCH_INVALID_UTF, NO_UTF_CHECK = 0x00080000, 0x04000000, 0x40000000
+# ENDANCHORED, DOLLAR_ENDONLY, UNGREEDY and NO_AUTO_POSSESS.
+MORE_OPTIONS = [0x20000000, 0x00000010, 0x00040000, 0x00004000]
+NEWLINES = ["(*CR)", "(*LF)", "(*CRLF)", "(*ANYCRLF)", "(*NUL)"]
 # The parts of the native patterns in UTF.
 UTF_ATOMS = [a for a in fuzz.NATIVE_ATOMS if a != "\\x{e9}"] + [
     "\u00e9", "\u20ac", "b\u00e9", "\U0001f600", "\\p{L}", "\\P{L}", "\\p{Lu}", "\\p{Greek}", "\\h", "\\H", "\\v",
@@ -70,6 +73,17 @@ def short_subject(rng, utf):
     return subject
 
 
+def has_a_result(subject, start, options):
+    """Whether a search without the check of UTF has a defined result."""
+    if options & MATCH_INVALID_UTF:
+        return True
+    try:
+        subject.decode()
+    except UnicodeDecodeError:
+        return False
+    return subject[start:start + 1] == b"" or subject[start] & 0xC0 != 0x80
+
+
 def series(rng, own):
     """A line for pcre2fuzz with a pattern and its searches."""
     pattern, options, searches, (match_limit, depth_limit) = needle_fuzz.make_case(rng)
@@ -85,6 +99,10 @@ def series(rng, own):
             pattern += "\\K" + make(rng, atoms=atoms)
         if rng.random() < 0.35:
             pattern = with_looks(rng, make, atoms) + rng.choice(["", pattern])
+        if rng.random() < 0.12:
+            pattern = rng.choice(NEWLINES) + pattern
+        if rng.random() < 0.15:
+            options |= rng.choice(MORE_OPTIONS)
         pattern = pattern.encode()
         half = len(searches) // 2
         searches = searches[:half]
@@ -98,6 +116,8 @@ def series(rng, own):
         match_limit = min(match_limit, 500)
     fields = [f"S {options:x}", pattern.hex() or "-", str(match_limit), str(depth_limit)]
     for subject, start, match_options in searches:
+        if options & (UTF | MATCH_INVALID_UTF) and rng.random() < 0.3 and has_a_result(subject, start, options):
+            match_options |= NO_UTF_CHECK
         fields.append(f"{subject.hex() or '-'}:{start}:{match_options:x}")
     return " ".join(fields)
 
@@ -105,7 +125,7 @@ def series(rng, own):
 def run(program, seed, own):
     rng = random.Random(seed)
     lines = [series(rng, own) for _ in range(BATCH)]
-    counts = dict.fromkeys(("compiled", "native", "searches", "answered"), 0)
+    counts = dict.fromkeys(("compiled", "native", "searches", "answered", "utf searches", "utf answered"), 0)
     try:
         done = subprocess.run([program, "--jit"], input="\n".join(lines) + "\n", stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, text=True, timeout=HANG)
@@ -126,6 +146,9 @@ def run(program, seed, own):
             counts["native"] += 1
             counts["answered"] += int(words[1])
             counts["searches"] += int(words[2])
+            if int(line.split(" ")[1], 16) & (UTF | MATCH_INVALID_UTF):
+                counts["utf answered"] += int(words[1])
+                counts["utf searches"] += int(words[2])
     return counts, findings
 
 
@@ -167,11 +190,13 @@ def main():
                         pattern = bytes.fromhex(fields[2].replace("-", "")) if fields[0] == "S" else ""
                         print("DIFFERENT", pattern, fields[1], answer)
     share = total["answered"] / max(1, total["searches"])
+    utf_share = total["utf answered"] / max(1, total["utf searches"])
     print(f"{total['compiled']} patterns, {total['native']} with native code, {total['searches']} searches, "
-          f"{share:.0%} answered by native code, {found} differences")
-    if share < options.least:
-        print(f"native code answers less than {options.least:.0%} of the searches")
-    sys.exit(1 if found or share < options.least else 0)
+          f"{share:.0%} answered by native code, {utf_share:.0%} in UTF, {found} differences")
+    few = share < options.least or utf_share < options.least / 2
+    if few:
+        print(f"native code answers less than {options.least:.0%} of the searches, or half of that in UTF")
+    sys.exit(1 if found or few else 0)
 
 
 if __name__ == "__main__":

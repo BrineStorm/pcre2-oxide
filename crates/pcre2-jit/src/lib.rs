@@ -40,7 +40,7 @@ use pcre2_oxide::raw::internal::{
     NativeCode, Program, RealCode, HOT_TEXT, OP_BRA, OP_CHAR, OP_CHARI, OP_END, OP_KET, PCRE2_NOJIT,
 };
 use pcre2_oxide::raw::memory::Memory;
-use pcre2_oxide::raw::Code;
+use pcre2_oxide::raw::{Code, PCRE2_UTF};
 use pcre2_oxide::Regex;
 
 // The targets with native code. The list repeats the one in Cargo.toml.
@@ -195,8 +195,10 @@ pub trait JitExt {
     /// that makes the pattern hot also makes its code, for the searches
     /// after it. A pattern that is one string of characters never gets
     /// it, as the interpreter finds such a string about as fast. Returns
-    /// `Unsupported` where `jit()` would. A later failure of the code
-    /// leaves the pattern on the interpreter without an error.
+    /// `Unsupported` for a pattern with an item that has no native code.
+    /// `jit()` can also refuse a pattern for its size or the way its items
+    /// are combined. This function returns `Ok` then, and the pattern stays
+    /// on the interpreter.
     fn jit_when_hot(&self) -> Result<(), JitError>;
 
     /// Whether the matches of the pattern run in native code.
@@ -217,7 +219,7 @@ impl<M: Memory> JitExt for Code<u8, M> {
 
     fn jit_when_hot(&self) -> Result<(), JitError> {
         let re = self.real_code();
-        if self.has_native() || re.header.flags & PCRE2_NOJIT != 0 || literal(re.code) {
+        if self.has_native() || re.header.flags & PCRE2_NOJIT != 0 || literal(&re) {
             return Ok(());
         }
         let program = Program::build(&re).ok_or(JitError::Unsupported)?;
@@ -245,13 +247,18 @@ fn hot(re: RealCode<'_, u8>) -> Option<NativeCode> {
 /// Whether `code` is one branch of characters and nothing else. The
 /// interpreter looks for the first one with `memchr()` and checks the rest,
 /// which native code does not beat by enough to pay for itself.
-fn literal(code: &[u8]) -> bool {
-    let mut rest = match code {
+fn literal(re: &RealCode<'_, u8>) -> bool {
+    let utf = re.overall_options & PCRE2_UTF != 0;
+    let mut rest = match re.code {
         [OP_BRA, rest @ ..] => rest.get(LINK_SIZE..).unwrap_or_default(),
         _ => return false,
     };
     while let [OP_CHAR | OP_CHARI, _, tail @ ..] = rest {
         rest = tail;
+        // The other bytes of a character.
+        while let ([0x80..=0xbf, tail @ ..], true) = (rest, utf) {
+            rest = tail;
+        }
     }
     rest.first() == Some(&OP_KET) && rest.get(1 + LINK_SIZE) == Some(&OP_END)
 }

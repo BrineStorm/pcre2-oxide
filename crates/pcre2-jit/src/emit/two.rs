@@ -1005,7 +1005,9 @@ impl<'p> Two<'p, '_> {
             self.at(bad);
             // The interpreter goes past a character before it compares it.
             let reads = |inst: &Inst| matches!(inst, Inst::One(Item::Char(_)));
-            let one_more = behind == 0 && self.insts().get(from..end)?.iter().all(reads);
+            let one_more = behind == 0
+                && !self.em.prog.utf()
+                && self.insts().get(from..end)?.iter().all(reads);
             self.note_last(one_more);
         }
         let e = self.get(keep);
@@ -1295,12 +1297,12 @@ impl<'p> Two<'p, '_> {
         self.at(behind);
         let p = self.add(e, -1);
         // `pcre2_match.c`, OP_WORD_BOUNDARY notes the units it looks at.
-        if let Some((lo, _)) = self.used {
-            let first = self.get(lo);
-            let first = self.em.b.ins().umin(first, p);
-            self.set(lo, first);
-        }
         let bit = self.word_bit(p);
+        if self.used.is_some() {
+            let whole = self.em.prog.utf() && !self.em.prog.asks_edges();
+            let p = if whole { self.char_start(p, zero) } else { p };
+            self.note_first(p);
+        }
         self.jump_with(here, bit);
         self.at(here);
         let before = self.param(here);
@@ -1311,13 +1313,18 @@ impl<'p> Two<'p, '_> {
             .ins()
             .brif(inside, look, &[], done, &[BlockArg::Value(zero)]);
         self.at(look);
+        let bit = self.word_bit(e);
         if let Some((_, hi)) = self.used {
-            let after = self.add(e, 1);
+            let after = if self.em.prog.utf() && !self.em.prog.asks_edges() {
+                let unit = self.em.unit(e);
+                self.after_char(e, unit)
+            } else {
+                self.add(e, 1)
+            };
             let last = self.get(hi);
             let last = self.em.b.ins().umax(last, after);
             self.set(hi, last);
         }
-        let bit = self.word_bit(e);
         self.jump_with(done, bit);
         self.at(done);
         let now = self.param(done);
@@ -2092,7 +2099,9 @@ impl<'p> Two<'p, '_> {
         let ket = *self.kets.first()?;
         let branches = self.branches(0, ket)?;
         let insts = self.insts();
-        let (mut leads, mut sets) = (Vec::new(), Vec::<Set>::new());
+        // The first code units of each branch, and those among them that the
+        // code decides on by itself.
+        let (mut leads, mut sets) = (Vec::new(), Vec::<(Set, Set)>::new());
         for &(from, _) in &branches {
             let mut i = from;
             while let Some(&(Inst::Bra { next: NONE } | Inst::Group { next: NONE })) = insts.get(i)
@@ -2108,28 +2117,41 @@ impl<'p> Two<'p, '_> {
             while let Some(Inst::WordBoundary(_)) = insts.get(i) {
                 i += 1;
             }
-            let (set, lead) = match *insts.get(i)? {
-                Inst::One(item) => (self.lead_set(item, false), false),
-                Inst::Rep { item, min, max, .. } => {
-                    let set = if min > 0 {
-                        self.lead_set(item, true)
-                    } else {
-                        None
-                    };
-                    (set, min <= 1 && max == UNLIMITED)
-                }
-                _ => (None, false),
-            };
-            if lead {
+            if let Inst::Rep {
+                min: 0..=1,
+                max: UNLIMITED,
+                ..
+            } = *insts.get(i)?
+            {
                 leads.push(i);
             }
-            if branches.len() > 1 {
-                sets.push(set?);
+            if branches.len() == 1 {
+                continue;
             }
+            let (mut all, mut own) = ([false; 256], [false; 256]);
+            loop {
+                let (item, repeated, min) = match *insts.get(i)? {
+                    Inst::One(item) => (item, false, 1),
+                    Inst::Rep { item, min, .. } => (item, true, min),
+                    _ => return None,
+                };
+                let (any, sure) = (self.lead_set(item, repeated)?, self.set_of(item, repeated)?);
+                for c in 0..256 {
+                    all[c] |= any[c];
+                    own[c] |= sure[c];
+                }
+                if min > 0 {
+                    break;
+                }
+                i += 1;
+            }
+            sets.push((all, own));
         }
-        for (k, a) in sets.iter().enumerate() {
-            for b in &sets[k + 1..] {
-                if (0..256).any(|c| a[c] && b[c]) {
+        for (k, (a, own_a)) in sets.iter().enumerate() {
+            for (b, own_b) in &sets[k + 1..] {
+                // The search goes to the interpreter at a character that
+                // both branches ask about, so no start after it is passed.
+                if (0..256).any(|c| a[c] && b[c] && (own_a[c] || own_b[c])) {
                     return None;
                 }
             }
