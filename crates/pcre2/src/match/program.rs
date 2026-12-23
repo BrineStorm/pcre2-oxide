@@ -1,11 +1,16 @@
 //! The code of a pattern decoded for native code.
 //!
-//! A pattern of the common opcodes of 8-bit code without UTF is decoded once
-//! into a vector of instructions whose links are indexes. A native engine
-//! runs the instructions in the order of `match()` in pcre2_match.c. A
-//! pattern with any other opcode has no program and always runs in the
-//! engine of the frames.
+//! A pattern of the common opcodes of 8-bit code is decoded once into a
+//! vector of instructions whose links are indexes. A native engine runs the
+//! instructions in the order of `match()` in pcre2_match.c. A pattern with
+//! any other opcode has no program and always runs in the engine of the
+//! frames.
+//!
+//! In UTF a program knows the ASCII characters of each item, and of the
+//! ones above them no more than `Wide` tells. The engine of the frames
+//! takes a search that comes to a character which only it knows.
 
+use super::property::has_prop;
 use super::repeat_char::{REPTYPE_MAX, REPTYPE_MIN, REPTYPE_POS, REP_MAX, REP_MIN, REP_TYP};
 use crate::code_unit::CodeUnit;
 use crate::compile::RealCode;
@@ -13,6 +18,9 @@ use crate::consts::*;
 use crate::internal::*;
 use crate::r#match::StartUnits;
 use crate::reader;
+use crate::tables::DEFAULT_TABLES;
+use crate::utf::extra_units;
+use crate::xclass::{class_matches, is_hspace, is_vspace};
 
 /// No instruction, such as the next branch after the last one.
 pub const NONE: u32 = u32::MAX;
@@ -70,9 +78,28 @@ pub enum Item {
     /// `\d \s \w` and their negations.
     Ctype(u8, bool),
     /// An index of a bitmap in `Program::classes`, `OP_CLASS` and
-    /// `OP_NCLASS`.
+    /// `OP_NCLASS`. In UTF it is any set of characters, such as a property,
+    /// and the bitmap has the ones below 128. The bits from 128 on are set
+    /// for `Wide::All` alone.
     Class(u16),
 }
+
+/// What an item does with the characters from 128 on in UTF.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wide {
+    /// It matches none of them.
+    None,
+    /// It matches all of them.
+    All,
+    /// Only the engine of the frames knows.
+    Ask,
+}
+
+/// The characters of an item, a bitmap and what it does with the others.
+type Set = ([u8; 32], Wide);
+
+/// The options of a pattern that its program depends on.
+const MODE: u32 = PCRE2_UTF | PCRE2_UCP | PCRE2_MATCH_INVALID_UTF;
 
 /// How a repeat backtracks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,6 +212,12 @@ pub struct Program {
     required: Option<(u8, u8)>,
     insts: Vec<Inst>,
     classes: Vec<[u8; 32]>,
+    /// `Wide` of each class.
+    wides: Vec<Wide>,
+    utf: bool,
+    /// The edges of words depend on properties of the characters from 128
+    /// on.
+    asks_edges: bool,
     fit: Fit,
     /// A search skips runs of a property at the start of the pattern,
     /// which the native code does not do when it tries the starts by
@@ -202,6 +235,7 @@ pub struct Program {
 pub(crate) struct Fit {
     code_len: usize,
     top_bracket: u16,
+    mode: u32,
 }
 
 impl Fit {
@@ -213,7 +247,7 @@ impl Fit {
         U::WIDTH == 8
             && re.code.len() == self.code_len
             && re.top_bracket == self.top_bracket
-            && re.overall_options & (PCRE2_UTF | PCRE2_UCP | PCRE2_MATCH_INVALID_UTF) == 0
+            && re.overall_options & MODE == self.mode
             && re.flags & (PCRE2_HASTHEN | PCRE2_HASACCEPT) == 0
     }
 }
@@ -225,8 +259,20 @@ impl Program {
         let fit = Fit {
             code_len: re.code.len(),
             top_bracket: re.top_bracket,
+            mode: re.overall_options & MODE,
         };
-        if !fit.fits(re) {
+        let utf = re.overall_options & PCRE2_UTF != 0;
+        let ucp = re.overall_options & PCRE2_UCP != 0;
+        if !fit.fits(re) || !utf && fit.mode != 0 {
+            return None;
+        }
+        // The types of the built-in tables have no character from 128 on and
+        // agree with the properties below it. Some of the newlines of the
+        // convention for any newline take several bytes.
+        if utf
+            && (re.tables[..] != DEFAULT_TABLES[..]
+                || u32::from(re.newline_convention) == PCRE2_NEWLINE_ANY)
+        {
             return None;
         }
         let code = U::as_bytes(re.code)?;
@@ -240,14 +286,19 @@ impl Program {
         let mut pos = 0;
         loop {
             *index.get_mut(pos)? = u32::try_from(starts.len()).ok().filter(|&i| i != NONE)?;
-            starts.push(pos);
+            // Each byte of a character from 128 on is an instruction.
+            let bytes = match reader::op(code, pos) {
+                OP_CHAR if utf => 1 + extra_units(*code.get(pos + 1)?),
+                _ => 1,
+            };
+            starts.extend((0..bytes).map(|byte| (pos, byte)));
             if starts.len() > MAX_INSTS {
                 return None;
             }
             if reader::op(code, pos) == OP_END {
                 break;
             }
-            pos = pos.checked_add(length(code, pos)?)?;
+            pos = pos.checked_add(length(code, pos, utf)?)?;
         }
 
         let target = |pos: usize| index.get(pos).copied().filter(|&i| i != NONE);
@@ -268,8 +319,12 @@ impl Program {
             target(reader::group_end(code, pos)? + 1 + U::LINK_SIZE)
         };
 
-        let runs = super::leads::native_runs(re);
-        let units = StartUnits::of(*re, false, false);
+        // The native code skips runs of bytes alone.
+        let runs = match utf {
+            true => Ok((Vec::new(), false)),
+            false => super::leads::native_runs(re),
+        };
+        let units = StartUnits::of(*re, utf, ucp);
         let optimized = re.optimization_flags & PCRE2_OPTIM_START_OPTIMIZE != 0;
         let mut prog = Program {
             first: units.program(re.header),
@@ -279,6 +334,9 @@ impl Program {
                 .map(|(cu, cu2)| (cu as u8, cu2 as u8)),
             insts: Vec::with_capacity(starts.len()),
             classes: Vec::new(),
+            wides: Vec::new(),
+            utf,
+            asks_edges: false,
             fit,
             skips_runs: runs.is_err(),
             runs: Vec::new(),
@@ -287,15 +345,20 @@ impl Program {
         if let Ok((maps, single)) = runs {
             (prog.runs, prog.run_single) = (maps, single);
         }
-        for &p in &starts {
+        for &(p, byte) in &starts {
             let op = reader::op(code, p);
             let inst = match op {
                 OP_END => Inst::End,
                 OP_SOD | OP_SOM | OP_EODN | OP_EOD | OP_DOLL | OP_CIRC => Inst::Anchor(op),
                 OP_NOT_WORD_BOUNDARY => Inst::WordBoundary(false),
                 OP_WORD_BOUNDARY => Inst::WordBoundary(true),
+                OP_NOT_UCP_WORD_BOUNDARY | OP_UCP_WORD_BOUNDARY => {
+                    prog.asks_edges = true;
+                    Inst::WordBoundary(op == OP_UCP_WORD_BOUNDARY)
+                }
+                op if is_set(op) => Inst::One(prog.add(type_set(code, p)?)?),
                 OP_NOT_DIGIT..=OP_ANYBYTE => Inst::One(type_item(op)?),
-                OP_CHAR..=OP_NOTI => Inst::One(char_item(op, reader::op(code, p + 1))),
+                OP_CHAR..=OP_NOTI => Inst::One(char_item(op, reader::op(code, p + 1 + byte))),
                 OP_STAR..=OP_NOTPOSUPTOI => {
                     let r = usize::from((op - OP_STAR) % 13);
                     let item_op = OP_CHAR + (op - OP_STAR) / 13;
@@ -306,26 +369,26 @@ impl Program {
                 OP_TYPESTAR..=OP_TYPEPOSUPTO => {
                     let r = usize::from(op - OP_TYPESTAR);
                     let (min, max, at) = counts(code, p, r);
-                    repeat(
-                        type_item(reader::op(code, at))?,
-                        ONE_TYP[r],
-                        min,
-                        max,
-                        RepMode::Max,
-                    )?
+                    let item = match reader::op(code, at) {
+                        op if is_set(op) && utf => prog.add(type_set(code, at)?)?,
+                        op => type_item(op)?,
+                    };
+                    repeat(item, ONE_TYP[r], min, max, RepMode::Max)?
                 }
-                OP_CLASS | OP_NCLASS => {
-                    let map: [u8; 32] = code.get(p + 1..p + 33)?.try_into().ok()?;
-                    let item = Item::Class(u16::try_from(prog.classes.len()).ok()?);
-                    prog.classes.push(map);
-                    let cr = reader::op(code, p + 33);
+                OP_CLASS | OP_NCLASS | OP_XCLASS | OP_ECLASS => {
+                    let at = p + class_length(code, p);
+                    let item = prog.add(match utf {
+                        true => class_set(re, code, p)?,
+                        false => (code.get(p + 1..p + 33)?.try_into().ok()?, Wide::None),
+                    })?;
+                    let cr = reader::op(code, at);
                     match cr {
                         OP_CRSTAR..=OP_CRPOSRANGE => {
                             let i = usize::from(cr - OP_CRSTAR);
                             let (mut min, mut max) = (REP_MIN[i], REP_MAX[i]);
                             if matches!(cr, OP_CRRANGE | OP_CRMINRANGE | OP_CRPOSRANGE) {
-                                min = reader::imm2(code, p + 34);
-                                max = reader::imm2(code, p + 36);
+                                min = reader::imm2(code, at + 1);
+                                max = reader::imm2(code, at + 3);
                                 // A maximum of 0 is no maximum, pcre2_match.c, OP_CRRANGE.
                                 if max == 0 {
                                     max = UNLIMITED;
@@ -384,6 +447,36 @@ impl Program {
         Some(prog)
     }
 
+    /// Adds a class.
+    fn add(&mut self, (map, wide): Set) -> Option<Item> {
+        let item = Item::Class(u16::try_from(self.classes.len()).ok()?);
+        self.classes.push(map);
+        self.wides.push(wide);
+        Some(item)
+    }
+
+    /// Whether the subjects are UTF-8.
+    pub fn utf(&self) -> bool {
+        self.utf
+    }
+
+    /// What an item does with a character from 128 on in UTF. `Item::Char`
+    /// is a byte, which can be a part of such a character.
+    pub fn wide(&self, item: Item) -> Wide {
+        match item {
+            Item::Char(_) | Item::CharI(_) | Item::Ctype(_, true) => Wide::None,
+            Item::Not(_) | Item::NotI(_) | Item::Ctype(_, false) => Wide::All,
+            Item::Any | Item::AllAny => Wide::All,
+            Item::Class(i) => self.wides.get(usize::from(i)).copied().unwrap_or(Wide::Ask),
+        }
+    }
+
+    /// Whether only the engine of the frames knows the edge of a word next
+    /// to a character from 128 on. Otherwise such a character is in no word.
+    pub fn asks_edges(&self) -> bool {
+        self.asks_edges
+    }
+
     /// The instructions, the first one at the start of the pattern.
     pub fn insts(&self) -> &[Inst] {
         &self.insts
@@ -425,8 +518,31 @@ impl Program {
 
 /// The length of an instruction of the program in the code, or `None` for
 /// an opcode that the program does not have.
-fn length(code: &[u8], p: usize) -> Option<usize> {
+fn length(code: &[u8], p: usize, utf: bool) -> Option<usize> {
     let op = reader::op(code, p);
+    if utf {
+        // A character from 128 on has no repeat here, and no case.
+        let character = match op {
+            OP_CHARI..=OP_NOTI => p + 1,
+            OP_STAR..=OP_NOTPOSUPTOI => counts(code, p, usize::from((op - OP_STAR) % 13)).2,
+            _ => p,
+        };
+        if character != p && reader::op(code, character) >= 0x80 {
+            return None;
+        }
+        let item = match op {
+            OP_TYPESTAR..=OP_TYPEPOSUPTO => counts(code, p, usize::from(op - OP_TYPESTAR)).2,
+            _ => p,
+        };
+        match reader::op(code, item) {
+            OP_CHAR if item == p => return Some(2 + extra_units(reader::op(code, p + 1))),
+            OP_PROP | OP_NOTPROP => return Some(item + 3 - p),
+            op if is_set(op) => return Some(item + 1 - p),
+            // One byte, which can be a part of a character.
+            OP_ANYBYTE => return None,
+            _ => {}
+        }
+    }
     Some(match op {
         OP_END | OP_SOD | OP_SOM | OP_NOT_WORD_BOUNDARY | OP_WORD_BOUNDARY | OP_EODN | OP_EOD
         | OP_DOLL | OP_CIRC | OP_BRAZERO | OP_BRAMINZERO | OP_SKIPZERO => 1,
@@ -438,17 +554,86 @@ fn length(code: &[u8], p: usize) -> Option<usize> {
         OP_TYPESTAR..=OP_TYPEPOSUPTO => {
             2 + 2 * usize::from(ONE_COUNT[usize::from(op - OP_TYPESTAR)] != 0)
         }
-        OP_CLASS | OP_NCLASS => {
-            33 + match reader::op(code, p + 33) {
-                OP_CRRANGE | OP_CRMINRANGE | OP_CRPOSRANGE => 5,
-                OP_CRSTAR..=OP_CRPOSRANGE => 1,
-                _ => 0,
-            }
+        OP_UCP_WORD_BOUNDARY | OP_NOT_UCP_WORD_BOUNDARY if utf => 1,
+        OP_XCLASS | OP_ECLASS if !utf => return None,
+        OP_CLASS | OP_NCLASS | OP_XCLASS | OP_ECLASS => {
+            let length = class_length(code, p);
+            length
+                + match reader::op(code, p + length) {
+                    OP_CRRANGE | OP_CRMINRANGE | OP_CRPOSRANGE => 5,
+                    OP_CRSTAR..=OP_CRPOSRANGE => 1,
+                    _ => 0,
+                }
         }
         OP_ALT | OP_KET | OP_KETRMAX | OP_KETRMIN | OP_BRA | OP_SBRA => 3,
         OP_CBRA | OP_SCBRA => 5,
         _ => return None,
     })
+}
+
+/// The length of a class without its repeat.
+fn class_length(code: &[u8], p: usize) -> usize {
+    match reader::op(code, p) {
+        OP_CLASS | OP_NCLASS => 33,
+        _ => reader::link(code, p + 1),
+    }
+}
+
+/// Whether an opcode is a type that the tables do not define, which a
+/// program has in UTF.
+fn is_set(op: u8) -> bool {
+    matches!(
+        op,
+        OP_PROP | OP_NOTPROP | OP_HSPACE | OP_NOT_HSPACE | OP_VSPACE | OP_NOT_VSPACE
+    )
+}
+
+/// The bitmap of the characters below 128 that `has` tells of.
+fn ascii_map(has: impl Fn(u32) -> Option<bool>) -> Option<[u8; 32]> {
+    let mut map = [0; 32];
+    for c in 0..128 {
+        map[c as usize / 8] |= u8::from(has(c)?) << (c % 8);
+    }
+    Some(map)
+}
+
+/// The set of a type at `p` for which `is_set()` is true.
+fn type_set(code: &[u8], p: usize) -> Option<Set> {
+    let op = reader::op(code, p);
+    let map = ascii_map(|c| {
+        Some(match op {
+            OP_PROP | OP_NOTPROP => {
+                let (kind, value) = (reader::op(code, p + 1), reader::op(code, p + 2));
+                has_prop(c, kind, value)? == (op == OP_PROP)
+            }
+            OP_HSPACE | OP_NOT_HSPACE => is_hspace(c) == (op == OP_HSPACE),
+            _ => is_vspace(c) == (op == OP_VSPACE),
+        })
+    })?;
+    Some((map, Wide::Ask))
+}
+
+/// The set of a class in UTF.
+fn class_set<U: CodeUnit>(re: &RealCode<'_, U>, code: &[u8], p: usize) -> Option<Set> {
+    let op = reader::op(code, p);
+    let end = p + class_length(code, p);
+    if matches!(op, OP_XCLASS | OP_ECLASS) {
+        let data = code.get(p + 1 + U::LINK_SIZE..end)?;
+        let lists = U::as_bytes(re.char_lists)?;
+        let map = ascii_map(|c| Some(class_matches(op, c, data, lists, true)))?;
+        return Some((map, Wide::Ask));
+    }
+    let mut map: [u8; 32] = code.get(p + 1..end)?.try_into().ok()?;
+    let above = &mut map[16..];
+    // The bitmap goes up to 255, and an `OP_NCLASS` has all after it.
+    let wide = match op {
+        OP_CLASS if above.iter().all(|&bits| bits == 0) => Wide::None,
+        OP_NCLASS if above.iter().all(|&bits| bits == 0xff) => Wide::All,
+        _ => Wide::Ask,
+    };
+    // Each byte of a character that the set has is in the map as well.
+    above.fill(if wide == Wide::All { 0xff } else { 0 });
+    Some((map, wide))
 }
 
 /// The counts of a repeat of a character or a type, and the place of its
@@ -508,7 +693,7 @@ fn type_item(op: u8) -> Option<Item> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compile::compile;
+    use crate::raw::{compile, match_pattern, Code, MatchData};
 
     fn program(pattern: &str, options: u32) -> Option<Program> {
         let code = compile(pattern.as_bytes(), options, None).unwrap();
@@ -602,10 +787,124 @@ mod tests {
         ] {
             assert!(program(pattern, 0).is_none(), "{pattern}");
         }
-        assert!(program("a", PCRE2_UTF).is_none());
+        for pattern in [
+            "é+", "(?i)é", "[^é]", "\\C", "\\C*", "\\X", "\\R", "(*ANY)a",
+        ] {
+            assert!(program(pattern, PCRE2_UTF).is_none(), "{pattern}");
+        }
         assert!(program("a", PCRE2_UCP).is_none());
         assert!(program("^a", PCRE2_MULTILINE).is_none());
         assert!(program("a", PCRE2_AUTO_CALLOUT).is_none());
+    }
+
+    #[test]
+    fn a_character_of_several_bytes_is_an_instruction_for_each() {
+        let prog = program("(aé|€)", PCRE2_UTF).unwrap();
+        let bytes = |text: &str| -> Vec<Inst> {
+            let one = |byte| Inst::One(Item::Char(byte));
+            text.bytes().map(one).collect()
+        };
+        assert_eq!(prog.insts()[2..5], bytes("aé"));
+        assert_eq!(prog.insts()[5], Inst::Alt { ket: 9, next: NONE });
+        assert_eq!(prog.insts()[6..9], bytes("€"));
+    }
+
+    /// Whether a pattern matches the whole of a character.
+    fn matches(code: &Code, c: char) -> bool {
+        let mut data = MatchData::from_pattern(code);
+        let options = PCRE2_ANCHORED | PCRE2_ENDANCHORED;
+        let subject = c.to_string();
+        match_pattern(code, subject.as_bytes(), 0, options, &mut data, None) > 0
+    }
+
+    #[test]
+    fn a_set_has_the_characters_that_the_interpreter_matches() {
+        let sets = [
+            r"\d",
+            r"\D",
+            r"\s",
+            r"\S",
+            r"\w",
+            r"\W",
+            r"\h",
+            r"\H",
+            r"\v",
+            r"\V",
+            r"\N",
+            ".",
+            r"\p{L}",
+            r"\P{Lu}",
+            r"\p{Greek}",
+            "[a-f]",
+            "[^a-f]",
+            "[éà]",
+            "[^éà]",
+            "[à-ÿ]",
+            "[a€]",
+            "[^a€]",
+            r"[\w-]",
+            r"[^\w-]",
+            r"[\p{Lu}x]",
+            "[[:alpha:]]",
+            "[[:^print:]]",
+            "(?i)k",
+            "(?i)s",
+            "(?i)[k]",
+            "(?i)[^k]",
+            "(?i)[^x]",
+            "[^x]",
+            "(?i)[a-z]",
+            "(*CRLF).",
+            "(*NUL)[^a]",
+        ];
+        // The start of each block and characters all over Unicode.
+        let mut wide: Vec<char> = (0x80..0x600).filter_map(char::from_u32).collect();
+        wide.extend((0x600..0x11_0000).step_by(611).filter_map(char::from_u32));
+        wide.extend(['\u{2028}', '\u{212a}', '\u{3000}', '€', '\u{10ffff}']);
+        let mut kinds = [0; 3];
+        for options in [PCRE2_UTF, PCRE2_UTF | PCRE2_UCP] {
+            for set in sets {
+                let what = format!("{set} {options:#x}");
+                // The set repeats too, in the other opcodes of its kind.
+                for pattern in [
+                    set.to_string(),
+                    format!("{set}{{1,3}}?"),
+                    format!("{set}++"),
+                ] {
+                    let code = compile(pattern.as_bytes(), options, None).unwrap();
+                    let prog = Program::build(&code.real_code()).expect(&what);
+                    let (Inst::One(item) | Inst::Rep { item, .. }) = prog.insts()[1] else {
+                        panic!("{what}: {:?}", prog.insts());
+                    };
+                    if let Item::Class(i) = item {
+                        let map = &prog.classes()[usize::from(i)];
+                        for c in 0..128u8 {
+                            let has = map[usize::from(c / 8)] >> (c % 8) & 1 != 0;
+                            assert_eq!(has, matches(&code, char::from(c)), "{what} {c}");
+                        }
+                        let above = 0xff * u8::from(prog.wide(item) == Wide::All);
+                        assert_eq!(map[16..], [above; 16], "{what}");
+                    }
+                    let kind = prog.wide(item);
+                    kinds[kind as usize] += 1;
+                    if kind != Wide::Ask && pattern == set {
+                        for &c in &wide {
+                            assert_eq!(kind == Wide::All, matches(&code, c), "{what} {c:?}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(kinds.iter().all(|&count| count > 20), "{kinds:?}");
+    }
+
+    #[test]
+    fn edges_of_words_ask_with_properties() {
+        assert!(!program(r"\ba", PCRE2_UTF).unwrap().asks_edges());
+        let prog = program(r"\ba\B", PCRE2_UTF | PCRE2_UCP).unwrap();
+        assert!(prog.asks_edges());
+        assert_eq!(prog.insts()[1], Inst::WordBoundary(true));
+        assert_eq!(prog.insts()[3], Inst::WordBoundary(false));
     }
 
     #[test]

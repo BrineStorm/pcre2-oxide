@@ -24,9 +24,37 @@ HANG = 300
 FINDINGS = pathlib.Path(__file__).resolve().parent.parent / "target" / "fuzz" / "jit.txt"
 
 
-def short_subject(rng):
+UTF = 0x00080000
+# The parts of the native patterns in UTF.
+UTF_ATOMS = [a for a in fuzz.NATIVE_ATOMS if a != "\\x{e9}"] + [
+    "\u00e9", "\u20ac", "b\u00e9", "\U0001f600", "\\p{L}", "\\P{L}", "\\p{Lu}", "\\p{Greek}", "\\h", "\\H", "\\v",
+    "\\V", "[^\u00e9\u20ac]", "[a\u20ac]", "[\u00e0-\u00ff]", "[^ab]", "[^\\w-]", "[\\p{L}1]", "[[:^alpha:]]", "(?i:k)",
+]
+
+
+def captured_items(rng, atoms):
+    """Items in a row with a capture for each, which show where every repeat ended."""
+    # The sets of nearly all characters go past what the next item takes, so that repeats give back.
+    most = [".", "\\D", "\\S", "\\N", "[^ab]", "\\H"]
+    items = []
+    for _ in range(rng.choice([2, 2, 3])):
+        atom = rng.choice(most if rng.random() < 0.5 else atoms)
+        items.append(atom + rng.choice(["*", "+", "{1,}"] if rng.random() < 0.5 else fuzz.NATIVE_QUANTIFIERS))
+    return "".join(f"({item})" for item in items) + rng.choice(["", "", "$", "\\b", "x"])
+
+
+def short_subject(rng, utf):
     length = rng.choice([0, 1, 2, 3, 5, 9, 16, 17, 33, 70])
-    return bytes(rng.choice(b"aabbccxx1 \n\r_\xe9") for _ in range(length))
+    if not utf:
+        return bytes(rng.choice(b"aabbccxx1 \n\r_\xe9") for _ in range(length))
+    letters = "aabbccxx1 \n\r_"
+    if rng.random() < 0.6:
+        letters += "\u00e9\u00e9\u20ac\u03bbK\u212a\u00a0\U0001f600"
+    subject = "".join(rng.choice(letters) for _ in range(length)).encode()
+    if rng.random() < 0.06:
+        at = rng.randint(0, len(subject))
+        subject = subject[:at] + rng.choice([b"\xc3", b"\xa9", b"\xff", b"\xf0\x9f"]) + subject[at:]
+    return subject
 
 
 def series(rng, own):
@@ -36,9 +64,16 @@ def series(rng, own):
     if own and kind < 0.3:
         pattern = rng.choice(own)
     elif kind < 0.55:
-        pattern = fuzz.random_native_pattern(rng).encode()
+        utf = options & UTF != 0
+        atoms = UTF_ATOMS if utf else fuzz.NATIVE_ATOMS
+        make = captured_items if rng.random() < 0.3 else fuzz.random_native_pattern
+        pattern = make(rng, atoms=atoms).encode()
         half = len(searches) // 2
-        searches = searches[:half] + [(short_subject(rng), 0, 0) for _ in range(half)]
+        searches = searches[:half]
+        for _ in range(half):
+            subject = short_subject(rng, utf)
+            start = rng.randint(0, len(subject)) if rng.random() < 0.2 else 0
+            searches.append((subject, start, 0))
     depth_limit = needle_fuzz.LIMIT if depth_limit is None else depth_limit
     fields = [f"S {options:x}", pattern.hex() or "-", str(match_limit), str(depth_limit)]
     for subject, start, match_options in searches:

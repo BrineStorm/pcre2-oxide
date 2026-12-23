@@ -15,8 +15,8 @@ use cranelift_codegen::ir::{
 use cranelift_codegen::isa::OwnedTargetIsa;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use pcre2_oxide::raw::internal::{
-    FirstUnits, Inst, Item, Program, RepMode, CTYPES_OFFSET, CTYPE_WORD, FCC_OFFSET, LCC_OFFSET,
-    NATIVE_MATCH, NATIVE_NOMATCH, NONE, OP_KET, OP_KETRMAX, UNLIMITED,
+    FirstUnits, Inst, Item, Program, RepMode, Wide, CTYPES_OFFSET, CTYPE_WORD, FCC_OFFSET,
+    LCC_OFFSET, NATIVE_MATCH, NATIVE_NOMATCH, NONE, OP_KET, OP_KETRMAX, UNLIMITED,
 };
 
 use super::{Emitter, Entry, Newline, Place, Vars, NEAR_STARTS};
@@ -93,6 +93,20 @@ pub(crate) fn second(
 ) -> Option<Second> {
     let insts = prog.insts();
     if insts.len() > MOST_INSTS || insts.len() < 3 || isa.pointer_type() != I64 {
+        return None;
+    }
+    // The newlines above 127 have other bytes in UTF-8.
+    let dot = |inst: &Inst| {
+        matches!(
+            *inst,
+            Inst::One(Item::Any)
+                | Inst::Rep {
+                    item: Item::Any,
+                    ..
+                }
+        )
+    };
+    if prog.utf() && !matches!(newline, Newline::One(n) if n < 0x80) && insts.iter().any(dot) {
         return None;
     }
     let mut kets = vec![usize::MAX; insts.len()];
@@ -232,6 +246,11 @@ pub(crate) fn second(
     two.em.b.seal_all_blocks();
     two.em.b.finalize(isa.frontend_config());
     Some(Second { func, needs })
+}
+
+/// The code units that a character of UTF-8 can start with.
+fn character_starts() -> Set {
+    std::array::from_fn(|c| c & 0xc0 != 0x80)
 }
 
 /// The ranges of a set.
@@ -571,6 +590,7 @@ impl<'p> Two<'p, '_> {
         let last = self.em.ctx_load(off::LAST_START);
         let first = self.em.prog.first();
         let set: Option<Set> = match &first {
+            FirstUnits::Any if self.em.prog.utf() => Some(character_starts()),
             FirstUnits::Any => None,
             FirstUnits::Unit(a, b) => Some(std::array::from_fn(|c| {
                 c == usize::from(*a) || c == usize::from(*b)
@@ -578,7 +598,8 @@ impl<'p> Two<'p, '_> {
             FirstUnits::Map(bits) => Some(std::array::from_fn(|c| bits[c / 8] >> (c % 8) & 1 != 0)),
         };
         let list = set.as_ref().map(ranges).unwrap_or_default();
-        let wide = (1..=4).contains(&list.len());
+        // Nearly every character is a start when nothing is known of it.
+        let wide = first != FirstUnits::Any && (1..=4).contains(&list.len());
         let last = if matches!(first, FirstUnits::Unit(..)) && !wide {
             // The search outside is faster over a long way.
             let near = self.add(done, NEAR_STARTS);
@@ -625,12 +646,15 @@ impl<'p> Two<'p, '_> {
         let insts = self.insts();
         let mut all = [false; 256];
         for (from, _) in self.branches(0, ket)? {
-            let Inst::One(_) = *insts.get(from)? else {
+            let Inst::One(first) = *insts.get(from)? else {
                 return None;
             };
+            if self.wide(first) != Wide::None {
+                return None;
+            }
             let set = match *insts.get(from + 1)? {
-                Inst::One(item) => self.set_of(item, false)?,
-                Inst::Rep { item, min, .. } if min > 0 => self.set_of(item, true)?,
+                Inst::One(item) => self.lead_set(item, false)?,
+                Inst::Rep { item, min, .. } if min > 0 => self.lead_set(item, true)?,
                 _ => return None,
             };
             for (one, on) in all.iter_mut().zip(set) {
@@ -867,6 +891,23 @@ impl<'p> Two<'p, '_> {
         let (e, len) = (self.get(self.eptr), self.em.e.len);
         let ok = self.cmp(IntCC::UnsignedLessThan, e, len);
         self.need(ok, fail);
+        let wide = self.wide(item);
+        if wide != Wide::None {
+            let unit = self.em.unit(e);
+            if wide == Wide::Ask {
+                self.ascii_or_bail(unit);
+            }
+            if item != Item::AllAny {
+                let ok = self.test(item, unit, e, false)?;
+                self.need(ok, fail);
+            }
+            let next = match wide {
+                Wide::All => self.after_char(e, unit),
+                _ => self.add(e, 1),
+            };
+            self.set(self.eptr, next);
+            return Some(());
+        }
         if item != Item::AllAny {
             let unit = self.em.unit(e);
             let ok = self.test(item, unit, e, false)?;
@@ -875,6 +916,100 @@ impl<'p> Two<'p, '_> {
         let e = self.add(e, 1);
         self.set(self.eptr, e);
         Some(())
+    }
+
+    /// What an item does with the characters from 128 on. In a pattern
+    /// without UTF each unit is a character, which every item knows.
+    fn wide(&self, item: Item) -> Wide {
+        match self.em.prog.utf() {
+            true => self.em.prog.wide(item),
+            false => Wide::None,
+        }
+    }
+
+    /// The code units that a character of an item can start with.
+    fn lead_set(&self, item: Item, repeated: bool) -> Option<Set> {
+        let mut set = self.set_of(item, repeated)?;
+        if self.wide(item) == Wide::Ask {
+            set[0xc2..].fill(true);
+        }
+        Some(set)
+    }
+
+    /// Leaves a wide character to the interpreter.
+    fn ascii_or_bail(&mut self, unit: Value) {
+        let low = self.block();
+        let high = self
+            .em
+            .b
+            .ins()
+            .icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, unit, 0x80);
+        self.br(high, self.bail, low);
+        self.at(low);
+    }
+
+    /// The place after the character that starts with `unit` at `e`.
+    fn after_char(&mut self, e: Value, unit: Value) -> Value {
+        let (cold, done) = (self.block(), self.with_param());
+        let one = self.add(e, 1);
+        let high = self
+            .em
+            .b
+            .ins()
+            .icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, unit, 0xc0);
+        self.em
+            .b
+            .ins()
+            .brif(high, cold, &[], done, &[BlockArg::Value(one)]);
+        self.em.b.set_cold_block(cold);
+        self.at(cold);
+        let three = self
+            .em
+            .b
+            .ins()
+            .icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, unit, 0xe0);
+        let four = self
+            .em
+            .b
+            .ins()
+            .icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, unit, 0xf0);
+        let three = self.em.b.ins().uextend(I64, three);
+        let four = self.em.b.ins().uextend(I64, four);
+        let next = self.add(e, 2);
+        let next = self.em.b.ins().iadd(next, three);
+        let next = self.em.b.ins().iadd(next, four);
+        // A character that the end cuts off, which the check rules out.
+        let next = self.em.b.ins().umin(next, self.em.e.len);
+        self.jump_with(done, next);
+        self.at(done);
+        self.param(done)
+    }
+
+    /// The start of the character with the byte at `now`, not below `low`.
+    fn char_start(&mut self, now: Value, low: Value) -> Value {
+        let (head, look, done) = (self.with_param(), self.block(), self.with_param());
+        self.jump_with(head, now);
+        self.at(head);
+        let p = self.param(head);
+        let inside = self.cmp(IntCC::UnsignedGreaterThan, p, low);
+        self.em
+            .b
+            .ins()
+            .brif(inside, look, &[], done, &[BlockArg::Value(p)]);
+        self.at(look);
+        let unit = self.em.unit(p);
+        let bits = self.em.b.ins().band_imm_u(unit, 0xc0);
+        let inner = self.em.b.ins().icmp_imm_u(IntCC::Equal, bits, 0x80);
+        let before = self.add(p, -1);
+        self.em.b.ins().brif(
+            inner,
+            head,
+            &[BlockArg::Value(before)],
+            done,
+            &[BlockArg::Value(p)],
+        );
+        self.at(done);
+        self.param(done)
     }
 
     fn anchor(&mut self, op: u8, fail: Block) -> Option<()> {
@@ -943,6 +1078,9 @@ impl<'p> Two<'p, '_> {
 
     fn word_bit(&mut self, at: Value) -> Value {
         let unit = self.em.unit(at);
+        if self.em.prog.asks_edges() {
+            self.ascii_or_bail(unit);
+        }
         let types = self.em.table(CTYPES_OFFSET, unit);
         self.em.b.ins().band_imm_u(types, i64::from(CTYPE_WORD))
     }
@@ -1055,6 +1193,27 @@ impl<'p> Two<'p, '_> {
         if min == 0 {
             return Some(());
         }
+        if self.wide(item) != Wide::None {
+            if min <= 4 {
+                for _ in 0..min {
+                    self.one(item, fail)?;
+                }
+                return Some(());
+            }
+            let (head, look, done) = (self.with_param(), self.block(), self.block());
+            let zero = self.em.int(0);
+            self.jump_with(head, zero);
+            self.at(head);
+            let k = self.param(head);
+            let over = self.em.b.ins().icmp_imm_u(IntCC::Equal, k, i64::from(min));
+            self.br(over, done, look);
+            self.at(look);
+            self.one(item, fail)?;
+            let next = self.add(k, 1);
+            self.jump_with(head, next);
+            self.at(done);
+            return Some(());
+        }
         let (e, len) = (self.get(self.eptr), self.em.e.len);
         let after = self.add(e, i64::from(min));
         let ok = self.cmp(IntCC::UnsignedLessThanOrEqual, after, len);
@@ -1089,7 +1248,7 @@ impl<'p> Two<'p, '_> {
     }
 
     /// The end of the run of an item up to `stop`.
-    fn run(&mut self, item: Item, from: Value, stop: Value) -> Option<Value> {
+    fn run(&mut self, item: Item, from: Value, stop: Value, ascii: bool) -> Option<Value> {
         let (head, look, done) = (self.with_param(), self.block(), self.block());
         self.jump_with(head, from);
         self.at(head);
@@ -1098,6 +1257,9 @@ impl<'p> Two<'p, '_> {
         self.br(inside, look, done);
         self.at(look);
         let unit = self.em.unit(p);
+        if ascii {
+            self.ascii_or_bail(unit);
+        }
         let ok = self.test(item, unit, p, true)?;
         let next = self.add(p, 1);
         self.em
@@ -1142,14 +1304,18 @@ impl<'p> Two<'p, '_> {
             let most = self.add(from, i64::from(max - min));
             self.em.b.ins().umin(most, len)
         };
+        let wide = self.wide(item);
+        let ascii = wide == Wide::Ask || wide == Wide::All && max != UNLIMITED;
         if mode == RepMode::Min {
-            return self.lazy(item, from, stop, lead, fail);
+            return self.lazy(item, from, stop, lead, ascii, fail);
         }
-        let end = if item == Item::AllAny {
+        let end = if item == Item::AllAny && !ascii {
             stop
         } else {
-            self.run(item, from, stop)?
+            self.run(item, from, stop, ascii)?
         };
+        // The run can have wide characters, which are given back whole.
+        let whole = wide == Wide::All && !ascii;
         if lead {
             self.note_run(end);
         }
@@ -1181,6 +1347,11 @@ impl<'p> Two<'p, '_> {
             self.jump(fail);
             self.at(more);
             let now = self.add(now, -1);
+            let now = if whole {
+                self.char_start(now, low)
+            } else {
+                now
+            };
             self.store(now, sp, -8);
             self.set(self.eptr, now);
         } else {
@@ -1191,8 +1362,14 @@ impl<'p> Two<'p, '_> {
             let now = self.add(now, -1);
             let now = match self.insts().get(i + 1) {
                 Some(&Inst::One(next)) if next != Item::AllAny => {
-                    self.back_to(next, now, low, fail)?
+                    let now = if whole && self.wide(next) != Wide::None {
+                        self.char_start(now, low)
+                    } else {
+                        now
+                    };
+                    self.back_to(next, now, low, whole, fail)?
                 }
+                _ if whole => self.char_start(now, low),
                 _ => now,
             };
             self.set(cur, now);
@@ -1209,12 +1386,23 @@ impl<'p> Two<'p, '_> {
     /// the one that the item after the repeat matches, as `rep()` does with
     /// the rest of the pattern, which fails at once at the others. Each one
     /// given back counts as a frame.
-    fn back_to(&mut self, next: Item, now: Value, low: Value, fail: Block) -> Option<Value> {
+    fn back_to(
+        &mut self,
+        next: Item,
+        now: Value,
+        low: Value,
+        whole: bool,
+        fail: Block,
+    ) -> Option<Value> {
         let (head, step, found) = (self.with_param(), self.block(), self.block());
         self.jump_with(head, now);
         self.at(head);
         let p = self.param(head);
         let unit = self.em.unit(p);
+        let wide = self.wide(next);
+        if wide == Wide::Ask {
+            self.ascii_or_bail(unit);
+        }
         let ok = self.test(next, unit, p, false)?;
         self.br(ok, found, step);
         self.at(step);
@@ -1225,6 +1413,11 @@ impl<'p> Two<'p, '_> {
         self.br(is, fail, on);
         self.at(on);
         let lower = self.add(p, -1);
+        let lower = if whole && wide != Wide::None {
+            self.char_start(lower, low)
+        } else {
+            lower
+        };
         self.jump_with(head, lower);
         self.at(found);
         Some(p)
@@ -1236,6 +1429,7 @@ impl<'p> Two<'p, '_> {
         from: Value,
         stop: Value,
         lead: bool,
+        ascii: bool,
         fail: Block,
     ) -> Option<Block> {
         let nested = self.nested;
@@ -1259,12 +1453,19 @@ impl<'p> Two<'p, '_> {
         let inside = self.cmp(IntCC::UnsignedLessThan, now, stop);
         self.br(inside, look, none);
         self.at(look);
-        if item != Item::AllAny {
-            let unit = self.em.unit(now);
+        let wide = self.wide(item);
+        let unit = (item != Item::AllAny || wide != Wide::None).then(|| self.em.unit(now));
+        if let (Some(unit), true) = (unit, ascii) {
+            self.ascii_or_bail(unit);
+        }
+        if let (Some(unit), true) = (unit, item != Item::AllAny) {
             let ok = self.test(item, unit, now, true)?;
             self.need(ok, none);
         }
-        let next = self.add(now, 1);
+        let next = match unit {
+            Some(unit) if wide == Wide::All && !ascii => self.after_char(now, unit),
+            _ => self.add(now, 1),
+        };
         if nested {
             let sp = self.get(self.sp);
             self.store(next, sp, -8);
@@ -1654,10 +1855,10 @@ impl<'p> Two<'p, '_> {
                 i += 1;
             }
             let (set, lead) = match *insts.get(i)? {
-                Inst::One(item) => (self.set_of(item, false), false),
+                Inst::One(item) => (self.lead_set(item, false), false),
                 Inst::Rep { item, min, max, .. } => {
                     let set = if min > 0 {
-                        self.set_of(item, true)
+                        self.lead_set(item, true)
                     } else {
                         None
                     };

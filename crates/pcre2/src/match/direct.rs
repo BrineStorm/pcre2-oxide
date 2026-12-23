@@ -11,8 +11,8 @@
 use super::engine::{Frames, Results, MATCH_MATCH, MATCH_NOMATCH, READY_STEP, START_FRAMES_SIZE};
 use super::frame::{unset_captures, HEADER_WORDS};
 use super::native::{Attempt, Call, FrameStack, NativeCode, StackNeeds};
-use super::{GlobalSearch, StartSubject, StartUnits, REQ_CU_MAX};
-use crate::code_unit::CodeUnit;
+use super::{behind, GlobalSearch, StartSubject, StartUnits, REQ_CU_MAX};
+use crate::code_unit::{skip_continuation, CodeUnit};
 use crate::compile::{Compiled, Header, RealCode};
 use crate::consts::*;
 use crate::context::MatchSettings;
@@ -42,6 +42,7 @@ const GROW: i32 = super::native::NATIVE_BAIL;
 /// What a match on the direct way takes from its pattern.
 #[derive(Debug)]
 pub(crate) struct Direct {
+    utf: bool,
     first: Option<(u32, u32)>,
     mapped: bool,
     required: Option<(u32, u32)>,
@@ -84,13 +85,14 @@ impl Direct {
         let newline = Newline::from_convention(u32::from(re.newline_convention))?;
         if U::WIDTH != 8
             || skips_runs
-            || re.overall_options & (PCRE2_UTF | PCRE2_FIRSTLINE) != 0
+            || re.overall_options & PCRE2_FIRSTLINE != 0
             || re.optimization_flags & PCRE2_OPTIM_START_OPTIMIZE == 0
             || re.flags & PCRE2_HASCRORLF == 0 && newline.may_be_crlf()
         {
             return None;
         }
-        let units = StartUnits::of(re, false, re.overall_options & PCRE2_UCP != 0);
+        let utf = re.overall_options & PCRE2_UTF != 0;
+        let units = StartUnits::of(re, utf, re.overall_options & PCRE2_UCP != 0);
         let ovec_len = 2 * usize::from(re.top_bracket);
         let frame_words = HEADER_WORDS + ovec_len;
         let size = (frame_words * WORD_BYTES * 10).max(START_FRAMES_SIZE);
@@ -101,6 +103,7 @@ impl Direct {
         const NOTEMPTY: u32 = PCRE2_NOTEMPTY | PCRE2_NOTEMPTY_ATSTART;
         let set_options = (re.flags & SET) >> (SET.trailing_zeros() - NOTEMPTY.trailing_zeros());
         Some(Direct {
+            utf,
             set_options,
             least: usize::from(re.minlength),
             at_once: !units.startline && re.overall_options & PCRE2_ANCHORED == 0,
@@ -160,6 +163,9 @@ fn prefix<U: CodeUnit>(re: RealCode<'_, U>) -> Box<[[u8; 2]]> {
         let Ok(c) = u8::try_from(code[at + 1].to_u32()) else {
             break;
         };
+        if c >= 0x80 && re.overall_options & PCRE2_UTF != 0 {
+            break;
+        }
         match reader::op(code, at) {
             OP_CHAR => chars.push([c, c]),
             OP_CHARI => chars.push([
@@ -238,7 +244,7 @@ pub(super) fn run<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     options: u32,
     settings: &MatchSettings<'_, U>,
     data: &mut D,
-    scan: &GlobalSearch,
+    scan: &mut GlobalSearch,
 ) -> Option<i32> {
     // The parts of the pattern are cut out here, so that a match pays
     // only for those that this way reads.
@@ -265,6 +271,20 @@ pub(super) fn run<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         return None;
     }
     let bytes = U::as_bytes(subject)?;
+    // A subject with invalid UTF and a start inside a character take the
+    // full way, which knows their errors and fragments.
+    if plan.utf {
+        if subject
+            .get(start_offset)
+            .is_some_and(|&unit| U::not_first_cu(unit))
+        {
+            return None;
+        }
+        let from = behind(subject, start_offset, re.max_lookbehind);
+        if options & PCRE2_NO_UTF_CHECK == 0 && scan.check(subject, from).is_err() {
+            return None;
+        }
+    }
     if data.size() < plan.size && !data.renew(plan.size) {
         return None;
     }
@@ -419,7 +439,7 @@ impl<'s, U: CodeUnit> Search<'s, '_, U> {
                 subject: self.subject,
                 end_subject: self.bytes.len(),
                 check_subject: 0,
-                utf: false,
+                utf: plan.utf,
                 partial: 0,
                 newline: plan.newline,
             },
@@ -498,6 +518,15 @@ struct Starts<'s, U: CodeUnit> {
 }
 
 impl<U: CodeUnit> Starts<'_, U> {
+    /// The start at `start` or at the next character after it.
+    #[inline(always)]
+    fn at_character(&self, start: usize) -> usize {
+        match self.plan.utf {
+            true => skip_continuation(self.at.subject, start, self.bytes.len()),
+            false => start,
+        }
+    }
+
     /// Calls `tries` with each start from `from` on that the optimizations
     /// of the start leave and the last start that it may try by itself.
     /// `tries` gives its result and the last start that it is done with.
@@ -512,7 +541,7 @@ impl<U: CodeUnit> Starts<'_, U> {
         let (start_offset, anchored) = (self.start_offset, self.anchored);
         let end = self.bytes.len();
         let mut req_cu_ptr = None;
-        let mut start = from;
+        let mut start = self.at_character(from);
         let rc = loop {
             match units.skip(at, start, start_offset, anchored, end, &mut req_cu_ptr) {
                 Some(next) => start = next,
@@ -525,7 +554,7 @@ impl<U: CodeUnit> Starts<'_, U> {
             // code unit that a match must have was found.
             let fits = !self.look || self.plan.starts_at(self.bytes, start);
             if !fits && !anchored && (units.required.is_none() || req_cu_ptr.is_some()) {
-                start += 1;
+                start = self.at_character(start + 1);
                 if start > end {
                     break MATCH_NOMATCH;
                 }
@@ -553,7 +582,7 @@ impl<U: CodeUnit> Starts<'_, U> {
                     break rc;
                 }
             }
-            start += 1;
+            start = self.at_character(start + 1);
             if anchored || start > end {
                 break MATCH_NOMATCH;
             }

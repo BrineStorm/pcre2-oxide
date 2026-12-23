@@ -13,9 +13,10 @@ use pcre2_oxide::raw::internal::{
 };
 use pcre2_oxide::raw::{
     compile, match_pattern, Code, MatchContext, MatchData, PCRE2_ANCHORED, PCRE2_CASELESS,
-    PCRE2_ERROR_HEAPLIMIT, PCRE2_ERROR_MATCHLIMIT, PCRE2_ERROR_NOMATCH, PCRE2_ERROR_PARTIAL,
-    PCRE2_FIRSTLINE, PCRE2_NOTEMPTY_ATSTART, PCRE2_NO_JIT, PCRE2_NO_START_OPTIMIZE,
-    PCRE2_PARTIAL_HARD, PCRE2_UNSET,
+    PCRE2_ERROR_BADUTFOFFSET, PCRE2_ERROR_HEAPLIMIT, PCRE2_ERROR_MATCHLIMIT, PCRE2_ERROR_NOMATCH,
+    PCRE2_ERROR_PARTIAL, PCRE2_ERROR_UTF8_ERR21, PCRE2_FIRSTLINE, PCRE2_MATCH_INVALID_UTF,
+    PCRE2_NOTEMPTY_ATSTART, PCRE2_NO_JIT, PCRE2_NO_START_OPTIMIZE, PCRE2_NO_UTF_CHECK,
+    PCRE2_PARTIAL_HARD, PCRE2_UNSET, PCRE2_UTF,
 };
 
 use crate::matching::bytes;
@@ -284,4 +285,35 @@ fn points_of_native_code_stop_at_the_heap_limit() {
     context.set_heap_limit(100);
     let rc = match_pattern(&code, b"ab", 0, 0, &mut data, Some(&context));
     assert_eq!(rc, PCRE2_ERROR_HEAPLIMIT);
+}
+
+#[test]
+fn native_code_gets_valid_utf_and_starts_at_characters() {
+    let run = |options, subject: &[u8], start, match_options| {
+        // The first pattern has a first code unit and the second one has
+        // none, so that each start is a try.
+        ["é€", "(?:x?)é€"].map(|pattern| {
+            let (code, calls) = with_literal(pattern, options, "é€", 0);
+            let mut data = MatchData::from_pattern(&code);
+            let rc = match_pattern(&code, subject, start, match_options, &mut data, None);
+            let found = (rc > 0).then(|| data.ovector()[0]);
+            (rc, found, calls.load(Ordering::Relaxed) > 0)
+        })
+    };
+    let text = "λé é€ λ".as_bytes();
+    let invalid = [text, b"\xff"].concat();
+    let both = PCRE2_UTF | PCRE2_MATCH_INVALID_UTF;
+    for options in [PCRE2_UTF, both] {
+        assert_eq!(run(options, text, 0, 0), [(1, Some(5), true); 2]);
+        assert_eq!(run(options, text, 2, 0), [(1, Some(5), true); 2]);
+        let no_check = run(options, text, 0, PCRE2_NO_UTF_CHECK);
+        assert_eq!(no_check, [(1, Some(5), true); 2]);
+    }
+    // Only the interpreter takes invalid UTF and a start inside a character.
+    let error = (PCRE2_ERROR_UTF8_ERR21, None, false);
+    assert_eq!(run(PCRE2_UTF, &invalid, 0, 0), [error; 2]);
+    assert_eq!(run(both, &invalid, 0, 0), [(1, Some(5), false); 2]);
+    let error = (PCRE2_ERROR_BADUTFOFFSET, None, false);
+    assert_eq!(run(PCRE2_UTF, text, 1, 0), [error; 2]);
+    assert_eq!(run(both, text, 1, 0), [(1, Some(5), false); 2]);
 }

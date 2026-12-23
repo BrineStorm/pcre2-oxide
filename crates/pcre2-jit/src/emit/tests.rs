@@ -1067,3 +1067,110 @@ fn a_subject_without_the_text_of_the_pattern_runs_no_code() {
         assert!(calls > 0, "{pattern}");
     }
 }
+
+/// Patterns of UTF whose items take, leave or do not know the characters
+/// from 128 on.
+const UTF_PATTERNS: [&str; 30] = [
+    ".",
+    "(.*)(.)",
+    r"(\S+)(\D{2})",
+    r"(?:(.*)(.),)+",
+    r"(.+?)(\S)$",
+    ".*b",
+    ".+?b",
+    r".{2,5}\d",
+    ".{6}",
+    r"(?:.[^a])+\d",
+    "(?:.*,)*x",
+    r"[^,]*,\D+",
+    r"[^,é]+é",
+    r"\w+\W",
+    r"(\S+) (\S+)$",
+    r"\bab\b",
+    r"\B.",
+    "é",
+    "aé|€b",
+    "(é|€)+",
+    r"\D*é",
+    r"[^\d€]+\d",
+    r"\s+$",
+    r"\p{L}+",
+    r"\p{Lu}\d*",
+    r"\P{L}{2,}a",
+    r"[\p{L}\d]+?=",
+    r"\h*x",
+    "(?i)k+s",
+    "(?i)[^k]+k",
+];
+
+#[test]
+fn utf_matches_as_in_the_interpreter() {
+    use pcre2_oxide::raw::{PCRE2_MATCH_INVALID_UTF, PCRE2_NO_UTF_CHECK, PCRE2_UCP, PCRE2_UTF};
+    let subjects = [
+        "",
+        "ab",
+        "é",
+        "€",
+        "ab é, 12 €b",
+        "ééé€€€1",
+        "a,é,€,x",
+        "\u{1f600}b\u{1f600}12 \u{212a}s k",
+        "word λόγος 7 ",
+        "\u{a0} ab\u{e9} ",
+        "0123456789abcdef é 0123456789abcdef=",
+        "KKss kks",
+    ];
+    let mc = MatchContext::new();
+    let mut native = 0;
+    for pattern in UTF_PATTERNS {
+        for more in [0, PCRE2_UCP, PCRE2_MATCH_INVALID_UTF] {
+            let code = code(pattern.as_bytes(), PCRE2_UTF | more, 2);
+            let calls = || crate::call::probe::ENTRIES.with(|n| n.get());
+            let before = calls();
+            for subject in subjects {
+                for (offset, _) in subject.char_indices().chain([(subject.len(), ' ')]) {
+                    for options in [0, PCRE2_NO_UTF_CHECK, PCRE2_NOTEMPTY, PCRE2_ANCHORED] {
+                        same(&code, subject.as_bytes(), offset, options, &mc, pattern);
+                    }
+                }
+            }
+            native += usize::from(calls() > before);
+        }
+    }
+    assert_eq!(native, 3 * UTF_PATTERNS.len());
+}
+
+#[test]
+fn broken_utf_without_a_check_stays_inside_the_subject() {
+    use pcre2_oxide::raw::{PCRE2_NO_UTF_CHECK, PCRE2_UCP, PCRE2_UTF};
+    // The result of such a match means nothing. The subject ends at a page
+    // without access, or starts after one.
+    let bytes = [
+        0x80, 0xbf, 0xc3, 0xe2, 0xf0, 0xff, b'a', b'b', b',', b'1', b' ',
+    ];
+    let mut state = 7u32;
+    let mut next = || {
+        state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (state >> 16) as usize
+    };
+    let mc = MatchContext::new();
+    for pattern in UTF_PATTERNS {
+        for more in [0, PCRE2_UCP] {
+            let code = code(pattern.as_bytes(), PCRE2_UTF | more, 2);
+            for round in 0..200 {
+                let subject: Vec<u8> = (0..next() % 40)
+                    .map(|_| bytes[next() % bytes.len()])
+                    .collect();
+                GUARD.with_borrow_mut(|guard| {
+                    if guard.room() < subject.len() {
+                        *guard = Guard::new(subject.len()).unwrap();
+                    }
+                    let placed = guard.fill(&subject, round % 2 == 0).unwrap();
+                    let offset = next() % (placed.len() + 1);
+                    let (rc, ..) = run(&code, placed, offset, PCRE2_NO_UTF_CHECK, &mc);
+                    assert_ne!(rc, PCRE2_ERROR_INTERNAL, "{pattern} {subject:x?}");
+                });
+            }
+        }
+    }
+}

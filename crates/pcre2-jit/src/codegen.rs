@@ -76,6 +76,8 @@ pub(crate) fn compile(re: RealCode<'_, u8>, program: &Program) -> Result<NativeC
     };
     let (func, second) = match two {
         Some(two) => (two.func, Some(two.needs)),
+        // The first scheme takes each byte for a character.
+        None if program.utf() => return Err(JitError::Unsupported),
         None => {
             let func = emit::function(isa, program, newline).ok_or(JitError::Unsupported)?;
             (func, None)

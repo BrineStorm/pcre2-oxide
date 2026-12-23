@@ -245,12 +245,12 @@ def random_pattern(rng, utf, depth=0):
     return pattern
 
 
-def random_native_pattern(rng, depth=0):
+def random_native_pattern(rng, depth=0, atoms=NATIVE_ATOMS):
     """A random valid pattern from the parts with native code."""
     parts = []
     for _ in range(rng.randint(1, 4 - depth)):
         if depth < 3 and rng.random() < 0.35:
-            branches = [random_native_pattern(rng, depth + 1) for _ in range(rng.choice([1, 1, 2, 3]))]
+            branches = [random_native_pattern(rng, depth + 1, atoms) for _ in range(rng.choice([1, 1, 2, 3]))]
             if rng.random() < 0.1:
                 branches.append("")
             parts.append(rng.choice(NATIVE_GROUPS) + "|".join(branches) + ")"
@@ -258,7 +258,7 @@ def random_native_pattern(rng, depth=0):
         elif rng.random() < 0.12:
             parts.append(rng.choice(NATIVE_LONE_ATOMS))
         else:
-            parts.append(rng.choice(NATIVE_ATOMS) + rng.choice(NATIVE_QUANTIFIERS))
+            parts.append(rng.choice(atoms) + rng.choice(NATIVE_QUANTIFIERS))
     return "".join(parts)
 
 

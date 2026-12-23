@@ -6,9 +6,11 @@
 //! compile options, the pattern, the match options and the subject. A
 //! hyphen stands for an empty string. A line of output is one of
 //!
-//!     C <error> <offset>                       the compilation failed
-//!     M <rc> <offsets> ; D <rc> <offsets>      pcre2_match and the DFA match
-//!     P <message>                              the library panicked
+//! ```text
+//! C <error> <offset>                       the compilation failed
+//! M <rc> <offsets> ; D <rc> <offsets>      pcre2_match and the DFA match
+//! P <message>                              the library panicked
+//! ```
 //!
 //! where the offsets are the pairs that the return code covers, with a
 //! hyphen for an unset offset. Both matches run with a match limit and a

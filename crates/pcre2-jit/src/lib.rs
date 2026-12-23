@@ -161,7 +161,7 @@ pub mod fuzzing;
 #[non_exhaustive]
 pub enum JitError {
     /// The pattern has a part that the code generator does not cover, such
-    /// as UTF or a back reference, or the target has no native code.
+    /// as a back reference, or the target has no native code.
     Unsupported,
     /// The system gave no executable memory.
     Memory,
@@ -327,6 +327,10 @@ mod tests {
             assert!(!re.is_jit());
         }
         let utf = RegexBuilder::new().utf(true).build("abc").unwrap();
+        assert_eq!(utf.jit(), Ok(()));
+        assert!(utf.is_jit());
+        // A repeat of a character from 128 on stays on the interpreter.
+        let utf = RegexBuilder::new().utf(true).build("é+").unwrap();
         assert_eq!(utf.jit(), Err(JitError::Unsupported));
     }
 

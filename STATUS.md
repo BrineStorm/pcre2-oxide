@@ -160,6 +160,10 @@ Native code for the common patterns of 8 bits, in the crate `pcre2-oxide-jit` on
    times faster on a lazy dot. A pattern takes 0.1 to 0.7 ms to compile,
    most of it in Cranelift, and `jit_when_hot()` makes native code only for a pattern
    whose searches looked at enough text.
+10. Done. Native code for patterns in UTF, also with Unicode properties. It knows the ASCII
+   characters of each set and those above them where the set has all or none of them. A
+   search that comes to any other character goes to the interpreter, and so does a subject
+   with invalid UTF.
 
 Every step ends with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
 `cargo deny check`, `cargo test` and `maint/original_memory.py --check` on the release build of `pcre2.dll`, and

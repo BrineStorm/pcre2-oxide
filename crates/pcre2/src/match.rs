@@ -497,12 +497,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         if let Some(part) = stream {
             check_subject = part.check_from.min(start_match);
         } else if !skipped_bad_start {
-            for _ in 0..re.max_lookbehind {
-                if check_subject == 0 {
-                    break;
-                }
-                check_subject = back_char(subject, check_subject - 1);
-            }
+            check_subject = behind(subject, start_match, re.max_lookbehind);
         }
         while let Err(error) = scan.check(subject, check_subject) {
             startchar = error.offset;
@@ -588,6 +583,8 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
                 && partial == 0
                 && options & native::NOT_NATIVE == 0
                 && !native.short_only()
+                // The direct way alone checks what the code needs in UTF.
+                && !utf
                 && native.fits(&re) =>
         {
             Some(native)
@@ -986,6 +983,19 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     }
     data.set(&outcome);
     Ok(outcome.rc)
+}
+
+/// The place that is `count` characters before `start`, or the start of the
+/// subject. The check of a subject begins there for a lookbehind.
+#[inline]
+fn behind<U: CodeUnit>(subject: &[U], mut start: usize, count: u16) -> usize {
+    for _ in 0..count {
+        if start == 0 {
+            break;
+        }
+        start = back_char(subject, start - 1);
+    }
+    start
 }
 
 /// Whether a search has no match because its subject lacks the texts of the
