@@ -41,8 +41,8 @@ pub(super) struct Hot<'a, U: CodeUnit> {
     pub tables: &'a [u8; TABLES_LENGTH],
     pub utf: bool,
     pub ucp: bool,
-    /// `.` is tested here: the newline is a fixed string, and the match is
-    /// not a partial one.
+    /// `.` and the ends of a line are tested here: the newline is a fixed
+    /// string, and the match is not a partial one.
     pub plain_dot: bool,
     pub newline: Newline,
     /// The buffer has the room for a frame after the current one, which
@@ -150,6 +150,10 @@ pub(super) static SIMPLE: [bool; 256] = opcode_table(&[
     OP_WORDCHAR,
     OP_CLASS,
     OP_NCLASS,
+    OP_DOLL,
+    OP_DOLLM,
+    OP_EOD,
+    OP_EODN,
 ]);
 
 /// The opcodes that `Hot::first()` knows, the simple ones and the repeats
@@ -169,6 +173,10 @@ pub(super) static PEEKABLE: [bool; 256] = opcode_table(&[
     OP_WORDCHAR,
     OP_CLASS,
     OP_NCLASS,
+    OP_DOLL,
+    OP_DOLLM,
+    OP_EOD,
+    OP_EODN,
     OP_PLUS,
     OP_MINPLUS,
     OP_POSPLUS,
@@ -413,6 +421,14 @@ impl<'a, U: CodeUnit> Hot<'a, U> {
                     Simple::Fail(after)
                 }
             }
+            // A character that starts no newline has no end before it. Any
+            // other case is left to the full code.
+            OP_DOLL | OP_DOLLM | OP_EOD | OP_EODN => match subject.get(eptr) {
+                Some(unit) if self.plain_dot && unit.to_u32() != u32::from(self.newline.nl[0]) => {
+                    Simple::Fail(eptr)
+                }
+                _ => Simple::Other,
+            },
             _ => Simple::Other,
         }
     }

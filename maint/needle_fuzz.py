@@ -95,7 +95,12 @@ def make_pattern(rng):
             pattern, sample = maker.sequence(rng.randint(1, 3), 2)
         text = rng.choice(TEXTS)
         tail, tail_sample = maker.sequence(rng.choice([0, 0, 0, 1, 2]), 1)
-        branches.append((pattern + text + tail, sample + text + tail_sample))
+        # A lookbehind at the start, whose text a search can look for as well.
+        behind = rng.choice(["=", '"', "id=", "é:", text, "worker-", "a long text before it "]) if rng.random() < 0.2 else ""
+        if behind:
+            text = rng.choice(["", "", text])
+            pattern = f"(?<={behind})" + pattern
+        branches.append((pattern + text + tail, behind + sample + text + tail_sample))
     return "|".join(pattern for pattern, _ in branches), [sample for _, sample in branches]
 
 

@@ -12,13 +12,13 @@
 
 use super::engine::{Frames, Matcher};
 use super::property::has_prop;
-use crate::code_unit::{get_char_len, CodeUnit};
+use crate::code_unit::{get_char_inc, get_char_len, CodeUnit};
 use crate::compile::RealCode;
-use crate::consts::PCRE2_FIRSTLINE;
+use crate::consts::{PCRE2_FIRSTLINE, PCRE2_UCP};
 use crate::internal::*;
 use crate::match_data::Results;
 use crate::reader::{link, next_item, op, unit};
-use crate::ucd::{get_ucd, ucd_category};
+use crate::ucd::{get_ucd, ucd_category, ucd_othercase};
 
 /// The failed tries before a search looks for the repeats at the start of
 /// its pattern, and the code units of the pattern that add one more. The
@@ -387,6 +387,10 @@ impl First {
             OP_TYPEEXACT => (type_item(at + 1 + U::IMM2_SIZE)?, Repeat::None),
             OP_TYPESTAR | OP_TYPEMINSTAR | OP_TYPEPOSSTAR => (type_item(at + 1)?, Repeat::Star),
             OP_TYPEPLUS | OP_TYPEMINPLUS | OP_TYPEPOSPLUS => (type_item(at + 1)?, Repeat::Plus),
+            OP_NOTSTAR | OP_NOTMINSTAR | OP_NOTPOSSTAR | OP_NOTSTARI | OP_NOTMINSTARI
+            | OP_NOTPOSSTARI => (not_map(re, at, utf), Repeat::Star),
+            OP_NOTPLUS | OP_NOTMINPLUS | OP_NOTPOSPLUS | OP_NOTPLUSI | OP_NOTMINPLUSI
+            | OP_NOTPOSPLUSI => (not_map(re, at, utf), Repeat::Plus),
             OP_CLASS | OP_NCLASS => {
                 let after = at + 1 + U::CLASS_MAP_SIZE;
                 let units = code.get(at + 1..after)?;
@@ -425,6 +429,29 @@ enum Repeat {
     Plus,
     /// A number of times with a limit, which may be zero times.
     Optional,
+}
+
+/// The code units below 256 that the repeat of a negated character at an
+/// index takes, `not_repeat()` in the matcher.
+fn not_map<U: CodeUnit>(re: RealCode<'_, U>, at: usize, utf: bool) -> Map {
+    let mut after = at + 1;
+    let c = get_char_inc(re.code, &mut after, utf);
+    let mut map = [0xff; 32];
+    let mut leave_out = |c: u32| {
+        if let Some(byte) = map.get_mut((c / 8) as usize) {
+            *byte &= !(1 << (c & 7));
+        }
+    };
+    leave_out(c);
+    if op(re.code, at) >= OP_NOTSTARI {
+        let unicode = utf || re.overall_options & PCRE2_UCP != 0;
+        leave_out(match c {
+            128.. if unicode => ucd_othercase(c),
+            0..256 => re.tables[FCC_OFFSET + c as usize].into(),
+            _ => c,
+        });
+    }
+    map
 }
 
 /// The code units below 256 of a type of characters, from the tables of the
@@ -488,6 +515,9 @@ mod tests {
             (br"\P{Nd}*?!", (1, true)),
             (br"\p{L}+!|\d+=", (2, false)),
             (br"\d+!|\pL", (1, false)),
+            (br"[^x]+!", (1, true)),
+            (br"(?i)([^x]*+)!", (1, true)),
+            (br"[^x]+?!|x=", (1, false)),
         ] {
             let name = String::from_utf8_lossy(pattern);
             assert_eq!(found(pattern, 0), Some(wanted), "{name}");
@@ -497,6 +527,7 @@ mod tests {
             // Another branch can start inside the run, or anywhere.
             &br"\w+!|a"[..],
             br"\d+!|[12]?-",
+            br"[^x]+!|(?i)X",
             br"\d+!|[x-z]?5",
             // A repeat with a limit counts as one that can be empty.
             br"\d+!|[x-z]{2,3}!",
@@ -614,6 +645,13 @@ mod tests {
             r"\s+!|x",
             r"[^!?]+=",
             r"[^xy]*$",
+            r"[^ ]+$",
+            r"[^!]*=",
+            r"(?i)[^C]+?!",
+            r"(?i)[^k]+=",
+            r"(?i)[^é]+!",
+            r"(?i)[^ſ]+!",
+            r"[^é]++=|é!",
             r"\D+!",
             r"\w+(?<=2)!",
             r"\w+é!",
@@ -690,7 +728,12 @@ mod tests {
             let mut data = MatchData::from_pattern(&code);
             match_pattern(&code, &subject, 0, options, &mut data, Some(&context))
         };
-        for pattern in [&br"\w+!"[..], br"[a-c]+(?:!)", br"(\w+)\d|!\w"] {
+        for pattern in [
+            &br"\w+!"[..],
+            br"[a-c]+(?:!)",
+            br"(\w+)\d|!\w",
+            br"[^-]+\b!",
+        ] {
             assert_eq!(search(pattern, 0), PCRE2_ERROR_NOMATCH);
         }
         // A pattern that needs each place keeps its cost.

@@ -8,6 +8,10 @@
 //! before a search is set up, which costs more than the look at a short
 //! subject.
 //!
+//! A pattern that begins with a lookbehind, such as `(?<=worker-)\d+`, can
+//! have its text before the start of a match. Each start is then right after
+//! the text.
+//!
 //! The starts that this passes are ones whose try finds no match. A try can
 //! also end with an error of a limit, so the text is used only when the
 //! count of the frames of a try cannot come to a limit. This leaves out a
@@ -93,6 +97,8 @@ struct Text {
     units: [u8; MOST],
     len: usize,
     before: Before,
+    /// The text ends where the match starts, and `before` has nothing.
+    behind: bool,
 }
 
 /// The place where a pattern keeps its texts. A pattern that is used once on
@@ -453,7 +459,7 @@ impl Seek {
         let wait = match place.map(|place| place.needle.get().filter(|_| !counts)) {
             // A long try is worth a look at the text before it.
             Some(Some(Some(needle))) => match needle.texts.all() {
-                [text] => usize::from(!text.before.long),
+                [text] => usize::from(!text.before.long && !text.behind),
                 _ => usize::MAX,
             },
             Some(Some(None)) => usize::MAX,
@@ -553,6 +559,16 @@ impl Hunt {
     /// left.
     fn next_start<U: CodeUnit>(&mut self, subject: &[U], mut start: usize) -> Option<Lead> {
         let text = self.text.units();
+        if self.text.behind {
+            let from = start.saturating_sub(text.len());
+            let place = find_text(subject.get(from..)?, text)?;
+            let start = from + place + text.len();
+            return Some(Lead {
+                start,
+                until: start + 1,
+                passed: place,
+            });
+        }
         let before = &self.text.before;
         let all = before.has_all();
         let mut passed = 0;
@@ -591,8 +607,19 @@ impl Needle {
     /// are left out.
     pub(crate) fn of<U: CodeUnit>(re: &RealCode<'_, U>, depth: usize) -> Option<Needle> {
         let utf = re.overall_options & crate::consts::PCRE2_UTF != 0;
-        // Most patterns without a text end here, before the cost is read.
-        let texts = Self::texts(re, utf, 0, re.code.len(), depth)?;
+        // Most patterns without a text end here, before the items are read
+        // for their characters and the cost.
+        let behind = Text::behind(re, utf);
+        let texts = has_units(re.code, utf)
+            .then(|| Self::texts(re, utf, 0, re.code.len(), depth))
+            .flatten();
+        let texts = match (texts, behind) {
+            (Some(Texts::One(text)), Some(behind)) if text.worth() > behind.worth() => {
+                Texts::One(text)
+            }
+            (_, Some(behind)) => Texts::One(behind),
+            (texts, None) => texts?,
+        };
         let cost = Cost::of(re.code, utf)?;
         Some(Needle { texts, cost })
     }
@@ -764,6 +791,10 @@ impl Needle {
             return false;
         }
         let lacks = match self.texts.all() {
+            [text] if text.behind => {
+                let from = start.saturating_sub(text.len);
+                find_text(subject.get(from..).unwrap_or_default(), text.units()).is_none()
+            }
             [text] => find_text(rest, text.units()).is_none(),
             texts => (0..rest.len()).step_by(PART).all(|at| {
                 texts.iter().all(|text| {
@@ -774,6 +805,26 @@ impl Needle {
         };
         lacks && self.fits(room, subject.len())
     }
+}
+
+/// Whether a pattern has as many code units in its characters without a
+/// repeat as a text needs.
+fn has_units<U: CodeUnit>(code: &[U], utf: bool) -> bool {
+    let (mut at, mut count) = (0, 0);
+    while op(code, at) != OP_END {
+        let next = next_item(code, at, utf);
+        if op(code, at) == OP_CHAR {
+            count += next.saturating_sub(at + 1);
+        }
+        if count >= LEAST {
+            return true;
+        }
+        if next <= at {
+            return false;
+        }
+        at = next;
+    }
+    false
 }
 
 /// Whether the items from one index to another have a capture group.
@@ -801,7 +852,58 @@ impl Text {
             units: [0; MOST],
             len: 0,
             before,
+            behind: false,
         }
+    }
+
+    /// The characters of a lookbehind at the start of the pattern, or the
+    /// last ones when there are many. The lookbehind has one branch, which
+    /// is these characters alone. A single code unit is worth a search too,
+    /// as the search for the first one of a match does not see it.
+    fn behind<U: CodeUnit>(re: &RealCode<'_, U>, utf: bool) -> Option<Text> {
+        let code = re.code;
+        let mut at = 0;
+        // The groups around it have one branch and do not repeat.
+        while matches!(op(code, at), OP_BRA | OP_CBRA | OP_ONCE) {
+            if op(code, at + link(code, at + 1)) != OP_KET {
+                return None;
+            }
+            at = next_item(code, at, utf);
+        }
+        if !matches!(op(code, at), OP_ASSERTBACK | OP_ASSERTBACK_NA) {
+            return None;
+        }
+        let end = at + link(code, at + 1);
+        at = next_item(code, at, utf);
+        if op(code, end) != OP_KET || op(code, at) != OP_REVERSE {
+            return None;
+        }
+        let count = imm2(code, at + 1);
+        let mut text = Text::new(Before::NOTHING);
+        let mut characters = 0;
+        at = next_item(code, at, utf);
+        while at < end && op(code, at) == OP_CHAR {
+            let next = next_item(code, at, utf);
+            for i in at + 1..next {
+                if text.len == MOST {
+                    text.units.copy_within(1.., 0);
+                    text.len -= 1;
+                }
+                if !text.push(unit(code, i)) {
+                    return None;
+                }
+            }
+            characters += 1;
+            at = next;
+        }
+        text.behind = true;
+        (at == end && characters == count && text.len != 0).then_some(text)
+    }
+
+    /// How good a text is for a search. A longer one is better, and one that
+    /// tells the start of a match is as good as one with a code unit more.
+    fn worth(&self) -> usize {
+        2 * self.len + usize::from(!self.before.has_all()) * 3 + usize::from(self.behind)
     }
 
     /// Adds a code unit when there is room for it.
@@ -816,12 +918,9 @@ impl Text {
         }
     }
 
-    /// Ends the text before an item that is no character. A longer text is
-    /// better, and one that tells the start of a match is as good as one
-    /// with a code unit more.
+    /// Ends the text before an item that is no character.
     fn end(&mut self, found: &mut Option<Text>, now: Before) {
-        let worth = |text: &Text| 2 * text.len + usize::from(!text.before.has_all()) * 3;
-        if self.len >= LEAST && worth(self) > found.as_ref().map_or(0, worth) {
+        if self.len >= LEAST && self.worth() > found.as_ref().map_or(0, Text::worth) {
             *found = Some(*self);
         }
         *self = Text::new(now);
@@ -861,7 +960,11 @@ mod tests {
             (r"(\d)\1ms", "ms", 1, false),
             (r"^\d{4}-\d\d-\d\d .*reset$", "reset", 11, true),
             (r"NON[0-9]EXISTENT", "EXISTENT", 4, false),
-            (r"(?<=worker-)\d+55\b", "55", 1, false),
+            (r"(?<=worker-)\d+55\b", "worker-", 0, false),
+            (r"(?<=r)\d+55\b", "55", 1, false),
+            (r#"(?<=")[^"]+"#, "\"", 0, false),
+            (r"((?>(?<=é=)\d))x", "é=", 0, false),
+            (r"(?<=0123456789abcdefgh)\d", "23456789abcdefgh", 0, false),
             (r"a(?:bc)de\b f", "abcde f", 0, false),
             (r"\w(?:foo|bar)+?x{0,3}(?>abc)", "abc", 1, true),
             (r"[a-z]+abcdefghijklmnopqrst", "abcdefghijklmnop", 1, false),
@@ -887,6 +990,13 @@ mod tests {
             r"\d+ms(?1)?(a)",
             r"(?:a|b)*ms",
             r"(*ACCEPT)\dms",
+            r"(?<=ab|cd)\d",
+            r"(?<=ab)x|\d",
+            r"(?<=ab)?\d",
+            r"(?<=a\d)\d",
+            r"(?<=a{1,3})\d",
+            r"(?<!ab)\d",
+            r"(?i)(?<=ab)\d",
         ] {
             assert_eq!(text_of(pattern), None, "{pattern}");
         }
@@ -938,7 +1048,10 @@ mod tests {
         }
     }
 
-    const PARTS: [&str; 51] = [
+    const PARTS: [&str; 54] = [
+        "(?<=ab)",
+        "(?<=é)",
+        "((?<=ba1)a)",
         "ab",
         "ab",
         "ba",
@@ -1059,7 +1172,13 @@ mod tests {
     #[test]
     fn a_fragment_of_invalid_utf_starts_again() {
         let options = PCRE2_UTF | PCRE2_MATCH_INVALID_UTF;
-        for pattern in [r"\d+ab", r"é\w*ab", r"(?<=1)\w+ab"] {
+        for pattern in [
+            r"\d+ab",
+            r"é\w*ab",
+            r"(?<=1)\w+ab",
+            r"(?<=ab)\W*",
+            r"(?<=\xc3\xa9).",
+        ] {
             let fast = compile(pattern.as_bytes(), options, None).unwrap();
             assert!(fast.needle_now());
             let each = options | PCRE2_NO_START_OPTIMIZE;
