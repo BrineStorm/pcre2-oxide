@@ -191,6 +191,17 @@ pub enum Inst {
     },
     /// `OP_SET_SOM`, `\K`, in a branch of the whole pattern alone.
     SetStart,
+    /// An assertion of one branch, which has no group in it.
+    Look {
+        /// How many characters back its text begins.
+        behind: u32,
+        /// Whether the text must not be there.
+        negative: bool,
+        /// Its `LookEnd`.
+        end: u32,
+    },
+    /// The end of an assertion.
+    LookEnd,
 }
 
 /// The code units that can start a match, as the optimizations of the
@@ -291,6 +302,8 @@ impl Program {
             // Each byte of a character from 128 on is an instruction.
             let bytes = match reader::op(code, pos) {
                 OP_CHAR if utf => 1 + extra_units(*code.get(pos + 1)?),
+                // The assertion has its count.
+                OP_REVERSE => 0,
                 _ => 1,
             };
             starts.extend((0..bytes).map(|byte| (pos, byte)));
@@ -352,6 +365,26 @@ impl Program {
             let inst = match op {
                 OP_END => Inst::End,
                 OP_SET_SOM => Inst::SetStart,
+                op if is_look(op) => {
+                    // The end of its first branch is the end of the group.
+                    let end = p.checked_add(reader::link(code, p + 1))?;
+                    if reader::op(code, end) != OP_KET {
+                        return None;
+                    }
+                    let first = p + 1 + U::LINK_SIZE;
+                    let back = matches!(op, OP_ASSERTBACK | OP_ASSERTBACK_NOT);
+                    let behind = match reader::op(code, first) {
+                        OP_REVERSE if back => reader::imm2(code, first + 1),
+                        OP_REVERSE => return None,
+                        _ => 0,
+                    };
+                    Inst::Look {
+                        behind,
+                        negative: matches!(op, OP_ASSERT_NOT | OP_ASSERTBACK_NOT),
+                        end: target(end)?,
+                    }
+                }
+                OP_KET if is_look(before_ket(code, p)?) => Inst::LookEnd,
                 OP_SOD | OP_SOM | OP_EODN | OP_EOD | OP_DOLL | OP_CIRC => Inst::Anchor(op),
                 OP_NOT_WORD_BOUNDARY => Inst::WordBoundary(false),
                 OP_WORD_BOUNDARY => Inst::WordBoundary(true),
@@ -448,10 +481,18 @@ impl Program {
             prog.insts.push(inst);
         }
         // A `\K` in a group would need its old place back when the group
-        // fails.
+        // fails. The items of an assertion have no state that outlives it.
         let mut depth = 0;
+        let mut look = None;
         for inst in &prog.insts {
+            match (look, inst) {
+                (None, _) | (_, Inst::One(_) | Inst::Rep { .. } | Inst::Anchor(_)) => {}
+                (Some(0), Inst::WordBoundary(_)) | (_, Inst::LookEnd) => {}
+                _ => return None,
+            }
             match inst {
+                Inst::Look { behind, .. } => look = Some(*behind),
+                Inst::LookEnd => look = None,
                 Inst::OuterBra { .. } | Inst::Bra { .. } | Inst::Group { .. } => depth += 1,
                 Inst::Ket { .. } => depth -= 1,
                 Inst::SetStart if depth != 1 => return None,
@@ -581,8 +622,23 @@ fn length(code: &[u8], p: usize, utf: bool) -> Option<usize> {
         }
         OP_ALT | OP_KET | OP_KETRMAX | OP_KETRMIN | OP_BRA | OP_SBRA => 3,
         OP_CBRA | OP_SCBRA => 5,
+        OP_ASSERT | OP_ASSERT_NOT | OP_ASSERTBACK | OP_ASSERTBACK_NOT | OP_REVERSE => 3,
         _ => return None,
     })
+}
+
+/// Whether an opcode starts an assertion that a program can have.
+fn is_look(op: u8) -> bool {
+    matches!(
+        op,
+        OP_ASSERT | OP_ASSERT_NOT | OP_ASSERTBACK | OP_ASSERTBACK_NOT
+    )
+}
+
+/// The opcode of the bracket that the ket at `p` ends.
+fn before_ket(code: &[u8], p: usize) -> Option<u8> {
+    let link = reader::link(code, p + 1);
+    Some(reader::op(code, p.checked_sub(link).filter(|_| link != 0)?))
 }
 
 /// The length of a class without its repeat.
@@ -794,7 +850,10 @@ mod tests {
             "(a)\\1",
             "(a\\Kb)",
             "(?:a|\\Kb)c",
-            "(?=a)",
+            "(?=a|b)",
+            "(?=(a))",
+            "(?<=\\ba)b",
+            "(?<=a{1,2})b",
             "(?>a)",
             "a(*THEN)b",
             "a(*ACCEPT)",
@@ -912,6 +971,24 @@ mod tests {
             }
         }
         assert!(kinds.iter().all(|&count| count > 20), "{kinds:?}");
+    }
+
+    #[test]
+    fn an_assertion_has_its_items_and_the_count_of_the_way_back() {
+        use Inst::*;
+        let prog = program("(?<!ab)(?=c+)", 0).unwrap();
+        let one = |c| One(Item::Char(c));
+        let look = |behind, negative, end| Look {
+            behind,
+            negative,
+            end,
+        };
+        assert_eq!(
+            prog.insts()[1..5],
+            [look(2, true, 4), one(b'a'), one(b'b'), LookEnd]
+        );
+        assert_eq!(prog.insts()[5], look(0, false, 7));
+        assert_eq!(prog.insts()[7], LookEnd);
     }
 
     #[test]

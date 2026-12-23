@@ -43,6 +43,19 @@ def captured_items(rng, atoms):
     return "".join(f"({item})" for item in items) + rng.choice(["", "", "$", "\\b", "x"])
 
 
+def with_looks(rng, make, atoms):
+    """Parts with assertions of simple items between them."""
+    pattern = ""
+    for _ in range(rng.choice([1, 1, 2])):
+        kind = rng.choice(["=", "!", "<=", "<!"])
+        quantifiers = ["", "", "", "{2}"] if "<" in kind else ["", "", "+", "*", "?", "*?", "{1,3}"]
+        items = [rng.choice(atoms) + rng.choice(quantifiers) for _ in range(rng.choice([1, 1, 2, 3]))]
+        look = f"(?{kind}{''.join(items)})"
+        part = make(rng, atoms=atoms)
+        pattern += rng.choice([look + part, part + look, f"(?:{part}{look})+", f"(?:{look}{part}|{rng.choice(atoms)})"])
+    return pattern
+
+
 def short_subject(rng, utf):
     length = rng.choice([0, 1, 2, 3, 5, 9, 16, 17, 33, 70])
     if not utf:
@@ -70,6 +83,8 @@ def series(rng, own):
         pattern = make(rng, atoms=atoms)
         if rng.random() < 0.2:
             pattern += "\\K" + make(rng, atoms=atoms)
+        if rng.random() < 0.35:
+            pattern = with_looks(rng, make, atoms) + rng.choice(["", pattern])
         pattern = pattern.encode()
         half = len(searches) // 2
         searches = searches[:half]
@@ -78,6 +93,9 @@ def series(rng, own):
             start = rng.randint(0, len(subject)) if rng.random() < 0.2 else 0
             searches.append((subject, start, 0))
     depth_limit = needle_fuzz.LIMIT if depth_limit is None else depth_limit
+    # Many tries of many steps on a long subject would take most of the time.
+    if max((len(subject) for subject, _, _ in searches), default=0) > 400 and rng.random() < 0.85:
+        match_limit = min(match_limit, 500)
     fields = [f"S {options:x}", pattern.hex() or "-", str(match_limit), str(depth_limit)]
     for subject, start, match_options in searches:
         fields.append(f"{subject.hex() or '-'}:{start}:{match_options:x}")

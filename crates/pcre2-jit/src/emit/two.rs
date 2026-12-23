@@ -60,6 +60,9 @@ struct Two<'p, 'f> {
     /// The start that `\K` sets, when the pattern has one.
     begin: Option<Variable>,
     map: Option<[u8; 32]>,
+    /// The search for the next start passes starts that the one of the
+    /// interpreter tries.
+    passes: bool,
     buf: Value,
     stack_end: Value,
     reserve: i64,
@@ -73,10 +76,13 @@ struct Two<'p, 'f> {
     /// Every match passes here, so a capture needs no undoing.
     sure: bool,
     leads: Vec<usize>,
-    /// The first and the last unit that a word boundary looked at, when
-    /// the pattern has one, as the text that a match used.
+    /// The first and the last unit that a word boundary or an assertion
+    /// looked at, when the pattern has one, as the text that a match used.
     used: Option<(Variable, Variable)>,
     one_branch: bool,
+    /// Literal characters are compared one by one, so that `eptr` tells
+    /// where they fail.
+    apart: bool,
     /// The slots of the variables past `IN_REGISTERS`.
     slots: HashMap<usize, StackSlot>,
     made: usize,
@@ -162,7 +168,7 @@ pub(crate) fn second(
     let begin = insts.contains(&Inst::SetStart).then(|| b.declare_var(I64));
     let peeks = insts
         .iter()
-        .any(|inst| matches!(inst, Inst::WordBoundary(_)));
+        .any(|inst| matches!(inst, Inst::WordBoundary(_) | Inst::Look { .. }));
     let used = peeks.then(|| (b.declare_var(I64), b.declare_var(I64)));
     let bail = b.create_block();
     let room = b.create_block();
@@ -214,6 +220,7 @@ pub(crate) fn second(
         sp,
         begin,
         map: None,
+        passes: false,
         buf,
         stack_end,
         reserve: 8 * reserve as i64,
@@ -227,6 +234,7 @@ pub(crate) fn second(
         leads: Vec::new(),
         used,
         one_branch: false,
+        apart: false,
         slots: HashMap::new(),
         made: 0,
         live: 0,
@@ -240,7 +248,7 @@ pub(crate) fn second(
     two.set(sp, stack);
     two.tries()?;
     // The starts that the code passes would take these frames at most.
-    let spare = if two.leads.is_empty() && two.map.is_none() {
+    let spare = if two.leads.is_empty() && !two.passes {
         0
     } else {
         insts.len() as u32 + 2
@@ -609,6 +617,7 @@ impl<'p> Two<'p, '_> {
             FirstUnits::Any => self.own_first(),
             _ => None,
         };
+        self.passes = own.is_some();
         self.map = own.map(|set| {
             std::array::from_fn(|k| (0..8).fold(0, |bits, c| bits | u8::from(set[8 * k + c]) << c))
         });
@@ -632,7 +641,28 @@ impl<'p> Two<'p, '_> {
         };
         let found = self.with_param();
         let from = self.add(done, 1);
-        if wide {
+        if let Some(before) = self.unit_before() {
+            // The skipped starts would take frames too.
+            self.passes = true;
+            // The unit before the start and the one at it, both in one look.
+            let hit = self.with_param();
+            // The last start is after 0 when a start is left.
+            let (go, on) = (self.block(), self.block());
+            let left = self.cmp(IntCC::UnsignedGreaterThan, last, done);
+            self.br(left, go, on);
+            self.at(go);
+            let lower = self.add(last, -1);
+            let second = if wide { list.clone() } else { Vec::new() };
+            let q = self.wide_scan(done, lower, &before, &second, hit);
+            let s = self.add(q, 1);
+            self.scan(s, last, set.as_ref(), found);
+            self.jump(on);
+            self.at(hit);
+            let q = self.param(hit);
+            let s = self.add(q, 1);
+            self.jump_with(found, s);
+            self.at(on);
+        } else if wide {
             // A few code units are rare in text, and the wide search starts
             // at once. More of them are often near.
             let few = set
@@ -670,6 +700,16 @@ impl<'p> Two<'p, '_> {
         for (mut i, _) in self.branches(0, ket)? {
             let set = loop {
                 match *self.insts().get(i)? {
+                    // A repeat in it can take any number of frames, which
+                    // a start that is passed would not count.
+                    Inst::Look { end, .. } => {
+                        let end = end as usize;
+                        let mut items = self.insts().get(i + 1..end)?.iter();
+                        if items.any(|item| matches!(item, Inst::Rep { .. })) {
+                            return None;
+                        }
+                        i = end + 1;
+                    }
                     Inst::SetStart
                     | Inst::WordBoundary(_)
                     | Inst::Bra { next: NONE }
@@ -858,13 +898,18 @@ impl<'p> Two<'p, '_> {
         while i < end {
             match *self.insts().get(i)? {
                 Inst::One(Item::Char(_)) => {
-                    let text: Vec<u8> = self.insts()[i..end]
+                    let mut text: Vec<u8> = self.insts()[i..end]
                         .iter()
                         .map_while(|inst| match *inst {
                             Inst::One(Item::Char(c)) => Some(c),
                             _ => None,
                         })
                         .collect();
+                    if self.apart {
+                        let rest = text[1..].iter();
+                        let more = rest.take_while(|&&c| self.em.prog.utf() && c & 0xc0 == 0x80);
+                        text.truncate(1 + more.count());
+                    }
                     self.literal(&text, fail);
                     i += text.len();
                 }
@@ -899,10 +944,162 @@ impl<'p> Two<'p, '_> {
                     self.set(self.begin?, e);
                     i += 1;
                 }
+                Inst::Look {
+                    behind,
+                    negative,
+                    end,
+                } => {
+                    self.look(i + 1, end as usize, behind, negative, fail)?;
+                    i = end as usize + 1;
+                }
                 _ => return None,
             }
         }
         Some(fail)
+    }
+
+    /// An assertion with the items from `from` to `end`. When it is true,
+    /// the code goes on where it was, and the ways back into its repeats
+    /// are gone.
+    fn look(
+        &mut self,
+        from: usize,
+        end: usize,
+        behind: u32,
+        negative: bool,
+        fail: Block,
+    ) -> Option<()> {
+        let e = self.get(self.eptr);
+        let keep = self.var();
+        self.set(keep, e);
+        let live = self.live;
+        self.count();
+        let bad = if negative { self.block() } else { fail };
+        let mut begins = None;
+        if behind > 0 {
+            let (p, exact) = self.back(e, self.insts().get(from..end)?, behind, bad)?;
+            self.set(self.eptr, p);
+            if exact {
+                self.note_first(p);
+            } else {
+                begins = Some(p);
+            }
+        }
+        self.apart = negative;
+        let back = self.seq(from, end, bad)?;
+        self.apart = false;
+        // A match goes on after the end of a positive one, and after the
+        // place where a negative one failed.
+        if !negative {
+            if let Some(p) = begins {
+                self.note_first(p);
+            }
+            self.note_last(false);
+        }
+        // The state of a repeat would stay on the stack in a repeated group.
+        if self.nested && back != bad {
+            return None;
+        }
+        if negative {
+            self.jump(fail);
+            self.at(bad);
+            // The interpreter goes past a character before it compares it.
+            let reads = |inst: &Inst| matches!(inst, Inst::One(Item::Char(_)));
+            let one_more = behind == 0 && self.insts().get(from..end)?.iter().all(reads);
+            self.note_last(one_more);
+        }
+        let e = self.get(keep);
+        self.set(self.eptr, e);
+        self.live = live;
+        Some(())
+    }
+
+    /// Counts the text from `p` as looked at.
+    fn note_first(&mut self, p: Value) {
+        if let Some((lo, _)) = self.used {
+            let first = self.get(lo);
+            let first = self.em.b.ins().umin(first, p);
+            self.set(lo, first);
+        }
+    }
+
+    /// Counts the text up to `eptr` as looked at, or up to one more unit.
+    fn note_last(&mut self, one_more: bool) {
+        if let Some((_, hi)) = self.used {
+            let (last, mut e) = (self.get(hi), self.get(self.eptr));
+            if one_more {
+                let (next, len) = (self.add(e, 1), self.em.e.len);
+                e = self.em.b.ins().umin(next, len);
+            }
+            let last = self.em.b.ins().umax(last, e);
+            self.set(hi, last);
+        }
+    }
+
+    /// The place `count` characters before `e`, where `items` begin, and
+    /// whether that holds for any text or only for that of the items.
+    fn back(&mut self, e: Value, items: &[Inst], count: u32, bad: Block) -> Option<(Value, bool)> {
+        const MOST: u32 = 64;
+        let (mut units, mut bytes) = (0, true);
+        for inst in items {
+            let (item, times) = match *inst {
+                Inst::One(item) => (item, 1),
+                Inst::Rep { item, min, max, .. } if min == max => (item, min),
+                Inst::Anchor(_) => continue,
+                _ => return None,
+            };
+            units += i64::from(times);
+            bytes &= self.wide(item) == Wide::None;
+        }
+        // Characters of one byte, and the bytes of literal ones, are the
+        // same when the look goes back by bytes.
+        if bytes {
+            if !self.em.prog.utf() && units != i64::from(count) {
+                return None;
+            }
+            let ok = self
+                .em
+                .b
+                .ins()
+                .icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, e, units);
+            self.need(ok, bad);
+            return Some((self.add(e, -units), !self.em.prog.utf()));
+        }
+        if count > MOST {
+            return None;
+        }
+        let low = self.em.int(0);
+        let mut p = e;
+        for _ in 0..count {
+            self.need(p, bad);
+            let q = self.add(p, -1);
+            p = self.char_start(q, low);
+        }
+        Some((p, true))
+    }
+
+    /// The code units right before a match of a pattern that starts with a
+    /// lookbehind.
+    fn unit_before(&self) -> Option<Vec<(u8, u8)>> {
+        let insts = self.insts();
+        let (
+            Inst::OuterBra { next: NONE },
+            Inst::Look {
+                behind: 1..,
+                negative: false,
+                end,
+            },
+        ) = (*insts.first()?, *insts.get(1)?)
+        else {
+            return None;
+        };
+        let Inst::One(item) = *insts.get(end as usize - 1)? else {
+            return None;
+        };
+        let set = self
+            .set_of(item, false)
+            .filter(|_| self.wide(item) == Wide::None)?;
+        Some(ranges(&set)).filter(|list| (1..=4).contains(&list.len()))
     }
 
     /// A run of characters, compared by words.

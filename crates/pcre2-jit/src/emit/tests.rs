@@ -1070,7 +1070,12 @@ fn a_subject_without_the_text_of_the_pattern_runs_no_code() {
 
 /// Patterns of UTF whose items take, leave or do not know the characters
 /// from 128 on.
-const UTF_PATTERNS: [&str; 33] = [
+const UTF_PATTERNS: [&str; 38] = [
+    "(?<=é)b",
+    "(?<=.)b",
+    r"(?<!\D)\D",
+    r"(?<=[^a]{2})\w",
+    r"\w+(?!.)",
     r"é\K\w+",
     r"\w\K\D|,\K",
     r"\p{L}\d{2}\b",
@@ -1226,4 +1231,85 @@ fn the_start_that_the_pattern_sets_is_as_in_the_interpreter() {
     let code = code(br"abc\Kxyz", 0, 2);
     let (_, text, used) = ran("abc", || run(&code, b"-abcxyz-", 0, 0, &mc));
     assert_eq!((text.as_str(), used), ("1 [4, 7]", (1, 7)));
+}
+
+/// Assertions of simple items, alone and next to other parts.
+const LOOKS: &[&str] = &[
+    r"(?=a)\w",
+    r"(?!a)\w",
+    r"(?<=a)b",
+    r"(?<!a)b",
+    r"(?<=ab)c",
+    r"(?<!\w)ab(?!\w)",
+    r"(?<=[ab])\w+",
+    r"(?<=a{2})b",
+    r"(?<=^a)b",
+    r"(?<=a)",
+    r"(?=)a",
+    r"\w+(?=\d)",
+    r"\w+(?!\w)",
+    r"(?=\w+\d)[a-c]+",
+    r"(?!\w*\d)[a-c]+",
+    r"(?=.*b\b)\w",
+    r"(?:a(?=b)|b(?!c))+",
+    r"(?:(?<=b)\w|(?<!b)a|b)+",
+    r"a*(?=ab)",
+    r"(a+)(?!a)(b?)",
+    r"x|(?<=a)b|(?=c)",
+    r"(?<=\d\d\d\d\d\d\d\d\d\d)a",
+    r"(?<=a)\K(?=b)",
+    r"(?<=b)$",
+];
+
+#[test]
+fn assertions_match_as_in_the_interpreter() {
+    use pcre2_oxide::raw::{PCRE2_UCP, PCRE2_UTF};
+    let long = [
+        &b"x".repeat(70)[..],
+        b"ab ab12 0123456789a aab",
+        &b"y".repeat(40),
+    ]
+    .concat();
+    let subjects: [&[u8]; 9] = [
+        b"",
+        b"a",
+        b"b",
+        b"ab",
+        b"abc aab2 b",
+        b"aabbcc\n",
+        "\u{e9}ab \u{20ac}b a\u{e9}".as_bytes(),
+        "ab\u{e9}1 \u{1f600}ab".as_bytes(),
+        &long,
+    ];
+    let mc = MatchContext::new();
+    for pattern in LOOKS {
+        for options in [0, PCRE2_UTF, PCRE2_UTF | PCRE2_UCP] {
+            let code = code(pattern.as_bytes(), options, 2);
+            ran(pattern, || {
+                for subject in subjects {
+                    let inside = |at: usize| subject.get(at).is_some_and(|b| b & 0xc0 == 0x80);
+                    for offset in (0..=subject.len()).filter(|&at| options == 0 || !inside(at)) {
+                        same(&code, subject, offset, 0, &mc, pattern);
+                    }
+                }
+            });
+        }
+    }
+}
+
+#[test]
+fn assertions_stop_at_the_limits_of_the_interpreter() {
+    for pattern in LOOKS {
+        let code = code(pattern.as_bytes(), 0, 2);
+        for limit in 0..30 {
+            let mut mc = MatchContext::new();
+            mc.set_match_limit(limit);
+            for subject in [&b"xx ab"[..], b"aaab c", b"0123456789a", b"bbb"] {
+                same(&code, subject, 0, 0, &mc, pattern);
+            }
+            let mut mc = MatchContext::new();
+            mc.set_depth_limit(limit);
+            same(&code, b"xaab aab1", 0, 0, &mc, pattern);
+        }
+    }
 }

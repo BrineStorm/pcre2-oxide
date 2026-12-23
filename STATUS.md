@@ -167,6 +167,8 @@ Native code for the common patterns of 8 bits, in the crate `pcre2-oxide-jit` on
 11. Done. Native code for `\K` outside of groups. A search that refuses empty matches stays
    on the interpreter with such a pattern. The code finds the first code units of a match
    by itself where the study of the pattern has none, such as for a property.
+12. Done. Native code for lookaheads and lookbehinds of one branch without groups, and so
+   for the whole words of `grep -w`. Lookbehinds of varying length stay on the interpreter.
 
 Every step ends with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
 `cargo deny check`, `cargo test` and `maint/original_memory.py --check` on the release build of `pcre2.dll`, and

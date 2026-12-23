@@ -486,8 +486,8 @@ impl Emitter<'_, '_> {
             | Inst::BraZero { .. }
             | Inst::BraMinZero { .. }
             | Inst::SkipZero { .. }) => self.group_inst(i, inst)?,
-            // The second scheme alone has it.
-            Inst::SetStart => return None,
+            // The second scheme alone has them.
+            Inst::SetStart | Inst::Look { .. } | Inst::LookEnd => return None,
         }
         Some(())
     }
