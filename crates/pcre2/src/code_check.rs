@@ -1,8 +1,6 @@
 //! A check of a compiled pattern that did not come from the compiler.
 //!
-//! The original trusts the code of a deserialized pattern, and damaged code
-//! makes it read and jump anywhere. The port checks such a pattern before a
-//! matcher sees it. One pass walks the items of the code by the lengths of
+//! The port checks a deserialized pattern before a matcher sees it. One pass walks the items of the code by the lengths of
 //! `PRIV(OP_lengths)` in pcre2_tables.c and the rules of the walks in
 //! pcre2_printint_inc.h and pcre2_find_bracket.c. It keeps the open groups
 //! in a list of its own, so that the depth of a pattern takes no stack.

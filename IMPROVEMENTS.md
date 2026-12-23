@@ -9,7 +9,6 @@ The port gives the results of PCRE2 10.50. This file lists what it has beyond th
 - The library, its Rust interface and `pcre2grep` are free of `unsafe` code. Only the crates
   of the C interface and the one with native code use it.
 - A deserialized pattern is checked before its first use, and damaged data gives an error.
-  The original trusts the data.
 - Deeply nested groups and nested calls of the DFA matcher use the heap past the first
   levels, so they do not exhaust the stack.
 - With `PCRE2_NO_UTF_CHECK` a search of invalid UTF stays inside the subject.

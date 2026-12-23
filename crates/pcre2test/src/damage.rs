@@ -1,8 +1,7 @@
 //! Damages serialized patterns and runs every reader of compiled code on
 //! what the decoder accepts. `pcre2fuzz --damage` runs it.
 //!
-//! The original trusts the code of a deserialized pattern. The port checks
-//! it, and this fuzzer looks for code that passes the check and still makes
+//! The port checks the code of a deserialized pattern, and this fuzzer looks for code that passes the check and still makes
 //! a reader panic or hang. The patterns and subjects come from
 //! `tests/original_match.txt`. Each pattern is compiled in the chosen width,
 //! serialized, and damaged a number of times at random places of the header

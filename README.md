@@ -95,9 +95,8 @@ crate and the C interface have `unsafe` code.
 ## Differences from the original
 
 The port differs from PCRE2 in nine places, and [STATUS.md](STATUS.md) lists each of them with
-its test. Six are places where the original reads past its data or through a NULL pointer,
-trusts a damaged serialized pattern, grows its stack without a bound or leaves padding as the
-memory had it. Two concern `\C` in UTF, which the documentation of PCRE2 leaves undefined.
+its test. Six are checks and limits of its own, such as the check of a serialized pattern
+before its first use. Two concern `\C` in UTF, which the documentation of PCRE2 leaves undefined.
 One is a fault of PCRE2 in a hard partial match of invalid UTF with a scanned substring.
 Elsewhere the port gives the results, errors and offsets of the original. STATUS.md also
 lists a few gaps of the platforms, such as the heap limit on 32-bit targets, which counts as

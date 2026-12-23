@@ -171,12 +171,10 @@ Every step ends with `cargo fmt --check`, `cargo clippy --all-targets -- -D warn
 
 ## Deliberate differences
 
-In these places the original reads past its data, trusts its input, grows its stack
-without a bound or leaves memory as it was. The port fixes them on purpose, and tests
-check the fixes.
+In these places the port has behavior of its own on purpose, and tests check it.
 
-- A deserialized pattern is checked before a matcher sees it, where the original trusts
-  its code. Data with a header, a table of names or code that no compiler writes is refused
+- A deserialized pattern is checked before a matcher sees it. Data with
+  a header, a table of names or code that no compiler writes is refused
   as bad serialized data. Damage that leaves the code of another valid pattern passes, and
   a match on it returns a result or an internal error. A test accepts every pattern of the
   corpora and of the test files in all three widths and damages a sample of them.
@@ -187,28 +185,24 @@ check the fixes.
 
 - The passes of the compiler over nested groups and the nested calls of a DFA match keep
   their levels in lists. The first levels are on the stack, and deeper ones take blocks of
-  the memory functions, where the original takes more of its stack. The check of a
-  deserialized pattern, which the original lacks, does the same past 64 levels.
+  the memory functions. The check of a deserialized pattern does the same past 64 levels.
 - In an expanded pattern on the last line of a file without a newline, which ends with `]{`
-  or a repeat count, the original scans on into what a longer line before left in its
-  buffer. The driver stops at the end of the line.
+  or a repeat count, the driver stops at the end of the line.
 - A match after `\C` in UTF can end before the offset where its search started. The
   original asserts that this never happens. The global search of the port ends there,
   where it would go back.
 - `\C` in UTF-8 or UTF-16 together with a back reference can give another result than in the
   original, whose documentation leaves `\C` in UTF undefined.
-- The bytes of padding between the names and the lists of characters are zero. The
-  original leaves them as the memory had them.
+- The bytes of padding between the names and the lists of characters are zero.
 - With `PCRE2_NO_UTF_CHECK` on a subject that is not valid UTF, a character that runs past
-  the end of the subject stops there. The original reads on past it.
+  the end of the subject stops there.
 - With `PCRE2_MATCH_INVALID_UTF` and a hard partial match, the original can keep the end of a
   scanned substring as the end of the subject after a fragment of valid UTF. In a later
   fragment `\z` and `$` then match before the end, and `/(?:(a)(*scs:(1)ax)|c)\z/` gives a
   partial match in `a\xffcd`. The port gives no match there.
 - `pcre2_get_ovector_count()`, `pcre2_get_ovector_pointer()`, `pcre2_get_startchar()`,
   `pcre2_get_match_data_heapframes_size()` and `pcre2_next_match()` of the C interface
-  accept a NULL match data and return zero or NULL. The original reads through the
-  pointer.
+  accept a NULL match data and return zero or NULL.
 
 ## Differences of the system
 
