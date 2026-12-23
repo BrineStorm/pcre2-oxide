@@ -1,0 +1,122 @@
+"""jit_fuzz.py <pcre2fuzz> [--seed S] [--count N] [--jobs J] [--minutes M] [--least SHARE] [--patterns FILE]:
+native code against the interpreter over many searches with one pattern. The patterns are the
+ones of needle_fuzz.py and the native ones of fuzz.py, with subjects that they match or nearly
+match. A file can add patterns of its own, one on a line.
+
+A run fails on a difference, and also when native code itself answers less than SHARE of the
+searches of the patterns that have it. Code that leaves every search to the interpreter agrees
+with it as well. The findings go to target/fuzz/jit.txt."""
+import argparse
+import concurrent.futures
+import os
+import pathlib
+import random
+import subprocess
+import sys
+import time
+
+import fuzz
+import needle_fuzz
+
+BATCH = 1500
+# A batch takes seconds.
+HANG = 300
+FINDINGS = pathlib.Path(__file__).resolve().parent.parent / "target" / "fuzz" / "jit.txt"
+
+
+def short_subject(rng):
+    length = rng.choice([0, 1, 2, 3, 5, 9, 16, 17, 33, 70])
+    return bytes(rng.choice(b"aabbccxx1 \n\r_\xe9") for _ in range(length))
+
+
+def series(rng, own):
+    """A line for pcre2fuzz with a pattern and its searches."""
+    pattern, options, searches, (match_limit, depth_limit) = needle_fuzz.make_case(rng)
+    kind = rng.random()
+    if own and kind < 0.3:
+        pattern = rng.choice(own)
+    elif kind < 0.55:
+        pattern = fuzz.random_native_pattern(rng).encode()
+        half = len(searches) // 2
+        searches = searches[:half] + [(short_subject(rng), 0, 0) for _ in range(half)]
+    depth_limit = needle_fuzz.LIMIT if depth_limit is None else depth_limit
+    fields = [f"S {options:x}", pattern.hex() or "-", str(match_limit), str(depth_limit)]
+    for subject, start, match_options in searches:
+        fields.append(f"{subject.hex() or '-'}:{start}:{match_options:x}")
+    return " ".join(fields)
+
+
+def run(program, seed, own):
+    rng = random.Random(seed)
+    lines = [series(rng, own) for _ in range(BATCH)]
+    counts = dict.fromkeys(("compiled", "native", "searches", "answered"), 0)
+    try:
+        done = subprocess.run([program, "--jit"], input="\n".join(lines) + "\n", stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, text=True, timeout=HANG)
+    except subprocess.TimeoutExpired:
+        return counts, [("hang", f"batch {seed}")]
+    findings = []
+    answers = done.stdout.splitlines()
+    if len(answers) < len(lines):
+        findings.append((f"exit {done.returncode}", lines[len(answers)]))
+    for line, answer in zip(lines, answers):
+        words = answer.split()
+        if words[0] == "C":
+            continue
+        counts["compiled"] += 1
+        if words[0] != "S":
+            findings.append((answer, line))
+        elif words[1] != "-":
+            counts["native"] += 1
+            counts["answered"] += int(words[1])
+            counts["searches"] += int(words[2])
+    return counts, findings
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("program")
+    parser.add_argument("--seed", type=int, default=int(time.time()))
+    parser.add_argument("--count", type=int, default=6000, help="patterns, without --minutes")
+    parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
+    parser.add_argument("--minutes", type=float, default=0)
+    parser.add_argument("--least", type=float, default=0.5)
+    parser.add_argument("--patterns", type=pathlib.Path)
+    options = parser.parse_args()
+    program = str(pathlib.Path(options.program).resolve())
+    own = options.patterns.read_bytes().splitlines() if options.patterns else []
+    end = time.monotonic() + options.minutes * 60
+    batches = max(1, options.count // BATCH)
+    seed, found, total, pending = options.seed * 1000, 0, {}, set()
+    FINDINGS.parent.mkdir(parents=True, exist_ok=True)
+    with (concurrent.futures.ThreadPoolExecutor(options.jobs) as pool,
+          FINDINGS.open("w", encoding="utf-8", newline="\n") as file):
+        while True:
+            while len(pending) < options.jobs and (batches > 0 or time.monotonic() < end):
+                pending.add(pool.submit(run, program, seed, own))
+                seed += 1
+                batches -= 1
+            if not pending:
+                break
+            done, pending = concurrent.futures.wait(pending, return_when=concurrent.futures.FIRST_COMPLETED)
+            for future in done:
+                counts, findings = future.result()
+                for name, count in counts.items():
+                    total[name] = total.get(name, 0) + count
+                for answer, line in findings:
+                    found += 1
+                    file.write(f"{answer}\n{line}\n\n")
+                    fields = line.split(" ")
+                    if found <= 8:
+                        pattern = bytes.fromhex(fields[2].replace("-", "")) if fields[0] == "S" else ""
+                        print("DIFFERENT", pattern, fields[1], answer)
+    share = total["answered"] / max(1, total["searches"])
+    print(f"{total['compiled']} patterns, {total['native']} with native code, {total['searches']} searches, "
+          f"{share:.0%} answered by native code, {found} differences")
+    if share < options.least:
+        print(f"native code answers less than {options.least:.0%} of the searches")
+    sys.exit(1 if found or share < options.least else 0)
+
+
+if __name__ == "__main__":
+    main()

@@ -70,6 +70,8 @@ jobs:
           grep -q " batch [0-9]*:" target/fuzz/log.txt || { echo "::error::No batch finished"; exit 1; }
           python3 maint/fuzz.py original/libpcre2-8.so.0 --minutes "$((MINUTES / 4))" --busy --always \
             --profile checked --jit
+          python3 maint/jit_fuzz.py target/checked/pcre2fuzz --minutes "$((MINUTES / 12))" > target/fuzz/jit-log.txt
+          tail -n 1 target/fuzz/jit-log.txt
       # The checks of overflows and the assertions end a run as a crash does.
       # A finding of the first fuzzer does not stop the others.
       - name: Build the port as a library
@@ -93,7 +95,7 @@ jobs:
         run: |
           test -n "$FUZZ_KEY" || exit 0
           cd target/fuzz
-          tar czf - --ignore-failed-read findings.txt log.txt narrow.txt narrow-log.txt original.txt |
+          tar czf - --ignore-failed-read findings.txt log.txt narrow.txt narrow-log.txt jit.txt jit-log.txt original.txt |
             openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:FUZZ_KEY -out ../../fuzz.tar.gz.enc
       - uses: actions/upload-artifact@v4
         if: always()

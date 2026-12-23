@@ -148,6 +148,8 @@ Native code for the common patterns of 8 bits, in the crate `pcre2-oxide-jit` on
    also with low limits and from later starts. The subjects lie next to pages without
    access, and a debug build checks the bounds inside the native code. The last quarter of
    `fuzz.yml` and the libFuzzer target `jit` do the same on Linux.
+   `maint/jit_fuzz.py` runs many searches with one pattern and counts the ones that native
+   code answers by itself.
 8. Done. `crates/pcre2-jit/examples/jit_race.rs` times the port and the original, each with
    and without native code.
 9. Done. Native code goes from one start position to the next by itself, skips the ones

@@ -369,6 +369,24 @@ impl Native for JitCode {
     }
 
     fn quick(&self, call: &mut Call<'_>) -> i32 {
+        let rc = self.run_quick(call);
+        #[cfg(any(test, feature = "fuzzing"))]
+        crate::tally::note(rc != BAIL);
+        rc
+    }
+
+    fn attempt(&self, at: &mut Attempt<'_>) -> i32 {
+        let rc = self.run_attempt(at);
+        #[cfg(any(test, feature = "fuzzing"))]
+        crate::tally::note(rc != BAIL);
+        rc
+    }
+}
+
+impl JitCode {
+    /// `Native::quick()`.
+    #[inline(always)]
+    fn run_quick(&self, call: &mut Call<'_>) -> i32 {
         let Some(needs) = self.second.as_ref().filter(|needs| needs.call_only) else {
             return BAIL;
         };
@@ -422,7 +440,9 @@ impl Native for JitCode {
         unsafe { entry(call.as_mut_ptr().cast()) }
     }
 
-    fn attempt(&self, at: &mut Attempt<'_>) -> i32 {
+    /// `Native::attempt()`.
+    #[inline(always)]
+    fn run_attempt(&self, at: &mut Attempt<'_>) -> i32 {
         #[cfg(test)]
         probe::ENTRIES.with(|n| n.set(n.get() + 1));
         // The code reads the subject up to the true end and tries starts

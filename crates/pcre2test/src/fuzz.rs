@@ -36,6 +36,13 @@
 //!
 //! `NativeCases` also gives the patterns of 8 bits native code and compares
 //! it with the interpreter. A difference is `J <what differs>`.
+//!
+//! A line that starts with `S` runs many searches with one pattern of 8 bits
+//! in native code and in the interpreter. Its fields are the compile options
+//! and the pattern, the match limit and the depth limit in decimal, and for
+//! each search the subject, the start offset and the match options with a
+//! colon between them. The answer is `S <answers of native code> <searches>`,
+//! or `S -` for a pattern without native code.
 
 use std::any::Any;
 
@@ -48,7 +55,7 @@ use pcre2_oxide::raw::{
 };
 use std::sync::{Arc, Mutex};
 
-use pcre2_oxide_jit::fuzzing::{compare, Subjects};
+use pcre2_oxide_jit::fuzzing::{compare, compare_series, Search, Subjects};
 
 /// The number of entries of `pmatch` in a POSIX case.
 const POSIX_PAIRS: usize = 10;
@@ -188,7 +195,45 @@ impl NativeCases {
     /// The answer to one line of input. The native code gives the answer
     /// of `pcre2_match` after it agreed with the interpreter.
     pub fn run_case(&mut self, line: &str) -> String {
-        answer(line, Some(self))
+        match line.strip_prefix("S ") {
+            Some(series) => self
+                .run_series(series)
+                .unwrap_or_else(|| "E bad series".to_string()),
+            None => answer(line, Some(self)),
+        }
+    }
+
+    /// The answer to a line of many searches. Nothing for a line that is
+    /// not well formed.
+    fn run_series(&mut self, line: &str) -> Option<String> {
+        let mut fields = line.split(' ');
+        let copts = u32::from_str_radix(fields.next()?, 16).ok()?;
+        let pattern = bytes(fields.next()?)?;
+        let limits = [fields.next()?.parse().ok()?, fields.next()?.parse().ok()?];
+        let searches = fields
+            .map(|field| {
+                let mut parts = field.split(':');
+                Some(Search {
+                    subject: bytes(parts.next()?)?,
+                    start: parts.next()?.parse().ok()?,
+                    options: u32::from_str_radix(parts.next()?, 16).ok()?,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let code: Code = match compile(&pattern, copts, None) {
+            Ok(code) => code,
+            Err(error) => return Some(format!("C {} {}", error.code, error.offset)),
+        };
+        let plain = compile(&pattern, copts, None).ok()?;
+        let found = compare_series(&code, &plain, &searches, limits, &mut self.subjects);
+        Some(match found {
+            Ok(Some(answered)) => {
+                self.patterns += 1;
+                format!("S {answered} {}", searches.len())
+            }
+            Ok(None) => "S -".to_string(),
+            Err(why) => format!("J {why}"),
+        })
     }
 }
 

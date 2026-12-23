@@ -120,6 +120,35 @@ mod guard {
     }
 }
 
+/// Tells the tests and the fuzzers who gave the answer of a search. Code
+/// that always leaves its search to the interpreter agrees with it too.
+#[cfg(any(test, feature = "fuzzing"))]
+#[allow(dead_code)]
+// The initializer is const, and the lint fires on it all the same.
+#[allow(clippy::missing_const_for_thread_local)]
+mod tally {
+    use std::cell::Cell;
+
+    thread_local! {
+        /// The calls of native code that gave an answer, and the ones that
+        /// left the search to the interpreter.
+        static CALLS: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
+    }
+
+    pub(crate) fn note(answered: bool) {
+        CALLS.with(|calls| {
+            let (answers, left) = calls.get();
+            calls.set((answers + u32::from(answered), left + u32::from(!answered)));
+        });
+    }
+
+    /// Whether native code alone gave the answer since the last call of
+    /// this. A search can also end before it comes to any code.
+    pub(crate) fn take() -> bool {
+        matches!(CALLS.take(), (1.., 0))
+    }
+}
+
 /// The comparison of native code with the interpreter for the fuzzers.
 /// It is outside semver.
 #[cfg(feature = "fuzzing")]

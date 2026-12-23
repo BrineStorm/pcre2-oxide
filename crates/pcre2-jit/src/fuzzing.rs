@@ -122,6 +122,54 @@ pub fn compare(
     Ok(true)
 }
 
+/// A search of a series, with the options of its match.
+pub struct Search {
+    pub subject: Vec<u8>,
+    pub start: usize,
+    pub options: u32,
+}
+
+/// Runs many searches with the native code of `code` and with `plain`, the
+/// same pattern without native code. What a pattern keeps between its
+/// searches takes part in both. Returns the count of the searches that
+/// native code answered by itself, nothing for a pattern without it, or a
+/// text about the first difference.
+pub fn compare_series(
+    code: &Code,
+    plain: &Code,
+    searches: &[Search],
+    limits: [u32; 2],
+    subjects: &mut Subjects,
+) -> Result<Option<usize>, String> {
+    match code.jit() {
+        Err(JitError::Unsupported) => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+        Ok(()) if !code.is_jit() => return Ok(None),
+        Ok(()) => {}
+    }
+    let mut context = MatchContext::default();
+    context.set_match_limit(limits[0]);
+    context.set_depth_limit(limits[1]);
+    context.set_heap_limit(HEAP_LIMIT);
+    let mut data = [MatchData::from_pattern(code), MatchData::from_pattern(code)];
+    let mut answered = 0;
+    for (number, search) in searches.iter().enumerate() {
+        let placed = subjects.place(&search.subject, number % 2 == 0);
+        let (start, options) = (search.start, search.options);
+        crate::tally::take();
+        let (native, used) = outcome(code, placed, start, options, &context, &mut data[0]);
+        answered += usize::from(crate::tally::take());
+        let (wanted, all) = outcome(plain, placed, start, options, &context, &mut data[1]);
+        if native != wanted || !crate::within(used, all) {
+            return Err(format!(
+                "search {number}, start {start}, options {options:#x}, limits {limits:?}, \
+                 native {native} used {used:?}, interpreter {wanted} used {all:?}"
+            ));
+        }
+    }
+    Ok(Some(answered))
+}
+
 /// What a match returns, as text, and the text that it looked at.
 fn outcome(
     code: &Code,
@@ -145,6 +193,34 @@ fn outcome(
 mod tests {
     use super::*;
     use pcre2_oxide::raw::compile;
+
+    #[test]
+    fn a_series_counts_the_answers_of_native_code() {
+        let mut subjects = Subjects::default();
+        let searches: Vec<Search> = [&b"x12ms"[..], b"12", b"", b"a 7ms", b"ms"]
+            .iter()
+            .cycle()
+            .take(20)
+            .map(|subject| Search {
+                subject: subject.to_vec(),
+                start: 0,
+                options: 0,
+            })
+            .collect();
+        let mut run = |pattern: &str, other: &str, limit| {
+            let [code, plain] = [pattern, other].map(|p| compile(p.as_bytes(), 0, None).unwrap());
+            compare_series(&code, &plain, &searches, [limit, LIMIT], &mut subjects)
+        };
+        let answered = run(r"\d+ms", r"\d+ms", LIMIT).unwrap();
+        assert_eq!(answered.is_some(), crate::NATIVE);
+        if crate::NATIVE {
+            assert!(answered.unwrap() >= 8, "{answered:?}");
+            // At a low limit native code leaves its searches.
+            assert_eq!(run(r"\d+ms", r"\d+ms", 1), Ok(Some(0)));
+            assert!(run(r"\d+ms", r"\dms", LIMIT).is_err());
+        }
+        assert_eq!(run(r"(a)\1", r"(a)\1", LIMIT), Ok(None));
+    }
 
     #[test]
     fn a_covered_pattern_agrees_and_another_one_is_left_out() {
