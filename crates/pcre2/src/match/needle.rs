@@ -112,6 +112,9 @@ pub struct Place {
     /// The latest search had no match. This decides the order of the work
     /// alone and never a result.
     missed: AtomicBool,
+    /// The latest look before a search found a text. It decides the order
+    /// of the work alone, too.
+    vain: AtomicBool,
 }
 
 impl Place {
@@ -128,11 +131,32 @@ impl Place {
         self.known().filter(|_| self.missed.load(Ordering::Relaxed))
     }
 
-    /// Takes note of a search with a match.
+    /// Whether a look before native code pays on this subject. That code
+    /// fails so soon that looks in vain cost more than they save. After one,
+    /// only about each eighth subject has a look, which its content picks,
+    /// so that threads with one pattern share no count.
+    pub(super) fn looks_before_native<U: CodeUnit>(&self, subject: &[U]) -> bool {
+        const ONE_IN: usize = 8;
+        !self.vain.load(Ordering::Relaxed)
+            || subject
+                .get(subject.len() / 2)
+                .is_some_and(|unit| (unit.to_u32() as usize + subject.len()).is_multiple_of(ONE_IN))
+    }
+
+    /// Takes note of what a look before a search found.
+    pub(super) fn note_look(&self, vain: bool) {
+        if self.vain.load(Ordering::Relaxed) != vain {
+            self.vain.store(vain, Ordering::Relaxed);
+        }
+    }
+
+    /// Takes note of a search with a match. The look before it was not in
+    /// vain for a pattern whose text is rare.
     #[inline(always)]
     pub(super) fn note_match(&self) {
         if self.missed.load(Ordering::Relaxed) {
             self.missed.store(false, Ordering::Relaxed);
+            self.note_look(false);
         }
     }
 
@@ -1384,5 +1408,26 @@ mod tests {
         assert!(expects());
         assert_eq!(result(&code, b"12ms", 0).0, 1);
         assert!(!expects());
+    }
+
+    #[test]
+    fn looks_in_vain_before_native_code_become_rare() {
+        let place = Place::default();
+        let subjects: Vec<Vec<u8>> = (0..64).map(|n| vec![n; 9]).collect();
+        let looks = || {
+            let looks = |subject: &&Vec<u8>| place.looks_before_native(subject);
+            subjects.iter().filter(looks).count()
+        };
+        assert_eq!(looks(), 64);
+        place.note_look(true);
+        assert_eq!(looks(), 8);
+        assert!(!place.looks_before_native::<u8>(b""));
+        place.note_look(false);
+        assert_eq!(looks(), 64);
+        // A match after a miss brings the looks back.
+        place.missed.store(true, Ordering::Relaxed);
+        place.note_look(true);
+        place.note_match();
+        assert_eq!(looks(), 64);
     }
 }

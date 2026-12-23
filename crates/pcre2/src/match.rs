@@ -42,7 +42,7 @@ use failures::Failures;
 use frame::unset_captures;
 use hot::{first_look, FirstLook};
 use leads::Advance;
-use needle::{Needle, Place, Room, Seek};
+use needle::{Needle, Room, Seek};
 use program::FirstUnits;
 use work::{Tally, Work};
 
@@ -338,33 +338,20 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     data: &mut D,
     scan: &mut GlobalSearch,
 ) -> Result<i32, i32> {
-    // A plain match with native code takes the direct way, and goes on
-    // here when that way gives it back.
     let native = code.native().or(prepared.and_then(|p| p.native));
-    if let Some(native) = native {
-        if let Some(plan) = native.direct() {
-            let way = direct::run(
-                code,
-                native,
-                plan,
-                subject,
-                start_offset,
-                options,
-                settings,
-                data,
-                scan,
-            );
-            if let Some(rc) = way {
-                return Ok(rc);
-            }
+    let place = code.needle();
+    let look = place
+        .and_then(|place| Some((place, place.expected()?)))
+        .filter(|(place, _)| {
+            scan.stream.is_none() && (native.is_none() || place.looks_before_native(subject))
+        });
+    if let Some((place, needle)) = look {
+        let re = code.real_code();
+        let fails = never_matches(&re, needle, subject, start_offset, options, settings);
+        if native.is_some() {
+            place.note_look(!fails);
         }
-    }
-    let re = code.real_code();
-    if let Some(needle) = code.needle().and_then(Place::expected) {
-        if native.is_none()
-            && scan.stream.is_none()
-            && never_matches(&re, needle, subject, start_offset, options, settings)
-        {
+        if fails {
             data.release_subject();
             data.set(&Outcome {
                 rc: PCRE2_ERROR_NOMATCH,
@@ -380,6 +367,37 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             return Ok(PCRE2_ERROR_NOMATCH);
         }
     }
+    // A plain match with native code takes the direct way, and goes on
+    // here when that way gives it back.
+    if let Some(native) = native {
+        if let Some(plan) = native.direct() {
+            let way = direct::run(
+                code,
+                native,
+                plan,
+                subject,
+                start_offset,
+                options,
+                settings,
+                data,
+                scan,
+            );
+            if let Some(rc) = way {
+                if let Some(place) = place {
+                    if rc >= 0 {
+                        place.note_match();
+                    } else if rc == PCRE2_ERROR_NOMATCH {
+                        place.note(
+                            &code.real_code(),
+                            subject.len().saturating_sub(start_offset),
+                        );
+                    }
+                }
+                return Ok(rc);
+            }
+        }
+    }
+    let re = code.real_code();
     let original_options = options;
     let mut options = options;
     if options & !PUBLIC_MATCH_OPTIONS != 0 {
@@ -907,7 +925,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     }
 
     // The searches after this one may know at once that they fail.
-    if rc == MATCH_NOMATCH && plain && native.is_none() && partial == 0 {
+    if rc == MATCH_NOMATCH && plain && partial == 0 {
         if let Some(place) = code.needle() {
             place.note(&re, end_subject.saturating_sub(start_offset));
         }

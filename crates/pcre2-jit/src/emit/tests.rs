@@ -1039,3 +1039,31 @@ fn native_code_runs_with_any_newline_convention() {
         }
     }
 }
+
+#[test]
+fn a_subject_without_the_text_of_the_pattern_runs_no_code() {
+    // The second pattern takes the long way.
+    for (pattern, newline) in [(r"\d+ms", 2), (r"\w+-ms", 5)] {
+        let code = code(pattern.as_bytes(), 0, newline);
+        let mc = MatchContext::new();
+        let calls = || crate::call::probe::ENTRIES.with(|n| n.get());
+        let search = |subject: &[u8]| {
+            let before = calls();
+            let rc = run(&code, subject, 0, 0, &mc).0;
+            (rc, calls() - before)
+        };
+        // The pattern looks for its text after two failures.
+        let without = b"m 12 s-m, a line with s and m but without the text";
+        search(without);
+        search(without);
+        for _ in 0..3 {
+            assert_eq!(search(without), (-1, 0), "{pattern}");
+        }
+        let with = b"a line with the number 12ms and with a-ms in it";
+        assert_eq!(search(with).0, 1, "{pattern}");
+        // After a match native code comes first.
+        let (rc, calls) = search(without);
+        assert_eq!(rc, -1, "{pattern}");
+        assert!(calls > 0, "{pattern}");
+    }
+}
