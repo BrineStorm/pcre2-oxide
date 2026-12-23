@@ -164,6 +164,9 @@ Native code for the common patterns of 8 bits, in the crate `pcre2-oxide-jit` on
    characters of each set and those above them where the set has all or none of them. A
    search that comes to any other character goes to the interpreter, and so does a subject
    with invalid UTF.
+11. Done. Native code for `\K` outside of groups. A search that refuses empty matches stays
+   on the interpreter with such a pattern. The code finds the first code units of a match
+   by itself where the study of the pattern has none, such as for a property.
 
 Every step ends with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
 `cargo deny check`, `cargo test` and `maint/original_memory.py --check` on the release build of `pcre2.dll`, and

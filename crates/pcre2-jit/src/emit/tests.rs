@@ -1070,7 +1070,10 @@ fn a_subject_without_the_text_of_the_pattern_runs_no_code() {
 
 /// Patterns of UTF whose items take, leave or do not know the characters
 /// from 128 on.
-const UTF_PATTERNS: [&str; 30] = [
+const UTF_PATTERNS: [&str; 33] = [
+    r"é\K\w+",
+    r"\w\K\D|,\K",
+    r"\p{L}\d{2}\b",
     ".",
     "(.*)(.)",
     r"(\S+)(\D{2})",
@@ -1173,4 +1176,54 @@ fn broken_utf_without_a_check_stays_inside_the_subject() {
             }
         }
     }
+}
+
+#[test]
+fn the_start_that_the_pattern_sets_is_as_in_the_interpreter() {
+    let patterns = [
+        r"a\Kb",
+        r"a\K",
+        r"\K",
+        r"ab\Kx|a\Kb|\w\w",
+        r"\w+\K\d",
+        r"(a)\K(b)?\Kc|b",
+        r"(?:ab)*\K.",
+        r"\ba\K\b|\Kb",
+    ];
+    let mc = MatchContext::new();
+    for pattern in patterns {
+        let code = code(pattern.as_bytes(), 0, 2);
+        ran(pattern, || {
+            for subject in [&b""[..], b"ab", b"aab abc", b"xa ab12", b"ababab\n"] {
+                for offset in 0..=subject.len() {
+                    for options in [0, PCRE2_NOTEMPTY, PCRE2_NOTEMPTY_ATSTART, PCRE2_ANCHORED] {
+                        same(&code, subject, offset, options, &mc, pattern);
+                    }
+                }
+            }
+        });
+        let replace = |options| {
+            let options = options | PCRE2_SUBSTITUTE_GLOBAL;
+            let (mut out, mut length) = ([0; 200], 200);
+            let subject = b"ab aab12 b";
+            let to = b"<$0>";
+            let rc = substitute(
+                &code,
+                subject,
+                0,
+                options,
+                None,
+                None,
+                to,
+                &mut out,
+                &mut length,
+            );
+            (rc, out)
+        };
+        assert_eq!(replace(0), replace(PCRE2_NO_JIT), "{pattern}");
+    }
+    // The text before the new start counts as looked at.
+    let code = code(br"abc\Kxyz", 0, 2);
+    let (_, text, used) = ran("abc", || run(&code, b"-abcxyz-", 0, 0, &mc));
+    assert_eq!((text.as_str(), used), ("1 [4, 7]", (1, 7)));
 }

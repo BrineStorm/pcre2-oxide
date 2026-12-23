@@ -74,18 +74,20 @@ pub(crate) fn compile(re: RealCode<'_, u8>, program: &Program) -> Result<NativeC
         true => emit::second(isa, program, newline, tables),
         false => None,
     };
-    let (func, second) = match two {
-        Some(two) => (two.func, Some(two.needs)),
+    let (func, second, own) = match two {
+        Some(two) => (two.func, Some(two.needs), two.map),
         // The first scheme takes each byte for a character.
         None if program.utf() => return Err(JitError::Unsupported),
         None => {
             let func = emit::function(isa, program, newline).ok_or(JitError::Unsupported)?;
-            (func, None)
+            (func, None, None)
         }
     };
     let mem = assemble(isa, func)?;
     let mut maps = program.classes().to_vec();
     if let FirstUnits::Map(map) = program.first() {
+        maps.push(map);
+    } else if let Some(map) = own {
         maps.push(map);
     }
     maps.extend_from_slice(program.runs().0);

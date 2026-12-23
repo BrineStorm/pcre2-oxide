@@ -36,6 +36,9 @@ type Set = [bool; 256];
 
 pub(crate) struct Second {
     pub func: Function,
+    /// The map of the first code units that the emitter found, after those
+    /// of the classes.
+    pub map: Option<[u8; 32]>,
     pub needs: Needs,
 }
 
@@ -54,6 +57,9 @@ struct Two<'p, 'f> {
     /// a try is known to have one.
     req: Variable,
     sp: Variable,
+    /// The start that `\K` sets, when the pattern has one.
+    begin: Option<Variable>,
+    map: Option<[u8; 32]>,
     buf: Value,
     stack_end: Value,
     reserve: i64,
@@ -153,6 +159,7 @@ pub(crate) fn second(
     let skip = b.declare_var(I64);
     let req = b.declare_var(I64);
     let sp = b.declare_var(I64);
+    let begin = insts.contains(&Inst::SetStart).then(|| b.declare_var(I64));
     let peeks = insts
         .iter()
         .any(|inst| matches!(inst, Inst::WordBoundary(_)));
@@ -205,6 +212,8 @@ pub(crate) fn second(
         skip,
         req,
         sp,
+        begin,
+        map: None,
         buf,
         stack_end,
         reserve: 8 * reserve as i64,
@@ -226,15 +235,17 @@ pub(crate) fn second(
         iteration: (0, 1),
     };
     two.leads = two.find_leads().unwrap_or_default();
-    let spare = if two.leads.is_empty() {
-        0
-    } else {
-        insts.len() as u32 + 2
-    };
     two.set(start, first);
     two.set(req, known);
     two.set(sp, stack);
     two.tries()?;
+    // The starts that the code passes would take these frames at most.
+    let spare = if two.leads.is_empty() && two.map.is_none() {
+        0
+    } else {
+        insts.len() as u32 + 2
+    };
+    let map = two.map;
     let needs = Needs {
         spare,
         reserve,
@@ -245,7 +256,7 @@ pub(crate) fn second(
     };
     two.em.b.seal_all_blocks();
     two.em.b.finalize(isa.frontend_config());
-    Some(Second { func, needs })
+    Some(Second { func, map, needs })
 }
 
 /// The code units that a character of UTF-8 can start with.
@@ -480,6 +491,9 @@ impl<'p> Two<'p, '_> {
             let next = if k == last { again } else { self.block() };
             let s = self.get(self.start);
             self.set(self.eptr, s);
+            if let Some(begin) = self.begin {
+                self.set(begin, s);
+            }
             self.live = 0;
             self.count();
             self.sure = last == 0;
@@ -502,6 +516,8 @@ impl<'p> Two<'p, '_> {
             }
             None => (s, e),
         };
+        // The start that `\K` sets goes out in this place.
+        let first = self.begin.map_or(first, |begin| self.get(begin));
         self.em.ctx_store(first, off::START_USED);
         self.em.ctx_store(last, off::LAST_USED);
         self.ret(NATIVE_MATCH);
@@ -589,9 +605,15 @@ impl<'p> Two<'p, '_> {
         let done = self.get(self.skip);
         let last = self.em.ctx_load(off::LAST_START);
         let first = self.em.prog.first();
+        let own = match first {
+            FirstUnits::Any => self.own_first(),
+            _ => None,
+        };
+        self.map = own.map(|set| {
+            std::array::from_fn(|k| (0..8).fold(0, |bits, c| bits | u8::from(set[8 * k + c]) << c))
+        });
         let set: Option<Set> = match &first {
-            FirstUnits::Any if self.em.prog.utf() => Some(character_starts()),
-            FirstUnits::Any => None,
+            FirstUnits::Any => own.or(self.em.prog.utf().then(character_starts)),
             FirstUnits::Unit(a, b) => Some(std::array::from_fn(|c| {
                 c == usize::from(*a) || c == usize::from(*b)
             })),
@@ -599,7 +621,8 @@ impl<'p> Two<'p, '_> {
         };
         let list = set.as_ref().map(ranges).unwrap_or_default();
         // Nearly every character is a start when nothing is known of it.
-        let wide = first != FirstUnits::Any && (1..=4).contains(&list.len());
+        let any = first == FirstUnits::Any && own.is_none();
+        let wide = !any && (1..=4).contains(&list.len());
         let last = if matches!(first, FirstUnits::Unit(..)) && !wide {
             // The search outside is faster over a long way.
             let near = self.add(done, NEAR_STARTS);
@@ -637,6 +660,35 @@ impl<'p> Two<'p, '_> {
         let s = self.param(found);
         self.set(self.start, s);
         self.jump(begin);
+    }
+
+    /// The code units that a match can start with, by the first items of
+    /// the branches. The study of a pattern gives none for a property.
+    fn own_first(&self) -> Option<Set> {
+        let ket = *self.kets.first()?;
+        let mut all = [false; 256];
+        for (mut i, _) in self.branches(0, ket)? {
+            let set = loop {
+                match *self.insts().get(i)? {
+                    Inst::SetStart
+                    | Inst::WordBoundary(_)
+                    | Inst::Bra { next: NONE }
+                    | Inst::Group { next: NONE } => i += 1,
+                    Inst::One(item) => break self.lead_set(item, false)?,
+                    Inst::Rep { item, min, .. } if min > 0 => break self.lead_set(item, true)?,
+                    _ => return None,
+                }
+            };
+            for (one, on) in all.iter_mut().zip(set) {
+                *one |= on;
+            }
+        }
+        if self.em.prog.utf() {
+            for (one, start) in all.iter_mut().zip(character_starts()) {
+                *one &= start;
+            }
+        }
+        Some(all)
     }
 
     /// The code units that every match has right after its first one, when
@@ -842,6 +894,11 @@ impl<'p> Two<'p, '_> {
                 }
                 Inst::BraZero { .. } => (fail, i) = self.group(i + 1, true, fail)?,
                 Inst::SkipZero { after } => i = after as usize,
+                Inst::SetStart => {
+                    let e = self.get(self.eptr);
+                    self.set(self.begin?, e);
+                    i += 1;
+                }
                 _ => return None,
             }
         }

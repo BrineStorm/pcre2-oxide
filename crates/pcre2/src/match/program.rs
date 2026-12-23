@@ -189,6 +189,8 @@ pub enum Inst {
         /// The instruction after the group.
         after: u32,
     },
+    /// `OP_SET_SOM`, `\K`, in a branch of the whole pattern alone.
+    SetStart,
 }
 
 /// The code units that can start a match, as the optimizations of the
@@ -349,6 +351,7 @@ impl Program {
             let op = reader::op(code, p);
             let inst = match op {
                 OP_END => Inst::End,
+                OP_SET_SOM => Inst::SetStart,
                 OP_SOD | OP_SOM | OP_EODN | OP_EOD | OP_DOLL | OP_CIRC => Inst::Anchor(op),
                 OP_NOT_WORD_BOUNDARY => Inst::WordBoundary(false),
                 OP_WORD_BOUNDARY => Inst::WordBoundary(true),
@@ -443,6 +446,17 @@ impl Program {
                 _ => return None,
             };
             prog.insts.push(inst);
+        }
+        // A `\K` in a group would need its old place back when the group
+        // fails.
+        let mut depth = 0;
+        for inst in &prog.insts {
+            match inst {
+                Inst::OuterBra { .. } | Inst::Bra { .. } | Inst::Group { .. } => depth += 1,
+                Inst::Ket { .. } => depth -= 1,
+                Inst::SetStart if depth != 1 => return None,
+                _ => {}
+            }
         }
         Some(prog)
     }
@@ -545,7 +559,7 @@ fn length(code: &[u8], p: usize, utf: bool) -> Option<usize> {
     }
     Some(match op {
         OP_END | OP_SOD | OP_SOM | OP_NOT_WORD_BOUNDARY | OP_WORD_BOUNDARY | OP_EODN | OP_EOD
-        | OP_DOLL | OP_CIRC | OP_BRAZERO | OP_BRAMINZERO | OP_SKIPZERO => 1,
+        | OP_DOLL | OP_CIRC | OP_BRAZERO | OP_BRAMINZERO | OP_SKIPZERO | OP_SET_SOM => 1,
         OP_NOT_DIGIT..=OP_ANYBYTE => 1,
         OP_CHAR..=OP_NOTI => 2,
         OP_STAR..=OP_NOTPOSUPTOI => {
@@ -778,6 +792,8 @@ mod tests {
     fn other_opcodes_and_options_leave_no_program() {
         for pattern in [
             "(a)\\1",
+            "(a\\Kb)",
+            "(?:a|\\Kb)c",
             "(?=a)",
             "(?>a)",
             "a(*THEN)b",

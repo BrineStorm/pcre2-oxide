@@ -67,7 +67,10 @@ def series(rng, own):
         utf = options & UTF != 0
         atoms = UTF_ATOMS if utf else fuzz.NATIVE_ATOMS
         make = captured_items if rng.random() < 0.3 else fuzz.random_native_pattern
-        pattern = make(rng, atoms=atoms).encode()
+        pattern = make(rng, atoms=atoms)
+        if rng.random() < 0.2:
+            pattern += "\\K" + make(rng, atoms=atoms)
+        pattern = pattern.encode()
         half = len(searches) // 2
         searches = searches[:half]
         for _ in range(half):

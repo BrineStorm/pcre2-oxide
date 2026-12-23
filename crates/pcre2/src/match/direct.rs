@@ -43,6 +43,9 @@ const GROW: i32 = super::native::NATIVE_BAIL;
 #[derive(Debug)]
 pub(crate) struct Direct {
     utf: bool,
+    /// The pattern has `\K`. The native code then gives the start that it
+    /// sets as the first position that it looked at.
+    moves_start: bool,
     first: Option<(u32, u32)>,
     mapped: bool,
     required: Option<(u32, u32)>,
@@ -104,6 +107,7 @@ impl Direct {
         let set_options = (re.flags & SET) >> (SET.trailing_zeros() - NOTEMPTY.trailing_zeros());
         Some(Direct {
             utf,
+            moves_start: re.flags & PCRE2_HASBSK != 0,
             set_options,
             least: usize::from(re.minlength),
             at_once: !units.startline && re.overall_options & PCRE2_ANCHORED == 0,
@@ -267,6 +271,9 @@ pub(super) fn run<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         || scan.stream.is_some()
         || plan.size / 1024 > heap_limit
         || !native.fits(&whole)
+        // Whether a match is empty depends on the start that `\K` sets.
+        || plan.moves_start
+            && (options | plan.set_options) & (PCRE2_NOTEMPTY | PCRE2_NOTEMPTY_ATSTART) != 0
     {
         return None;
     }
@@ -479,7 +486,8 @@ impl<'s, U: CodeUnit> Search<'s, '_, U> {
         if rc == MATCH_NOMATCH {
             outcome.rc = PCRE2_ERROR_NOMATCH;
         } else if rc == MATCH_MATCH {
-            if eptr < start || eptr > self.bytes.len() || otop > count {
+            let begin = if self.plan.moves_start { used.0 } else { start };
+            if begin < start || eptr < begin || eptr > self.bytes.len() || otop > count {
                 outcome.rc = PCRE2_ERROR_INTERNAL;
                 return outcome;
             }
@@ -488,7 +496,7 @@ impl<'s, U: CodeUnit> Search<'s, '_, U> {
                 outcome.rc = PCRE2_ERROR_INTERNAL;
                 return outcome;
             };
-            first.set(start);
+            first.set(begin);
             second.set(eptr);
             outcome.rc = match otop <= pairs.len() {
                 true => (otop / 2 + 1) as i32,
@@ -498,7 +506,8 @@ impl<'s, U: CodeUnit> Search<'s, '_, U> {
                 to.set(if k < otop { from.whole() } else { PCRE2_UNSET });
             }
             outcome.startchar = start;
-            outcome.used = Some(used);
+            // The try began before the start that `\K` set.
+            outcome.used = Some((used.0.min(start), used.1));
         }
         outcome
     }
