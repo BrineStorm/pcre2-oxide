@@ -46,6 +46,10 @@ jobs:
             packages: ""
           - program: suricata
             packages: libpcap-dev libyaml-dev libjansson-dev libnet1-dev libcap-ng-dev libmagic-dev zlib1g-dev liblz4-dev python3-yaml
+          - program: apache
+            packages: libapr1-dev libaprutil1-dev libxml2-dev zlib1g-dev libwww-perl libcgi-pm-perl libhttp-dav-perl libdatetime-perl libio-socket-ssl-perl libanyevent-perl libfcgi-perl libprotocol-http2-perl
+          - program: modsecurity
+            packages: libyajl-dev libxml2-dev zlib1g-dev
           - program: ripgrep
             packages: ""
           - program: fish

@@ -88,9 +88,9 @@ crate and the C interface have `unsafe` code.
   of the original through `ctypes`.
 - The C programs `pcre2test` and `pcre2grep` of the original pass its test suite on Linux with
   the port as their library.
-- GNU grep, Git, PHP, GLib, nginx, Qt, zsh, fish, lighttpd, ugrep, Varnish, HAProxy, Suricata
-  and ripgrep run over 15,000 of their own tests with the port in place of the original. Every
-  test gives the same result with both.
+- GNU grep, Git, PHP, GLib, nginx, Qt, zsh, fish, lighttpd, ugrep, Varnish, HAProxy, Suricata,
+  Apache httpd, ModSecurity with the OWASP Core Rule Set and ripgrep run over 30,000 of their own
+  tests with the port in place of the original. Every test gives the same result with both.
 
 ## Differences from the original
 

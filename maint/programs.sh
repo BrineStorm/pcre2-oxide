@@ -6,7 +6,7 @@
 #
 # Usage: maint/programs.sh PROGRAM [FOLDER]
 # PROGRAM is grep, git, php, glib, nginx, qt, zsh, lighttpd, ugrep, varnish,
-# haproxy, suricata, ripgrep or fish. The builds go to
+# haproxy, suricata, apache, modsecurity, ripgrep or fish. The builds go to
 # target/programs without a folder. The workflow programs.yml installs the
 # packages that each program needs.
 
@@ -244,6 +244,154 @@ test_suricata() {
     sort -u
 }
 
+# Apache httpd with the tests of its framework in Perl. The modules that
+# need other libraries or services are left out.
+build_apache() {
+  unpack https://archive.apache.org/dist/httpd/httpd-2.4.69.tar.gz \
+    c551b9861e26f146f57e1b1765e69c89a60b3db0ec252ccab0d36283487016bb httpd-2.4.69
+  cd "$out/apache"
+  ./configure --prefix="$out/apache/installed" --with-pcre="$original/bin/pcre2-config" \
+    --enable-mods-shared=reallyall --enable-load-all-modules --with-mpm=event \
+    --disable-ssl --disable-md --disable-http2 --disable-lua --disable-brotli \
+    --disable-ldap --disable-authnz-ldap --disable-session-crypto --disable-privileges \
+    LDFLAGS="-Wl,-rpath-link,$original/lib" > configure.log 2>&1 ||
+    { tail -5 configure.log; exit 1; }
+  make -j"$jobs" > make.log 2>&1 || { tail -20 make.log; exit 1; }
+  make install > install.log
+  if [ ! -d tests ]; then
+    git clone -q https://github.com/apache/httpd-tests tests
+    git -C tests checkout -q c25f7b557ed9be725e57df2703f8b63ebe4fcfa1
+    git -C tests submodule -q update --init
+  fi
+  cd tests
+  # The framework builds its own modules here.
+  LD_LIBRARY_PATH=$original/lib
+  export LD_LIBRARY_PATH
+  perl Makefile.PL -apxs "$out/apache/installed/bin/apxs" > ../tests.log 2>&1
+  t/TEST -config >> ../tests.log 2>&1 || { tail -20 ../tests.log; exit 1; }
+  unset LD_LIBRARY_PATH
+}
+linked_apache() { echo "$out/apache/installed/bin/httpd"; }
+# The names of some checks have times and ports in them, so a line has the
+# script and the number.
+test_apache() {
+  t/TEST -verbose 2>> "$log" < /dev/null | tee -a "$log" |
+    awk '/^t\/[^ ]*\.t \.+/ { script = $1; if (/skipped/) print script, "skipped" }
+      /^ok [0-9]/ { print script, "ok", $2 }
+      /^not ok [0-9]/ { print script, "not ok", $3 }' | sort
+}
+
+# libmodsecurity with its own tests, and with the rules of OWASP in nginx.
+# The tests of the rules send requests, and each line has the rules that a
+# request sets off.
+build_modsecurity() {
+  releases=https://github.com
+  unpack $releases/owasp-modsecurity/ModSecurity/releases/download/v3.0.19/modsecurity-v3.0.19.tar.gz \
+    4e8f62b55980e8fc922750878105be7720a8f3286faafa57a2bf8c3f5a68dc81 modsecurity-v3.0.19
+  cd "$out/modsecurity"
+  ./configure LDFLAGS="-L$original/lib -Wl,-rpath-link,$original/lib" > configure.log 2>&1 ||
+    { tail -5 configure.log; exit 1; }
+  make -j"$jobs" > make.log 2>&1 || { tail -20 make.log; exit 1; }
+  mkdir -p waf/logs
+  cd waf
+  part() {
+    [ ! -e "$3" ] || return 0
+    curl -sSfL "$1" -o part.tar.gz
+    echo "$2  part.tar.gz" | sha256sum -c --quiet
+    mkdir "$3"
+    tar -xf part.tar.gz -C "$3" "--strip-components=$4"
+  }
+  part $releases/coreruleset/coreruleset/archive/refs/tags/v4.32.0.tar.gz \
+    6cb21128c6e8099f701711bea446ebd2ecb0a3e8e8685339ef08252fb76df3ad crs 1
+  part $releases/coreruleset/go-ftw/releases/download/v2.7.0/ftw_2.7.0_linux_amd64.tar.gz \
+    c2dfdbe87b3aa6d939a8718c7630deeee6b437b442acd82b4b5b2421fdaacbe8 ftw 0
+  part $releases/coreruleset/albedo/releases/download/v0.3.0/albedo_0.3.0_linux_amd64.tar.gz \
+    7b6408cd64935662a4d6ff8755d43ca06b57b39ff4f260e7c45c90acc33ba0b5 albedo 0
+  part $releases/owasp-modsecurity/ModSecurity-nginx/releases/download/v1.0.6/ModSecurity-nginx-v1.0.6.tar.gz \
+    0690db2e4243cade85848a3c9833d0e20e44707613681717f6ab3909f2d6aba3 connector 1
+  [ -d nginx ] ||
+    git clone -q --depth 1 --branch release-1.31.11 https://github.com/nginx/nginx nginx
+  (
+    cd nginx
+    MODSECURITY_INC=$out/modsecurity/headers MODSECURITY_LIB=$out/modsecurity/src/.libs
+    LD_LIBRARY_PATH=$original/lib:$MODSECURITY_LIB
+    export MODSECURITY_INC MODSECURITY_LIB LD_LIBRARY_PATH
+    auto/configure --prefix="$out/modsecurity/waf" --add-module=../connector \
+      --with-cc-opt="-I$original/include" \
+      --with-ld-opt="-L$original/lib -Wl,-rpath-link,$original/lib" > ../../nginx.log 2>&1 &&
+      make -j"$jobs" >> ../../nginx.log 2>&1
+  ) || { tail -20 ../nginx.log; exit 1; }
+  # The settings of the containers with which the rules are tested.
+  sed 's/^SecAuditEngine .*/SecAuditEngine Off/
+    s/^\(SecPcreMatchLimit[A-Za-z]*\) .*/\1 100000/
+    s/^\(SecResponseBodyMimeType .*\)/\1 application\/json/' \
+    ../modsecurity.conf-recommended > modsecurity.conf
+  cp ../unicode.mapping .
+  cat > rules.conf << END
+Include $out/modsecurity/waf/modsecurity.conf
+SecRule REQUEST_HEADERS:X-CRS-Test "@rx ^.*$" "id:999999,phase:1,pass,log,\
+  msg:'X-CRS-Test %{MATCHED_VAR}',ctl:ruleRemoveById=1-999999"
+SecAction "id:900005,phase:1,nolog,pass,ctl:ruleRemoveById=910000,\
+  setvar:tx.blocking_paranoia_level=4,setvar:tx.crs_validate_utf8_encoding=1,\
+  setvar:tx.arg_name_length=100,setvar:tx.arg_length=400,setvar:tx.total_arg_length=6400,\
+  setvar:tx.max_num_args=255,setvar:tx.max_file_size=64100,setvar:tx.combined_file_sizes=65535"
+Include $out/modsecurity/waf/crs/crs-setup.conf.example
+Include $out/modsecurity/waf/crs/tests/regression/plugins/*-before.conf
+Include $out/modsecurity/waf/crs/rules/*.conf
+END
+  cat > nginx.conf << END
+worker_processes 1;
+pid logs/nginx.pid;
+error_log logs/error.log info;
+events {}
+http {
+  access_log off;
+  modsecurity on;
+  modsecurity_rules_file $out/modsecurity/waf/rules.conf;
+  server {
+    listen 127.0.0.1:8080;
+    location / {
+      client_max_body_size 0;
+      proxy_set_header Host \$http_host;
+      proxy_http_version 1.1;
+      proxy_buffering off;
+      proxy_pass http://127.0.0.1:8088;
+    }
+  }
+}
+END
+  cat > ftw.yaml << END
+logfile: $out/modsecurity/waf/logs/error.log
+testoverride:
+  input:
+    dest_addr: 127.0.0.1
+    port: 8080
+END
+  cd ..
+}
+linked_modsecurity() { echo "$out/modsecurity/src/.libs/libmodsecurity.so"; }
+test_modsecurity() {
+  make check -j"$jobs" >> "$log" 2>&1 || true
+  find test -name '*.trs' -exec grep -h '^:test-result' {} + | sort
+  cd waf
+  LD_LIBRARY_PATH=$LD_LIBRARY_PATH:$out/modsecurity/src/.libs
+  : > logs/error.log
+  albedo/albedo --port 8088 >> "$log" 2>&1 &
+  backend=$!
+  nginx/objs/nginx -p "$PWD" -c nginx.conf 2>> "$log"
+  ftw/ftw run --config ftw.yaml -d crs/tests/regression/tests \
+    --overrides crs/tests/regression/nginx-overrides.yaml \
+    --report-triggered-rules -o json -f "logs/results.json" >> "$log" 2>&1 || true
+  nginx/objs/nginx -p "$PWD" -c nginx.conf -s stop 2>> "$log"
+  kill "$backend"
+  grep '^{' logs/results.json | jq -r '
+    ."triggered-rules" as $rules |
+    (.success[] | [., "ok"]), (.failed[] | [., "FAILED"]),
+    (.skipped[] | [., "skipped"]), (.ignored[] | [., "ignored"]),
+    (."forced-pass"[] | [., "forced"]), (."forced-fail"[] | [., "forced"]) |
+    "rule \(.[0]) \(.[1]) \($rules[.[0]] | tostring)"' | sort
+}
+
 # PCRE2_SYS_STATIC=0 makes the crate pcre2-sys link the library that
 # pkg-config finds in place of the copy of PCRE2 that it has inside.
 build_ripgrep() {
@@ -311,6 +459,8 @@ case $program in
   varnish) passed=' passed$' least=95 ;;
   haproxy) passed=' passed$' least=250 ;;
   suricata) passed=' OK$' least=2700 ;;
+  apache) passed=' ok [0-9]*$' least=6200 ;;
+  modsecurity) passed='^:test-result: PASS|^rule [^ ]* ok ' least=11600 ;;
   ripgrep) passed=' ok$' least=1350 ;;
   fish) passed=' (ok|PASSED)$' least=470 ;;
 esac
