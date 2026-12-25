@@ -41,10 +41,13 @@
 //!
 //! A line that starts with `S` runs many searches with one pattern of 8 bits
 //! in native code and in the interpreter. Its fields are the compile options
-//! and the pattern, the match limit and the depth limit in decimal, and for
-//! each search the subject, the start offset and the match options with a
-//! colon between them. The answer is `S <answers of native code> <searches>`,
-//! or `S -` for a pattern without native code.
+//! and the pattern, the match limit, the depth limit and a budget of work in
+//! decimal, and for each search the subject, the start offset and the match
+//! options with a colon between them. A search in a long subject that takes
+//! the interpreter more than the budget, in the units of the work limit, is
+//! left out. The answer is
+//! `S <answers of native code> <searches> <searches left out>`, or `S -` for
+//! a pattern without native code.
 
 use std::any::Any;
 
@@ -212,6 +215,7 @@ impl NativeCases {
         let copts = u32::from_str_radix(fields.next()?, 16).ok()?;
         let pattern = bytes(fields.next()?)?;
         let limits = [fields.next()?.parse().ok()?, fields.next()?.parse().ok()?];
+        let work = fields.next()?.parse().ok()?;
         let searches = fields
             .map(|field| {
                 let mut parts = field.split(':');
@@ -227,11 +231,13 @@ impl NativeCases {
             Err(error) => return Some(format!("C {} {}", error.code, error.offset)),
         };
         let plain = compile(&pattern, copts, None).ok()?;
-        let found = compare_series(&code, &plain, &searches, limits, &mut self.subjects);
+        let spare = compile(&pattern, copts, None).ok()?;
+        let subjects = &mut self.subjects;
+        let found = compare_series(&code, &plain, &spare, &searches, limits, work, subjects);
         Some(match found {
-            Ok(Some(answered)) => {
+            Ok(Some((answered, left_out))) => {
                 self.patterns += 1;
-                format!("S {answered} {}", searches.len())
+                format!("S {answered} {} {left_out}", searches.len() - left_out)
             }
             Ok(None) => "S -".to_string(),
             Err(why) => format!("J {why}"),

@@ -1,7 +1,9 @@
 //! The comparison of native code with the interpreter. `pcre2fuzz --jit`
 //! and the libFuzzer target `jit` run it on their cases.
 
-use pcre2_oxide::raw::{match_pattern, Code, MatchContext, MatchData, PCRE2_NO_JIT};
+use pcre2_oxide::raw::{
+    match_pattern, Code, MatchContext, MatchData, PCRE2_ERROR_WORKLIMIT, PCRE2_NO_JIT,
+};
 
 use crate::guard::Guard;
 use crate::{JitError, JitExt};
@@ -12,6 +14,9 @@ const ROUNDS: u64 = 6;
 /// keeps a pattern with many groups from taking all the memory.
 const LIMIT: u32 = 100_000;
 const HEAP_LIMIT: u32 = 65_536;
+/// The length from which on the subject of a series is long. A search in a
+/// long one has a budget of work.
+const LONG: usize = 400;
 
 /// The pages without access around a subject, kept between the cases.
 #[derive(Default)]
@@ -131,16 +136,26 @@ pub struct Search {
 
 /// Runs many searches with the native code of `code` and with `plain`, the
 /// same pattern without native code. What a pattern keeps between its
-/// searches takes part in both. Returns the count of the searches that
-/// native code answered by itself, nothing for a pattern without it, or a
-/// text about the first difference.
+/// searches takes part in both.
+///
+/// A search in a long subject first runs in the interpreter under a limit
+/// of `work` units, and one that needs more is left out. Many tries that
+/// each pass over the subject many times would take minutes. `spare`, a
+/// third copy of the pattern, runs under the limit, so that the other two
+/// keep what they would keep without it.
+///
+/// Returns the count of the searches that native code answered by itself
+/// and the count of the ones left out, nothing for a pattern without native
+/// code, or a text about the first difference.
 pub fn compare_series(
     code: &Code,
     plain: &Code,
+    spare: &Code,
     searches: &[Search],
     limits: [u32; 2],
+    work: u64,
     subjects: &mut Subjects,
-) -> Result<Option<usize>, String> {
+) -> Result<Option<(usize, usize)>, String> {
     match code.jit() {
         Err(JitError::Unsupported) => return Ok(None),
         Err(error) => return Err(error.to_string()),
@@ -151,11 +166,22 @@ pub fn compare_series(
     context.set_match_limit(limits[0]);
     context.set_depth_limit(limits[1]);
     context.set_heap_limit(HEAP_LIMIT);
+    let mut budget = context.clone();
+    budget.set_work_limit(work);
     let mut data = [MatchData::from_pattern(code), MatchData::from_pattern(code)];
-    let mut answered = 0;
+    let mut block = MatchData::from_pattern(spare);
+    let (mut answered, mut left_out) = (0, 0);
     for (number, search) in searches.iter().enumerate() {
-        let placed = subjects.place(&search.subject, number % 2 == 0);
         let (start, options) = (search.start, search.options);
+        if search.subject.len() > LONG {
+            let subject = &search.subject;
+            let rc = match_pattern(spare, subject, start, options, &mut block, Some(&budget));
+            if rc == PCRE2_ERROR_WORKLIMIT {
+                left_out += 1;
+                continue;
+            }
+        }
+        let placed = subjects.place(&search.subject, number % 2 == 0);
         crate::tally::take();
         let (native, used) = outcome(code, placed, start, options, &context, &mut data[0]);
         answered += usize::from(crate::tally::take());
@@ -167,7 +193,7 @@ pub fn compare_series(
             ));
         }
     }
-    Ok(Some(answered))
+    Ok(Some((answered, left_out)))
 }
 
 /// What a match returns, as text, and the text that it looked at.
@@ -216,18 +242,44 @@ mod tests {
             })
             .collect();
         let mut run = |pattern: &str, other: &str, limit| {
-            let [code, plain] = [pattern, other].map(|p| compile(p.as_bytes(), 0, None).unwrap());
-            compare_series(&code, &plain, &searches, [limit, LIMIT], &mut subjects)
+            let [code, plain, spare] =
+                [pattern, other, pattern].map(|p| compile(p.as_bytes(), 0, None).unwrap());
+            let limits = [limit, LIMIT];
+            compare_series(&code, &plain, &spare, &searches, limits, 0, &mut subjects)
         };
         let answered = run(r"\d+ms", r"\d+ms", LIMIT).unwrap();
         assert_eq!(answered.is_some(), crate::NATIVE);
         if crate::NATIVE {
-            assert!(answered.unwrap() >= 8, "{answered:?}");
+            // No subject is long, so no search has a budget.
+            assert!(matches!(answered, Some((8.., 0))), "{answered:?}");
             // At a low limit native code leaves its searches.
-            assert_eq!(run(r"\d+ms", r"\d+ms", 1), Ok(Some(0)));
+            assert_eq!(run(r"\d+ms", r"\d+ms", 1), Ok(Some((0, 0))));
             assert!(run(r"\d+ms", r"\dms", LIMIT).is_err());
         }
         assert_eq!(run(r"(a)\1", r"(a)\1", LIMIT), Ok(None));
+    }
+
+    #[test]
+    fn a_series_leaves_out_a_search_over_its_budget_of_work() {
+        let mut subjects = Subjects::default();
+        // The first search passes over its subject once. Each start of the
+        // second one gives the digits back one by one.
+        let cheap = [vec![b'x'; 2 * LONG], b"12a".to_vec()].concat();
+        let costly = vec![b'1'; 2 * LONG];
+        let series = [cheap, costly].map(|subject| Search {
+            subject,
+            start: 0,
+            options: 0,
+        });
+        let [code, plain, spare] =
+            [0; 3].map(|_| compile(br"(\d+)\d*+[a-c]".as_slice(), 0, None).unwrap());
+        let limits = [LIMIT, LIMIT];
+        let mut run =
+            |work| compare_series(&code, &plain, &spare, &series, limits, work, &mut subjects);
+        if crate::NATIVE {
+            assert!(matches!(run(1_000), Ok(Some((_, 1)))));
+            assert!(matches!(run(u64::MAX), Ok(Some((_, 0)))));
+        }
     }
 
     #[test]

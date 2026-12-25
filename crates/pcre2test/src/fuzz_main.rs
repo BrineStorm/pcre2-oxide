@@ -2,8 +2,9 @@
 //! per line. The format is in the module `fuzz` of the driver.
 //!
 //! With `--jit` the patterns of 8 bits that the code generator covers run in
-//! native code, which is compared with the interpreter. The number of such
-//! patterns goes to the standard error stream at the end.
+//! native code, which is compared with the interpreter. Each answer then
+//! goes out at once, so that the script sees which line a hang is on. The
+//! number of such patterns goes to the standard error stream at the end.
 //!
 //! With `--damage <corpus> [width] [mutations] [step] [first] [first round]
 //! [seconds]` it damages serialized patterns instead, as the module `damage`
@@ -44,6 +45,9 @@ fn main() {
             format!("P {}", message.replace('\n', " "))
         });
         let _ = writeln!(out, "{answer}");
+        if native.is_some() {
+            let _ = out.flush();
+        }
     }
     let _ = out.flush();
     if let Some(native) = native {

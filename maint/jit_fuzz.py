@@ -5,7 +5,9 @@ match. A file can add patterns of its own, one on a line.
 
 A run fails on a difference, and also when native code itself answers less than SHARE of the
 searches of the patterns that have it. Code that leaves every search to the interpreter agrees
-with it as well. The findings go to target/fuzz/jit.txt."""
+with it as well. pcre2fuzz leaves out a search in a long subject that takes the interpreter more
+than the budget of work of its line, and a run fails when that happens to more than LEFT_OUT of
+the searches. The findings go to target/fuzz/jit.txt."""
 import argparse
 import concurrent.futures
 import os
@@ -21,6 +23,12 @@ import needle_fuzz
 BATCH = 1500
 # A batch takes seconds.
 HANG = 300
+# The budgets of work for the searches in long subjects, in the units of the work limit of the port.
+# A search of many tries that each pass over the subject many times would take minutes. Most lines
+# get the low budget, which keeps a batch short.
+WORK = [500_000] * 3 + [4_000_000]
+# The share of the searches that may be left out as over the budget.
+LEFT_OUT = 0.02
 FINDINGS = pathlib.Path(__file__).resolve().parent.parent / "target" / "fuzz" / "jit.txt"
 
 
@@ -111,10 +119,7 @@ def series(rng, own):
             start = rng.randint(0, len(subject)) if rng.random() < 0.2 else 0
             searches.append((subject, start, 0))
     depth_limit = needle_fuzz.LIMIT if depth_limit is None else depth_limit
-    # Many tries of many steps on a long subject would take most of the time.
-    if max((len(subject) for subject, _, _ in searches), default=0) > 400 and rng.random() < 0.85:
-        match_limit = min(match_limit, 500)
-    fields = [f"S {options:x}", pattern.hex() or "-", str(match_limit), str(depth_limit)]
+    fields = [f"S {options:x}", pattern.hex() or "-", str(match_limit), str(depth_limit), str(rng.choice(WORK))]
     for subject, start, match_options in searches:
         if options & (UTF | MATCH_INVALID_UTF) and rng.random() < 0.3 and has_a_result(subject, start, options):
             match_options |= NO_UTF_CHECK
@@ -125,16 +130,22 @@ def series(rng, own):
 def run(program, seed, own):
     rng = random.Random(seed)
     lines = [series(rng, own) for _ in range(BATCH)]
-    counts = dict.fromkeys(("compiled", "native", "searches", "answered", "utf searches", "utf answered"), 0)
+    counts = dict.fromkeys(("compiled", "native", "searches", "answered", "utf searches", "utf answered",
+                            "left out"), 0)
     try:
         done = subprocess.run([program, "--jit"], input="\n".join(lines) + "\n", stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, text=True, timeout=HANG)
-    except subprocess.TimeoutExpired:
-        return counts, [("hang", f"batch {seed}")]
+        output, end = done.stdout, f"exit {done.returncode}"
+    except subprocess.TimeoutExpired as error:
+        # Each answer comes at once, so the line after the last answer is the one that hangs. The
+        # answers so far are bytes on some systems.
+        output, end = error.stdout or "", f"hang in batch {seed}"
+        if isinstance(output, bytes):
+            output = output.decode()
     findings = []
-    answers = done.stdout.splitlines()
+    answers = output.splitlines()
     if len(answers) < len(lines):
-        findings.append((f"exit {done.returncode}", lines[len(answers)]))
+        findings.append((end, lines[len(answers)]))
     for line, answer in zip(lines, answers):
         words = answer.split()
         if words[0] == "C":
@@ -146,6 +157,7 @@ def run(program, seed, own):
             counts["native"] += 1
             counts["answered"] += int(words[1])
             counts["searches"] += int(words[2])
+            counts["left out"] += int(words[3])
             if int(line.split(" ")[1], 16) & (UTF | MATCH_INVALID_UTF):
                 counts["utf answered"] += int(words[1])
                 counts["utf searches"] += int(words[2])
@@ -192,11 +204,15 @@ def main():
     share = total["answered"] / max(1, total["searches"])
     utf_share = total["utf answered"] / max(1, total["utf searches"])
     print(f"{total['compiled']} patterns, {total['native']} with native code, {total['searches']} searches, "
-          f"{share:.0%} answered by native code, {utf_share:.0%} in UTF, {found} differences")
+          f"{share:.0%} answered by native code, {utf_share:.0%} in UTF, {total['left out']} left out, "
+          f"{found} differences")
     few = share < options.least or utf_share < options.least / 2
     if few:
         print(f"native code answers less than {options.least:.0%} of the searches, or half of that in UTF")
-    sys.exit(1 if found or few else 0)
+    many = total["left out"] > LEFT_OUT * (total["searches"] + total["left out"])
+    if many:
+        print(f"more than {LEFT_OUT:.0%} of the searches are left out as over the budget of work")
+    sys.exit(1 if found or few or many else 0)
 
 
 if __name__ == "__main__":
