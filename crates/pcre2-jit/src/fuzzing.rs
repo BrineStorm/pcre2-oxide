@@ -135,14 +135,15 @@ pub struct Search {
 }
 
 /// Runs many searches with the native code of `code` and with `plain`, the
-/// same pattern without native code. What a pattern keeps between its
-/// searches takes part in both.
+/// same pattern without native code.
 ///
-/// A search in a long subject first runs in the interpreter under a limit
-/// of `work` units, and one that needs more is left out. Many tries that
-/// each pass over the subject many times would take minutes. `spare`, a
-/// third copy of the pattern, runs under the limit, so that the other two
-/// keep what they would keep without it.
+/// The interpreter goes first, in a long subject under a limit of `work`
+/// units. A search that needs more is left out, as many tries that each
+/// pass over the subject many times would take minutes. One that stays has
+/// the same result as without the limit. Under it the interpreter does not
+/// look for the text of the pattern before its first try, so `plain` uses
+/// that look and what it keeps for the next search in short subjects only.
+/// `code` uses both in every subject.
 ///
 /// Returns the count of the searches that native code answered by itself
 /// and the count of the ones left out, nothing for a pattern without native
@@ -150,7 +151,6 @@ pub struct Search {
 pub fn compare_series(
     code: &Code,
     plain: &Code,
-    spare: &Code,
     searches: &[Search],
     limits: [u32; 2],
     work: u64,
@@ -169,23 +169,23 @@ pub fn compare_series(
     let mut budget = context.clone();
     budget.set_work_limit(work);
     let mut data = [MatchData::from_pattern(code), MatchData::from_pattern(code)];
-    let mut block = MatchData::from_pattern(spare);
     let (mut answered, mut left_out) = (0, 0);
     for (number, search) in searches.iter().enumerate() {
         let (start, options) = (search.start, search.options);
-        if search.subject.len() > LONG {
-            let subject = &search.subject;
-            let rc = match_pattern(spare, subject, start, options, &mut block, Some(&budget));
-            if rc == PCRE2_ERROR_WORKLIMIT {
-                left_out += 1;
-                continue;
-            }
-        }
         let placed = subjects.place(&search.subject, number % 2 == 0);
+        let limited = if placed.len() > LONG {
+            &budget
+        } else {
+            &context
+        };
+        let (wanted, all) = outcome(plain, placed, start, options, limited, &mut data[1]);
+        if wanted == PCRE2_ERROR_WORKLIMIT.to_string() {
+            left_out += 1;
+            continue;
+        }
         crate::tally::take();
         let (native, used) = outcome(code, placed, start, options, &context, &mut data[0]);
         answered += usize::from(crate::tally::take());
-        let (wanted, all) = outcome(plain, placed, start, options, &context, &mut data[1]);
         if native != wanted || !crate::within(used, all) {
             return Err(format!(
                 "search {number}, start {start}, options {options:#x}, limits {limits:?}, \
@@ -242,10 +242,8 @@ mod tests {
             })
             .collect();
         let mut run = |pattern: &str, other: &str, limit| {
-            let [code, plain, spare] =
-                [pattern, other, pattern].map(|p| compile(p.as_bytes(), 0, None).unwrap());
-            let limits = [limit, LIMIT];
-            compare_series(&code, &plain, &spare, &searches, limits, 0, &mut subjects)
+            let [code, plain] = [pattern, other].map(|p| compile(p.as_bytes(), 0, None).unwrap());
+            compare_series(&code, &plain, &searches, [limit, LIMIT], 0, &mut subjects)
         };
         let answered = run(r"\d+ms", r"\d+ms", LIMIT).unwrap();
         assert_eq!(answered.is_some(), crate::NATIVE);
@@ -271,11 +269,10 @@ mod tests {
             start: 0,
             options: 0,
         });
-        let [code, plain, spare] =
-            [0; 3].map(|_| compile(br"(\d+)\d*+[a-c]".as_slice(), 0, None).unwrap());
+        let [code, plain] =
+            [0; 2].map(|_| compile(br"(\d+)\d*+[a-c]".as_slice(), 0, None).unwrap());
         let limits = [LIMIT, LIMIT];
-        let mut run =
-            |work| compare_series(&code, &plain, &spare, &series, limits, work, &mut subjects);
+        let mut run = |work| compare_series(&code, &plain, &series, limits, work, &mut subjects);
         if crate::NATIVE {
             assert!(matches!(run(1_000), Ok(Some((_, 1)))));
             assert!(matches!(run(u64::MAX), Ok(Some((_, 0)))));

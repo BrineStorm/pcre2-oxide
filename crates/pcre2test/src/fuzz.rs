@@ -231,9 +231,8 @@ impl NativeCases {
             Err(error) => return Some(format!("C {} {}", error.code, error.offset)),
         };
         let plain = compile(&pattern, copts, None).ok()?;
-        let spare = compile(&pattern, copts, None).ok()?;
         let subjects = &mut self.subjects;
-        let found = compare_series(&code, &plain, &spare, &searches, limits, work, subjects);
+        let found = compare_series(&code, &plain, &searches, limits, work, subjects);
         Some(match found {
             Ok(Some((answered, left_out))) => {
                 self.patterns += 1;

@@ -28,7 +28,7 @@ HANG = 300
 # get the low budget, which keeps a batch short.
 WORK = [500_000] * 3 + [4_000_000]
 # The share of the searches that may be left out as over the budget.
-LEFT_OUT = 0.02
+LEFT_OUT = 0.005
 FINDINGS = pathlib.Path(__file__).resolve().parent.parent / "target" / "fuzz" / "jit.txt"
 
 
@@ -139,13 +139,14 @@ def run(program, seed, own):
     except subprocess.TimeoutExpired as error:
         # Each answer comes at once, so the line after the last answer is the one that hangs. The
         # answers so far are bytes on some systems.
-        output, end = error.stdout or "", f"hang in batch {seed}"
+        output, end = error.stdout or "", "hang"
         if isinstance(output, bytes):
             output = output.decode()
     findings = []
     answers = output.splitlines()
-    if len(answers) < len(lines):
-        findings.append((end, lines[len(answers)]))
+    if end != "exit 0" or len(answers) < len(lines):
+        # After all the answers the end itself went wrong, and the last line stands for the batch.
+        findings.append((f"{end} in batch {seed}", lines[min(len(answers), len(lines) - 1)]))
     for line, answer in zip(lines, answers):
         words = answer.split()
         if words[0] == "C":
@@ -180,7 +181,7 @@ def main():
     batches = max(1, options.count // BATCH)
     seed, found, total, pending = options.seed * 1000, 0, {}, set()
     FINDINGS.parent.mkdir(parents=True, exist_ok=True)
-    with (concurrent.futures.ThreadPoolExecutor(options.jobs) as pool,
+    with (concurrent.futures.ProcessPoolExecutor(options.jobs) as pool,
           FINDINGS.open("w", encoding="utf-8", newline="\n") as file):
         while True:
             while len(pending) < options.jobs and (batches > 0 or time.monotonic() < end):
@@ -211,7 +212,7 @@ def main():
         print(f"native code answers less than {options.least:.0%} of the searches, or half of that in UTF")
     many = total["left out"] > LEFT_OUT * (total["searches"] + total["left out"])
     if many:
-        print(f"more than {LEFT_OUT:.0%} of the searches are left out as over the budget of work")
+        print(f"more than {LEFT_OUT:.1%} of the searches are left out as over the budget of work")
     sys.exit(1 if found or few or many else 0)
 
 
