@@ -21,7 +21,8 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let (pattern, subject) = (input.bytes(0), input.bytes(1));
-    let Ok(code) = compile(pattern, input.compile_options, None) else {
+    let context = common::compile_context();
+    let Ok(code) = compile(pattern, input.compile_options, Some(&context)) else {
         return;
     };
     // Two searches of invalid UTF without the check may differ. A pattern

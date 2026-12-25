@@ -9,7 +9,8 @@ use libfuzzer_sys::fuzz_target;
 use pcre2_oxide::raw::{compile, substitute, CodeUnit, PCRE2_ERROR_NOMEMORY};
 
 fn run<U: CodeUnit>(input: &common::Input<'_>) {
-    let Ok(code) = compile(&input.text::<U>(0), input.compile_options, None) else {
+    let context = common::compile_context();
+    let Ok(code) = compile(&input.text::<U>(0), input.compile_options, Some(&context)) else {
         return;
     };
     let replacement = input.text::<U>(1);

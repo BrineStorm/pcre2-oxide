@@ -15,7 +15,8 @@ use pcre2_oxide::raw::{
 const BLOCK: usize = 16 + 1_088;
 
 fn run<U: CodeUnit>(input: &common::Input<'_>) {
-    let Ok(code) = compile(&input.text::<U>(0), input.compile_options, None) else {
+    let context = common::compile_context();
+    let Ok(code) = compile(&input.text::<U>(0), input.compile_options, Some(&context)) else {
         return;
     };
     let mut data = serialize_encode(&[&code]).expect("a pattern to serialize");

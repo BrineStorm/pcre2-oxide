@@ -137,7 +137,8 @@ fn check_stops<U: CodeUnit>(
 }
 
 fn run<U: CodeUnit>(input: &Input<'_>) {
-    let Ok(code) = compile(&input.text::<U>(0), input.compile_options, None) else {
+    let context = common::compile_context();
+    let Ok(code) = compile(&input.text::<U>(0), input.compile_options, Some(&context)) else {
         return;
     };
     let replacement = input.text::<U>(1);

@@ -10,12 +10,21 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use pcre2_oxide::raw::{
-    CaseText, CodeUnit, MatchContext, PCRE2_ERROR_CALLOUT, PCRE2_ERROR_NOMATCH, PCRE2_NO_UTF_CHECK,
+    CaseText, CodeUnit, CompileContext, MatchContext, PCRE2_ERROR_CALLOUT, PCRE2_ERROR_NOMATCH,
+    PCRE2_NO_UTF_CHECK,
 };
 
 /// Takes the check of the subject away. Two searches of invalid UTF without it
 /// may differ.
 pub const NO_CHECK: u32 = PCRE2_NO_UTF_CHECK;
+
+/// A limit on the size of the compiled pattern keeps a case small. Repeats of
+/// repeats copy their groups.
+pub fn compile_context() -> CompileContext {
+    let mut context = CompileContext::new();
+    context.set_max_pattern_compiled_length(4 << 20);
+    context
+}
 
 /// What an input says, with its parts after that.
 pub struct Input<'a> {

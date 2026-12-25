@@ -17,7 +17,8 @@ fn run<U: CodeUnit>(input: &common::Input<'_>) {
     context.set_glob_separator(b"/\\."[usize::from(separator % 3)].into());
     let options = input.match_options;
     if let Ok(pattern) = pattern_convert(&input.text::<U>(0), options, Some(&context)) {
-        let _ = compile(&pattern, input.compile_options, None);
+        let context = common::compile_context();
+        let _ = compile(&pattern, input.compile_options, Some(&context));
     }
 }
 
