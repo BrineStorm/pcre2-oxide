@@ -74,6 +74,12 @@ def random_runs(rng):
              "[\\xe0-\\xff]+", "(\\d+)", "(?i)[A-C]+", "\\w+(*SKIP)", "(?>\\w+)", "\\R+", "\\h+", "\\N+", "(\\w+)+", "(a|\\d+)",
              "\\p{L}+", "\\p{L}*", "\\P{L}+", "\\p{Lu}+", "\\pN+", "\\p{Greek}+", "\\P{Nd}*?", "\\p{L}++",
              "\\p{Xwd}+", "(\\p{L}+)", "\\p{L}{2,}", "\\p{Ll}+?", "\\P{Xsp}+"]
+    # Classes with LF and without CR, which meet the pairs of the subjects.
+    lines = ["[\\t-\\x0b]+", "[\\t-\\x0b]*", "[\\x00-\\x0c]+", "[a-z]*[\\t-\\x0b]", "\\w*[^\\w\\x0c-\\x0f]", "\\d*+[\\t-\\x0b]",
+             "([\\t-\\x0b]+)", "[\\t-\\x0b]{2,}", "(?i)[A-C]*[\\t-\\x0b]", "[^\\r]+", "[^x\\r]+", "\\v+"]
+    pairs = rng.random() < 0.25
+    if pairs:
+        leads = lines + ["\\w+", "[a-c]*", "\\s+", "\\W+", "\\N+"]
     others = ["x", "a", "1", "\\d", "\\d{2}", "\\sx", "[x-z]", "[1-3]{2,4}", "[12]?", "-", "", "é", "\\s{3}a", "(b)", "(a|x)"]
     tails = ["x", "\\d", "-", "=", "!", "\\b!", "$", "\\z", "(?=!)", "(?!.)", "(?<=ab)!", "(?<!a)1", "(?<=^.{3})x", "\\Kx", "\\K",
              "(?:!|=)", "(-|=)+", "\\G!", "\\s+!", "\\w*!", "[^a]!", "(a)\\1", "(?(1)!|=)", "(?1)!", "(*ACCEPT)", "(*PRUNE)!",
@@ -85,10 +91,13 @@ def random_runs(rng):
     pattern = "|".join(branches)
     if rng.random() < 0.1:
         pattern = "(" + pattern + ")" + rng.choice(["", "", "+", "!"])
-    newline = rng.choice([""] * 6 + ["(*CRLF)", "(*ANY)", "(*ANYCRLF)", "(*CR)"])
+    newline = rng.choice(["(*CRLF)", "(*ANY)", "(*ANYCRLF)"] + ([] if pairs else [""] * 6 + ["(*CR)"]))
     runs = ["abc", "a", "ab1", "123", "1", " ", "  \t", "x", "xyz", "-", "\r\n", "\n", "é", "aé", "ж",
             "αβγ", "ΑΒγ", "жд", "\u0661\u0662", "é1", "aΩ "]
     ends = ["", "", "", "!", "=", "x", "1", "-", "\r\n!", "aa", "é", " !"]
+    if pairs:
+        runs = ["abc", "a", "\n", "\n\t", "\t\x0b", "12", "\r\n", "x", "é"]
+        ends = ["\r\n", "\r\n", "\r\nx", "\r\n!", "\n\r", "\r", "\n", "\r\n\nx", "\r\n\r\n!", "x", "!", ""]
     subject = ""
     for _ in range(rng.randint(1, 6)):
         letters = rng.choice(runs)

@@ -352,6 +352,11 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             place.note_look(!fails);
         }
         if fails {
+            // The block has the frames of a search that was set up.
+            let size = frames_size(&re, settings)?;
+            if data.size() < size && !data.renew(size) {
+                return Err(PCRE2_ERROR_NOMEMORY);
+            }
             data.release_subject();
             data.set(&Outcome {
                 rc: PCRE2_ERROR_NOMATCH,
@@ -536,23 +541,13 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         return Err(PCRE2_ERROR_INTERNAL);
     };
 
-    // A frame has its fields and a vector of offsets, and the buffer of
-    // the frames has room for ten of them at least. With a heap limit
-    // below that, the buffer is as large as the limit lets it be.
+    // A frame has its fields and a vector of offsets.
     let ovec_len = 2 * usize::from(re.top_bracket);
     let frame_words = HEADER_WORDS + ovec_len;
-    let frame_size = frame_words * WORD_BYTES;
     let heap_limit = settings.heap_limit.min(re.limit_heap);
     let match_limit = settings.match_limit.min(re.limit_match);
     let match_limit_depth = settings.depth_limit.min(re.limit_depth);
-    let mut heapframes_size = (frame_size * 10).max(START_FRAMES_SIZE);
-    let max_size = (heap_limit as usize).saturating_mul(1024);
-    if heapframes_size / 1024 > heap_limit as usize {
-        if max_size < frame_size {
-            return Err(PCRE2_ERROR_HEAPLIMIT);
-        }
-        heapframes_size = max_size;
-    }
+    let heapframes_size = frames_size(&re, settings)?;
 
     // A buffer of the block that is large enough is used again. Any other
     // goes back, and the block asks for a new one.
@@ -954,6 +949,26 @@ fn behind<U: CodeUnit>(subject: &[U], mut start: usize, count: u16) -> usize {
         start = back_char(subject, start - 1);
     }
     start
+}
+
+/// The least size of the buffer for the frames of a match, which has room for
+/// ten of them. With a heap limit below that, it is as large as the limit lets
+/// it be, and a limit below one frame is an error.
+fn frames_size<U: CodeUnit>(
+    re: &RealCode<'_, U>,
+    settings: &MatchSettings<'_, U>,
+) -> Result<usize, i32> {
+    let frame_size = (HEADER_WORDS + 2 * usize::from(re.top_bracket)) * WORD_BYTES;
+    let heap_limit = settings.heap_limit.min(re.limit_heap) as usize;
+    let size = (frame_size * 10).max(START_FRAMES_SIZE);
+    if size / 1024 <= heap_limit {
+        return Ok(size);
+    }
+    let size = heap_limit.saturating_mul(1024);
+    if size < frame_size {
+        return Err(PCRE2_ERROR_HEAPLIMIT);
+    }
+    Ok(size)
 }
 
 /// Whether a search has no match because its subject lacks the texts of the

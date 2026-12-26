@@ -243,6 +243,8 @@ fn exercise<U: CodeUnit>(code: &Code<U>, subjects: &[Vec<U>]) {
     let replacement = widen::<U>(b"<$1${n}\\U$0>", false);
     for subject in subjects {
         let mut data = MatchData::from_pattern(code);
+        // The second search can use what the pattern knows from the first.
+        let _ = match_pattern(code, subject, 0, 0, &mut data, Some(&context));
         let rc = match_pattern(code, subject, 0, 0, &mut data, Some(&context));
         if rc >= 0 {
             for n in 0..4 {
@@ -461,6 +463,8 @@ fn run_width<U: CodeUnit + Send + Sync + 'static>(settings: &Settings, corpus: &
             .map(|s| widen::<U>(s, utf))
             .collect();
         subjects.push(widen::<U>(b"aB1 \n\xc4\x80x", utf));
+        // The search for a fixed text of the pattern needs a longer one.
+        subjects.push(widen::<U>(&b"aB1 \n\xc4\x80x-".repeat(11), utf));
         let subjects = Arc::new(subjects);
         for round in 0..settings.mutations {
             if index == settings.first && round < settings.first_round {

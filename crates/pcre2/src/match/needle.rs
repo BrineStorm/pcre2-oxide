@@ -410,14 +410,16 @@ impl Before {
             // A character below 128 has its other cases there or among the
             // larger ones. The ones of a larger character can be letters
             // below 128.
-            // The tables of a caller can have any pairs, and the engine
-            // compares the lower cases in them.
+            // The tables of a caller can have any pairs. The engine compares
+            // the lower cases of a single character, and a repeat takes the
+            // other case from its table.
             OP_CHARI => {
                 let lower = |c: u32| re.tables.get(LCC_OFFSET + c as usize);
                 let known = first < 256;
                 self.add_if(|c| {
                     c == first
                         || known && lower(c) == lower(first)
+                        || known && u32::from(re.tables[FCC_OFFSET + first as usize]) == c
                         || first < 128 && c == ucd_othercase(first)
                         || first >= 128 && c as u8 >= b'A'
                 });
@@ -1389,7 +1391,7 @@ mod tests {
             [
                 search(0, 0, PCRE2_UNSET),
                 search(99, 0, PCRE2_UNSET),
-                search(0, 0x4000_0000, PCRE2_UNSET),
+                search(0, 0x0100_0000, PCRE2_UNSET),
                 search(0, PCRE2_NO_UTF_CHECK, 99),
                 search(0, PCRE2_NO_UTF_CHECK, 5),
                 search(0, PCRE2_NO_UTF_CHECK | PCRE2_PARTIAL_HARD, PCRE2_UNSET),
@@ -1429,5 +1431,199 @@ mod tests {
         place.note_look(true);
         place.note_match();
         assert_eq!(looks(), 64);
+    }
+
+    /// The errors of the arguments and of the limits do not depend on what
+    /// the pattern knows.
+    #[test]
+    fn a_known_text_keeps_every_error() {
+        // The digits at the end are a partial match.
+        let long = [&b"1".repeat(200)[..], b"-s 12"].concat();
+        let each = |known: bool| {
+            let code = compile(&br"\d+\d+x?ms"[..], 0, None).unwrap();
+            let search = |start, options, set: &dyn Fn(&mut MatchContext)| {
+                if known {
+                    assert!(code.needle_now());
+                    assert_eq!(result(&code, b"nothing", 0).0, PCRE2_ERROR_NOMATCH);
+                    assert!(code.needle().unwrap().expected().is_some());
+                }
+                let mut context = MatchContext::new();
+                set(&mut context);
+                let mut data = MatchData::from_pattern(&code);
+                match_pattern(&code, &long, start, options, &mut data, Some(&context))
+            };
+            [
+                search(0, 0, &|_| {}),
+                search(999, 0, &|_| {}),
+                search(0, 0x0100_0000, &|_| {}),
+                search(0, PCRE2_PARTIAL_HARD, &|_| {}),
+                search(0, PCRE2_PARTIAL_SOFT, &|_| {}),
+                search(0, 0, &|context| {
+                    context.set_offset_limit(999);
+                }),
+                search(0, 0, &|context| {
+                    context.set_offset_limit(5);
+                }),
+                search(0, 0, &|context| {
+                    context.set_match_limit(100);
+                }),
+                search(0, 0, &|context| {
+                    context.set_depth_limit(2);
+                }),
+                search(0, 0, &|context| {
+                    context.set_heap_limit(0);
+                }),
+                search(0, 0, &|context| {
+                    context.set_work_limit(10);
+                }),
+            ]
+        };
+        let wanted = [
+            PCRE2_ERROR_NOMATCH,
+            PCRE2_ERROR_BADOFFSET,
+            PCRE2_ERROR_BADOPTION,
+            PCRE2_ERROR_PARTIAL,
+            PCRE2_ERROR_PARTIAL,
+            PCRE2_ERROR_BADOFFSETLIMITVALUE,
+            PCRE2_ERROR_BADOFFSETLIMIT,
+            PCRE2_ERROR_MATCHLIMIT,
+            PCRE2_ERROR_DEPTHLIMIT,
+            PCRE2_ERROR_HEAPLIMIT,
+            PCRE2_ERROR_WORKLIMIT,
+        ];
+        assert_eq!(each(false), wanted);
+        assert_eq!(each(true), wanted);
+        // The limits that the pattern has of its own.
+        for (pattern, wanted) in [
+            (
+                &br"(*LIMIT_MATCH=100)\d+\d+x?ms"[..],
+                PCRE2_ERROR_MATCHLIMIT,
+            ),
+            (br"(*LIMIT_DEPTH=2)\d+\d+x?ms", PCRE2_ERROR_DEPTHLIMIT),
+            (
+                br"(*LIMIT_HEAP=1)(\d)(\d)(\d)(\d)(\d)(\d)(\d)x?ms",
+                PCRE2_ERROR_HEAPLIMIT,
+            ),
+        ] {
+            let code = compile(pattern, 0, None).unwrap();
+            assert_eq!(result(&code, &long, 0).0, wanted);
+            assert!(code.needle_now());
+            assert_eq!(result(&code, b"", 0).0, PCRE2_ERROR_NOMATCH);
+            assert!(code.needle().unwrap().expected().is_some());
+            assert_eq!(result(&code, &long, 0).0, wanted);
+        }
+    }
+
+    /// A conditional group with one branch can match nothing, and the text
+    /// of a script run or of a scan of a substring is not looked for.
+    #[test]
+    fn some_groups_have_no_text() {
+        for pattern in [
+            r"(z)?\d(?(1)foo)",
+            r"\d(?(?=f)foo)",
+            r"\d(?(DEFINE)foo)",
+            r"\d(*sr:foo|bar)",
+            r"\d(*sr:foo)",
+            r"(foo|x)\d(*scs:(1)foo|x)",
+            r"(foo|x)\d(*scs:(1)foo)",
+        ] {
+            let code = compile(pattern.as_bytes(), 0, None).unwrap();
+            assert!(!code.needle_now(), "{pattern}");
+        }
+    }
+
+    /// The start of a match is behind characters that only one item has.
+    #[test]
+    fn more_items_before_the_text_reach_the_start() {
+        for (pattern, tail) in [
+            (r"\P{L}+ms", "15ms"),
+            (r"\h+ms", "\t ms"),
+            (r"\p{Lu}+ms", "GOms"),
+        ] {
+            let subject = ["_x".repeat(20).as_str(), tail].concat();
+            let code = compile(pattern.as_bytes(), 0, None).unwrap();
+            assert!(code.needle_now(), "{pattern}");
+            assert_eq!(
+                result(&code, subject.as_bytes(), 0),
+                (1, vec![40, 44]),
+                "{pattern}"
+            );
+        }
+    }
+
+    /// A text can start in one part of the subject and end in the next.
+    #[test]
+    fn several_texts_are_found_at_each_place() {
+        let code = compile(&br"\d+while|\d+return"[..], 0, None).unwrap();
+        assert!(code.needle_now());
+        for text in ["1while", "1return"] {
+            for at in PART - 8..PART + 8 {
+                assert_eq!(result(&code, b"nothing", 0).0, PCRE2_ERROR_NOMATCH);
+                assert!(code.needle().unwrap().expected().is_some());
+                let subject = [&b"-".repeat(at)[..], text.as_bytes()].concat();
+                assert_eq!(
+                    result(&code, &subject, 0),
+                    (1, vec![at, at + text.len()]),
+                    "{text} {at}"
+                );
+            }
+        }
+    }
+
+    /// A repeat of a character takes the other case of the table that swaps
+    /// the cases.
+    #[test]
+    fn a_case_that_only_one_table_has_reaches_the_start() {
+        let mut tables = crate::tables::DEFAULT_TABLES;
+        tables[FCC_OFFSET + usize::from(b'x')] = b'y';
+        let mut context = CompileContext::new();
+        context.set_character_tables(Some(Tables::Shared(Arc::new(tables))));
+        for pattern in ["(?i:x+)ms", "(?i:x*+)ms", "[-_](?i:x+)ms", "(?i:x{2})ms"] {
+            let code = compile(pattern.as_bytes(), 0, Some(&context)).unwrap();
+            let each =
+                compile(pattern.as_bytes(), PCRE2_NO_START_OPTIMIZE, Some(&context)).unwrap();
+            assert!(code.needle_now(), "{pattern}");
+            let subject = ["_".repeat(40).as_str(), "yyms"].concat();
+            let wanted = result(&each, subject.as_bytes(), 0);
+            assert!(wanted.0 > 0, "{pattern}");
+            assert_eq!(result(&code, subject.as_bytes(), 0), wanted, "{pattern}");
+        }
+    }
+
+    /// Each kind of choice counts for the limit on the steps of a try.
+    #[test]
+    fn each_choice_counts_for_the_limits() {
+        let subject = [&b"1".repeat(200)[..], b"-s"].concat();
+        let branches = ["(?:1|1)".repeat(10).as_str(), "x?ms"].concat();
+        for (pattern, limit) in [
+            (branches.as_str(), 1000),
+            (r"\d{0,9}\d{0,9}\d{0,9}\d{0,9}x?ms", 1000),
+            (r"(?=\d*\d*\d*!)\d?ms", 1000),
+            (r"(?<=\d{0,200}-)\d?ms", 100),
+        ] {
+            let code = compile(pattern.as_bytes(), 0, None).unwrap();
+            assert!(code.needle_now(), "{pattern}");
+            let mut data = MatchData::from_pattern(&code);
+            let mut search = |limit| {
+                let mut context = MatchContext::new();
+                context.set_match_limit(limit);
+                match_pattern(&code, &subject, 0, 0, &mut data, Some(&context))
+            };
+            // The second search looks for the text before its first try.
+            assert_eq!(search(10_000_000), PCRE2_ERROR_NOMATCH, "{pattern}");
+            assert_eq!(search(limit), PCRE2_ERROR_MATCHLIMIT, "{pattern}");
+        }
+    }
+
+    /// The block has the frames of a search also when the text decides it.
+    #[test]
+    fn a_known_text_keeps_the_size_of_the_frames() {
+        let code = compile(&br"\d+ms"[..], 0, None).unwrap();
+        assert!(code.needle_now());
+        assert_eq!(result(&code, b"nothing", 0).0, PCRE2_ERROR_NOMATCH);
+        assert!(code.needle().unwrap().expected().is_some());
+        let mut data = MatchData::from_pattern(&code);
+        let rc = match_pattern(&code, b"nothing", 0, 0, &mut data, None);
+        assert_eq!((rc, data.heapframes_size()), (PCRE2_ERROR_NOMATCH, 20480));
     }
 }

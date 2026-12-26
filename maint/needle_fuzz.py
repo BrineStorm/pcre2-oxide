@@ -1,9 +1,10 @@
 """needle_fuzz.py <original dll> <port dll> [seed] [count]: patterns with a fixed text after a
-class, a back reference, a group or a repeat, such as `[+-]\\d+ms`. The port remembers between
-the searches of one pattern where that text can be, so each pattern searches many subjects
-with the same code. Every part of a pattern also makes a text that it matches, so that most
-subjects have a match or come close to one. The return code, the offsets, the mark and the
-fields of the match data from the start of the match on must be equal."""
+class, a back reference, a group or a repeat, such as `[+-]\\d+ms`. Each pattern searches many
+subjects with the same code. This checks the jumps to the text inside one search, as a pattern
+of the C interface keeps nothing between its searches. Every part of a pattern also makes a
+text that it matches, so that most subjects have a match or come close to one. The return
+code, the offsets, the mark and the fields of the match data from the start of the match on
+must be equal."""
 import ctypes
 import random
 import sys
@@ -20,7 +21,8 @@ LIMIT = 10000
 ITEMS = [("[+-]", "+-"), ("[A-Z]", "GXM"), ("[a-c]", "abc"), ("\\d", "0179"), ("\\w", "aZ_5m"), ("\\s", " \t\n"),
          ("[^x]", "ab 1é"), (".", "am-1"), ("\\D", "ab-m"), ("\\W", " -+"), ("\\S", "am-1"), ("[\\w-]", "a-m5"),
          ("[[:upper:]]", "QMS"), ("\\N", "s m"), ("a", "a"), ("m", "m"), ("(?i:k)", "kK"), ("é", "é"), ("\\pL", "aéβ"),
-         ("\\p{Lu}", "AÉΔ"), ("[é-β]", "éβ"), ("[^a-z]", "1A é"), ("\\h", " \t"), ("(?i:ſ)", "sSſ")]
+         ("\\p{Lu}", "AÉΔ"), ("[é-β]", "éβ"), ("[^a-z]", "1A é"), ("\\h", " \t"), ("(?i:ſ)", "sSſ"),
+         ("\\P{L}", "1 -"), ("\\P{Lu}", "a1é"), ("\\v", "\n\r"), ("\\R", "\n\r")]
 REPEATS = [("", 1, 1)] * 6 + [("+", 1, 6), ("*", 0, 4), ("?", 0, 1), ("{2}", 2, 2), ("{1,3}", 1, 3), ("{0,2}", 0, 2),
                               ("{3,}", 3, 6), ("{9}", 9, 9), ("{2,20}", 2, 12)]
 MODES = ["", "", "", "?", "+"]
@@ -77,7 +79,16 @@ class Maker:
             ahead, sample = self.sequence(1, depth - 1)
             # The text after the assertion often begins with what it looked at.
             return f"(?={ahead})", rng.choice(["", sample])
-        return rng.choice([("\\b", ""), ("\\B", ""), ("^", ""), ("$", ""), ("\\K", ""), ("(?!q)", ""), ("(?<=m)", "m"),
+        if kind < 0.98:
+            inner, sample = self.sequence(1, depth - 1)
+            other, second = characters(rng)
+            shapes = [(f"(*sr:{inner})", sample), (f"(?(?={inner}){inner}|{other})", sample), (f"(?(?!q){inner})", sample)]
+            if self.groups:
+                number = rng.randrange(len(self.groups)) + 1
+                shapes += [(f"(?({number}){inner}|{other})", rng.choice([sample, second])), (f"(?({number}){inner})", sample),
+                           (f"(*scs:({number}){other})", ""), (f"(?{number})", self.groups[number - 1])]
+            return rng.choice(shapes)
+        return rng.choice([("(?C1)", ""), ("\\b", ""), ("\\B", ""), ("^", ""), ("$", ""), ("\\K", ""), ("(?!q)", ""), ("(?<=m)", "m"),
                            ("(*MARK:n)", ""), ("(?<!z)", ""), ("(*SKIP)", ""), ("(*PRUNE)", ""), ("(*THEN)", ""),
                            ("(*COMMIT)", ""), ("(*ACCEPT)", ""), ("\\G", "")])
 
@@ -101,7 +112,8 @@ def make_pattern(rng):
             text = rng.choice(["", "", text])
             pattern = f"(?<={behind})" + pattern
         branches.append((pattern + text + tail, behind + sample + text + tail_sample))
-    return "|".join(pattern for pattern, _ in branches), [sample for _, sample in branches]
+    newline = rng.choice([""] * 6 + ["(*CRLF)", "(*ANY)", "(*ANYCRLF)", "(*CR)"])
+    return newline + "|".join(pattern for pattern, _ in branches), [sample for _, sample in branches]
 
 
 def damaged(rng, sample):

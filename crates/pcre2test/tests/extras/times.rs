@@ -225,9 +225,13 @@ fn heavy_replacements_stop_in_time() {
 #[cfg(not(target_family = "wasm"))]
 #[test]
 fn another_thread_stops_a_search() {
-    use pcre2_oxide::{Regex, Stop};
+    use pcre2_oxide::{RegexBuilder, Stop};
 
-    let regex = Regex::new("(?:a|a)+b").expect("a valid pattern");
+    // With the limit of its own the search could end before the signal.
+    let regex = RegexBuilder::new()
+        .match_limit(u32::MAX)
+        .build("(?:a|a)+b")
+        .expect("a valid pattern");
     let subject = run_of("a", 60);
     let stop = Stop::new();
     let signal = stop.clone();

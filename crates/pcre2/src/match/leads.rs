@@ -230,7 +230,10 @@ impl Leads {
                 return start + 1;
             }
             if run != 0 {
-                return start + run + usize::from(self.single);
+                // A start at CR stays, since the one after it is passed when
+                // it is the LF of the pair.
+                let cr = rest.get(run).is_some_and(|unit| unit.to_u32() == 0x0d);
+                return start + run + usize::from(self.single && !cr);
             }
         }
         start + 1
@@ -773,6 +776,32 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// A start moves from the CR of a pair to its LF when only the LF can
+    /// start a match.
+    #[test]
+    fn a_run_before_a_line_ending_keeps_the_start_at_its_end() {
+        let letters = b"abcdefghijklmnopqrstuvwxyz\r\nfoo";
+        let lines = [&b"\n".repeat(20)[..], b"\r\nfoo"].concat();
+        let more = [&b"\n".repeat(20)[..], b"\r\n\nfoo"].concat();
+        for (pattern, subject, wanted) in [
+            (
+                &br"(*ANYCRLF)[a-z]*[\t-\x0b]foo"[..],
+                &letters[..],
+                (1, vec![27, 31]),
+            ),
+            (br"(*CRLF)[a-z]*[\t-\x0b]foo", letters, (1, vec![27, 31])),
+            (br"(*ANY)\w*[^\w\x0c-\x0f]foo", letters, (1, vec![27, 31])),
+            (br"(*CRLF)[\x00-\x0c]+foo", &lines, (1, vec![21, 25])),
+            (br"(*CRLF)[\x00-\x0c]+foo", &more, (1, vec![21, 26])),
+        ] {
+            let name = String::from_utf8_lossy(pattern);
+            let code = compile(pattern, 0, None).unwrap();
+            let mut data = MatchData::from_pattern(&code);
+            let rc = match_pattern(&code, subject, 0, 0, &mut data, None);
+            assert_eq!((rc, data.ovector()[..2].to_vec()), wanted, "{name}");
         }
     }
 }
