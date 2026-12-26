@@ -28,11 +28,12 @@ A search in native code returns the same matches as the interpreter. A pattern t
 generator does not cover keeps matching through the interpreter, and both functions return
 `JitError::Unsupported` for it. The most common ones have one of the following.
 
-- Repeated back references, recursion, and lazy, possessive or atomic groups.
+- Repeated back references, caseless ones in UTF, and those to a name of several groups.
+- Recursion, and lazy, possessive or atomic groups.
 - Lookbehinds of varying length, and lookarounds inside others.
 - `^` and `$` in multiline mode.
 - Patterns of more than about 80 items.
-- The options `FIRSTLINE` and `NO_START_OPTIMIZE`.
+- The options `FIRSTLINE`, `NO_START_OPTIMIZE` and `MATCH_UNSET_BACKREF`.
 - Newline conventions with CRLF, unless the pattern has a CR or an LF.
 
 `is_jit()` tells whether a pattern has native code. Some searches run in the interpreter with

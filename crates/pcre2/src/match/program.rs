@@ -7,8 +7,8 @@
 //! frames.
 //!
 //! In UTF a program knows the ASCII characters of each item, and of the
-//! ones above them what `Wide` tells. The engine of the frames
-//! takes a search that comes to a character which only it knows.
+//! ones above them what `Wide` tells. An `Ask` answers for the characters
+//! that have no place in the maps.
 
 use std::sync::Arc;
 
@@ -33,8 +33,8 @@ pub const UNLIMITED: u32 = u32::MAX;
 /// The most instructions of a program. The time of a compiler of native
 /// code grows faster than the size of the function, so a larger pattern
 /// stays on the interpreter. The limit also bounds the decoding, in which
-/// each alternative walks the rest of its group.
-pub const MAX_INSTS: usize = 1000;
+/// each class in UTF tests 2048 characters.
+pub const MAX_INSTS: usize = 80;
 
 /// The counts and kinds of the repeats of a character or a type, from
 /// `OP_STAR` to `OP_POSUPTO`, `rep_min`, `rep_max` and `rep_typ` of the
@@ -381,6 +381,8 @@ impl Program {
             target(reader::group_end(code, pos)? + 1 + U::LINK_SIZE)
         };
 
+        // The classes share one copy of the lists.
+        let lists: Arc<[u8]> = U::as_bytes(re.char_lists)?.into();
         let units = StartUnits::of(*re, utf, ucp);
         let optimized = re.optimization_flags & PCRE2_OPTIM_START_OPTIMIZE != 0;
         let mut prog = Program {
@@ -464,7 +466,7 @@ impl Program {
                 OP_CLASS | OP_NCLASS | OP_XCLASS | OP_ECLASS => {
                     let at = p + class_length(code, p);
                     let item = prog.add(match utf {
-                        true => class_set(re, code, p)?,
+                        true => class_set::<U>(code, p, &lists)?,
                         false => {
                             let map = code.get(p + 1..p + 33)?.try_into().ok()?;
                             (vec![map], Wide::None, None)
@@ -768,14 +770,13 @@ fn type_set(code: &[u8], p: usize) -> Option<Set> {
     })
 }
 
-/// The set of a class in UTF.
-fn class_set<U: CodeUnit>(re: &RealCode<'_, U>, code: &[u8], p: usize) -> Option<Set> {
+/// The set of a class in UTF, with the lists of the pattern.
+fn class_set<U: CodeUnit>(code: &[u8], p: usize, lists: &Arc<[u8]>) -> Option<Set> {
     let op = reader::op(code, p);
     let end = p + class_length(code, p);
     if matches!(op, OP_XCLASS | OP_ECLASS) {
         let data = code.get(p + 1 + U::LINK_SIZE..end)?;
-        let lists = U::as_bytes(re.char_lists)?;
-        return set_of(Test::Class(op, data.into(), lists.into()));
+        return set_of(Test::Class(op, data.into(), Arc::clone(lists)));
     }
     let data = code.get(p + 1..end)?;
     let mut map: [u8; 32] = data.try_into().ok()?;

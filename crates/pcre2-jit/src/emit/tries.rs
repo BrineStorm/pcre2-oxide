@@ -24,9 +24,6 @@ use super::{Emitter, Entry, Newline};
 use crate::call::{off, Needs, BAIL, F_EMPTY_FAILS, F_END_ANCHORED, LONG_BROKEN, LONG_NO, ROOM};
 use crate::codegen::asker;
 
-/// The longest program that gets native code.
-const MOST_INSTS: usize = 80;
-
 /// The variables of the state of constructs that stay in registers. The
 /// state of the others lives in slots of the frame, which keeps the work
 /// of the register allocator on a long program down.
@@ -120,7 +117,7 @@ pub(crate) fn function(
     tables: &[u8],
 ) -> Option<Emitted> {
     let insts = prog.insts();
-    if insts.len() > MOST_INSTS || insts.len() < 3 || isa.pointer_type() != I64 {
+    if insts.len() < 3 || isa.pointer_type() != I64 {
         return None;
     }
     // The newlines above 127 have other bytes in UTF-8.
@@ -1161,6 +1158,11 @@ impl<'p> Tries<'p, '_> {
         else {
             return None;
         };
+        // Its choices can take many frames, which a start that is passed
+        // would not count.
+        if self.has_choice(2, end as usize) {
+            return None;
+        }
         let Inst::One(item) = *insts.get(end as usize - 1)? else {
             return None;
         };
@@ -1170,7 +1172,6 @@ impl<'p> Tries<'p, '_> {
         Some(ranges(&set)).filter(|list| (1..=4).contains(&list.len()))
     }
 
-    /// A run of characters, compared by words.
     /// Whether a reference stands before the end of its group, where a value
     /// that an earlier try left would show.
     fn refers_ahead(&self) -> bool {
@@ -1248,6 +1249,7 @@ impl<'p> Tries<'p, '_> {
         self.set(self.eptr, after);
     }
 
+    /// A run of characters, compared by words.
     fn literal(&mut self, text: &[u8], fail: Block) {
         let (e, len) = (self.get(self.eptr), self.em.e.len);
         let after = self.add(e, text.len() as i64);

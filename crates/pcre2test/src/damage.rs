@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use pcre2_oxide::raw::internal::*;
 use pcre2_oxide::raw::*;
+use pcre2_oxide_jit::{JitError, JitExt};
 
 use crate::info::{show_info, PatternModifiers};
 use crate::printint::{print_code, Listing};
@@ -62,8 +63,11 @@ fn install_panic_notes() {
                 .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
                 .unwrap_or_default();
             let message: String = message.chars().take(60).collect();
-            *note.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                format!("{place} {message}");
+            let mut note = note.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            // A panic that `jit()` caught is the one to report.
+            if note.is_empty() {
+                *note = format!("{place} {message}");
+            }
         }));
     });
 }
@@ -399,9 +403,17 @@ pub struct Report {
 /// Damages the patterns of the corpus in the width of the settings.
 pub fn run(settings: &Settings, corpus: &str) -> Report {
     match settings.width {
-        16 => run_width::<u16>(settings, corpus),
-        32 => run_width::<u32>(settings, corpus),
-        _ => run_width::<u8>(settings, corpus),
+        16 => run_width::<u16>(settings, corpus, None),
+        32 => run_width::<u32>(settings, corpus, None),
+        _ => run_width::<u8>(settings, corpus, Some(add_native)),
+    }
+}
+
+/// Gives a pattern native code when the generator covers it. A panic of
+/// the generator comes back as an error, which is a panic here again.
+fn add_native(code: &Code<u8>) {
+    if let Err(JitError::Codegen(why)) = code.jit() {
+        panic!("{why}");
     }
 }
 
@@ -443,7 +455,11 @@ fn run_case(case: impl FnOnce() + Send + 'static, time_limit: Duration) -> Outco
 /// A run stops after this many hangs, whose threads go on spinning.
 const MAX_HANGS: usize = 4;
 
-fn run_width<U: CodeUnit + Send + Sync + 'static>(settings: &Settings, corpus: &str) -> Report {
+fn run_width<U: CodeUnit + Send + Sync + 'static>(
+    settings: &Settings,
+    corpus: &str,
+    native: Option<fn(&Code<U>)>,
+) -> Report {
     let mut report = Report::default();
     for (index, pattern) in read_corpus(corpus).iter().enumerate() {
         if index % settings.step != 0 || index < settings.first {
@@ -486,7 +502,16 @@ fn run_width<U: CodeUnit + Send + Sync + 'static>(settings: &Settings, corpus: &
                 continue;
             };
             let subjects = Arc::clone(&subjects);
-            match run_case(move || exercise(&code, &subjects), settings.time_limit) {
+            // Making native code takes most of the time of a case.
+            let native = native.filter(|_| round.is_multiple_of(4));
+            let readers = move || {
+                exercise(&code, &subjects);
+                if let Some(add_native) = native {
+                    add_native(&code);
+                    exercise(&code, &subjects);
+                }
+            };
+            match run_case(readers, settings.time_limit) {
                 Outcome::Passed => {}
                 Outcome::Panic(place) => {
                     report.panics += 1;

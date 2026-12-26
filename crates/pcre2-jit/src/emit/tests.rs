@@ -1028,6 +1028,11 @@ fn random_patterns_match_as_in_the_interpreter() {
         r"(?=\w*1)",
         r"(?![ab]+-)",
         "(?<=[ab]{2})",
+        "(?=(a)|b)",
+        "(?!(b)a|1)",
+        "(?<=(a)|b)",
+        "(?<!ab|b)",
+        "(?=(?:a|b)+1)",
     ];
     const QUANTIFIERS: &[&str] = &[
         "*", "+", "?", "*?", "+?", "??", "*+", "++", "{2}", "{1,3}", "{2,}?", "{0,2}+", "{0}",
@@ -1106,10 +1111,15 @@ fn random_patterns_match_as_in_the_interpreter() {
         };
         jitted += 1;
         for _ in 0..20 {
-            let subject: Vec<u8> = (0..rng.next() % 10).map(|_| *rng.pick(UNITS)).collect();
+            let most = *rng.pick(&[10, 10, 10, 40]);
+            let subject: Vec<u8> = (0..rng.next() % most).map(|_| *rng.pick(UNITS)).collect();
             let offset = (rng.next() % (subject.len() as u64 + 1)) as usize;
             let moptions = *rng.pick(&[0, PCRE2_NOTBOL, PCRE2_NOTEOL, PCRE2_NOTEMPTY]);
             let mut mc = MatchContext::new();
+            // Nested repeats would take too long on the longer subjects.
+            if most > 10 {
+                mc.set_match_limit(5000);
+            }
             let (which, low) = (rng.next() % 6, (rng.next() % 40) as u32);
             match which {
                 0 => mc.set_match_limit(low),
@@ -1215,6 +1225,13 @@ fn a_subject_without_the_text_of_the_pattern_runs_no_code() {
 /// Patterns of UTF whose items take, leave or do not know the characters
 /// from 128 on.
 const UTF_PATTERNS: &[&str] = &[
+    r"(?=(é)|(.))\w",
+    r"(?!(\w)é|(€).)\D",
+    r"(?<=(é)|(,))\w",
+    r"(?<!(\w)|,)\w",
+    r"(\w)\1",
+    r"(\D+),\1",
+    r"(?:(?=(.)|,)\D)+",
     r"[a€😀]+\b",
     r"\p{Han}+x|\d\w",
     "(?<=é)b",
@@ -1605,6 +1622,7 @@ fn assertions_stop_at_the_limits_of_the_interpreter() {
 fn frames_of_failed_branches_and_skipped_starts_count() {
     use pcre2_oxide::raw::{PCRE2_ERROR_MATCHLIMIT, PCRE2_UTF};
     let long = ["-", &"a".repeat(40), "A-"].concat();
+    let far = ["daaaaaaad", &"x".repeat(40)].concat();
     let cases = [
         (
             r"(?![A-Z-])(?![A-Z-])(?![A-Z-])(?![A-Z-])1|\p{Lu}",
@@ -1612,6 +1630,11 @@ fn frames_of_failed_branches_and_skipped_starts_count() {
             6,
         ),
         (r"(?=.*?-)\p{Lu}", &long, 30),
+        (
+            r"(?<=(?:a|a)(?:a|a)(?:a|a)(?:a|a)(?:a|a)(?:a|a)c)d",
+            &far,
+            50,
+        ),
     ];
     for (pattern, subject, fails) in cases {
         let code = code(pattern.as_bytes(), PCRE2_UTF, 2);
@@ -1676,6 +1699,10 @@ fn native_code_stays_inside_a_stack_that_ends_near_its_need() {
         "(?:(a*)(b)?(?:c|a))+x",
         "(?:a?b?c?a*?b*?(?:a|b|))*x",
         "((a)|(b)|(c))+(a)?(b*)x",
+        "(?:(?=(a)|(b)|(c))[a-c])+x",
+        "(?:(?!(a)x|(b)y)[a-c])+x",
+        "(?:(a)|(?=(b+))b|c)+x",
+        r"(?:(a)|b|c\1)+x",
     ] {
         let code = code(pattern.as_bytes(), PCRE2_NO_AUTO_POSSESS, 2);
         let before = SHORT.get();

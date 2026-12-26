@@ -75,7 +75,7 @@ jobs:
           for file in $FILES; do files="$files --file $file"; done
           status=0
           timeout 330m cargo mutants --in-place --no-shuffle $files --shard ${{ matrix.shard }}/$PARTS \
-            --test-package pcre2-oxide,pcre2test --timeout 400 --minimum-test-timeout 120 \
+            --test-package pcre2-oxide,pcre2-oxide-jit,pcre2test --timeout 400 --minimum-test-timeout 120 \
             -- --lib --tests || status=$?
           # 2 and 3 stand for changes that no test noticed and for timeouts.
           case $status in 0 | 2 | 3) ;; *) exit "$status" ;; esac
