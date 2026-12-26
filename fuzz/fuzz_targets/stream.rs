@@ -10,8 +10,8 @@ use std::io::{self, Read};
 
 use libfuzzer_sys::fuzz_target;
 use pcre2_oxide::raw::{
-    PCRE2_ERROR_HEAPLIMIT, PCRE2_ERROR_MATCHLIMIT, PCRE2_ERROR_RECURSELOOP, PCRE2_ERROR_UTF8_ERR1,
-    PCRE2_ERROR_UTF8_ERR21, PCRE2_NO_START_OPTIMIZE,
+    compile, PCRE2_ERROR_HEAPLIMIT, PCRE2_ERROR_MATCHLIMIT, PCRE2_ERROR_RECURSELOOP,
+    PCRE2_ERROR_UTF8_ERR1, PCRE2_ERROR_UTF8_ERR21, PCRE2_NO_START_OPTIMIZE,
 };
 use pcre2_oxide::{Regex, RegexBuilder, Stream};
 
@@ -144,8 +144,13 @@ fuzz_target!(|data: &[u8]| {
     let Some(input) = common::split(data, 2) else {
         return;
     };
+    let options = input.compile_options & !common::NO_CHECK;
+    // The builder has no limit for the size of a compiled pattern.
+    if compile(input.bytes(0), options, Some(&common::compile_context())).is_err() {
+        return;
+    }
     let mut builder = RegexBuilder::new();
-    let builder = builder.options(input.compile_options & !common::NO_CHECK);
+    let builder = builder.options(options);
     let Ok(regex) = builder.match_limit(5_000).build_bytes(input.bytes(0)) else {
         return;
     };
@@ -166,8 +171,9 @@ fuzz_target!(|data: &[u8]| {
     // too high in the original for some patterns. Only the search of the whole
     // text uses it.
     let mut lost = || {
-        let options = input.compile_options & !common::NO_CHECK | PCRE2_NO_START_OPTIMIZE;
-        let plain = builder.options(options).build_bytes(input.bytes(0));
+        let plain = builder
+            .options(options | PCRE2_NO_START_OPTIMIZE)
+            .build_bytes(input.bytes(0));
         plain.is_ok_and(|plain| whole(&plain, subject) != expected)
     };
     assert!(

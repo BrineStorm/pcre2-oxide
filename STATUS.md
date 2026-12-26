@@ -134,12 +134,12 @@ result.
 Native code for the common patterns of 8 bits, in the crate `pcre2-oxide-jit` on Cranelift:
 
 1. Done. The program of a pattern, and the hook through which native code runs the tries.
-2. Done. The crate, its executable memory and `JitExt`. The pages for AArch64 build
-   but run on no machine of the tests yet.
+2. Done. The crate, its executable memory and `JitExt`, on x86-64 and AArch64.
 3. Done. Code for single characters, classes, anchors, `\b`, the branches of the whole
    pattern, the end and the limits, for every newline convention. Patterns with other
    instructions stay on the interpreter, and so does one whose start may move past the LF
-   of a CRLF.
+   of a CRLF. The options `FIRSTLINE` and `NO_START_OPTIMIZE`, an offset limit and a
+   program of more than 80 instructions also leave a search to the interpreter.
 4. Done. Code for repeats of a character, a type or a class, lazy, greedy and possessive,
    with their backtracking points.
 5. Done. Code for groups, their branches and captures, repeated groups and `?` before a

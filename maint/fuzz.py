@@ -73,6 +73,9 @@ IDLE_PRIORITY = 0x00000040
 ARGUMENTS = []
 # The patterns that had native code in the runs of a batch, for --jit.
 NATIVE = []
+# The least share of the cases of a run that have native code. Without native code a run agrees
+# with the interpreter and tests nothing.
+LEAST_NATIVE = 0.4
 # Arguments of subprocess.run() for pcre2fuzz, the idle priority on Windows.
 PRIORITY = {}
 TIMEOUT = 120
@@ -139,10 +142,11 @@ NATIVE_QUANTIFIERS = [
     "", "", "", "", "*", "+", "?", "{2}", "{1,3}", "{2,}", "{0}", "*?", "+?", "??", "{1,3}?", "*+",
     "++", "?+",
 ]
-# A possessive group has no native code.
-NATIVE_GROUP_QUANTIFIERS = [q for q in NATIVE_QUANTIFIERS if q not in ("*+", "++", "?+")]
+# A possessive or lazy group has no native code.
+NATIVE_GROUP_QUANTIFIERS = [q for q in NATIVE_QUANTIFIERS if len(q) < 2 or q[-1] not in "+?"]
 NATIVE_GROUPS = ["(", "(", "(?:", "(?:", "(?|", "(?i:", "(?s:", "(?m:", "(?<n>"]
-NATIVE_STARTS = ["(*CR)", "(*LF)", "(*CRLF)", "(*ANYCRLF)", "(*ANY)", "(*NUL)"]
+# Most patterns have no native code with the conventions that have a CRLF.
+NATIVE_STARTS = ["(*CR)", "(*LF)", "(*NUL)"] * 4 + ["(*CRLF)", "(*ANYCRLF)", "(*ANY)"]
 
 # What the rich cases add to the above.
 RICH_OPTIONS = [
@@ -932,7 +936,7 @@ def main():
     always = "--always" in args
     log(f"start, seed {seed}" + (", no quiet hours" if always else
                                  f", quiet hours waived until {allowed_until:%H:%M}" if allowed_until else ""))
-    number = 0
+    number = ran = native = 0
     while (batches is None or number < batches) and (deadline is None or time.monotonic() < deadline):
         wait_for_working_hours(log, allowed_until, always)
         refresh_program()
@@ -972,11 +976,16 @@ def main():
                                f"  theirs: {theirs}\n  ours:   {ours}\n")
                 found += 1
         findings.flush()
+        if NATIVE:
+            ran += len(cases)
+            native += NATIVE[-1]
         log(f"batch {number}: {len(cases)} cases, {found} findings"
             + (f", {slow} slow in the original" if slow else "")
             + (f", {NATIVE[-1]} patterns with native code" if NATIVE else ""))
         if not busy:
             time.sleep(PAUSE)
+    if jit and native < LEAST_NATIVE * ran:
+        sys.exit(f"only {native} of {ran} cases have native code")
 
 
 if __name__ == "__main__":

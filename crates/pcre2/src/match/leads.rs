@@ -128,16 +128,10 @@ fn may_skip<U: CodeUnit>(re: &RealCode<'_, U>) -> bool {
         && re.overall_options & PCRE2_FIRSTLINE == 0
 }
 
-/// The runs that the native code of a pattern skips by itself after a
-/// failed try. Gives the maps of their items and whether a start right
-/// after a run fails too, or `Err` for a run of a property, which the
-/// search skips.
-pub(super) fn native_runs<U: CodeUnit>(re: &RealCode<'_, U>) -> Result<(Vec<Map>, bool), ()> {
-    match Leads::of(*re, false).filter(|_| may_skip(re)) {
-        None => Ok((Vec::new(), false)),
-        Some(leads) if leads.prop.is_some() => Err(()),
-        Some(leads) => Ok((leads.maps[..leads.count].to_vec(), leads.single)),
-    }
+/// Whether a search skips runs of a property at the start of the pattern,
+/// which the native code does not skip.
+pub(super) fn skips_property<U: CodeUnit>(re: &RealCode<'_, U>) -> bool {
+    may_skip(re) && Leads::of(*re, false).is_some_and(|leads| leads.prop.is_some())
 }
 
 /// The items that repeat at the start of the branches of a pattern.

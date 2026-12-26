@@ -674,14 +674,12 @@ fn long_subjects_grow_the_buffer_as_in_the_interpreter() {
         "(a)*x",
         "(?:(a)|b)*x",
         "((a)(b))*x",
-        "(?:(a)(b)?)+?x",
-        "(a|b)*+y",
+        "(?:(a)(b)?)+x",
+        "(a|b)*y",
         "(?:a.?b)*x",
         "(?:a.{0,3}b)*x",
     ] {
-        let Some(code) = try_code(pattern.as_bytes(), 0, 2) else {
-            continue;
-        };
+        let code = code(pattern.as_bytes(), 0, 2);
         for heap in [0, 1, 2, 5, 20, 100, 1000, u32::MAX] {
             let mut mc = MatchContext::new();
             mc.set_heap_limit(heap);
@@ -710,8 +708,8 @@ fn one_match_data_keeps_its_buffer_and_its_answers_as_in_the_interpreter() {
         r"^(?:a+b?|c)+1",
         r"((a|b)|(c))+x",
         r"(?:(a)|(b)|(c))+",
-        r"^(?:\w\w?)+?x",
-        r"^(a|b|c)+?1",
+        r"^(?:\w\w?)+x",
+        r"^(a|b|c)+1",
         r"^(?:(\w)(\w))*\w\d",
         r"(?:\w{2}){2,}\d",
     ];
@@ -727,9 +725,7 @@ fn one_match_data_keeps_its_buffer_and_its_answers_as_in_the_interpreter() {
         .copied()
         .chain(nested.iter().map(String::as_str))
     {
-        let Some(code) = try_code(pattern.as_bytes(), 0, 2) else {
-            continue;
-        };
+        let code = code(pattern.as_bytes(), 0, 2);
         let mut native = MatchData::from_pattern(&code);
         let mut interp = MatchData::from_pattern(&code);
         for _ in 0..16 {
@@ -943,7 +939,7 @@ fn a_repeat_gives_back_to_the_item_after_it_under_each_limit() {
 fn substitutions_match_as_in_the_interpreter() {
     let mc = MatchContext::new();
     for pattern in LATE.iter().chain(PATTERNS) {
-        let Some(code) = try_code(pattern.as_bytes(), 0, 2) else {
+        let Some(code) = some_code(pattern, 0, 2) else {
             continue;
         };
         for subject in LATE_SUBJECTS.iter().chain(SUBJECTS) {
@@ -1071,6 +1067,11 @@ fn unhex(text: &str) -> Vec<u8> {
 #[test]
 fn patterns_of_the_original_tests_compile_and_match_as_in_the_interpreter() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // An unpacked package has no corpus. Inside the workspace a missing one
+    // is an error.
+    if !root.join("tests/PASSING.txt").is_file() {
+        return;
+    }
     let text = std::fs::read_to_string(root.join("tests/original_code.txt")).expect("the corpus");
     let mc = MatchContext::new();
     let mut jitted = 0;
@@ -1092,8 +1093,8 @@ fn patterns_of_the_original_tests_compile_and_match_as_in_the_interpreter() {
             same(&code, subject, 0, 0, &mc, &what);
         }
     }
-    // A change that leaves most patterns without native code shows here.
-    assert!(jitted > 100, "only {jitted} patterns have native code");
+    // A change that leaves more patterns without native code shows here.
+    assert!(jitted > 2000, "only {jitted} patterns have native code");
 }
 
 #[test]

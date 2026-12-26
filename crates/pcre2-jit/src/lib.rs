@@ -160,8 +160,12 @@ pub mod fuzzing;
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum JitError {
-    /// The pattern has a part that the code generator does not cover, such
-    /// as a back reference or a lazy group, or the target has no native code.
+    /// The target has no native code, or the code generator does not cover
+    /// the pattern, such as a back reference, a recursion, a lazy,
+    /// possessive or atomic group, `^` and `$` in multiline mode, a pattern
+    /// of more than about 80 items, and the options `FIRSTLINE` and
+    /// `NO_START_OPTIMIZE`. It is also so under a newline convention with
+    /// CRLF, unless the pattern has a CR or an LF.
     Unsupported,
     /// The system gave no executable memory.
     Memory,
@@ -208,10 +212,8 @@ pub trait JitExt: sealed::Sealed {
     /// that makes the pattern hot also makes its code, for the searches
     /// after it. A pattern that is one string of characters never gets
     /// it, as the interpreter finds such a string about as fast. Returns
-    /// `Unsupported` for a pattern with an item that has no native code.
-    /// `jit()` can also refuse a pattern for its size or the way its items
-    /// are combined. This function returns `Ok` then, and the pattern stays
-    /// on the interpreter.
+    /// `Unsupported` for any other pattern that `jit()` has no code for.
+    /// The check takes about a tenth of the time of `jit()`.
     fn jit_when_hot(&self) -> Result<(), JitError>;
 
     /// Whether the matches of the pattern run in native code.
@@ -242,6 +244,7 @@ impl JitExt for Code<u8> {
             return Ok(());
         }
         let program = Program::build(&re).ok_or(JitError::Unsupported)?;
+        check(re, &program)?;
         // The time to make the code grows with the program, faster than
         // the time of the interpreter on it.
         let limit = HOT_TEXT.saturating_mul((program.insts().len() / 8).max(1));
@@ -308,6 +311,18 @@ fn native(re: RealCode<'_, u8>, program: &Program) -> Result<NativeCode, JitErro
     codegen::compile(re, program)
 }
 
+/// Whether `native()` has code for `program`.
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        any(windows, target_os = "linux", target_os = "macos")
+    ),
+    all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos"))
+))]
+fn check(re: RealCode<'_, u8>, program: &Program) -> Result<(), JitError> {
+    codegen::check(re, program)
+}
+
 #[cfg(not(any(
     all(
         target_arch = "x86_64",
@@ -316,6 +331,17 @@ fn native(re: RealCode<'_, u8>, program: &Program) -> Result<NativeCode, JitErro
     all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos"))
 )))]
 fn native(_re: RealCode<'_, u8>, _program: &Program) -> Result<NativeCode, JitError> {
+    Err(JitError::Unsupported)
+}
+
+#[cfg(not(any(
+    all(
+        target_arch = "x86_64",
+        any(windows, target_os = "linux", target_os = "macos")
+    ),
+    all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos"))
+)))]
+fn check(_re: RealCode<'_, u8>, _program: &Program) -> Result<(), JitError> {
     Err(JitError::Unsupported)
 }
 
@@ -343,6 +369,7 @@ fn within(native: (usize, usize), interpreter: (usize, usize)) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pcre2_oxide::raw::PCRE2_FIRSTLINE;
     use pcre2_oxide::RegexBuilder;
 
     #[test]
@@ -378,6 +405,11 @@ mod tests {
 
     const HOT: usize = 64 * 1024;
 
+    /// Promises native code, which other targets refuse.
+    fn promise(re: &Regex) {
+        assert_eq!(re.jit_when_hot().is_ok(), NATIVE, "{}", re.as_str());
+    }
+
     fn found(re: &Regex, subject: &[u8], start: usize) -> Option<std::ops::Range<usize>> {
         re.find_at(subject, start).unwrap().map(|m| m.range())
     }
@@ -386,7 +418,7 @@ mod tests {
     fn a_pattern_gets_native_code_once_its_searches_saw_enough_text() {
         let plain = Regex::new(r"\w+\d").unwrap();
         let re = Regex::new(r"\w+\d").unwrap();
-        assert_eq!(re.jit_when_hot(), Ok(()));
+        promise(&re);
         // The clones of a `Regex` share the count and the code.
         let clone = re.clone();
         let subject = [b"word ".repeat(200), b"x1".to_vec()].concat();
@@ -404,7 +436,7 @@ mod tests {
     #[test]
     fn a_search_counts_the_text_up_to_the_end_of_its_match() {
         let re = Regex::new(r"\w+").unwrap();
-        re.jit_when_hot().unwrap();
+        promise(&re);
         let subject = [b"ab ".to_vec(), vec![b' '; 2 * HOT]].concat();
         for k in 0..HOT / 2 + 2 {
             assert_eq!(re.is_jit(), NATIVE && k * 2 >= HOT, "search {k}");
@@ -422,7 +454,7 @@ mod tests {
             .len();
         let limit = HOT * (insts / 8);
         assert!(limit > 2 * HOT, "{insts} instructions");
-        re.jit_when_hot().unwrap();
+        promise(&re);
         let subject = vec![b'w'; 4096];
         for k in 0..limit / subject.len() + 2 {
             assert_eq!(
@@ -437,7 +469,7 @@ mod tests {
     #[test]
     fn short_searches_also_make_a_pattern_hot() {
         let re = Regex::new(r"(a)(b)").unwrap();
-        re.jit_when_hot().unwrap();
+        promise(&re);
         for k in 0..HOT / 3 + 2 {
             assert_eq!(re.is_jit(), NATIVE && k * 3 >= HOT, "search {k}");
             assert_eq!(found(&re, b"xab", 0), Some(1..3));
@@ -447,7 +479,7 @@ mod tests {
     #[test]
     fn searches_in_threads_make_a_pattern_hot_once() {
         let re = Regex::new(r"zebra|giraffe").unwrap();
-        re.jit_when_hot().unwrap();
+        promise(&re);
         let subject = [vec![b'x'; 999], b"giraffe".to_vec()].concat();
         std::thread::scope(|scope| {
             for _ in 0..4 {
@@ -479,7 +511,7 @@ mod tests {
         // One more item makes a pattern worth native code.
         for pattern in ["zebr[ab]", "^zebra", "zebra$", "(zebra)"] {
             let re = Regex::new(pattern).unwrap();
-            re.jit_when_hot().unwrap();
+            promise(&re);
             for _ in 0..2 * HOT / subject.len() {
                 re.find(&subject).unwrap();
             }
@@ -489,7 +521,23 @@ mod tests {
 
     #[test]
     fn a_promise_of_native_code_fails_where_jit_fails() {
-        let re = Regex::new(r"(a)\1").unwrap();
+        let words: Vec<String> = (0..400).map(|n| format!("w{n}")).collect();
+        for pattern in [
+            r"(a)\1",
+            r"(?:ab|c)+?x\d",
+            r"(?m)^a+b",
+            r"(*CRLF)a+b",
+            r"(*NO_START_OPT)a+b",
+            &words.join("|"),
+        ] {
+            let re = Regex::new(pattern).unwrap();
+            assert_eq!(re.jit(), Err(JitError::Unsupported), "{pattern}");
+            assert_eq!(re.jit_when_hot(), Err(JitError::Unsupported), "{pattern}");
+        }
+        let re = RegexBuilder::new()
+            .options(PCRE2_FIRSTLINE)
+            .build("a+b")
+            .unwrap();
         assert_eq!(re.jit_when_hot(), Err(JitError::Unsupported));
         let re = Regex::new("(*NO_JIT)a+b").unwrap();
         assert_eq!(re.jit_when_hot(), Ok(()));

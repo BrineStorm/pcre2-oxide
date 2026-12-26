@@ -5,9 +5,10 @@ match. A file can add patterns of its own, one on a line.
 
 A run fails on a difference, and also when native code itself answers less than SHARE of the
 searches of the patterns that have it. Code that leaves every search to the interpreter agrees
-with it as well. pcre2fuzz leaves out a search in a long subject that takes the interpreter more
-than the budget of work of its line, and a run fails when that happens to more than LEFT_OUT of
-the searches. The findings go to target/fuzz/jit.txt."""
+with it as well. So does a run where few patterns have native code, and it fails too. pcre2fuzz
+leaves out a search in a long subject that takes the interpreter more than the budget of work of
+its line, and a run fails when that happens to more than LEFT_OUT of the searches. The findings
+go to target/fuzz/jit.txt."""
 import argparse
 import concurrent.futures
 import os
@@ -27,6 +28,8 @@ HANG = 300
 # A search of many tries that each pass over the subject many times would take minutes. Most lines
 # get the low budget, which keeps a batch short.
 WORK = [500_000] * 3 + [4_000_000]
+# The least share of the patterns that have native code.
+LEAST_NATIVE = 0.4
 # The share of the searches that may be left out as over the budget.
 LEFT_OUT = 0.005
 FINDINGS = pathlib.Path(__file__).resolve().parent.parent / "target" / "fuzz" / "jit.txt"
@@ -35,7 +38,9 @@ FINDINGS = pathlib.Path(__file__).resolve().parent.parent / "target" / "fuzz" / 
 UTF, MATCH_INVALID_UTF, NO_UTF_CHECK = 0x00080000, 0x04000000, 0x40000000
 # ENDANCHORED, DOLLAR_ENDONLY, UNGREEDY and NO_AUTO_POSSESS.
 MORE_OPTIONS = [0x20000000, 0x00000010, 0x00040000, 0x00004000]
-NEWLINES = ["(*CR)", "(*LF)", "(*CRLF)", "(*ANYCRLF)", "(*NUL)"]
+NEWLINES = ["(*CR)", "(*LF)", "(*NUL)"] * 4 + ["(*CRLF)", "(*ANYCRLF)"]
+# These options leave a pattern without native code, so few cases keep them.
+INTERPRETED = needle_fuzz.NO_START_OPTIMIZE | needle_fuzz.FIRSTLINE
 # The parts of the native patterns in UTF.
 UTF_ATOMS = [a for a in fuzz.NATIVE_ATOMS if a != "\\x{e9}"] + [
     "\u00e9", "\u20ac", "b\u00e9", "\U0001f600", "\\p{L}", "\\P{L}", "\\p{Lu}", "\\p{Greek}", "\\h", "\\H", "\\v",
@@ -95,6 +100,8 @@ def has_a_result(subject, start, options):
 def series(rng, own):
     """A line for pcre2fuzz with a pattern and its searches."""
     pattern, options, searches, (match_limit, depth_limit) = needle_fuzz.make_case(rng)
+    if rng.random() < 0.8:
+        options &= ~INTERPRETED
     kind = rng.random()
     if own and kind < 0.3:
         pattern = rng.choice(own)
@@ -213,7 +220,10 @@ def main():
     many = total["left out"] > LEFT_OUT * (total["searches"] + total["left out"])
     if many:
         print(f"more than {LEFT_OUT:.1%} of the searches are left out as over the budget of work")
-    sys.exit(1 if found or few or many else 0)
+    rare = total["native"] < LEAST_NATIVE * total["compiled"]
+    if rare:
+        print(f"less than {LEAST_NATIVE:.0%} of the patterns have native code")
+    sys.exit(1 if found or few or many or rare else 0)
 
 
 if __name__ == "__main__":

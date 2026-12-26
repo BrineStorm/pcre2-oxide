@@ -1,13 +1,13 @@
 //! The hook for native code that runs a try of a match.
 //!
 //! A crate with a code generator turns the `Program` of a pattern into
-//! native code and gives it to the pattern as a `Native`. `pcre2_match()`
-//! then runs the tries with it, in place of `match()` of pcre2_match.c. The
-//! native code goes on by itself from one start position to the next where
-//! only the first code unit can rule a start out. The other optimizations of
-//! the start and the vector of offsets stay here. A match that the native
-//! code does not cover, such as a partial one, runs in the engine of the
-//! frames.
+//! native code and gives it to the pattern as a `Native`. The direct way
+//! of a match then runs the tries with it, in place of `match()` of
+//! pcre2_match.c. The native code goes on by itself from one start position
+//! to the next where only the first code unit can rule a start out. The
+//! other optimizations of the start and the vector of offsets stay with the
+//! direct way. A match that the direct way does not take, such as a partial
+//! one, runs in the engine of the frames.
 //!
 //! The native code keeps its backtracking points in the buffer of the
 //! frames and counts them as the frames of the original, so the match
@@ -15,14 +15,11 @@
 //! original.
 
 use super::direct::Direct;
-use super::engine::{Frames, Matcher, Results, READY_STEP};
 use super::program::{Fit, Program};
 use crate::code_unit::CodeUnit;
 use crate::compile::RealCode;
-use crate::consts::*;
 use crate::internal::TABLES_LENGTH;
 use crate::match_data::{Word, WORD_BYTES};
-use crate::memory::Block;
 
 /// The result of a try that matched.
 pub const NATIVE_MATCH: i32 = super::engine::MATCH_MATCH;
@@ -111,12 +108,6 @@ pub trait Native: Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSa
     /// leaves them unset. The counters of `at` are those of its last try.
     fn attempt(&self, at: &mut Attempt<'_>) -> i32;
 
-    /// Whether the code runs only on the direct way, where it can turn
-    /// back to the interpreter.
-    fn short_only(&self) -> bool {
-        false
-    }
-
     /// The most backtracking points that a try of the code has at once,
     /// when the code needs no stack of its own and runs by `quick()`.
     fn stackless(&self) -> Option<usize> {
@@ -144,7 +135,6 @@ pub trait Native: Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSa
 pub struct NativeCode {
     fit: Fit,
     skips_runs: bool,
-    short_only: bool,
     stackless: Option<usize>,
     stack: Option<StackNeeds>,
     /// The plan of the direct way, which the pattern gives it.
@@ -158,7 +148,6 @@ impl NativeCode {
         NativeCode {
             fit: program.fit(),
             skips_runs: program.skips_runs(),
-            short_only: native.short_only(),
             stackless: native.stackless(),
             stack: native.stack_needs(),
             direct: None,
@@ -169,12 +158,6 @@ impl NativeCode {
     /// Works out the plan of the direct way for the pattern of the code.
     pub(crate) fn plan<U: CodeUnit>(&mut self, re: RealCode<'_, U>) {
         self.direct = Direct::of(re, self.skips_runs, self.stackless, self.stack);
-    }
-
-    /// Whether the code turns back where the direct way does not run it.
-    #[inline]
-    pub(crate) fn needs_direct(&self) -> bool {
-        self.short_only
     }
 
     /// The plan of the direct way, if the matches of the pattern can take it.
@@ -200,20 +183,6 @@ impl NativeCode {
     pub(crate) fn fits<U: CodeUnit>(&self, re: &RealCode<'_, U>) -> bool {
         self.fit.fits(re)
     }
-
-    /// Whether a search skips runs that the native code does not. The
-    /// native code then tries one start at a time, so that the search can
-    /// skip.
-    #[inline]
-    pub(crate) fn skips_runs(&self) -> bool {
-        self.skips_runs
-    }
-
-    /// Whether the long way leaves the code to the interpreter.
-    #[inline]
-    pub(crate) fn short_only(&self) -> bool {
-        self.short_only
-    }
 }
 
 impl Program {
@@ -231,10 +200,6 @@ impl std::fmt::Debug for NativeCode {
             .finish_non_exhaustive()
     }
 }
-
-/// The options of a match that the native code leaves to the engine of the
-/// frames.
-pub(crate) const NOT_NATIVE: u32 = PCRE2_PARTIAL_HARD | PCRE2_PARTIAL_SOFT | PCRE2_NO_JIT;
 
 /// A try at a start position, and what the native code reports back.
 pub struct Attempt<'a> {
@@ -523,126 +488,4 @@ pub trait FrameStack {
     /// first `top` ones. Fails with the error of the heap limit or of
     /// memory.
     fn room(&mut self, depth: usize, top: usize, words: usize) -> Result<(), i32>;
-}
-
-/// The buffer of a match as the native code sees it.
-pub(crate) struct MatcherFrames<'m, 'a, U: CodeUnit, D: Frames + Results<U>> {
-    pub matcher: &'m mut Matcher<'a, U, D>,
-    pub frames: &'m mut D::Buffer,
-}
-
-impl<U: CodeUnit, D: Frames + Results<U>> FrameStack for MatcherFrames<'_, '_, U, D> {
-    fn words(&mut self) -> &mut [Word] {
-        self.frames.ready_mut()
-    }
-
-    fn grow_depth(&self) -> usize {
-        let frame_size = self.matcher.frame_words.saturating_mul(WORD_BYTES).max(1);
-        self.matcher
-            .heapframes_size
-            .div_ceil(frame_size)
-            .saturating_sub(1)
-    }
-
-    fn room(&mut self, depth: usize, top: usize, words: usize) -> Result<(), i32> {
-        if depth > 0 && depth >= self.grow_depth() {
-            let n = depth.saturating_mul(self.matcher.frame_words);
-            self.matcher.grow_with(self.frames, n, top)?;
-        }
-        // The points of a depth take no more room than the frames of the
-        // original, so the size of the buffer always has it.
-        let need = top.saturating_add(words);
-        self.frames.extend(need.saturating_add(READY_STEP));
-        if self.frames.ready().len() < need {
-            return Err(PCRE2_ERROR_INTERNAL);
-        }
-        Ok(())
-    }
-}
-
-impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
-    /// A try at `start_match` with native code, in place of `run()`, and
-    /// tries at the starts after it up to `last_start`. `start_match` gets
-    /// the start of the last one. The captures in the first `ovec_len`
-    /// words of the buffer are unset.
-    pub(crate) fn run_native(
-        &mut self,
-        native: &NativeCode,
-        frames: &mut D::Buffer,
-        start_match: &mut usize,
-        last_start: usize,
-    ) -> i32 {
-        let first_start = *start_match;
-        let (re, subject) = (self.re, self.subject);
-        let end = self.mb.end_subject;
-        let Some(subject) = U::as_bytes(subject).and_then(|s| s.get(..end)) else {
-            return PCRE2_ERROR_INTERNAL;
-        };
-        let mb = &self.mb;
-        let nl = mb.newline;
-        let mut at = Attempt {
-            subject,
-            true_end: mb.true_end_subject,
-            start: first_start,
-            last_start,
-            start_offset: mb.start_offset,
-            moptions: mb.moptions,
-            poptions: mb.poptions,
-            tables: re.tables,
-            nltype: nl.nltype,
-            nllen: nl.nllen,
-            nl: nl.nl,
-            match_limit: mb.match_limit,
-            depth_limit: mb.match_limit_depth,
-            calls: mb.match_call_count,
-            last_used: mb.last_used_ptr,
-            start_used: mb.start_used_ptr,
-            end: first_start,
-            otop: 0,
-            base: self.ovec_len,
-            frames: &mut MatcherFrames {
-                matcher: self,
-                frames,
-            },
-        };
-        let rc = native.native.attempt(&mut at);
-        let (calls, last_used, start_used, eptr, otop) =
-            (at.calls, at.last_used, at.start_used, at.end, at.otop);
-        let start = at.start;
-        if start < first_start || start > last_start {
-            return PCRE2_ERROR_INTERNAL;
-        }
-        *start_match = start;
-        let mb = &mut self.mb;
-        mb.match_call_count = calls;
-        mb.last_used_ptr = last_used;
-        mb.start_used_ptr = start_used;
-        if rc != NATIVE_MATCH {
-            return rc;
-        }
-        if eptr < start || eptr > end || otop > self.ovec_len {
-            return PCRE2_ERROR_INTERNAL;
-        }
-
-        // pcre2_match.c, OP_END, as `end()` has it.
-        mb.end_match_ptr = eptr;
-        mb.end_offset_top = otop;
-        mb.mark = None;
-        mb.last_used_ptr = last_used.max(eptr);
-        let top_bracket = usize::from(re.top_bracket);
-        let ovector = self.data.offsets();
-        let captures = frames.ready().get(..self.ovec_len).unwrap_or_default();
-        for (to, from) in ovector.iter().skip(2).zip(captures) {
-            to.set(from.whole());
-        }
-        let count = 2 * (top_bracket + 1).min(ovector.len() / 2);
-        if let [first, second, ..] = ovector {
-            first.set(start);
-            second.set(eptr);
-        }
-        for slot in ovector.iter().take(count).skip(otop + 2) {
-            slot.set(PCRE2_UNSET);
-        }
-        NATIVE_MATCH
-    }
 }

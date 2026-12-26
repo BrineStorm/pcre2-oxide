@@ -1012,18 +1012,6 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// limit, which is in KiB, `match()`. The words before the
     /// offset `n` are in use and move to the new buffer.
     fn grow(&mut self, frames: &mut D::Buffer, n: usize) -> Result<(), i32> {
-        self.grow_with(frames, n, n)
-    }
-
-    /// `grow()` for frames that take `n` words in the original, whose
-    /// words in the buffer are the first `used` ones, as the points of
-    /// native code have them.
-    pub(super) fn grow_with(
-        &mut self,
-        frames: &mut D::Buffer,
-        n: usize,
-        used: usize,
-    ) -> Result<(), i32> {
         let size = self.heapframes_size;
         let usedsize = n.saturating_mul(WORD_BYTES);
         let frame_size = self.frame_words.saturating_mul(WORD_BYTES);
@@ -1054,7 +1042,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
         if newsize.saturating_sub(usedsize) < frame_size {
             return Err(PCRE2_ERROR_HEAPLIMIT);
         }
-        if !self.data.grow(frames, newsize, used) {
+        if !self.data.grow(frames, newsize, n) {
             return Err(PCRE2_ERROR_NOMEMORY);
         }
         self.heapframes_size = newsize;

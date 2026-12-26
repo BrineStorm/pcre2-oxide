@@ -568,29 +568,11 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         Some(prepared) => (prepared.first_look, prepared.one_branch),
         None => first_look(re.code),
     };
-    // Native code runs each try where it covers the pattern and the
-    // match. It keeps the captures at the start of the buffer. It counts
-    // neither the budget of work nor the failures, and never calls the
-    // function that stops a match, so such a match stays on the
-    // interpreter. So does a match that the code of the second scheme
-    // turned back on the direct way.
+    // A match that counts neither the budget of work nor the failures and
+    // never calls the function that stops a match.
     let plain = settings.work_limit == u64::MAX
         && settings.interrupt.is_none()
         && settings.failure_memory.kibibytes == 0;
-    let native = match code.native().or(prepared.and_then(|p| p.native)) {
-        Some(native)
-            if plain
-                && partial == 0
-                && options & native::NOT_NATIVE == 0
-                && !native.short_only()
-                // The direct way alone checks what the code needs in UTF.
-                && !utf
-                && native.fits(&re) =>
-        {
-            Some(native)
-        }
-        _ => None,
-    };
 
     // The captures of the first frame are unset, which the frames after
     // it start with. A first frame that runs the one branch of the pattern
@@ -599,7 +581,6 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         .extend(READY_STEP.max(frame_words))
         .get_mut(..frame_words)
     {
-        Some(first) if native.is_some() => unset_captures(&mut first[..ovec_len]),
         Some(_) if one_branch => {}
         Some(first) => unset_captures(&mut first[HEADER_WORDS..]),
         None => {
@@ -692,11 +673,6 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         Some(prepared) => prepared.units,
         None => StartUnits::of(re, utf, ucp),
     };
-    // Native code tries its branches faster than a look rules them out. The
-    // look still pays where a first code unit brings the search here.
-    if native.is_some() && units.first.is_none() {
-        matcher.first_look = FirstLook::No;
-    }
     let mut req_cu_ptr = None;
     let mut advance = Advance::new(&re);
     let mut seek = Seek::new(code.needle(), start_match, !plain, re.code.len());
@@ -765,8 +741,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
                     let from = start_match;
                     // A search that ends before the subject does not look
                     // through all of it.
-                    let uses_text = native.is_none()
-                        && stream.is_none()
+                    let uses_text = stream.is_none()
                         && !firstline
                         && settings.offset_limit == PCRE2_UNSET
                         && (!anchored || end_subject - from <= needle::MOST_ANCHORED);
@@ -806,26 +781,9 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             }
 
             let start = matcher.fails_at_once(start_match);
-            // A try that fails at its first opcodes is counted there,
-            // whichever code would run it.
-            rc = match (start.result(), native) {
-                (Some(rc), _) => rc,
-                (None, Some(native)) => {
-                    let single = anchored
-                        || native.skips_runs()
-                        || firstline
-                        || re.flags & PCRE2_HASCRORLF == 0 && matcher.mb.newline.may_be_crlf()
-                        || options & PCRE2_NOTEMPTY_ATSTART != 0 && start_match == start_offset;
-                    let last = if single {
-                        start_match
-                    } else {
-                        units
-                            .same_until(&at, start_match, req_cu_ptr)
-                            .min(bumpalong_limit)
-                    };
-                    matcher.run_native(native, &mut frames, &mut start_match, last)
-                }
-                (None, None) => matcher.run(&mut frames, start_match, start),
+            rc = match start.result() {
+                Some(rc) => rc,
+                None => matcher.run(&mut frames, start_match, start),
             };
 
             let mb = &mut matcher.mb;

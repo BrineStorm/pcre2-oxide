@@ -396,8 +396,8 @@ impl<U: CodeUnit, M: Memory> Code<U, M> {
             return false;
         }
         native.plan(re);
-        // Code that runs only on the direct way would never run.
-        if native.needs_direct() && native.direct().is_none() {
+        // Native code runs only on the direct way.
+        if native.direct().is_none() {
             return false;
         }
         self.native.set(native).is_ok()

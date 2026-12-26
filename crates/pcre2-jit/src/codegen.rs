@@ -60,21 +60,38 @@ pub(crate) fn assemble(isa: &OwnedTargetIsa, func: Function) -> Result<ExecMemor
     ExecMemory::new(&bytes).ok_or(JitError::Memory)
 }
 
-/// The native code of `program`, made from `re`. A program with an
-/// instruction that the emitter does not cover stays on the interpreter.
-#[allow(unsafe_code)]
-pub(crate) fn compile(re: RealCode<'_, u8>, program: &Program) -> Result<NativeCode, JitError> {
-    let isa = isa().ok_or(JitError::Unsupported)?;
+/// The function of `program` before Cranelift compiles it. A program that
+/// the emitter does not cover stays on the interpreter.
+fn emitted(
+    isa: &OwnedTargetIsa,
+    re: RealCode<'_, u8>,
+    program: &Program,
+) -> Result<Emitted, JitError> {
     let convention = u32::from(re.header.newline_convention);
     let newline = Newline::of_convention(convention).ok_or(JitError::Unsupported)?;
-    let tables = &re.tables[..];
     // The code runs only on the direct way, where it can turn back to the
     // interpreter.
     if !program.takes_direct_way(re) {
         return Err(JitError::Unsupported);
     }
-    let Emitted { func, map, needs } =
-        emit::function(isa, program, newline, tables).ok_or(JitError::Unsupported)?;
+    let make = || emit::function(isa, program, newline, &re.tables[..]);
+    panic::catch_unwind(AssertUnwindSafe(make))
+        .map_err(|_| JitError::Codegen("the emitter panicked".into()))?
+        .ok_or(JitError::Unsupported)
+}
+
+/// Whether `compile()` has code for `program`, found out without the work
+/// of Cranelift.
+pub(crate) fn check(re: RealCode<'_, u8>, program: &Program) -> Result<(), JitError> {
+    let isa = isa().ok_or(JitError::Unsupported)?;
+    emitted(isa, re, program).map(drop)
+}
+
+/// The native code of `program`, made from `re`.
+#[allow(unsafe_code)]
+pub(crate) fn compile(re: RealCode<'_, u8>, program: &Program) -> Result<NativeCode, JitError> {
+    let isa = isa().ok_or(JitError::Unsupported)?;
+    let Emitted { func, map, needs } = emitted(isa, re, program)?;
     let mem = assemble(isa, func)?;
     let mut maps = program.classes().to_vec();
     if let FirstUnits::Map(map) = program.first() {
@@ -82,10 +99,8 @@ pub(crate) fn compile(re: RealCode<'_, u8>, program: &Program) -> Result<NativeC
     } else if let Some(map) = map {
         maps.push(map);
     }
-    maps.extend_from_slice(program.runs().0);
-    // SAFETY: the emitter made the code from `program`. Its classes, the
-    // map of the first code units and those of the runs after them are the
-    // maps of the code.
+    // SAFETY: the emitter made the code from `program`. Its classes and the
+    // map of the first code units after them are the maps of the code.
     let native = unsafe { JitCode::new(mem, maps.into(), needs) };
     Ok(NativeCode::new(program, Box::new(native)))
 }

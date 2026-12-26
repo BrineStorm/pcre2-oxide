@@ -2,7 +2,8 @@
 //! and the libFuzzer target `jit` run it on their cases.
 
 use pcre2_oxide::raw::{
-    match_pattern, Code, MatchContext, MatchData, PCRE2_ERROR_WORKLIMIT, PCRE2_NO_JIT,
+    match_pattern, substitute, Code, MatchContext, MatchData, PCRE2_ERROR_WORKLIMIT, PCRE2_NO_JIT,
+    PCRE2_SUBSTITUTE_GLOBAL, PCRE2_SUBSTITUTE_OVERFLOW_LENGTH,
 };
 
 use crate::guard::Guard;
@@ -124,7 +125,44 @@ pub fn compare(
             ));
         }
     }
+    // A global substitution goes on from each match, also from an empty one.
+    let mut context = MatchContext::default();
+    context.set_match_limit(1_000);
+    context.set_heap_limit(HEAP_LIMIT);
+    let placed = subjects.place(subject, true);
+    let [native, interpreter] =
+        [0, PCRE2_NO_JIT].map(|more| replaced(code, placed, options | more, &context));
+    if native != interpreter {
+        return Err(format!(
+            "substitution, native {native:?}, interpreter {interpreter:?}"
+        ));
+    }
     Ok(true)
+}
+
+/// The result of a global substitution, its length and its text.
+fn replaced(
+    code: &Code,
+    subject: &[u8],
+    options: u32,
+    context: &MatchContext,
+) -> (i32, usize, Vec<u8>) {
+    let options = options | PCRE2_SUBSTITUTE_GLOBAL | PCRE2_SUBSTITUTE_OVERFLOW_LENGTH;
+    let mut buffer = vec![0; 4 * subject.len() + 64];
+    let mut length = buffer.len();
+    let rc = substitute(
+        code,
+        subject,
+        0,
+        options,
+        None,
+        Some(context),
+        b"<$0>",
+        &mut buffer,
+        &mut length,
+    );
+    buffer.truncate(if rc < 0 { 0 } else { length });
+    (rc, length, buffer)
 }
 
 /// A search of a series, with the options of its match.
@@ -144,6 +182,10 @@ pub struct Search {
 /// look for the text of the pattern before its first try, so `plain` uses
 /// that look and what it keeps for the next search in short subjects only.
 /// `code` uses both in every subject.
+///
+/// One series in four also runs with a copy of `code` that gets its native
+/// code in the middle, when its searches have looked at enough text. Some
+/// searches have a block with fewer pairs than the pattern may set.
 ///
 /// Returns the count of the searches that native code answered by itself
 /// and the count of the ones left out, nothing for a pattern without native
@@ -168,7 +210,13 @@ pub fn compare_series(
     context.set_heap_limit(HEAP_LIMIT);
     let mut budget = context.clone();
     budget.set_work_limit(work);
-    let mut data = [MatchData::from_pattern(code), MatchData::from_pattern(code)];
+    let mut full = [(); 3].map(|()| MatchData::from_pattern(code));
+    let mut short = [(); 3].map(|()| MatchData::new(1));
+    let mut random = Random(seed(&[searches.first().map_or(b"", |s| &s.subject)]));
+    let hot = random.next().is_multiple_of(4).then(|| code.clone());
+    if let Some(Err(error)) = hot.as_ref().map(JitExt::jit_when_hot) {
+        return Err(format!("no promise of native code: {error}"));
+    }
     let (mut answered, mut left_out) = (0, 0);
     for (number, search) in searches.iter().enumerate() {
         let (start, options) = (search.start, search.options);
@@ -177,6 +225,10 @@ pub fn compare_series(
             &budget
         } else {
             &context
+        };
+        let data = match random.next() % 8 {
+            0 => &mut short,
+            _ => &mut full,
         };
         let (wanted, all) = outcome(plain, placed, start, options, limited, &mut data[1]);
         if wanted == PCRE2_ERROR_WORKLIMIT.to_string() {
@@ -191,6 +243,15 @@ pub fn compare_series(
                 "search {number}, start {start}, options {options:#x}, limits {limits:?}, \
                  native {native} used {used:?}, interpreter {wanted} used {all:?}"
             ));
+        }
+        if let Some(hot) = &hot {
+            let (late, used) = outcome(hot, placed, start, options, &context, &mut data[2]);
+            if late != wanted || !crate::within(used, all) {
+                return Err(format!(
+                    "search {number}, start {start}, options {options:#x}, limits {limits:?}, \
+                     hot {late} used {used:?}, interpreter {wanted} used {all:?}"
+                ));
+            }
         }
     }
     Ok(Some((answered, left_out)))
@@ -207,8 +268,11 @@ fn outcome(
 ) -> (String, (usize, usize)) {
     let rc = match_pattern(code, subject, start, options, data, Some(context));
     let used = (data.leftchar(), data.rightchar());
-    let Ok(pairs @ 1..) = usize::try_from(rc) else {
-        return (rc.to_string(), (0, 0));
+    // A block that is too short for the captures has all of its pairs.
+    let pairs = match usize::try_from(rc) {
+        Ok(0) => data.ovector_count() as usize,
+        Ok(pairs) => pairs,
+        Err(_) => return (rc.to_string(), (0, 0)),
     };
     let ovector = data.ovector();
     let start = data.startchar();

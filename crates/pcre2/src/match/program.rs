@@ -236,10 +236,6 @@ pub struct Program {
     /// which the native code does not do when it tries the starts by
     /// itself.
     skips_runs: bool,
-    /// The maps of the items whose runs the native code skips after a
-    /// failed try, and whether a start right after a run fails as well.
-    runs: Vec<[u8; 32]>,
-    run_single: bool,
 }
 
 /// What a program takes from its pattern, which the pattern must still
@@ -334,11 +330,6 @@ impl Program {
             target(reader::group_end(code, pos)? + 1 + U::LINK_SIZE)
         };
 
-        // The native code skips runs of bytes alone.
-        let runs = match utf {
-            true => Ok((Vec::new(), false)),
-            false => super::leads::native_runs(re),
-        };
         let units = StartUnits::of(*re, utf, ucp);
         let optimized = re.optimization_flags & PCRE2_OPTIM_START_OPTIMIZE != 0;
         let mut prog = Program {
@@ -353,13 +344,8 @@ impl Program {
             utf,
             asks_edges: false,
             fit,
-            skips_runs: runs.is_err(),
-            runs: Vec::new(),
-            run_single: false,
+            skips_runs: !utf && super::leads::skips_property(re),
         };
-        if let Ok((maps, single)) = runs {
-            (prog.runs, prog.run_single) = (maps, single);
-        }
         for &(p, byte) in &starts {
             let op = reader::op(code, p);
             let inst = match op {
@@ -562,12 +548,6 @@ impl Program {
     /// native code does not skip.
     pub(crate) fn skips_runs(&self) -> bool {
         self.skips_runs
-    }
-
-    /// The maps of the items whose runs a search skips after a failed try
-    /// at their start, and whether a start right after a run fails too.
-    pub fn runs(&self) -> (&[[u8; 32]], bool) {
-        (&self.runs, self.run_single)
     }
 }
 

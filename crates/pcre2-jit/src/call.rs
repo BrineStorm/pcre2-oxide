@@ -279,10 +279,6 @@ fn bits(moptions: u32, poptions: u32, at_offset: bool) -> u64 {
 }
 
 impl Native for JitCode {
-    fn short_only(&self) -> bool {
-        true
-    }
-
     fn stackless(&self) -> Option<usize> {
         self.needs.stackless.then_some(self.needs.depth)
     }

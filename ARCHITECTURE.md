@@ -81,8 +81,9 @@ The crate pcre2-oxide-jit turns a compiled pattern into machine code with Cranel
 original uses sljit. The core makes a program of the opcodes, and the code generator emits one
 function from it. A match runs each try in that function and keeps the start positions, the
 limits and the vector of offsets of the interpreter, so it returns the same results. A pattern
-or a match that the code does not cover runs in the interpreter, such as a back reference, UTF
-or a partial match.
+or a match that the code does not cover runs in the interpreter, such as a back reference, a
+lazy group or a partial match. So does a search in UTF that comes to a character whose
+properties the code does not know.
 
 | Part | File |
 |---|---|

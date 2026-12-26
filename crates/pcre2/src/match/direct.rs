@@ -4,9 +4,9 @@
 //! match block and the state of the engine of the frames. What it takes
 //! from the pattern is worked out once, when the pattern gets its native
 //! code. Any other match, and one whose buffer of frames must grow, takes
-//! the full way of `run_match()` from its beginning, which gives each
-//! answer of the original. The direct way gives the same answers as that
-//! way does with native code, only sooner.
+//! the full way of `run_match()` from its beginning. That way runs the
+//! interpreter and gives each answer of the original, and the direct way
+//! gives the same answers sooner.
 
 use super::engine::{Frames, Results, MATCH_MATCH, MATCH_NOMATCH, READY_STEP, START_FRAMES_SIZE};
 use super::frame::{unset_captures, HEADER_WORDS};
@@ -224,8 +224,8 @@ impl<B: Block<Word>> FrameStack for Stack<'_, B> {
         if depth > 0 && depth >= self.grow_depth {
             return Err(GROW);
         }
-        // As in `MatcherFrames::room()`, the size of the buffer has room
-        // for the points below the depth of growth.
+        // The size of the buffer has room for the points below the depth
+        // of growth.
         let need = top.saturating_add(words);
         self.frames.extend(need.saturating_add(READY_STEP));
         if self.frames.ready().len() < need {
@@ -494,7 +494,7 @@ impl<'s, U: CodeUnit> Search<'s, '_, U> {
                 outcome.rc = PCRE2_ERROR_INTERNAL;
                 return outcome;
             }
-            // `run_native()` and the end of `run_match()`.
+            // The end of `run_match()`.
             let [first, second, pairs @ ..] = data.offsets() else {
                 outcome.rc = PCRE2_ERROR_INTERNAL;
                 return outcome;
