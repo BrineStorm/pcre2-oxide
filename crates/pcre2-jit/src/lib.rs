@@ -395,7 +395,7 @@ mod tests {
 
     #[test]
     fn a_large_pattern_waits_for_more_text() {
-        let words: Vec<String> = (0..40).map(|n| format!("w{n}x\\d+")).collect();
+        let words: Vec<String> = (0..8).map(|n| format!("w{n}x\\d+")).collect();
         let re = Regex::new(&words.join("|")).unwrap();
         let insts = Program::build(&re.code().real_code())
             .unwrap()

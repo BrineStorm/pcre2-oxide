@@ -1,4 +1,4 @@
-//! The second scheme of backtracking. A failed test jumps straight
+//! The function of the tries of a match. A failed test jumps straight
 //! to the place that goes on, the state of a repeat lives in variables and
 //! only repeated groups use the stack. The code counts at least as many
 //! frames as the interpreter and turns back when a limit or the room ends.
@@ -19,10 +19,10 @@ use pcre2_oxide::raw::internal::{
     LCC_OFFSET, NATIVE_MATCH, NATIVE_NOMATCH, NONE, OP_KET, OP_KETRMAX, UNLIMITED,
 };
 
-use super::{Emitter, Entry, Newline, Place, Vars, NEAR_STARTS};
-use crate::call::{off, Needs, BAIL, CALL_BYTES, F_EMPTY_FAILS, F_END_ANCHORED, ROOM};
+use super::{Emitter, Entry, Newline};
+use crate::call::{off, Needs, BAIL, F_EMPTY_FAILS, F_END_ANCHORED, ROOM};
 
-/// The longest program that the second scheme takes.
+/// The longest program that gets native code.
 const MOST_INSTS: usize = 80;
 
 /// The variables of the state of constructs that stay in registers. The
@@ -32,9 +32,15 @@ const IN_REGISTERS: usize = 6;
 /// The starts that the wide search looks at one by one first.
 const NEAR: i64 = 4;
 
+/// The starts that the native code looks at for a pattern with one first
+/// code unit before it leaves the search to Rust, which finds a rare code
+/// unit faster.
+const NEAR_STARTS: i64 = 32;
+
 type Set = [bool; 256];
 
-pub(crate) struct Second {
+/// The function of a pattern with what its caller has to know.
+pub(crate) struct Emitted {
     pub func: Function,
     /// The map of the first code units that the emitter found, after those
     /// of the classes.
@@ -42,7 +48,7 @@ pub(crate) struct Second {
     pub needs: Needs,
 }
 
-struct Two<'p, 'f> {
+struct Tries<'p, 'f> {
     em: Emitter<'p, 'f>,
     tables: &'p [u8],
     /// The ket of the bracket at an index.
@@ -97,12 +103,14 @@ struct Two<'p, 'f> {
     iteration: (usize, usize),
 }
 
-pub(crate) fn second(
+/// The function of the tries of `prog`, or `None` when the emitter does not
+/// cover it.
+pub(crate) fn function(
     isa: &OwnedTargetIsa,
     prog: &Program,
     newline: Newline,
     tables: &[u8],
-) -> Option<Second> {
+) -> Option<Emitted> {
     let insts = prog.insts();
     if insts.len() > MOST_INSTS || insts.len() < 3 || isa.pointer_type() != I64 {
         return None;
@@ -132,10 +140,9 @@ pub(crate) fn second(
     let mut sig = Signature::new(isa.default_call_conv());
     sig.params.push(AbiParam::new(I64));
     sig.returns.push(AbiParam::new(I32));
-    let mut func = Function::with_name_signature(UserFuncName::default(), sig.clone());
+    let mut func = Function::with_name_signature(UserFuncName::default(), sig);
     let mut fctx = FunctionBuilderContext::new();
     let mut b = FunctionBuilder::new(&mut func, &mut fctx);
-    let unused = b.import_signature(sig);
     let entry = b.create_block();
     b.append_block_params_for_function_params(entry);
     b.switch_to_block(entry);
@@ -149,9 +156,6 @@ pub(crate) fn second(
         start_offset: load(off::START_OFFSET),
         tables: load(off::TABLES),
         classes: load(off::CLASSES),
-        base: load(off::BASE),
-        match_limit: load(off::MATCH_LIMIT),
-        depth_limit: load(off::DEPTH_LIMIT),
         flags: load(off::FLAGS),
     };
     let buf = load(off::BUF);
@@ -173,42 +177,15 @@ pub(crate) fn second(
     let bail = b.create_block();
     let room = b.create_block();
     let matched = b.create_block();
-    let v = Vars {
-        start: Place::Var(start),
-        eptr: Place::Var(eptr),
-        top: Place::Ctx(off::BASE),
-        depth: Place::Ctx(off::DEPTH),
-        calls: Place::Ctx(off::CALLS),
-        last_used: Place::Ctx(off::LAST_USED),
-        start_used: Place::Ctx(off::START_USED),
-        otop: Place::Ctx(off::OTOP),
-        group: Place::Ctx(off::GROUP),
-        buf: Place::Ctx(off::BUF),
-        cap: Place::Ctx(off::CAP),
-        hot_limit: Place::Ctx(off::HOT_LIMIT),
-        rec_eptr: Place::Ctx(off::REC_EPTR),
-        rec_aux: Place::Ctx(off::REC_AUX),
-        rec_group: Place::Ctx(off::REC_GROUP),
-    };
     let em = Emitter {
         b,
         prog,
         newline,
-        v,
+        eptr,
         e,
-        blocks: Vec::new(),
         fail: bail,
-        back: bail,
-        exit: bail,
-        resumes: Vec::new(),
-        numbers: HashMap::new(),
-        room: unused,
-        backoffs: HashMap::new(),
-        outer_blocks: HashMap::new(),
-        outer_pending: Vec::new(),
-        reach: 0,
     };
-    let mut two = Two {
+    let mut tries = Tries {
         em,
         tables,
         kets,
@@ -242,29 +219,28 @@ pub(crate) fn second(
         low: 0,
         iteration: (0, 1),
     };
-    two.leads = two.find_leads().unwrap_or_default();
-    two.set(start, first);
-    two.set(req, known);
-    two.set(sp, stack);
-    two.tries()?;
+    tries.leads = tries.find_leads().unwrap_or_default();
+    tries.set(start, first);
+    tries.set(req, known);
+    tries.set(sp, stack);
+    tries.tries()?;
     // The starts that the code passes would take these frames at most.
-    let spare = if two.leads.is_empty() && !two.passes {
+    let spare = if tries.leads.is_empty() && !tries.passes {
         0
     } else {
         insts.len() as u32 + 2
     };
-    let map = two.map;
+    let map = tries.map;
     let needs = Needs {
         spare,
         reserve,
-        depth: two.most,
-        iteration: two.iteration,
-        stackless: !two.pushed && !two.room_used && two.em.reach <= CALL_BYTES,
-        call_only: two.em.reach <= CALL_BYTES,
+        depth: tries.most,
+        iteration: tries.iteration,
+        stackless: !tries.pushed && !tries.room_used,
     };
-    two.em.b.seal_all_blocks();
-    two.em.b.finalize(isa.frontend_config());
-    Some(Second { func, map, needs })
+    tries.em.b.seal_all_blocks();
+    tries.em.b.finalize(isa.frontend_config());
+    Some(Emitted { func, map, needs })
 }
 
 /// The code units that a character of UTF-8 can start with.
@@ -290,7 +266,7 @@ fn ranges(set: &Set) -> Vec<(u8, u8)> {
     list
 }
 
-impl<'p> Two<'p, '_> {
+impl<'p> Tries<'p, '_> {
     fn insts(&self) -> &'p [Inst] {
         let prog: &'p Program = self.em.prog;
         prog.insts()
@@ -1777,7 +1753,7 @@ impl<'p> Two<'p, '_> {
                 &branches, counts_all, cap, pops, choice, captures, zero, fail,
             )?
         } else {
-            // Lazy groups stay on the first scheme.
+            // Lazy groups stay on the interpreter.
             return None;
         };
         Some((back, ket + 1))
@@ -1869,16 +1845,16 @@ impl<'p> Two<'p, '_> {
             return fail;
         }
         let back = self.block();
-        self.aside(back, |two| {
+        self.aside(back, |tries| {
             let [s, e] = if keep {
-                two.pop::<2>()
+                tries.pop::<2>()
             } else {
-                let none = two.em.int(-1);
+                let none = tries.em.int(-1);
                 [none, none]
             };
-            two.store(s, buf, at);
-            two.store(e, buf, at + 8);
-            two.jump(fail);
+            tries.store(s, buf, at);
+            tries.store(e, buf, at + 8);
+            tries.jump(fail);
         });
         back
     }
@@ -1898,10 +1874,10 @@ impl<'p> Two<'p, '_> {
             let old = self.get(gstart);
             self.push(&[old]);
             let undo = self.block();
-            self.aside(undo, |two| {
-                let [old] = two.pop::<1>();
-                two.set(gstart, old);
-                two.jump(fail);
+            self.aside(undo, |tries| {
+                let [old] = tries.pop::<1>();
+                tries.set(gstart, old);
+                tries.jump(fail);
             });
             undo
         } else {

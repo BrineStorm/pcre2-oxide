@@ -89,7 +89,7 @@ or a partial match.
 | The hook for native code and the short call | crates/pcre2/src/match/native.rs, direct.rs, direct/lean.rs |
 | The program of a pattern | crates/pcre2/src/match/program.rs |
 | Code for each group of opcodes | crates/pcre2-jit/src/emit/ |
-| Backtracking in the code | crates/pcre2-jit/src/emit/two.rs |
+| Backtracking in the code | crates/pcre2-jit/src/emit/tries.rs |
 | The call into the code, executable memory | crates/pcre2-jit/src/call.rs, exec.rs |
 
 `jit()` compiles at once, as pcre2_jit_compile() does. `jit_when_hot()` waits until the

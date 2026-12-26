@@ -35,6 +35,23 @@ fn try_code(pattern: &[u8], options: u32, newline: u32) -> Option<Code> {
     }
 }
 
+/// Groups that take as few turns as they can. Only the interpreter runs
+/// them.
+const INTERPRETED: &[&str] = &["(a|b)+?c", "(?:ab)??c", "(a|)+?b", "((a)|(b))*?c"];
+
+/// The pattern with native code, or `None` when it must have none. Fails
+/// when a pattern has native code without need or misses it.
+fn some_code(pattern: &str, options: u32, newline: u32) -> Option<Code> {
+    let crlf = pattern.contains(['\r', '\n']) || pattern.contains(r"\r") || pattern.contains(r"\n");
+    let interpreted = INTERPRETED.contains(&pattern)
+        || options & (PCRE2_FIRSTLINE | PCRE2_NO_START_OPTIMIZE) != 0
+        || (3..=5).contains(&newline) && !crlf;
+    let code = try_code(pattern.as_bytes(), options, newline);
+    let what = format!("{pattern:?} nl {newline} opt {options:#x}");
+    assert_eq!(code.is_none(), interpreted, "{what}");
+    code
+}
+
 /// The return code and the ovector of a match, and the text that the
 /// match looked at, as `allusedtext` of pcre2test shows it.
 fn run(
@@ -202,6 +219,12 @@ const PATTERNS: &[&str] = &[
     "(a|)+?b",
     "((a)|(b))*?c",
     "(?:(a)|b){2,3}",
+    r"ab\r?$",
+    r"^(?:\n|b)",
+    r"a.b|\r\n",
+    r".+\n?",
+    r"[^x]+$|\r",
+    r"(a|b)+\Z|\n",
 ];
 
 #[test]
@@ -213,14 +236,15 @@ fn characters_repeats_and_anchors_match_as_in_the_interpreter() {
             PCRE2_DOLLAR_ENDONLY,
             PCRE2_CASELESS,
             PCRE2_ENDANCHORED,
-            PCRE2_NO_START_OPTIMIZE,
             PCRE2_NO_AUTO_POSSESS,
         ] {
             // Some patterns match none of the subjects, so the code of
             // each of them need not run.
             ran(&format!("nl {newline} opt {options:#x}"), || {
                 for &pattern in PATTERNS {
-                    let code = code(pattern.as_bytes(), options, newline);
+                    let Some(code) = some_code(pattern, options, newline) else {
+                        continue;
+                    };
                     let what = format!("{pattern} nl {newline} opt {options:#x}");
                     for subject in SUBJECTS {
                         for offset in 0..=subject.len() {
@@ -247,29 +271,28 @@ fn the_limits_stop_the_native_code_where_they_stop_the_interpreter() {
     // The core counts a try that fails at its first characters without
     // the native code, so the subjects let the tries reach later
     // branches.
-    for subject in [&b"xxxxxxxxab"[..], b"aaaaaaaaab", b"abababac"] {
-        for pattern in [
-            "ab",
-            "ax|ab",
-            "ax|ay|ab",
-            "a|b|cd",
-            "ab|ac$",
-            "a*b",
-            "a*?b",
-            "[ab]*c",
-            "a+?c|a*b",
-            ".*c",
-            "x*a{2,5}?b",
-            "[^c]*?c",
-            "(a|b)*c",
-            "(?:a|ab)+c",
-            "(a)(b)?c",
-            "(a*)+?c",
-            "((a)|x)*b",
-        ] {
-            let options = PCRE2_NO_START_OPTIMIZE | PCRE2_NO_AUTO_POSSESS;
-            let code = code(pattern.as_bytes(), options, 2);
-            ran(pattern, || {
+    for pattern in [
+        "ab",
+        "ax|ab",
+        "ax|ay|ab",
+        "a|b|cd",
+        "ab|ac$",
+        "a*b",
+        "a*?b",
+        "[ab]*c",
+        "a+?c|a*b",
+        ".*c",
+        "x*a{2,5}?b",
+        "[^c]*?c",
+        "(a|b)*c",
+        "(?:a|ab)+c",
+        "(a)(b)?c",
+        "(a*)+c",
+        "((a)|x)*b",
+    ] {
+        let code = code(pattern.as_bytes(), PCRE2_NO_AUTO_POSSESS, 2);
+        ran(pattern, || {
+            for subject in [&b"xxxxxxxxab"[..], b"aaaaaaaaab", b"abababac"] {
                 for limit in 0..40 {
                     let mut mc = MatchContext::new();
                     mc.set_match_limit(limit);
@@ -281,8 +304,8 @@ fn the_limits_stop_the_native_code_where_they_stop_the_interpreter() {
                     mc.set_match_limit(limit);
                     same(&code, subject, 0, 0, &mc, pattern);
                 }
-            });
-        }
+            }
+        });
     }
 }
 
@@ -308,6 +331,8 @@ const LATE: &[&str] = &[
     r"[a-c]+9|\d+z",
     "[ab]*c|z",
     r"[a-c]+\d|z+",
+    r"[a-c]+\r?9",
+    r"\w+\n\d",
 ];
 
 const LATE_SUBJECTS: &[&[u8]] = &[
@@ -329,8 +354,8 @@ fn stackless(code: &Code) -> bool {
     let convention = u32::from(code.real_code().header.newline_convention);
     let newline = super::Newline::of_convention(convention).unwrap();
     let tables = &code.real_code().tables[..];
-    super::second(crate::codegen::isa().unwrap(), &program, newline, tables)
-        .is_some_and(|two| two.needs.stackless)
+    super::function(crate::codegen::isa().unwrap(), &program, newline, tables)
+        .is_some_and(|code| code.needs.stackless)
 }
 
 #[test]
@@ -413,7 +438,7 @@ fn code_without_a_stack_matches_as_in_the_interpreter() {
         }
     }
     // Code that backtracks keeps the full call.
-    for pattern in ["(?:a|ab)+c", "(a*)+?c"] {
+    for pattern in ["(?:a|ab)+c", "(a*)+c"] {
         let code = code(pattern.as_bytes(), PCRE2_NO_AUTO_POSSESS, 2);
         assert!(!stackless(&code), "{pattern}");
     }
@@ -466,7 +491,6 @@ const DEEP: &[(&str, u32)] = &[
     ("(?:(a)|b)+c", 0),
     ("(?:[xz][a-z]+)+Y", PCRE2_CASELESS),
     ("(?:a|ab)+$", 0),
-    ("(?:a|ab)*?(?:b|$)", 0),
 ];
 
 #[test]
@@ -583,7 +607,9 @@ fn the_starts_after_a_failed_try_match_as_in_the_interpreter() {
             PCRE2_ANCHORED,
         ] {
             for newline in NEWLINES {
-                let code = code(pattern.as_bytes(), options, newline);
+                let Some(code) = some_code(pattern, options, newline) else {
+                    continue;
+                };
                 for subject in LATE_SUBJECTS {
                     for offset in [0, 1, 4, subject.len() - 1, subject.len()] {
                         for moptions in [
@@ -604,21 +630,16 @@ fn the_starts_after_a_failed_try_match_as_in_the_interpreter() {
 }
 
 #[test]
-fn the_offset_limit_stops_the_starts_of_the_native_code() {
-    // A match with an offset limit takes the full way, which runs only the
-    // code of the first scheme. CRLF newlines give a pattern that code.
+fn the_offset_limit_stops_the_starts_as_in_the_interpreter() {
+    // The interpreter runs a match with an offset limit.
     for pattern in LATE {
-        for options in [0, PCRE2_NO_START_OPTIMIZE] {
-            let code = code(pattern.as_bytes(), options | PCRE2_USE_OFFSET_LIMIT, 3);
-            ran(pattern, || {
-                for subject in LATE_SUBJECTS {
-                    for limit in 0..=subject.len() {
-                        let mut mc = MatchContext::new();
-                        mc.set_offset_limit(limit);
-                        same(&code, subject, 0, 0, &mc, pattern);
-                    }
-                }
-            });
+        let code = code(pattern.as_bytes(), PCRE2_USE_OFFSET_LIMIT, 2);
+        for subject in LATE_SUBJECTS {
+            for limit in 0..=subject.len() {
+                let mut mc = MatchContext::new();
+                mc.set_offset_limit(limit);
+                same(&code, subject, 0, 0, &mc, pattern);
+            }
         }
     }
 }
@@ -628,7 +649,7 @@ fn each_start_of_the_native_code_has_the_whole_limits() {
     // The last tries take the most steps, so a limit stops a late one.
     for subject in [&b"a b ab c abc abcabcabc"[..], b"a ab abcabc9 abcabcabcabc"] {
         for pattern in LATE {
-            for options in [0, PCRE2_NO_START_OPTIMIZE | PCRE2_NO_AUTO_POSSESS] {
+            for options in [0, PCRE2_NO_AUTO_POSSESS] {
                 let code = code(pattern.as_bytes(), options, 2);
                 for limit in 0..40 {
                     let mut mc = MatchContext::new();
@@ -1008,7 +1029,13 @@ fn random_patterns_match_as_in_the_interpreter() {
     let mut jitted = 0;
     for _ in 0..2000 {
         let pattern = sequence(&mut rng, 2);
-        let newline = 1 + (rng.next() % 6) as u32;
+        // Only a pattern with a CR or an LF has native code with a newline
+        // that may be a CRLF.
+        let newline = if pattern.contains(['\r', '\n']) {
+            1 + (rng.next() % 6) as u32
+        } else {
+            *rng.pick(&[1, 2, 6])
+        };
         let options = *rng.pick(&[
             0,
             PCRE2_DOLLAR_ENDONLY,
@@ -1027,8 +1054,8 @@ fn random_patterns_match_as_in_the_interpreter() {
             same(&code, &subject, offset, moptions, &mc, &what);
         }
     }
-    // Possessive groups stay on the interpreter.
-    assert!(jitted > 1500, "only {jitted} patterns have native code");
+    // Possessive and lazy groups stay on the interpreter.
+    assert!(jitted > 1200, "only {jitted} patterns have native code");
 }
 
 /// The bytes of a hex string of the corpus, where `-` is the empty
@@ -1071,11 +1098,11 @@ fn patterns_of_the_original_tests_compile_and_match_as_in_the_interpreter() {
 
 #[test]
 fn native_code_runs_with_any_newline_convention() {
-    // The direct way leaves out a pattern whose start may move past the
-    // LF of a CRLF, and the long way runs its code.
+    // A pattern whose start may move past the LF of a CRLF has no native
+    // code, and a CR or an LF in the pattern keeps the start in its place.
     let subject = [b"word ".repeat(40), b"x1".to_vec()].concat();
     for newline in NEWLINES {
-        for pattern in [r"\w+\d", r"[a-z]+\d", "x1", r"(\w)+?1"] {
+        for pattern in [r"\w+\d\r?", r"[a-z]+\d|\n", r"x1\n?", r"(\w)+1\r?"] {
             let code = code(pattern.as_bytes(), 0, newline);
             let mc = MatchContext::new();
             ran(pattern, || same(&code, &subject, 0, 0, &mc, pattern));
@@ -1085,9 +1112,8 @@ fn native_code_runs_with_any_newline_convention() {
 
 #[test]
 fn a_subject_without_the_text_of_the_pattern_runs_no_code() {
-    // The second pattern takes the long way.
-    for (pattern, newline) in [(r"\d+ms", 2), (r"\w+-ms", 5)] {
-        let code = code(pattern.as_bytes(), 0, newline);
+    for pattern in [r"\d+ms", r"\w+-ms"] {
+        let code = code(pattern.as_bytes(), 0, 2);
         let mc = MatchContext::new();
         let calls = || crate::call::probe::ENTRIES.with(|n| n.get());
         let search = |subject: &[u8]| {

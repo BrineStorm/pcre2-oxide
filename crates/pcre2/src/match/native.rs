@@ -218,8 +218,7 @@ impl NativeCode {
 
 impl Program {
     /// Whether the matches of `re`, the pattern of the program, can take
-    /// the direct way. Only there runs code that turns back to the
-    /// interpreter, the code of the second scheme.
+    /// the direct way, the only one that runs native code.
     pub fn takes_direct_way(&self, re: RealCode<'_, u8>) -> bool {
         Direct::of(re, self.skips_runs(), None, None).is_some()
     }

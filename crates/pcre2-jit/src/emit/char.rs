@@ -1,12 +1,10 @@
-//! Tests of one character, of a newline and of the edges of words, for
-//! 8-bit code without UTF.
+//! Tests of one code unit, of a newline and of the anchors.
 
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::types::{I64, I8};
 use cranelift_codegen::ir::{Block, BlockArg, InstBuilder, MemFlagsData, Value};
 use pcre2_oxide::raw::internal::{
-    Item, CTYPES_OFFSET, CTYPE_WORD, FCC_OFFSET, LCC_OFFSET, OP_CIRC, OP_DOLL, OP_EOD, OP_EODN,
-    OP_SOD, OP_SOM,
+    Item, CTYPES_OFFSET, FCC_OFFSET, LCC_OFFSET, OP_CIRC, OP_DOLL, OP_EOD, OP_EODN, OP_SOD, OP_SOM,
 };
 use pcre2_oxide::raw::{
     PCRE2_NEWLINE_ANY, PCRE2_NEWLINE_ANYCRLF, PCRE2_NEWLINE_CR, PCRE2_NEWLINE_CRLF,
@@ -47,15 +45,6 @@ impl Newline {
     }
 }
 
-/// The positions after a failed test of an item that the original has
-/// passed when it fails, which `RRETURN` notes as the last one used.
-pub(super) fn advance_one(item: Item) -> i64 {
-    i64::from(matches!(
-        item,
-        Item::Char(_) | Item::Not(_) | Item::NotI(_) | Item::Ctype(..) | Item::Class(_)
-    ))
-}
-
 impl Emitter<'_, '_> {
     /// The code unit at a position that is inside the subject.
     pub(super) fn unit(&mut self, at: Value) -> Value {
@@ -77,28 +66,6 @@ impl Emitter<'_, '_> {
         self.b
             .ins()
             .uload8(I64, MemFlagsData::trusted(), self.e.tables, at as i32)
-    }
-
-    /// `OP_CHAR` and the other tests of one character without repeat.
-    pub(super) fn one(&mut self, item: Item, next: Block) -> Option<()> {
-        let eptr = self.get(self.v.eptr);
-        let at_end = self
-            .b
-            .ins()
-            .icmp(IntCC::UnsignedGreaterThanOrEqual, eptr, self.e.len);
-        self.fail_if(at_end, eptr);
-        let unit = self.unit(eptr);
-        let ok = self.test_one(item, unit, eptr)?;
-        let fold = self.b.ins().iadd_imm_s(eptr, advance_one(item));
-        let cont = self.b.create_block();
-        self.b
-            .ins()
-            .brif(ok, cont, &[], self.fail, &[BlockArg::Value(fold)]);
-        self.b.switch_to_block(cont);
-        let eptr = self.b.ins().iadd_imm_s(eptr, 1);
-        self.set(self.v.eptr, eptr);
-        self.b.ins().jump(next, &[]);
-        Some(())
     }
 
     /// Whether `unit` at `eptr` passes the test of an item alone.
@@ -164,6 +131,23 @@ impl Emitter<'_, '_> {
                 self.in_map(usize::from(n), unit)
             }
         })
+    }
+
+    /// Whether `unit` at `eptr` passes the test of an item in a repeat.
+    /// A repeat of a caseless character takes the character and its other
+    /// case, where a single one compares lower cases, pcre2_match.c,
+    /// `OP_STARI`.
+    pub(super) fn test_rep(&mut self, item: Item, unit: Value, eptr: Value) -> Option<Value> {
+        let ok = match item {
+            Item::CharI(c) => {
+                let other = self.table_at(FCC_OFFSET + usize::from(c));
+                let same = self.b.ins().icmp_imm_u(IntCC::Equal, unit, i64::from(c));
+                let is_other = self.b.ins().icmp(IntCC::Equal, unit, other);
+                self.b.ins().bor(same, is_other)
+            }
+            _ => self.test_one(item, unit, eptr)?,
+        };
+        Some(ok)
     }
 
     /// Whether a code unit is in a bitmap of the `Ctx`.
@@ -270,7 +254,7 @@ impl Emitter<'_, '_> {
 
     /// `^`, `$`, `\A`, `\G`, `\z` and `\Z` without multiline.
     pub(super) fn anchor(&mut self, op: u8, next: Block) -> Option<()> {
-        let eptr = self.get(self.v.eptr);
+        let eptr = self.b.use_var(self.eptr);
         let ok = match op {
             OP_CIRC => {
                 let at_start = self.b.ins().icmp_imm_u(IntCC::Equal, eptr, 0);
@@ -308,63 +292,5 @@ impl Emitter<'_, '_> {
             .ins()
             .brif(ok, next, &[], self.fail, &[BlockArg::Value(eptr)]);
         Some(())
-    }
-
-    /// Whether a code unit is a character of a word.
-    fn is_word(&mut self, unit: Value) -> Value {
-        let types = self.table(CTYPES_OFFSET, unit);
-        let set = self.b.ins().band_imm_u(types, i64::from(CTYPE_WORD));
-        self.b.ins().icmp_imm_u(IntCC::NotEqual, set, 0)
-    }
-
-    /// `\b` when `boundary` is true, `\B` when it is false. Without UTF
-    /// the character before is there from the second position on.
-    pub(super) fn word_boundary(&mut self, boundary: bool, next: Block) {
-        let eptr = self.get(self.v.eptr);
-        let no = self.b.ins().iconst(I8, 0);
-
-        let (before, before_done) = (self.b.create_block(), self.b.create_block());
-        self.b.append_block_param(before_done, I8);
-        let has_before = self.b.ins().icmp_imm_u(IntCC::NotEqual, eptr, 0);
-        self.b
-            .ins()
-            .brif(has_before, before, &[], before_done, &[BlockArg::Value(no)]);
-        self.b.switch_to_block(before);
-        let last = self.b.ins().iadd_imm_s(eptr, -1);
-        let start_used = self.get(self.v.start_used);
-        let start_used = self.b.ins().umin(start_used, last);
-        self.set(self.v.start_used, start_used);
-        let unit = self.unit(last);
-        let word = self.is_word(unit);
-        self.b.ins().jump(before_done, &[BlockArg::Value(word)]);
-        self.b.switch_to_block(before_done);
-        let prev = self.b.block_params(before_done)[0];
-
-        let (here, here_done) = (self.b.create_block(), self.b.create_block());
-        self.b.append_block_param(here_done, I8);
-        let has_here = self.b.ins().icmp(IntCC::UnsignedLessThan, eptr, self.e.len);
-        self.b
-            .ins()
-            .brif(has_here, here, &[], here_done, &[BlockArg::Value(no)]);
-        self.b.switch_to_block(here);
-        let after = self.b.ins().iadd_imm_s(eptr, 1);
-        let last_used = self.get(self.v.last_used);
-        let last_used = self.b.ins().umax(last_used, after);
-        self.set(self.v.last_used, last_used);
-        let unit = self.unit(eptr);
-        let word = self.is_word(unit);
-        self.b.ins().jump(here_done, &[BlockArg::Value(word)]);
-        self.b.switch_to_block(here_done);
-        let cur = self.b.block_params(here_done)[0];
-
-        let cc = if boundary {
-            IntCC::NotEqual
-        } else {
-            IntCC::Equal
-        };
-        let ok = self.b.ins().icmp(cc, prev, cur);
-        self.b
-            .ins()
-            .brif(ok, next, &[], self.fail, &[BlockArg::Value(eptr)]);
     }
 }

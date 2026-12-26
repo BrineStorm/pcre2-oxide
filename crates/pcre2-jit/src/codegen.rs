@@ -11,7 +11,7 @@ use cranelift_codegen::Context;
 use pcre2_oxide::raw::internal::{FirstUnits, NativeCode, Program, RealCode};
 
 use crate::call::JitCode;
-use crate::emit::{self, Newline};
+use crate::emit::{self, Emitted, Newline};
 use crate::exec::ExecMemory;
 use crate::JitError;
 
@@ -68,33 +68,25 @@ pub(crate) fn compile(re: RealCode<'_, u8>, program: &Program) -> Result<NativeC
     let convention = u32::from(re.header.newline_convention);
     let newline = Newline::of_convention(convention).ok_or(JitError::Unsupported)?;
     let tables = &re.tables[..];
-    // The code of the second scheme runs only on the direct way, so a
-    // pattern whose matches never take it gets that of the first one.
-    let two = match program.takes_direct_way(re) {
-        true => emit::second(isa, program, newline, tables),
-        false => None,
-    };
-    let (func, second, own) = match two {
-        Some(two) => (two.func, Some(two.needs), two.map),
-        // The first scheme takes each byte for a character.
-        None if program.utf() => return Err(JitError::Unsupported),
-        None => {
-            let func = emit::function(isa, program, newline).ok_or(JitError::Unsupported)?;
-            (func, None, None)
-        }
-    };
+    // The code runs only on the direct way, where it can turn back to the
+    // interpreter.
+    if !program.takes_direct_way(re) {
+        return Err(JitError::Unsupported);
+    }
+    let Emitted { func, map, needs } =
+        emit::function(isa, program, newline, tables).ok_or(JitError::Unsupported)?;
     let mem = assemble(isa, func)?;
     let mut maps = program.classes().to_vec();
     if let FirstUnits::Map(map) = program.first() {
         maps.push(map);
-    } else if let Some(map) = own {
+    } else if let Some(map) = map {
         maps.push(map);
     }
     maps.extend_from_slice(program.runs().0);
     // SAFETY: the emitter made the code from `program`. Its classes, the
     // map of the first code units and those of the runs after them are the
     // maps of the code.
-    let native = unsafe { JitCode::new(mem, maps.into(), second) };
+    let native = unsafe { JitCode::new(mem, maps.into(), needs) };
     Ok(NativeCode::new(program, Box::new(native)))
 }
 
