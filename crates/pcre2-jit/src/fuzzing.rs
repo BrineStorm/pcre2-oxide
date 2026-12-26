@@ -323,7 +323,9 @@ mod tests {
     #[test]
     fn a_series_counts_the_answers_of_native_code() {
         let mut subjects = Subjects::default();
-        let searches: Vec<Search> = [&b"x12ms"[..], b"12", b"", b"a 7ms", b"ms"]
+        // The first subject seeds the series, and this one leaves it the
+        // whole heap limit.
+        let searches: Vec<Search> = [&b"12"[..], b"x12ms", b"", b"a 7ms", b"ms"]
             .iter()
             .cycle()
             .take(20)
