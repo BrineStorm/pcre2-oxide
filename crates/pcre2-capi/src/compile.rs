@@ -23,6 +23,9 @@ use crate::context::CompileContext;
 use crate::memctl::Memctl;
 use crate::strings::{units, within};
 
+/// The bytes that five pointers of the target take less than 64-bit ones.
+const UNUSED: usize = 40 - 5 * size_of::<usize>();
+
 /// `pcre2_real_code`, which the block of a compiled pattern starts with,
 /// in the layout of the original. The table of names, the lists of
 /// characters and the code follow it in the block, where the library wrote
@@ -38,7 +41,7 @@ pub struct CodeBlock<U: CodeUnit> {
     pub executable_jit: *mut c_void,
     /// The library keeps the 64-bit layout on every target, so the five
     /// pointers have the room of 64-bit ones.
-    unused: [u8; 40 - 5 * size_of::<usize>()],
+    unused: [u8; UNUSED],
     pub header: Header,
     units: PhantomData<U>,
 }
@@ -265,7 +268,7 @@ pub unsafe fn compile_pattern<U: CodeUnit>(
             memctl,
             tables,
             executable_jit: ptr::null_mut(),
-            unused: [0; _],
+            unused: [0; UNUSED],
             header,
             units: PhantomData,
         });

@@ -1018,7 +1018,7 @@ fn random_patterns_match_as_in_the_interpreter() {
             let assertion = ["^", "$", r"\b", r"\B", r"\A", r"\z", r"\Z", r"\G"].contains(&&*atom);
             pattern.push_str(&atom);
             if !assertion && rng.next().is_multiple_of(2) {
-                pattern.push_str(rng.pick(QUANTIFIERS));
+                pattern.push_str(rng.pick::<&str>(QUANTIFIERS));
             }
         }
         pattern
