@@ -988,7 +988,10 @@ impl<'p> Tries<'p, '_> {
         }
         let e = self.get(keep);
         self.set(self.eptr, e);
-        self.live = live;
+        // The frames of a positive one stay below those of what follows.
+        if negative {
+            self.live = live;
+        }
         Some(())
     }
 

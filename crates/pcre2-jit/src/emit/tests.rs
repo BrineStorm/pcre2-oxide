@@ -1419,3 +1419,28 @@ fn later_searches_of_invalid_utf_match_as_in_the_interpreter() {
         assert_eq!(replace(&native), replace(&plain), "{pattern}");
     }
 }
+
+/// The frames of a positive assertion stay below the ones after it, so the
+/// buffer grows with both.
+#[test]
+fn an_assertion_and_what_follows_grow_the_buffer_as_in_the_interpreter() {
+    for pattern in [r"(?:(?=\w)\w)+", r"(?:(?!x)\w)+", r"(?:(?<=\w)\w|\w)+"] {
+        let code = code(pattern.as_bytes(), 0, 2);
+        ran(pattern, || {
+            for half in (0..200).step_by(3) {
+                let subject = b"ab".repeat(half);
+                for heap in [0, 20, 40, u32::MAX] {
+                    let mut mc = MatchContext::new();
+                    mc.set_heap_limit(heap);
+                    let mut native = MatchData::new(1);
+                    let mut interp = MatchData::new(1);
+                    let a = match_pattern(&code, &subject, 0, 0, &mut native, Some(&mc));
+                    let b = match_pattern(&code, &subject, 0, PCRE2_NO_JIT, &mut interp, Some(&mc));
+                    let case = format!("{pattern} on {half} pairs with heap {heap}");
+                    assert_eq!(a, b, "{case}");
+                    assert_eq!(native.heapframes_size(), interp.heapframes_size(), "{case}");
+                }
+            }
+        });
+    }
+}
