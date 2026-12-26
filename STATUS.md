@@ -23,7 +23,8 @@ those of a build for Windows, and the sizes of match contexts there are those of
   functions of the caller for the same blocks as the original, which
   `tests/original_memory.txt` records.
 - `pcre2grep`, with its own decoders for `.gz` and `.bz2` files. Every part of
-  RunGrepTest.py passes.
+  RunGrepTest.py passes. On Windows it takes its arguments and the names of files in Unicode,
+  shows them in UTF-8 and opens files whose full path is longer than 260 characters.
 - The interface of the `pcre2` crate 0.2.11 in `crates/pcre2-compat` over `Regex` of the
   core, and `crates/pcre2-patch` for a `[patch.crates-io]` entry. The tests of ripgrep with
   PCRE2 pass over the patch.
@@ -127,6 +128,14 @@ those of a build for Windows, and the sizes of match contexts there are those of
 Version 0.1.5 of `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and
 `pcre2-oxide-sys-cdylib` is on crates.io, with the tag `v0.1.5` and release archives for
 Windows, Linux and macOS on GitHub. It follows PCRE2 10.50.
+
+The code of version 0.1.6 is in `main` and passes CI and `platforms.yml`. It adds the crate
+`pcre2-oxide-jit`, faster searches for a text that every match has, and fixes. It
+waits for a day of fuzzing without a new finding.
+
+The branch `next` has drafts for the version after it. There native code also matches
+all characters in UTF, back references, and lookarounds with groups and alternatives.
+Multiline anchors, `\R`, atomic groups and possessive groups come after that.
 
 Each change that the first run of `mutants.yml` lists as missed has a test or changes no
 result.
@@ -250,9 +259,4 @@ In these places the port has behavior of its own on purpose, and tests check it.
   feature `msvcrt` reads that of `msvcrt.dll` for the programs of MinGW that use it. A
   program with a static C runtime, the debug runtime or its own copy of the runtime has a
   locale of its own, which the port does not see.
-- On Windows `pcre2grep` takes its arguments and the names of files in Unicode and shows
-  them in UTF-8. The original takes them in the ANSI code page of the system, which
-  cannot name every file.
-- On Windows `pcre2grep` opens files and directories with long names, also when the full
-  path is longer than 260 characters.
 - `pcre2grep` reads `.gz` and `.bz2` files with its own decoders, which give the data and the errors of zlib 1.4 and libbz2 1.0.8.
