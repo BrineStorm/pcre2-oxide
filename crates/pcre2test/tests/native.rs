@@ -45,6 +45,9 @@ fn check_links(prog: &Program) -> Result<(), String> {
             Inst::Look { next, end, .. } => {
                 is_alt(next) && (end as usize) > i && at(end) == Some(Inst::LookEnd)
             }
+            Inst::Ref { cap, .. } => insts
+                .iter()
+                .any(|inst| matches!(*inst, Inst::Ket { cap: c, .. } if c == cap)),
             Inst::Behind(_) => matches!(insts[i - 1], Inst::Look { .. } | Inst::Alt { .. }),
             Inst::BraZero { after } | Inst::BraMinZero { after } | Inst::SkipZero { after } => {
                 is_bra(i as u32 + 1) && (after as usize) > i && at(after).is_some()

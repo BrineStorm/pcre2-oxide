@@ -511,7 +511,7 @@ impl<'p> Tries<'p, '_> {
             }
             self.live = 0;
             self.count();
-            self.sure = last == 0;
+            self.sure = last == 0 && !self.refers_ahead();
             let fail = self.seq(from, to, next)?;
             self.end(fail);
             if k != last {
@@ -949,6 +949,10 @@ impl<'p> Tries<'p, '_> {
                     fail = self.look(i, end as usize, negative, fail)?;
                     i = end as usize + 1;
                 }
+                Inst::Ref { cap, caseless } => {
+                    self.reference(cap, caseless, fail);
+                    i += 1;
+                }
                 Inst::Behind(count) => {
                     let e = self.get(self.eptr);
                     i += 1;
@@ -1148,6 +1152,83 @@ impl<'p> Tries<'p, '_> {
     }
 
     /// A run of characters, compared by words.
+    /// Whether a reference stands before the end of its group, where a value
+    /// that an earlier try left would show.
+    fn refers_ahead(&self) -> bool {
+        let insts = self.insts();
+        insts.iter().enumerate().any(|(i, inst)| match *inst {
+            Inst::Ref { cap, .. } => insts[i..]
+                .iter()
+                .any(|inst| matches!(*inst, Inst::Ket { cap: c, .. } if c == cap)),
+            _ => false,
+        })
+    }
+
+    /// The text of a capture once more.
+    fn reference(&mut self, cap: u16, caseless: bool, fail: Block) {
+        let (at, buf) = (16 * (i32::from(cap) - 1), self.buf);
+        let from = self.load(buf, at);
+        let none = self.em.int(-1);
+        let ok = self.cmp(IntCC::NotEqual, from, none);
+        self.need(ok, fail);
+        let to = self.load(buf, at + 8);
+        let (e, len) = (self.get(self.eptr), self.em.e.len);
+        let length = self.em.b.ins().isub(to, from);
+        let room = self.em.b.ins().isub(len, e);
+        let ok = self.cmp(IntCC::UnsignedLessThanOrEqual, length, room);
+        self.need(ok, fail);
+
+        let (units, done) = (self.with_param(), self.block());
+        let zero = self.em.int(0);
+        if caseless {
+            self.jump_with(units, zero);
+        } else {
+            let words = self.with_param();
+            self.jump_with(words, zero);
+            self.at(words);
+            let k = self.param(words);
+            let (word, rest) = (self.block(), self.block());
+            let left = self.em.b.ins().isub(length, k);
+            let is = (self.em.b.ins()).icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, left, 8);
+            self.br(is, word, rest);
+            self.at(rest);
+            self.jump_with(units, k);
+            self.at(word);
+            let [a, b] = [from, e].map(|start| {
+                let at = self.em.b.ins().iadd(start, k);
+                self.em.check_inside(at, 8, self.em.e.true_end);
+                let addr = self.em.b.ins().iadd(self.em.e.subject, at);
+                let flags = MemFlagsData::new().with_notrap();
+                self.em.b.ins().load(I64, flags, addr, 0)
+            });
+            let ok = self.cmp(IntCC::Equal, a, b);
+            self.need(ok, fail);
+            let next = self.add(k, 8);
+            self.jump_with(words, next);
+        }
+        self.at(units);
+        let k = self.param(units);
+        let more = self.block();
+        let is = self.cmp(IntCC::Equal, k, length);
+        self.br(is, done, more);
+        self.at(more);
+        let [a, b] = [from, e].map(|start| {
+            let at = self.em.b.ins().iadd(start, k);
+            let unit = self.em.unit(at);
+            match caseless {
+                true => self.em.table(LCC_OFFSET, unit),
+                false => unit,
+            }
+        });
+        let ok = self.cmp(IntCC::Equal, a, b);
+        self.need(ok, fail);
+        let next = self.add(k, 1);
+        self.jump_with(units, next);
+        self.at(done);
+        let after = self.em.b.ins().iadd(e, length);
+        self.set(self.eptr, after);
+    }
+
     fn literal(&mut self, text: &[u8], fail: Block) {
         let (e, len) = (self.get(self.eptr), self.em.e.len);
         let after = self.add(e, text.len() as i64);
@@ -2287,6 +2368,10 @@ impl<'p> Tries<'p, '_> {
         let ket = *self.kets.first()?;
         let branches = self.branches(0, ket)?;
         let insts = self.insts();
+        // A later start in the run gives the capture another text.
+        if insts.iter().any(|inst| matches!(inst, Inst::Ref { .. })) {
+            return None;
+        }
         // The first code units of each branch, and those among them that the
         // code decides on by itself.
         let (mut leads, mut sets) = (Vec::new(), Vec::<(Set, Set)>::new());

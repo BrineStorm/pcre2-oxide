@@ -1750,3 +1750,74 @@ fn an_assertion_and_what_follows_grow_the_buffer_as_in_the_interpreter() {
         });
     }
 }
+
+const REFERENCES: &[&str] = &[
+    r"(\w)\1",
+    r"(\w+)\1",
+    r"(\w+)-\1",
+    r"\b(\w+)\s+\1\b",
+    r"(['b]).*?\1",
+    r"<(\w+)>.*?</\1>",
+    r"\1(a)",
+    r"\1b|(a)b",
+    r"(?:\1c|a)(b)d",
+    r"(?!\1)(\w)c",
+    r"(?:\1b|(a))+c",
+    r"(?:\2x|(a)|(b\1))+",
+    r"(a)?\1b",
+    r"(a|b)?(?:\1c|\w)+2",
+    r"(\w)(\w)\2\1",
+    r"(?:(\w)\1)+",
+    r"(a*)\1b",
+    r"(?=(\w+))\1:",
+    r"(?=(\w))\w\1",
+    r"(?!(\w)\1)\w+",
+    r"(\w)(?!\1)\w",
+    r"(.{9,})\1",
+    r"(?|(a)|(b))\1",
+];
+
+#[test]
+fn references_match_as_in_the_interpreter() {
+    use pcre2_oxide::raw::{PCRE2_CASELESS, PCRE2_UTF};
+    let long = [
+        &b"abcdefghi".repeat(4)[..],
+        b"xabcdefghij",
+        &b"y".repeat(33),
+    ]
+    .concat();
+    let subjects: [&[u8]; 13] = [
+        b"",
+        b"a",
+        b"aa",
+        b"abbcbd bbc",
+        b"aabbA abBA",
+        b"ab-b abc-abC",
+        b"the the then",
+        b"'b' <ab>x</a></ab>",
+        b"xbab aac bbac2",
+        b"aaab ab:",
+        b"abcdefghabcdefgh abcdefgh1abcdefgh2",
+        "\u{e9}\u{e9} \u{20ac}-\u{20ac}\u{1f600}\u{1f600}".as_bytes(),
+        &long,
+    ];
+    for pattern in REFERENCES {
+        for options in [0, PCRE2_CASELESS, PCRE2_UTF] {
+            let code = code(pattern.as_bytes(), options, 2);
+            ran(pattern, || {
+                for subject in subjects {
+                    let inside = |at: usize| subject.get(at).is_some_and(|b| b & 0xc0 == 0x80);
+                    let starts = 0..=subject.len();
+                    for offset in starts.filter(|&at| options != PCRE2_UTF || !inside(at)) {
+                        same(&code, subject, offset, 0, &MatchContext::new(), pattern);
+                    }
+                    for limit in 0..25 {
+                        let mut mc = MatchContext::new();
+                        mc.set_match_limit(limit);
+                        same(&code, subject, 0, 0, &mc, pattern);
+                    }
+                }
+            });
+        }
+    }
+}

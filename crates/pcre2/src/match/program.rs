@@ -241,6 +241,14 @@ pub enum Inst {
     Behind(u32),
     /// The end of an assertion.
     LookEnd,
+    /// The text of a capture once more, `OP_REF` and `OP_REFI`. A capture
+    /// without a value never matches.
+    Ref {
+        /// The number of the capture.
+        cap: u16,
+        /// Whether the case does not matter, by the character tables.
+        caseless: bool,
+    },
 }
 
 /// The code units that can start a match, as the optimizations of the
@@ -406,6 +414,22 @@ impl Program {
                         end: target(end)?,
                     }
                 }
+                OP_REF | OP_REFI => {
+                    let number = reader::imm2(code, p + 1);
+                    let after = p + if op == OP_REF { 3 } else { 4 };
+                    let repeated = (OP_CRSTAR..=OP_CRPOSRANGE).contains(&reader::op(code, after));
+                    if repeated
+                        || number == 0
+                        || number > u32::from(re.top_bracket)
+                        || re.overall_options & PCRE2_MATCH_UNSET_BACKREF != 0
+                    {
+                        return None;
+                    }
+                    Inst::Ref {
+                        cap: u16::try_from(number).ok()?,
+                        caseless: op == OP_REFI,
+                    }
+                }
                 OP_REVERSE => Inst::Behind(reader::imm2(code, p + 1)),
                 OP_KET if is_look(before_ket(code, p)?) => Inst::LookEnd,
                 OP_SOD | OP_SOM | OP_EODN | OP_EOD | OP_DOLL | OP_CIRC => Inst::Anchor(op),
@@ -523,7 +547,9 @@ impl Program {
         for inst in &prog.insts {
             match (look, inst) {
                 (Some(_), Inst::Look { .. } | Inst::SetStart) => return None,
-                (Some(1..), Inst::WordBoundary(_)) | (None, Inst::Behind(_)) => return None,
+                (Some(1..), Inst::WordBoundary(_) | Inst::Ref { .. }) | (None, Inst::Behind(_)) => {
+                    return None
+                }
                 _ => {}
             }
             match inst {
@@ -677,6 +703,9 @@ fn length(code: &[u8], p: usize, utf: bool) -> Option<usize> {
         }
         OP_ALT | OP_KET | OP_KETRMAX | OP_KETRMIN | OP_BRA | OP_SBRA => 3,
         OP_CBRA | OP_SCBRA => 5,
+        OP_REF => 3,
+        // The cases of characters in UTF have other lengths.
+        OP_REFI if !utf => 4,
         OP_ASSERT | OP_ASSERT_NOT | OP_ASSERTBACK | OP_ASSERTBACK_NOT | OP_REVERSE => 3,
         _ => return None,
     })
@@ -912,7 +941,8 @@ mod tests {
     #[test]
     fn other_opcodes_and_options_leave_no_program() {
         for pattern in [
-            "(a)\\1",
+            "(a)\\1+",
+            "(?<=(a)\\1)b",
             "(a\\Kb)",
             "(?:a|\\Kb)c",
             "(?=a(?!b))",
@@ -930,11 +960,20 @@ mod tests {
             assert!(program(pattern, 0).is_none(), "{pattern}");
         }
         for pattern in [
-            "é+", "(?i)é", "[^é]", "\\C", "\\C*", "\\X", "\\R", "(*ANY)a",
+            "é+",
+            "(?i)é",
+            "[^é]",
+            "\\C",
+            "\\C*",
+            "\\X",
+            "\\R",
+            "(*ANY)a",
+            "(?i)(a)\\1",
         ] {
             assert!(program(pattern, PCRE2_UTF).is_none(), "{pattern}");
         }
         assert!(program("a", PCRE2_UCP).is_none());
+        assert!(program("(a)\\1", PCRE2_MATCH_UNSET_BACKREF).is_none());
         assert!(program("^a", PCRE2_MULTILINE).is_none());
         assert!(program("a", PCRE2_AUTO_CALLOUT).is_none());
     }

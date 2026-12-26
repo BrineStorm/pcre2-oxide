@@ -86,6 +86,21 @@ def with_looks(rng, make, atoms):
     return pattern
 
 
+def with_references(rng, atoms):
+    """Captures with references to them, some of which stand before their group."""
+    count = rng.choice([1, 2, 2, 3])
+    parts = []
+    for _ in range(count):
+        items = [rng.choice(atoms) + rng.choice(["", "", "+", "*", "?", "+?", "{2}"]) for _ in range(rng.choice([1, 1, 2]))]
+        parts.append(f"({rng.choice(['', '|']).join(items)})" + rng.choice(["", "", "", "?", "+"]))
+    for _ in range(rng.choice([1, 1, 2, 3])):
+        part = f"\\g{{{rng.randint(1, count)}}}"
+        part = rng.choice([part, part, f"(?:{part}|{rng.choice(atoms)})", f"(?={part})", f"(?!{part})", rng.choice(atoms) + part])
+        parts.insert(rng.choice([len(parts), len(parts), rng.randint(0, len(parts))]), part)
+    pattern = "".join(parts)
+    return rng.choice([pattern, pattern, f"(?:{pattern})+", f"(?:{pattern}|{rng.choice(atoms)})+{rng.choice(atoms)}"])
+
+
 def short_subject(rng, utf):
     length = rng.choice([0, 1, 2, 3, 5, 9, 16, 17, 33, 70])
     if not utf:
@@ -128,6 +143,8 @@ def series(rng, own):
             pattern += "\\K" + make(rng, atoms=atoms)
         if rng.random() < 0.35:
             pattern = with_looks(rng, make, atoms) + rng.choice(["", pattern])
+        if rng.random() < 0.2:
+            pattern = with_references(rng, atoms)
         if rng.random() < 0.12:
             pattern = rng.choice(NEWLINES) + pattern
         if rng.random() < 0.15:

@@ -28,8 +28,7 @@ A search in native code returns the same matches as the interpreter. A pattern t
 generator does not cover keeps matching through the interpreter, and both functions return
 `JitError::Unsupported` for it. The most common ones have one of the following.
 
-- Back references, recursion, and lazy, possessive or atomic groups.
-- Lookarounds with branches or groups inside.
+- Repeated back references, recursion, and lazy, possessive or atomic groups.
 - `^` and `$` in multiline mode.
 - Patterns of more than about 80 items.
 - The options `FIRSTLINE` and `NO_START_OPTIMIZE`.
