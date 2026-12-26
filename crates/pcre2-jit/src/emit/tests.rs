@@ -1730,7 +1730,18 @@ fn later_searches_of_invalid_utf_match_as_in_the_interpreter() {
 /// buffer grows with both.
 #[test]
 fn an_assertion_and_what_follows_grow_the_buffer_as_in_the_interpreter() {
-    for pattern in [r"(?:(?=\w)\w)+", r"(?:(?!x)\w)+", r"(?:(?<=\w)\w|\w)+"] {
+    for pattern in [
+        r"(?:(?=\w)\w)+",
+        r"(?:(?=\w?\w?\w?)\w)+",
+        r"(?:(?!x)\w)+",
+        r"(?:(?<=\w)\w|\w)+",
+        r"(?=(?:a|b)+)(?:a|b)+",
+        r"(?=(a|b)+)(?:a|b)+c?",
+        r"(?=(?:a|b)+)(?=(?:a|b)+)(?=(?:a|b)+)a",
+        r"(?:(?=(?:a|b)+)a|b)+",
+        r"(?:(?=(a|b)+)(?:a|b)){2,}(?:c|\1)?",
+        r"(?!(?:a|b)+x)(?:a|b)+",
+    ] {
         let code = code(pattern.as_bytes(), 0, 2);
         ran(pattern, || {
             for half in (0..200).step_by(3) {

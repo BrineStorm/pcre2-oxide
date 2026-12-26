@@ -1033,7 +1033,11 @@ impl<'p> Tries<'p, '_> {
         self.apart = false;
         self.nested = nested;
         self.sure = sure;
-        if back != bad {
+        let keeps = !negative
+            && self.insts()[at + 1..end]
+                .iter()
+                .any(|inst| matches!(*inst, Inst::Ket { kind, .. } if kind != OP_KET));
+        if back != bad && !keeps {
             self.set(self.sp, sp);
         }
         self.low = low;
@@ -1055,8 +1059,23 @@ impl<'p> Tries<'p, '_> {
         }
         let e = self.get(keep);
         self.set(self.eptr, e);
-        self.live = live;
-        Some(if negative { fail } else { undo })
+        if negative {
+            self.live = live;
+            return Some(fail);
+        }
+        // The frames stay below those of what follows. The words of finished
+        // iterations tell their number, so these stay too.
+        if !keeps {
+            return Some(undo);
+        }
+        self.push(&[sp]);
+        let back = self.block();
+        self.aside(back, |tries| {
+            let [sp] = tries.pop::<1>();
+            tries.set(tries.sp, sp);
+            tries.jump(undo);
+        });
+        Some(back)
     }
 
     /// Counts the text from `p` as looked at.
