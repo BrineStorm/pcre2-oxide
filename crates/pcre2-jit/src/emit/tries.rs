@@ -923,6 +923,10 @@ impl<'p> Tries<'p, '_> {
                     self.word_boundary(boundary, fail);
                     i += 1;
                 }
+                Inst::Newline { unicode } => {
+                    self.newline(unicode, fail);
+                    i += 1;
+                }
                 Inst::Rep {
                     item,
                     mode,
@@ -1306,6 +1310,89 @@ impl<'p> Tries<'p, '_> {
         let e = self.add(e, 1);
         self.set(self.eptr, e);
         Some(())
+    }
+
+    /// `\R`, which takes a CR and the LF after it together and gives
+    /// nothing back.
+    fn newline(&mut self, unicode: bool, fail: Block) {
+        let (e, len) = (self.get(self.eptr), self.em.e.len);
+        let inside = self.cmp(IntCC::UnsignedLessThan, e, len);
+        self.need(inside, fail);
+        let unit = self.em.unit(e);
+        let one = self.add(e, 1);
+        let (cr, other, done) = (self.block(), self.block(), self.with_param());
+        let is_cr = self.is_unit(unit, 0x0d);
+        self.br(is_cr, cr, other);
+
+        self.at(cr);
+        let more = self.block();
+        let inside = self.cmp(IntCC::UnsignedLessThan, one, len);
+        (self.em.b.ins()).brif(inside, more, &[], done, &[BlockArg::Value(one)]);
+        self.at(more);
+        let next = self.em.unit(one);
+        let is_lf = self.is_unit(next, 0x0a);
+        let lf = self.em.b.ins().uextend(I64, is_lf);
+        let end = self.em.b.ins().iadd(one, lf);
+        self.jump_with(done, end);
+
+        self.at(other);
+        let utf = self.em.prog.utf();
+        let mut ok = self.is_unit(unit, 0x0a);
+        if unicode {
+            // LF, VT and FF, and NEL when it is one unit.
+            let from_lf = self.add(unit, -0x0a);
+            ok = (self.em.b.ins()).icmp_imm_u(IntCC::UnsignedLessThanOrEqual, from_lf, 2);
+            if !utf {
+                let nel = self.is_unit(unit, 0x85);
+                ok = self.em.b.ins().bor(ok, nel);
+            }
+        }
+        let long = if unicode && utf { self.block() } else { fail };
+        (self.em.b.ins()).brif(ok, done, &[BlockArg::Value(one)], long, &[]);
+        if long != fail {
+            self.at(long);
+            let (nel, not_nel) = (self.block(), self.block());
+            let is = self.is_unit(unit, 0xc2);
+            self.br(is, nel, not_nel);
+
+            self.at(nel);
+            let end = self.units_after(e, 1);
+            let second = self.em.unit(one);
+            let is = self.is_unit(second, 0x85);
+            self.need(is, fail);
+            self.jump_with(done, end);
+
+            // U+2028 and U+2029 are E2 80 A8 and E2 80 A9.
+            self.at(not_nel);
+            let is = self.is_unit(unit, 0xe2);
+            self.need(is, fail);
+            let end = self.units_after(e, 2);
+            let second = self.em.unit(one);
+            let is = self.is_unit(second, 0x80);
+            self.need(is, fail);
+            let third = self.add(e, 2);
+            let third = self.em.unit(third);
+            let third = self.em.b.ins().bor_imm_u(third, 1);
+            let is = self.is_unit(third, 0xa9);
+            self.need(is, fail);
+            self.jump_with(done, end);
+        }
+        self.at(done);
+        let end = self.param(done);
+        self.set(self.eptr, end);
+    }
+
+    fn is_unit(&mut self, unit: Value, c: u8) -> Value {
+        (self.em.b.ins()).icmp_imm_u(IntCC::Equal, unit, i64::from(c))
+    }
+
+    /// The place after the unit at `p` and the `n` units behind it. A
+    /// character that the end of the subject breaks goes to the interpreter.
+    fn units_after(&mut self, p: Value, n: i64) -> Value {
+        let last = self.add(p, n);
+        let inside = self.cmp(IntCC::UnsignedLessThan, last, self.em.e.len);
+        self.need(inside, self.bail);
+        self.add(last, 1)
     }
 
     /// What an item does with the characters from 128 on. In a pattern

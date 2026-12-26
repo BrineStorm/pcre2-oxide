@@ -164,6 +164,12 @@ pub enum Inst {
     Anchor(u8),
     /// `\b` when true, `\B` when false.
     WordBoundary(bool),
+    /// `OP_ANYNL`, a newline sequence of `\R` without repeat.
+    Newline {
+        /// Whether it can be any newline of Unicode, or CR, LF and CRLF
+        /// alone.
+        unicode: bool,
+    },
     /// A repeated character, type or class.
     Rep {
         /// The test of a character.
@@ -448,6 +454,9 @@ impl Program {
                     Inst::WordBoundary(op == OP_UCP_WORD_BOUNDARY)
                 }
                 op if is_set(op) => Inst::One(prog.add(type_set(code, p)?)?),
+                OP_ANYNL => Inst::Newline {
+                    unicode: u32::from(re.bsr_convention) != PCRE2_BSR_ANYCRLF,
+                },
                 OP_NOT_DIGIT..=OP_ANYBYTE => Inst::One(type_item(op)?),
                 OP_CHAR..=OP_NOTI => Inst::One(char_item(op, reader::op(code, p + 1 + byte))),
                 OP_STAR..=OP_NOTPOSUPTOI => {
@@ -688,7 +697,7 @@ fn length(code: &[u8], p: usize, utf: bool) -> Option<usize> {
         OP_END | OP_SOD | OP_SOM | OP_NOT_WORD_BOUNDARY | OP_WORD_BOUNDARY | OP_EODN | OP_EOD
         | OP_DOLL | OP_DOLLM | OP_CIRC | OP_CIRCM | OP_BRAZERO | OP_BRAMINZERO | OP_SKIPZERO
         | OP_SET_SOM => 1,
-        OP_NOT_DIGIT..=OP_ANYBYTE => 1,
+        OP_NOT_DIGIT..=OP_ANYBYTE | OP_ANYNL => 1,
         OP_CHAR..=OP_NOTI => 2,
         OP_STAR..=OP_NOTPOSUPTOI => {
             2 + 2 * usize::from(ONE_COUNT[usize::from((op - OP_STAR) % 13)] != 0)
@@ -960,7 +969,7 @@ mod tests {
             "a(*THEN)b",
             "a(*ACCEPT)",
             "(?C1)a",
-            "\\R",
+            "\\R+",
         ] {
             assert!(program(pattern, 0).is_none(), "{pattern}");
         }
@@ -971,7 +980,7 @@ mod tests {
             "\\C",
             "\\C*",
             "\\X",
-            "\\R",
+            "\\R+",
             "(*ANY)a",
             "(?i)(a)\\1",
         ] {
@@ -980,6 +989,10 @@ mod tests {
         assert!(program("a", PCRE2_UCP).is_none());
         assert!(program("(a)\\1", PCRE2_MATCH_UNSET_BACKREF).is_none());
         assert!(program("^a$", PCRE2_MULTILINE).is_some());
+        for (pattern, unicode) in [("\\R", true), ("(*BSR_ANYCRLF)\\R", false)] {
+            let built = program(pattern, 0).unwrap();
+            assert!(built.insts().contains(&Inst::Newline { unicode }));
+        }
         assert!(program("a", PCRE2_AUTO_CALLOUT).is_none());
     }
 

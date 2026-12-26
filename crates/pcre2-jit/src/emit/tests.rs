@@ -296,6 +296,85 @@ fn characters_repeats_and_anchors_match_as_in_the_interpreter() {
     }
 }
 
+/// Patterns with `\R`.
+const ANY_NEWLINES: &[&str] = &[
+    r"\R",
+    r"\R\R",
+    r"\R$",
+    r"^\R|b",
+    r"\w\R\w",
+    r"\w+\R",
+    r"(\R)\1",
+    r"(\R|\w)+",
+    r"(?:a\R)*b",
+    r"(?:\R)?\n",
+    r"\r\R",
+    r"\R\n",
+    r"[^b]*\R\W",
+    r"[^b]+?\R",
+    r"(?=\R)\s",
+    r"(?!\R)\s",
+    r"(?!a\R)\w",
+    r"\R\b\w",
+];
+
+#[test]
+fn newline_sequences_match_as_in_the_interpreter() {
+    use pcre2_oxide::raw::{PCRE2_MATCH_INVALID_UTF, PCRE2_NO_UTF_CHECK, PCRE2_UTF};
+    let mc = MatchContext::new();
+    let wide = [
+        "\u{85}",
+        "a\u{85}b",
+        "a\u{2028}b\u{2029}",
+        "\u{2028}\u{2028}a",
+        "a\u{84}\u{2027}\u{202a}\u{20a8}\u{3028}b",
+        "\r\u{85}\n\r\n\u{2029}\r",
+        "é\r\né",
+    ];
+    let wide = wide.map(str::as_bytes);
+    let broken: [&[u8]; 6] = [
+        b"\xc2",
+        b"a\xe2",
+        b"\xe2\x80",
+        b"\xe2\x80b",
+        b"\x85\xa8",
+        b"\r\xe2\x80\xa8\xc2",
+    ];
+    for bsr in ["", "(*BSR_ANYCRLF)", "(*BSR_UNICODE)"] {
+        for options in [0, PCRE2_UTF, PCRE2_UTF | PCRE2_MATCH_INVALID_UTF] {
+            for &pattern in ANY_NEWLINES {
+                let what = format!("{bsr}{pattern} opt {options:#x}");
+                let code = code(format!("{bsr}{pattern}").as_bytes(), options, 2);
+                ran(&what, || {
+                    for &subject in SUBJECTS
+                        .iter()
+                        .chain(LINE_SUBJECTS)
+                        .chain(&wide)
+                        .chain(&broken)
+                    {
+                        let whole = std::str::from_utf8(subject);
+                        if options == PCRE2_UTF && whole.is_err() {
+                            continue;
+                        }
+                        for offset in 0..=subject.len() {
+                            let start = whole.map_or(offset == 0, |s| s.is_char_boundary(offset));
+                            if options != 0 && !start {
+                                continue;
+                            }
+                            for moptions in [0, PCRE2_NOTEMPTY, PCRE2_ANCHORED, PCRE2_ENDANCHORED] {
+                                same(&code, subject, offset, moptions, &mc, &what);
+                            }
+                            if options == PCRE2_UTF {
+                                same(&code, subject, offset, PCRE2_NO_UTF_CHECK, &mc, &what);
+                            }
+                        }
+                    }
+                });
+            }
+        }
+    }
+}
+
 /// Patterns with `^` and `$` for multiline mode.
 const LINES: &[&str] = &[
     "^",
