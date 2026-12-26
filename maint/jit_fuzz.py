@@ -59,14 +59,28 @@ def captured_items(rng, atoms):
     return "".join(f"({item})" for item in items) + rng.choice(["", "", "$", "\\b", "x"])
 
 
+def look_branch(rng, behind, atoms):
+    """A branch of an assertion, of a fixed length in a lookbehind."""
+    if not behind and rng.random() < 0.4:
+        return fuzz.random_native_pattern(rng, 1, atoms)
+    quantifiers = ["", "", "", "{2}"] if behind else ["", "", "+", "*", "?", "*?", "{1,3}"]
+    items = []
+    for _ in range(rng.choice([1, 1, 2, 3])):
+        item = rng.choice(atoms) + rng.choice(quantifiers)
+        if rng.random() < 0.3:
+            other = rng.choice(["", "", "|" + rng.choice(atoms)])
+            item = rng.choice(["(", "(", "(?:"]) + item + other + ")"
+        items.append(item)
+    return "".join(items)
+
+
 def with_looks(rng, make, atoms):
-    """Parts with assertions of simple items between them."""
+    """Parts with assertions between them."""
     pattern = ""
     for _ in range(rng.choice([1, 1, 2])):
         kind = rng.choice(["=", "!", "<=", "<!"])
-        quantifiers = ["", "", "", "{2}"] if "<" in kind else ["", "", "+", "*", "?", "*?", "{1,3}"]
-        items = [rng.choice(atoms) + rng.choice(quantifiers) for _ in range(rng.choice([1, 1, 2, 3]))]
-        look = f"(?{kind}{''.join(items)})"
+        branches = [look_branch(rng, "<" in kind, atoms) for _ in range(rng.choice([1, 1, 2, 3]))]
+        look = f"(?{kind}{'|'.join(branches)})"
         part = make(rng, atoms=atoms)
         pattern += rng.choice([look + part, part + look, f"(?:{part}{look})+", f"(?:{look}{part}|{rng.choice(atoms)})"])
     return pattern

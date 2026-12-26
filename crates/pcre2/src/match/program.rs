@@ -194,7 +194,7 @@ pub enum Inst {
     /// The start of a branch after the first, where the branch before it
     /// goes on to the end of the group.
     Alt {
-        /// The `Ket` of the group.
+        /// The `Ket` of the group, or the `LookEnd` of the assertion.
         ket: u32,
         /// The `Alt` of the next branch, or `NONE`.
         next: u32,
@@ -227,15 +227,18 @@ pub enum Inst {
     },
     /// `OP_SET_SOM`, `\K`, in a branch of the whole pattern alone.
     SetStart,
-    /// An assertion of one branch, which has no group in it.
+    /// An assertion, which has no other assertion in it.
     Look {
-        /// How many characters back its text begins.
-        behind: u32,
         /// Whether the text must not be there.
         negative: bool,
+        /// The `Alt` of the next branch, or `NONE`.
+        next: u32,
         /// Its `LookEnd`.
         end: u32,
     },
+    /// The start of a branch of a lookbehind, whose text begins this many
+    /// characters back.
+    Behind(u32),
     /// The end of an assertion.
     LookEnd,
 }
@@ -340,8 +343,6 @@ impl Program {
             // Each byte of a character from 128 on is an instruction.
             let bytes = match reader::op(code, pos) {
                 OP_CHAR if utf => 1 + extra_units(*code.get(pos + 1)?),
-                // The assertion has its count.
-                OP_REVERSE => 0,
                 _ => 1,
             };
             starts.extend((0..bytes).map(|byte| (pos, byte)));
@@ -395,24 +396,17 @@ impl Program {
                 OP_END => Inst::End,
                 OP_SET_SOM => Inst::SetStart,
                 op if is_look(op) => {
-                    // The end of its first branch is the end of the group.
-                    let end = p.checked_add(reader::link(code, p + 1))?;
+                    let end = reader::group_end(code, p)?;
                     if reader::op(code, end) != OP_KET {
                         return None;
                     }
-                    let first = p + 1 + U::LINK_SIZE;
-                    let back = matches!(op, OP_ASSERTBACK | OP_ASSERTBACK_NOT);
-                    let behind = match reader::op(code, first) {
-                        OP_REVERSE if back => reader::imm2(code, first + 1),
-                        OP_REVERSE => return None,
-                        _ => 0,
-                    };
                     Inst::Look {
-                        behind,
                         negative: matches!(op, OP_ASSERT_NOT | OP_ASSERTBACK_NOT),
+                        next: next_alt(p)?,
                         end: target(end)?,
                     }
                 }
+                OP_REVERSE => Inst::Behind(reader::imm2(code, p + 1)),
                 OP_KET if is_look(before_ket(code, p)?) => Inst::LookEnd,
                 OP_SOD | OP_SOM | OP_EODN | OP_EOD | OP_DOLL | OP_CIRC => Inst::Anchor(op),
                 OP_NOT_WORD_BOUNDARY => Inst::WordBoundary(false),
@@ -523,17 +517,18 @@ impl Program {
             prog.insts.push(inst);
         }
         // A `\K` in a group would need its old place back when the group
-        // fails. The items of an assertion have no state that outlives it.
+        // fails, and one in an assertion too.
         let mut depth = 0;
         let mut look = None;
         for inst in &prog.insts {
             match (look, inst) {
-                (None, _) | (_, Inst::One(_) | Inst::Rep { .. } | Inst::Anchor(_)) => {}
-                (Some(0), Inst::WordBoundary(_)) | (_, Inst::LookEnd) => {}
-                _ => return None,
+                (Some(_), Inst::Look { .. } | Inst::SetStart) => return None,
+                (Some(1..), Inst::WordBoundary(_)) | (None, Inst::Behind(_)) => return None,
+                _ => {}
             }
             match inst {
-                Inst::Look { behind, .. } => look = Some(*behind),
+                Inst::Look { .. } => look = Some(0),
+                Inst::Behind(count) => look = look.max(Some(*count)),
                 Inst::LookEnd => look = None,
                 Inst::OuterBra { .. } | Inst::Bra { .. } | Inst::Group { .. } => depth += 1,
                 Inst::Ket { .. } => depth -= 1,
@@ -920,9 +915,9 @@ mod tests {
             "(a)\\1",
             "(a\\Kb)",
             "(?:a|\\Kb)c",
-            "(?=a|b)",
-            "(?=(a))",
+            "(?=a(?!b))",
             "(?<=\\ba)b",
+            "(?<=a|b\\b)b",
             "(?<=a{1,2})b",
             "(?>a)",
             "(?:x|(?=d)){0}[abc]",
@@ -1088,17 +1083,38 @@ mod tests {
         use Inst::*;
         let prog = program("(?<!ab)(?=c+)", 0).unwrap();
         let one = |c| One(Item::Char(c));
-        let look = |behind, negative, end| Look {
-            behind,
+        let look = |negative, next, end| Look {
             negative,
+            next,
             end,
         };
         assert_eq!(
-            prog.insts()[1..5],
-            [look(2, true, 4), one(b'a'), one(b'b'), LookEnd]
+            prog.insts()[1..6],
+            [
+                look(true, NONE, 5),
+                Behind(2),
+                one(b'a'),
+                one(b'b'),
+                LookEnd
+            ]
         );
-        assert_eq!(prog.insts()[5], look(0, false, 7));
-        assert_eq!(prog.insts()[7], LookEnd);
+        assert_eq!(prog.insts()[6], look(false, NONE, 8));
+        assert_eq!(prog.insts()[8], LookEnd);
+
+        let prog = program("(?<=a|(b)c)", 0).unwrap();
+        assert_eq!(
+            prog.insts()[1..4],
+            [look(false, 4, 10), Behind(1), one(b'a')]
+        );
+        assert_eq!(
+            prog.insts()[4],
+            Alt {
+                ket: 10,
+                next: NONE
+            }
+        );
+        assert_eq!(prog.insts()[5], Behind(2));
+        assert_eq!(prog.insts()[10], LookEnd);
     }
 
     #[test]

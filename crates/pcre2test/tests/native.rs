@@ -38,9 +38,14 @@ fn check_links(prog: &Program) -> Result<(), String> {
     for (i, inst) in insts.iter().enumerate() {
         let ok = match *inst {
             Inst::OuterBra { next } | Inst::Bra { next } | Inst::Group { next } => is_alt(next),
-            Inst::Alt { ket, next } => is_alt(next) && matches!(at(ket), Some(Inst::Ket { .. })),
+            Inst::Alt { ket, next } => {
+                is_alt(next) && matches!(at(ket), Some(Inst::Ket { .. } | Inst::LookEnd))
+            }
             Inst::Ket { bra, .. } => is_bra(bra) && (bra as usize) < i,
-            Inst::Look { end, .. } => (end as usize) > i && at(end) == Some(Inst::LookEnd),
+            Inst::Look { next, end, .. } => {
+                is_alt(next) && (end as usize) > i && at(end) == Some(Inst::LookEnd)
+            }
+            Inst::Behind(_) => matches!(insts[i - 1], Inst::Look { .. } | Inst::Alt { .. }),
             Inst::BraZero { after } | Inst::BraMinZero { after } | Inst::SkipZero { after } => {
                 is_bra(i as u32 + 1) && (after as usize) > i && at(after).is_some()
             }

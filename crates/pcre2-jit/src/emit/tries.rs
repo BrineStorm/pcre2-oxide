@@ -79,6 +79,8 @@ struct Tries<'p, 'f> {
     matched: Block,
     /// Inside a repeated group, where the state goes to the stack.
     nested: bool,
+    /// Inside a repeated group, where a capture can have an old value.
+    again: bool,
     /// Every match passes here, so a capture needs no undoing.
     sure: bool,
     leads: Vec<usize>,
@@ -213,6 +215,7 @@ pub(crate) fn function(
         pushed: false,
         matched,
         nested: false,
+        again: false,
         sure: false,
         leads: Vec::new(),
         long_bails: false,
@@ -425,8 +428,10 @@ impl<'p> Tries<'p, '_> {
     /// `Alt` or the ket after it.
     fn branches(&self, bra: usize, ket: usize) -> Option<Vec<(usize, usize)>> {
         let insts = self.insts();
-        let (Inst::OuterBra { next } | Inst::Bra { next } | Inst::Group { next }) =
-            *insts.get(bra)?
+        let (Inst::OuterBra { next }
+        | Inst::Bra { next }
+        | Inst::Group { next }
+        | Inst::Look { next, .. }) = *insts.get(bra)?
         else {
             return None;
         };
@@ -455,9 +460,27 @@ impl<'p> Tries<'p, '_> {
     }
 
     fn has_capture(&self, from: usize, to: usize) -> bool {
-        self.insts()[from..to]
+        !self.captures(from, to).is_empty()
+    }
+
+    /// The captures that the instructions set.
+    fn captures(&self, from: usize, to: usize) -> Vec<u16> {
+        let caps = self.insts()[from..to]
             .iter()
-            .any(|inst| matches!(*inst, Inst::Ket { cap, .. } if cap != 0))
+            .filter_map(|inst| match *inst {
+                Inst::Ket { cap, .. } if cap != 0 => Some(cap),
+                _ => None,
+            });
+        let mut caps: Vec<u16> = caps.collect();
+        caps.sort_unstable();
+        caps.dedup();
+        caps
+    }
+
+    /// Whether a capture can have a value before the group that sets it.
+    fn has_old(&self, cap: u16) -> bool {
+        let sets = |inst: &&Inst| matches!(inst, Inst::Ket { cap: c, .. } if *c == cap);
+        self.again || self.insts().iter().filter(sets).count() > 1
     }
 
     fn tries(&mut self) -> Option<()> {
@@ -677,12 +700,12 @@ impl<'p> Tries<'p, '_> {
         for (mut i, _) in self.branches(0, ket)? {
             let set = loop {
                 match *self.insts().get(i)? {
-                    // A repeat in it can take any number of frames, which
+                    // A repeat or a group in it can take many frames, which
                     // a start that is passed would not count.
                     Inst::Look { end, .. } => {
                         let end = end as usize;
                         let mut items = self.insts().get(i + 1..end)?.iter();
-                        if items.any(|item| matches!(item, Inst::Rep { .. })) {
+                        if items.any(|item| matches!(item, Inst::Rep { .. } | Inst::Ket { .. })) {
                             return None;
                         }
                         i = end + 1;
@@ -872,6 +895,7 @@ impl<'p> Tries<'p, '_> {
     /// The instructions of a branch. Returns the block that goes back into
     /// them after a failure behind them.
     fn seq(&mut self, mut i: usize, end: usize, mut fail: Block) -> Option<Block> {
+        let mut begins = None;
         while i < end {
             match *self.insts().get(i)? {
                 Inst::One(Item::Char(_)) => {
@@ -921,79 +945,114 @@ impl<'p> Tries<'p, '_> {
                     self.set(self.begin?, e);
                     i += 1;
                 }
-                Inst::Look {
-                    behind,
-                    negative,
-                    end,
-                } => {
-                    self.look(i + 1, end as usize, behind, negative, fail)?;
+                Inst::Look { negative, end, .. } => {
+                    fail = self.look(i, end as usize, negative, fail)?;
                     i = end as usize + 1;
+                }
+                Inst::Behind(count) => {
+                    let e = self.get(self.eptr);
+                    i += 1;
+                    let (p, exact) = self.back(e, self.insts().get(i..end)?, count, fail)?;
+                    self.set(self.eptr, p);
+                    if exact {
+                        self.note_first(p);
+                    } else {
+                        begins = Some(p);
+                    }
                 }
                 _ => return None,
             }
         }
+        if let Some(p) = begins {
+            self.note_first(p);
+        }
         Some(fail)
     }
 
-    /// An assertion with the items from `from` to `end`. When it is true,
-    /// the code goes on where it was, and the ways back into its repeats
-    /// are gone.
-    fn look(
-        &mut self,
-        from: usize,
-        end: usize,
-        behind: u32,
-        negative: bool,
-        fail: Block,
-    ) -> Option<()> {
+    /// The assertion at `at`. When it is true, the code goes on where it
+    /// was, and the ways back into its branches are gone. Returns the block
+    /// that takes its captures back after a failure behind it.
+    fn look(&mut self, at: usize, end: usize, negative: bool, fail: Block) -> Option<Block> {
         let e = self.get(self.eptr);
         let keep = self.var();
         self.set(keep, e);
         let live = self.live;
-        self.count();
-        let bad = if negative { self.block() } else { fail };
-        let mut begins = None;
-        if behind > 0 {
-            let (p, exact) = self.back(e, self.insts().get(from..end)?, behind, bad)?;
-            self.set(self.eptr, p);
-            if exact {
-                self.note_first(p);
-            } else {
-                begins = Some(p);
-            }
+        // A branch that a later match does not take can leave its captures.
+        let turns = self.insts()[at + 1..end].iter().any(|inst| match *inst {
+            Inst::Alt { .. } | Inst::BraZero { .. } => true,
+            Inst::Ket { kind, .. } => kind != OP_KET,
+            _ => false,
+        });
+        let sure = self.sure;
+        self.sure &= !negative && !turns;
+        let caps = match self.sure {
+            true => Vec::new(),
+            false => self.captures(at + 1, end),
+        };
+        let olds: Vec<u16> = caps.iter().copied().filter(|&c| self.has_old(c)).collect();
+        for &cap in &olds {
+            let at = 16 * (i32::from(cap) - 1);
+            let old = [self.load(self.buf, at), self.load(self.buf, at + 8)];
+            self.push(&old);
         }
+        let undo = if caps.is_empty() {
+            fail
+        } else {
+            let undo = self.block();
+            self.aside(undo, |tries| {
+                for &cap in caps.iter().rev() {
+                    let [s, e] = if olds.contains(&cap) {
+                        tries.pop::<2>()
+                    } else {
+                        let none = tries.em.int(-1);
+                        [none, none]
+                    };
+                    let at = 16 * (i32::from(cap) - 1);
+                    tries.store(s, tries.buf, at);
+                    tries.store(e, tries.buf, at + 8);
+                }
+                tries.jump(fail);
+            });
+            undo
+        };
+        let bad = match (negative, olds.is_empty()) {
+            (true, _) => self.block(),
+            (false, true) => fail,
+            (false, false) => undo,
+        };
+        let (sp, low) = (self.get(self.sp), self.low);
+        // Nothing goes back into it, so its state needs no stack.
+        let nested = std::mem::replace(&mut self.nested, false);
         self.apart = negative;
-        let back = self.seq(from, end, bad)?;
+        let branches = self.branches(at, end)?;
+        let back = self.body(&branches, true, keep, bad)?;
         self.apart = false;
-        // A match goes on after the end of a positive one, and after the
-        // place where a negative one failed.
-        if !negative {
-            if let Some(p) = begins {
-                self.note_first(p);
-            }
-            self.note_last(false);
+        self.nested = nested;
+        self.sure = sure;
+        if back != bad {
+            self.set(self.sp, sp);
         }
-        // The state of a repeat would stay on the stack in a repeated group.
-        if self.nested && back != bad {
-            return None;
-        }
+        self.low = low;
         if negative {
-            self.jump(fail);
+            self.jump(undo);
             self.at(bad);
+            if !olds.is_empty() {
+                let sp = self.add(sp, -16 * olds.len() as i64);
+                self.set(self.sp, sp);
+                self.low -= 2 * olds.len();
+            }
             // The interpreter goes past a character before it compares it.
             let reads = |inst: &Inst| matches!(inst, Inst::One(Item::Char(_)));
-            let one_more = behind == 0
-                && !self.em.prog.utf()
-                && self.insts().get(from..end)?.iter().all(reads);
+            let one_more = !self.em.prog.utf() && self.insts().get(at + 1..end)?.iter().all(reads);
             self.note_last(one_more);
+        } else {
+            // A match goes on after its end.
+            self.note_last(false);
         }
         let e = self.get(keep);
         self.set(self.eptr, e);
-        // The frames of a positive one stay below those of what follows.
-        if negative {
-            self.live = live;
-        }
-        Some(())
+        self.live = live;
+        Some(if negative { fail } else { undo })
     }
 
     /// Counts the text from `p` as looked at.
@@ -1028,17 +1087,20 @@ impl<'p> Tries<'p, '_> {
                 Inst::One(item) => (item, 1),
                 Inst::Rep { item, min, max, .. } if min == max => (item, min),
                 Inst::Anchor(_) => continue,
-                _ => return None,
+                _ => {
+                    bytes = false;
+                    break;
+                }
             };
             units += i64::from(times);
             bytes &= self.wide(item) == Wide::None;
         }
+        if !self.em.prog.utf() {
+            (units, bytes) = (i64::from(count), true);
+        }
         // Characters of one byte, and the bytes of literal ones, are the
         // same when the look goes back by bytes.
         if bytes {
-            if !self.em.prog.utf() && units != i64::from(count) {
-                return None;
-            }
             let ok = self
                 .em
                 .b
@@ -1067,11 +1129,12 @@ impl<'p> Tries<'p, '_> {
         let (
             Inst::OuterBra { next: NONE },
             Inst::Look {
-                behind: 1..,
                 negative: false,
+                next: NONE,
                 end,
             },
-        ) = (*insts.first()?, *insts.get(1)?)
+            Inst::Behind(1..),
+        ) = (*insts.first()?, *insts.get(1)?, *insts.get(2)?)
         else {
             return None;
         };
@@ -1932,6 +1995,10 @@ impl<'p> Tries<'p, '_> {
             let next = if k == last { fail } else { self.block() };
             (self.live, self.low) = (live, low);
             if k > 0 {
+                // A negative assertion looked at this text.
+                if self.apart {
+                    self.note_last(false);
+                }
                 let s = self.get(gstart);
                 self.set(self.eptr, s);
             }
@@ -1975,13 +2042,7 @@ impl<'p> Tries<'p, '_> {
             return fail;
         }
         let (at, buf) = (16 * (i32::from(cap) - 1), self.buf);
-        let twice = self
-            .insts()
-            .iter()
-            .filter(|inst| matches!(inst, Inst::Ket { cap: c, .. } if *c == cap))
-            .count()
-            > 1;
-        let keep = !self.sure && (self.nested || twice);
+        let keep = !self.sure && self.has_old(cap);
         if keep {
             let old = [self.load(buf, at), self.load(buf, at + 8)];
             self.push(&old);
@@ -2136,6 +2197,7 @@ impl<'p> Tries<'p, '_> {
         self.room_used = true;
         let (live, low) = (self.live, self.low);
         let outer = std::mem::replace(&mut self.nested, true);
+        let again = std::mem::replace(&mut self.again, true);
         let sure = std::mem::replace(&mut self.sure, false);
         if needs {
             let e = self.get(self.eptr);
@@ -2176,6 +2238,7 @@ impl<'p> Tries<'p, '_> {
         self.push(&[word]);
         self.jump(iter);
         self.nested = outer;
+        self.again = again;
         self.sure = sure;
 
         self.at(iter_fail);

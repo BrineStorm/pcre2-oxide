@@ -377,7 +377,7 @@ mod tests {
 
     #[test]
     fn a_pattern_without_a_program_stays_on_the_interpreter() {
-        for pattern in [r"(a)\1", r"(?=(a))b", r"\p{L}", r"a(*THEN)b"] {
+        for pattern in [r"(a)\1", r"(?=a(?!b))\w", r"\p{L}", r"a(*THEN)b"] {
             let re = Regex::new(pattern).unwrap();
             assert_eq!(re.jit(), Err(JitError::Unsupported), "{pattern}");
             assert!(!re.is_jit());
