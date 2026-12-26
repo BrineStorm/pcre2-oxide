@@ -7,7 +7,7 @@
 //! frames.
 //!
 //! In UTF a program knows the ASCII characters of each item, and of the
-//! ones above them no more than `Wide` tells. The engine of the frames
+//! ones above them what `Wide` tells. The engine of the frames
 //! takes a search that comes to a character which only it knows.
 
 use super::property::has_prop;
@@ -91,12 +91,17 @@ pub enum Wide {
     None,
     /// It matches all of them.
     All,
-    /// Only the engine of the frames knows.
+    /// It has maps of those of two bytes, and only the engine of the frames
+    /// knows the longer ones.
     Ask,
 }
 
-/// The characters of an item, a bitmap and what it does with the others.
-type Set = ([u8; 32], Wide);
+/// The bitmap of the units of an item, after it those of its characters
+/// below `CHARS` for `Wide::Ask`, and what it does with the others.
+type Set = (Vec<[u8; 32]>, Wide);
+
+/// The end of the characters of up to two bytes in UTF-8.
+const CHARS: usize = 0x800;
 
 /// The options of a pattern that its program depends on.
 const MODE: u32 = PCRE2_UTF | PCRE2_UCP | PCRE2_MATCH_INVALID_UTF;
@@ -228,9 +233,9 @@ pub struct Program {
     /// `Wide` of each class.
     wides: Vec<Wide>,
     utf: bool,
-    /// The edges of words depend on properties of the characters from 128
-    /// on.
-    asks_edges: bool,
+    /// The characters of words, when the edges of words depend on
+    /// properties.
+    edges: Option<Item>,
     fit: Fit,
     /// A search skips runs of a property at the start of the pattern,
     /// which the native code does not do when it tries the starts by
@@ -345,7 +350,7 @@ impl Program {
             classes: Vec::new(),
             wides: Vec::new(),
             utf,
-            asks_edges: false,
+            edges: None,
             fit,
             skips_runs: !utf && super::leads::skips_property(re),
         };
@@ -378,7 +383,10 @@ impl Program {
                 OP_NOT_WORD_BOUNDARY => Inst::WordBoundary(false),
                 OP_WORD_BOUNDARY => Inst::WordBoundary(true),
                 OP_NOT_UCP_WORD_BOUNDARY | OP_UCP_WORD_BOUNDARY => {
-                    prog.asks_edges = true;
+                    if prog.edges.is_none() {
+                        let set = set_of(|c| has_prop(c, PT_WORD, 0))?;
+                        prog.edges = Some(prog.add(set)?);
+                    }
                     Inst::WordBoundary(op == OP_UCP_WORD_BOUNDARY)
                 }
                 op if is_set(op) => Inst::One(prog.add(type_set(code, p)?)?),
@@ -404,7 +412,10 @@ impl Program {
                     let at = p + class_length(code, p);
                     let item = prog.add(match utf {
                         true => class_set(re, code, p)?,
-                        false => (code.get(p + 1..p + 33)?.try_into().ok()?, Wide::None),
+                        false => {
+                            let map = code.get(p + 1..p + 33)?.try_into().ok()?;
+                            (vec![map], Wide::None)
+                        }
                     })?;
                     let cr = reader::op(code, at);
                     match cr {
@@ -499,10 +510,10 @@ impl Program {
     }
 
     /// Adds a class.
-    fn add(&mut self, (map, wide): Set) -> Option<Item> {
+    fn add(&mut self, (maps, wide): Set) -> Option<Item> {
         let item = Item::Class(u16::try_from(self.classes.len()).ok()?);
-        self.classes.push(map);
-        self.wides.push(wide);
+        self.classes.extend(maps);
+        self.wides.resize(self.classes.len(), wide);
         Some(item)
     }
 
@@ -522,10 +533,20 @@ impl Program {
         }
     }
 
-    /// Whether only the engine of the frames knows the edge of a word next
-    /// to a character from 128 on. Otherwise such a character is in no word.
-    pub fn asks_edges(&self) -> bool {
-        self.asks_edges
+    /// The index of the first map of the characters of an item that is
+    /// `Wide::Ask`. The maps follow each other, a bit for each character
+    /// below 0x800.
+    pub fn characters(&self, item: Item) -> Option<usize> {
+        match item {
+            Item::Class(i) if self.wide(item) == Wide::Ask => Some(usize::from(i) + 1),
+            _ => None,
+        }
+    }
+
+    /// The characters of words for their edges, which is `Wide::Ask`.
+    /// Without one no character from 128 on is in a word.
+    pub fn edges(&self) -> Option<Item> {
+        self.edges
     }
 
     /// The instructions, the first one at the start of the pattern.
@@ -648,19 +669,22 @@ fn is_set(op: u8) -> bool {
     )
 }
 
-/// The bitmap of the characters below 128 that `has` tells of.
-fn ascii_map(has: impl Fn(u32) -> Option<bool>) -> Option<[u8; 32]> {
-    let mut map = [0; 32];
-    for c in 0..128 {
-        map[c as usize / 8] |= u8::from(has(c)?) << (c % 8);
+/// The set of the characters that `has` tells of.
+fn set_of(has: impl Fn(u32) -> Option<bool>) -> Option<Set> {
+    let mut maps = vec![[0; 32]; 1 + CHARS / 256];
+    for c in 0..CHARS {
+        maps[1 + c / 256][c % 256 / 8] |= u8::from(has(c as u32)?) << (c % 8);
     }
-    Some(map)
+    // The units of the other characters are not in the first map.
+    let (units, chars) = maps.split_at_mut(1);
+    units[0][..16].copy_from_slice(&chars[0][..16]);
+    Some((maps, Wide::Ask))
 }
 
 /// The set of a type at `p` for which `is_set()` is true.
 fn type_set(code: &[u8], p: usize) -> Option<Set> {
     let op = reader::op(code, p);
-    let map = ascii_map(|c| {
+    set_of(|c| {
         Some(match op {
             OP_PROP | OP_NOTPROP => {
                 let (kind, value) = (reader::op(code, p + 1), reader::op(code, p + 2));
@@ -669,8 +693,7 @@ fn type_set(code: &[u8], p: usize) -> Option<Set> {
             OP_HSPACE | OP_NOT_HSPACE => is_hspace(c) == (op == OP_HSPACE),
             _ => is_vspace(c) == (op == OP_VSPACE),
         })
-    })?;
-    Some((map, Wide::Ask))
+    })
 }
 
 /// The set of a class in UTF.
@@ -680,20 +703,20 @@ fn class_set<U: CodeUnit>(re: &RealCode<'_, U>, code: &[u8], p: usize) -> Option
     if matches!(op, OP_XCLASS | OP_ECLASS) {
         let data = code.get(p + 1 + U::LINK_SIZE..end)?;
         let lists = U::as_bytes(re.char_lists)?;
-        let map = ascii_map(|c| Some(class_matches(op, c, data, lists, true)))?;
-        return Some((map, Wide::Ask));
+        return set_of(|c| Some(class_matches(op, c, data, lists, true)));
     }
-    let mut map: [u8; 32] = code.get(p + 1..end)?.try_into().ok()?;
+    let data = code.get(p + 1..end)?;
+    let mut map: [u8; 32] = data.try_into().ok()?;
     let above = &mut map[16..];
     // The bitmap goes up to 255, and an `OP_NCLASS` has all after it.
     let wide = match op {
         OP_CLASS if above.iter().all(|&bits| bits == 0) => Wide::None,
         OP_NCLASS if above.iter().all(|&bits| bits == 0xff) => Wide::All,
-        _ => Wide::Ask,
+        _ => return set_of(|c| Some(class_matches(op, c, data, &[], true))),
     };
     // Each byte of a character that the set has is in the map as well.
     above.fill(if wide == Wide::All { 0xff } else { 0 });
-    Some((map, wide))
+    Some((vec![map], wide))
 }
 
 /// The counts of a repeat of a character or a type, and the place of its
@@ -987,6 +1010,13 @@ mod tests {
                     }
                     let kind = prog.wide(item);
                     kinds[kind as usize] += 1;
+                    if let (Some(n), true) = (prog.characters(item), pattern == set) {
+                        for c in 0..0x800 {
+                            let has = prog.classes()[n + c / 256][c % 256 / 8] >> (c % 8) & 1;
+                            let c = char::from_u32(c as u32).unwrap();
+                            assert_eq!(has != 0, matches(&code, c), "{what} {c:?}");
+                        }
+                    }
                     if kind != Wide::Ask && pattern == set {
                         for &c in &wide {
                             assert_eq!(kind == Wide::All, matches(&code, c), "{what} {c:?}");
@@ -1018,9 +1048,9 @@ mod tests {
 
     #[test]
     fn edges_of_words_ask_with_properties() {
-        assert!(!program(r"\ba", PCRE2_UTF).unwrap().asks_edges());
+        assert_eq!(program(r"\ba", PCRE2_UTF).unwrap().edges(), None);
         let prog = program(r"\ba\B", PCRE2_UTF | PCRE2_UCP).unwrap();
-        assert!(prog.asks_edges());
+        assert_eq!(prog.wide(prog.edges().unwrap()), Wide::Ask);
         assert_eq!(prog.insts()[1], Inst::WordBoundary(true));
         assert_eq!(prog.insts()[3], Inst::WordBoundary(false));
     }

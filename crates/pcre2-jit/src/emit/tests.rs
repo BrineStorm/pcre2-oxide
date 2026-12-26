@@ -1214,7 +1214,7 @@ fn a_subject_without_the_text_of_the_pattern_runs_no_code() {
 
 /// Patterns of UTF whose items take, leave or do not know the characters
 /// from 128 on.
-const UTF_PATTERNS: [&str; 38] = [
+const UTF_PATTERNS: &[&str] = &[
     "(?<=é)b",
     "(?<=.)b",
     r"(?<!\D)\D",
@@ -1253,6 +1253,18 @@ const UTF_PATTERNS: [&str; 38] = [
     r"\h*x",
     "(?i)k+s",
     "(?i)[^k]+k",
+    r"\p{L}{2,4}\b",
+    r"\p{L}{1,3}?\s",
+    r"(?:\p{L}{1,3}|\d)+,",
+    r"(?:\P{L}{0,2}?\p{L})+$",
+    r"\p{L}*\p{Ll}",
+    r".*\p{L}",
+    r".{1,3}?\p{L}\B",
+    r"(?:.{1,3},)+",
+    r"\p{Lu}+x|\p{Greek}+\s",
+    "[éa]+x|[éb]+,",
+    r"(?<=\p{L})\P{L}",
+    r"(?<!\p{L}{2})\p{L}",
 ];
 
 #[test]
@@ -1271,10 +1283,12 @@ fn utf_matches_as_in_the_interpreter() {
         "\u{a0} ab\u{e9} ",
         "0123456789abcdef é 0123456789abcdef=",
         "KKss kks",
+        "Γειάσο, λέω ñé x",
+        "éaéb, ééé,x ΑΒγδ 7",
     ];
     let mc = MatchContext::new();
     let mut native = 0;
-    for pattern in UTF_PATTERNS {
+    for &pattern in UTF_PATTERNS {
         for more in [0, PCRE2_UCP, PCRE2_MATCH_INVALID_UTF] {
             let code = code(pattern.as_bytes(), PCRE2_UTF | more, 2);
             let calls = || crate::call::probe::ENTRIES.with(|n| n.get());
@@ -1293,6 +1307,30 @@ fn utf_matches_as_in_the_interpreter() {
 }
 
 #[test]
+fn characters_of_two_bytes_stay_in_native_code() {
+    use pcre2_oxide::raw::{PCRE2_UCP, PCRE2_UTF};
+    let subject = "Γειάσο, λέω ñé 12 été x".as_bytes();
+    let bails = || crate::call::probe::BAILS.with(|n| n.get());
+    let mc = MatchContext::new();
+    let patterns = [
+        r"\w+",
+        r"\w{3,5}\s",
+        r"\w+?\s\d",
+        r"\b\w+\b",
+        r"[\p{L}\d]+x",
+        r"(?:\p{Ll}{1,2}|\s)+\d",
+        r".{2,5}\d",
+        r"\S+\s",
+    ];
+    for pattern in patterns {
+        let code = code(pattern.as_bytes(), PCRE2_UTF | PCRE2_UCP, 2);
+        let before = bails();
+        same(&code, subject, 0, 0, &mc, pattern);
+        assert_eq!(bails(), before, "{pattern}");
+    }
+}
+
+#[test]
 fn broken_utf_without_a_check_stays_inside_the_subject() {
     use pcre2_oxide::raw::{PCRE2_NO_UTF_CHECK, PCRE2_UCP, PCRE2_UTF};
     // The result of such a match means nothing. The subject ends at a page
@@ -1306,7 +1344,7 @@ fn broken_utf_without_a_check_stays_inside_the_subject() {
         (state >> 16) as usize
     };
     let mc = MatchContext::new();
-    for pattern in UTF_PATTERNS {
+    for &pattern in UTF_PATTERNS {
         for more in [0, PCRE2_UCP] {
             let code = code(pattern.as_bytes(), PCRE2_UTF | more, 2);
             for round in 0..200 {

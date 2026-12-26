@@ -291,6 +291,8 @@ impl Native for JitCode {
         if rc != ROOM {
             crate::tally::note(rc != BAIL);
         }
+        #[cfg(test)]
+        probe::BAILS.with(|n| n.set(n.get() + usize::from(rc == BAIL)));
         rc
     }
 
@@ -298,6 +300,8 @@ impl Native for JitCode {
         let rc = self.run_attempt(at);
         #[cfg(any(test, feature = "__fuzzing"))]
         crate::tally::note(rc != BAIL);
+        #[cfg(test)]
+        probe::BAILS.with(|n| n.set(n.get() + usize::from(rc == BAIL)));
         rc
     }
 }
@@ -397,6 +401,8 @@ pub(crate) mod probe {
             /// The calls of native code on this thread, which tests check
             /// to see that the code ran.
             pub(crate) static ENTRIES: Cell<usize> = const { Cell::new(0) };
+            /// Those of them that left the search to the interpreter.
+            pub(crate) static BAILS: Cell<usize> = const { Cell::new(0) };
             /// The words that the stack has past the need of the code, for
             /// a test of its end.
             pub(crate) static STACK: Cell<Option<usize>> = const { Cell::new(None) };
@@ -405,7 +411,7 @@ pub(crate) mod probe {
         }
     }
 
-    pub(crate) use counter::{ENTRIES, SHORT, STACK};
+    pub(crate) use counter::{BAILS, ENTRIES, SHORT, STACK};
 
     const MARK: u64 = 0x5a5a_a5a5_1234_4321;
 

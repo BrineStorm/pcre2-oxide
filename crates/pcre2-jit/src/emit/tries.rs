@@ -34,6 +34,9 @@ const NEAR: i64 = 4;
 
 type Set = [bool; 256];
 
+/// The first unit that starts a character of more than two bytes.
+const LONG: usize = 0xe0;
+
 /// The function of a pattern with what its caller has to know.
 pub(crate) struct Emitted {
     pub func: Function,
@@ -1116,18 +1119,7 @@ impl<'p> Tries<'p, '_> {
         self.need(ok, fail);
         let wide = self.wide(item);
         if wide != Wide::None {
-            let unit = self.em.unit(e);
-            if wide == Wide::Ask {
-                self.ascii_or_bail(unit);
-            }
-            if item != Item::AllAny {
-                let ok = self.test(item, unit, e, false)?;
-                self.need(ok, fail);
-            }
-            let next = match wide {
-                Wide::All => self.after_char(e, unit),
-                _ => self.add(e, 1),
-            };
+            let next = self.pass(item, e, false, fail)?;
             self.set(self.eptr, next);
             return Some(());
         }
@@ -1153,22 +1145,88 @@ impl<'p> Tries<'p, '_> {
     /// The code units that a character of an item can start with.
     fn lead_set(&self, item: Item, repeated: bool) -> Option<Set> {
         let mut set = self.set_of(item, repeated)?;
-        if self.wide(item) == Wide::Ask {
-            set[0xc2..].fill(true);
+        if let Some(n) = self.characters(item) {
+            // Each unit in front starts 64 characters.
+            let maps = self.em.prog.classes().get(n..)?;
+            for (unit, on) in set.iter_mut().enumerate().take(LONG).skip(0xc2) {
+                let c = (unit & 0x1f) << 6;
+                let map = maps.get(c / 256)?;
+                *on = map[c % 256 / 8..][..8].iter().any(|&bits| bits != 0);
+            }
+            set[LONG..].fill(true);
         }
         Some(set)
     }
 
-    /// Leaves a wide character to the interpreter.
-    fn ascii_or_bail(&mut self, unit: Value) {
-        let low = self.block();
-        let high = self
+    /// The maps of the characters of an item that is `Wide::Ask`.
+    fn characters(&self, item: Item) -> Option<usize> {
+        self.em.prog.characters(item).filter(|_| self.em.prog.utf())
+    }
+
+    /// The place after the character at `p`, inside the subject, when the
+    /// item matches it.
+    fn pass(&mut self, item: Item, p: Value, repeated: bool, fail: Block) -> Option<Value> {
+        let wide = self.wide(item);
+        if item == Item::AllAny && wide == Wide::None {
+            return Some(self.add(p, 1));
+        }
+        let unit = self.em.unit(p);
+        let Some(n) = self.characters(item) else {
+            if item != Item::AllAny {
+                let ok = self.test(item, unit, p, repeated)?;
+                self.need(ok, fail);
+            }
+            return Some(match wide {
+                Wide::All => self.after_char(p, unit),
+                _ => self.add(p, 1),
+            });
+        };
+        let (low, high, done) = (self.block(), self.block(), self.with_param());
+        self.br_wide(unit, high, low);
+        self.at(low);
+        let ok = self.test(item, unit, p, repeated)?;
+        self.need(ok, fail);
+        let next = self.add(p, 1);
+        self.jump_with(done, next);
+        self.at(high);
+        let c = self.two_bytes(p, unit);
+        let ok = self.em.in_map(n, c);
+        self.need(ok, fail);
+        let next = self.add(p, 2);
+        self.jump_with(done, next);
+        self.at(done);
+        Some(self.param(done))
+    }
+
+    /// Whether `unit` is of a character from 128 on.
+    fn br_wide(&mut self, unit: Value, high: Block, low: Block) {
+        let is = self
             .em
             .b
             .ins()
             .icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, unit, 0x80);
-        self.br(high, self.bail, low);
-        self.at(low);
+        self.br(is, high, low);
+    }
+
+    /// The character of two bytes that starts with `unit` at `p`. A longer
+    /// one is left to the interpreter, and so is a broken one, which only a
+    /// subject without a check has.
+    fn two_bytes(&mut self, p: Value, unit: Value) -> Value {
+        let above = self.add(unit, -0xc2);
+        let two = self
+            .em
+            .b
+            .ins()
+            .icmp_imm_u(IntCC::UnsignedLessThan, above, LONG as i64 - 0xc2);
+        self.need(two, self.bail);
+        let second = self.add(p, 1);
+        let inside = self.cmp(IntCC::UnsignedLessThan, second, self.em.e.len);
+        self.need(inside, self.bail);
+        let tail = self.em.unit(second);
+        let tail = self.em.b.ins().band_imm_u(tail, 0x3f);
+        let head = self.em.b.ins().band_imm_u(unit, 0x1f);
+        let head = self.em.b.ins().ishl_imm_u(head, 6);
+        self.em.b.ins().bor(head, tail)
     }
 
     /// The place after the character that starts with `unit` at `e`.
@@ -1262,12 +1320,13 @@ impl<'p> Tries<'p, '_> {
             .ins()
             .brif(e, behind, &[], here, &[BlockArg::Value(zero)]);
         self.at(behind);
-        let p = self.add(e, -1);
+        let mut p = self.add(e, -1);
+        if self.em.prog.utf() && (self.used.is_some() || self.em.prog.edges().is_some()) {
+            p = self.char_start(p, zero);
+        }
         // `pcre2_match.c`, OP_WORD_BOUNDARY notes the units it looks at.
         let bit = self.word_bit(p);
         if self.used.is_some() {
-            let whole = self.em.prog.utf() && !self.em.prog.asks_edges();
-            let p = if whole { self.char_start(p, zero) } else { p };
             self.note_first(p);
         }
         self.jump_with(here, bit);
@@ -1282,7 +1341,7 @@ impl<'p> Tries<'p, '_> {
         self.at(look);
         let bit = self.word_bit(e);
         if let Some((_, hi)) = self.used {
-            let after = if self.em.prog.utf() && !self.em.prog.asks_edges() {
+            let after = if self.em.prog.utf() {
                 let unit = self.em.unit(e);
                 self.after_char(e, unit)
             } else {
@@ -1306,9 +1365,27 @@ impl<'p> Tries<'p, '_> {
 
     fn word_bit(&mut self, at: Value) -> Value {
         let unit = self.em.unit(at);
-        if self.em.prog.asks_edges() {
-            self.ascii_or_bail(unit);
-        }
+        let maps = self.em.prog.edges().and_then(|item| self.characters(item));
+        let Some(n) = maps else {
+            return self.word_type(unit);
+        };
+        let (low, high, done) = (self.block(), self.block(), self.with_param());
+        self.br_wide(unit, high, low);
+        self.at(low);
+        let bit = self.word_type(unit);
+        self.jump_with(done, bit);
+        self.at(high);
+        let c = self.two_bytes(at, unit);
+        let is = self.em.in_map(n, c);
+        let (yes, no) = (self.em.int(i64::from(CTYPE_WORD)), self.em.int(0));
+        let bit = self.em.b.ins().select(is, yes, no);
+        self.jump_with(done, bit);
+        self.at(done);
+        self.param(done)
+    }
+
+    /// The bit of words in the type of a code unit.
+    fn word_type(&mut self, unit: Value) -> Value {
         let types = self.em.table(CTYPES_OFFSET, unit);
         self.em.b.ins().band_imm_u(types, i64::from(CTYPE_WORD))
     }
@@ -1475,19 +1552,37 @@ impl<'p> Tries<'p, '_> {
         Some(())
     }
 
-    /// The end of the run of an item up to `stop`.
-    fn run(&mut self, item: Item, from: Value, stop: Value, ascii: bool) -> Option<Value> {
+    /// The end of the run of an item up to `stop`, of `most` characters at
+    /// most when their number is not that of the units.
+    fn run(&mut self, item: Item, from: Value, stop: Value, most: Option<Value>) -> Option<Value> {
         let (head, look, done) = (self.with_param(), self.block(), self.block());
-        self.jump_with(head, from);
+        let mut args = vec![BlockArg::Value(from)];
+        let left = most.map(|most| {
+            args.push(BlockArg::Value(most));
+            self.em.b.append_block_param(head, I64)
+        });
+        self.em.b.ins().jump(head, &args);
         self.at(head);
         let p = self.param(head);
         let inside = self.cmp(IntCC::UnsignedLessThan, p, stop);
         self.br(inside, look, done);
         self.at(look);
-        let unit = self.em.unit(p);
-        if ascii {
-            self.ascii_or_bail(unit);
+        if left.is_some() || self.wide(item) == Wide::Ask {
+            if let Some(left) = left {
+                self.need(left, done);
+            }
+            let next = self.pass(item, p, true, done)?;
+            let mut args = vec![BlockArg::Value(next)];
+            if let Some(left) = left {
+                args.push(BlockArg::Value(self.add(left, -1)));
+            }
+            self.em.b.ins().jump(head, &args);
+            self.at(done);
+            return Some(p);
         }
+        // Each byte of a wide character is in the set of an item that has
+        // them all.
+        let unit = self.em.unit(p);
         let ok = self.test(item, unit, p, true)?;
         let next = self.add(p, 1);
         self.em
@@ -1527,24 +1622,23 @@ impl<'p> Tries<'p, '_> {
         }
         let lead = self.leads.contains(&i);
         let (from, len) = (self.get(self.eptr), self.em.e.len);
-        let stop = if max == UNLIMITED {
+        // The run can have wide characters, which are given back whole.
+        let whole = self.wide(item) != Wide::None;
+        let most = (whole && max != UNLIMITED).then(|| self.em.int(i64::from(max - min)));
+        let stop = if max == UNLIMITED || whole {
             len
         } else {
             let most = self.add(from, i64::from(max - min));
             self.em.b.ins().umin(most, len)
         };
-        let wide = self.wide(item);
-        let ascii = wide == Wide::Ask || wide == Wide::All && max != UNLIMITED;
         if mode == RepMode::Min {
-            return self.lazy(item, from, stop, lead, ascii, fail);
+            return self.lazy(item, from, stop, most, lead, fail);
         }
-        let end = if item == Item::AllAny && !ascii {
+        let end = if item == Item::AllAny && most.is_none() {
             stop
         } else {
-            self.run(item, from, stop, ascii)?
+            self.run(item, from, stop, most)?
         };
-        // The run can have wide characters, which are given back whole.
-        let whole = wide == Wide::All && !ascii;
         if lead {
             self.note_run(end);
         }
@@ -1627,13 +1721,15 @@ impl<'p> Tries<'p, '_> {
         self.jump_with(head, now);
         self.at(head);
         let p = self.param(head);
-        let unit = self.em.unit(p);
         let wide = self.wide(next);
         if wide == Wide::Ask {
-            self.ascii_or_bail(unit);
+            self.pass(next, p, false, step)?;
+            self.jump(found);
+        } else {
+            let unit = self.em.unit(p);
+            let ok = self.test(next, unit, p, false)?;
+            self.br(ok, found, step);
         }
-        let ok = self.test(next, unit, p, false)?;
-        self.br(ok, found, step);
         self.at(step);
         self.live -= 1;
         self.count();
@@ -1657,11 +1753,14 @@ impl<'p> Tries<'p, '_> {
         item: Item,
         from: Value,
         stop: Value,
+        most: Option<Value>,
         lead: bool,
-        ascii: bool,
         fail: Block,
     ) -> Option<Block> {
         let nested = self.nested;
+        let counted = most.is_some();
+        // The end of the run, or the characters that are left of it.
+        let stop = most.unwrap_or(stop);
         let (cur, top) = (self.var(), self.var());
         if nested {
             self.push(&[stop, from]);
@@ -1679,27 +1778,26 @@ impl<'p> Tries<'p, '_> {
         } else {
             (self.get(cur), self.get(top))
         };
-        let inside = self.cmp(IntCC::UnsignedLessThan, now, stop);
+        let end = if counted { self.em.e.len } else { stop };
+        let inside = self.cmp(IntCC::UnsignedLessThan, now, end);
         self.br(inside, look, none);
         self.at(look);
-        let wide = self.wide(item);
-        let unit = (item != Item::AllAny || wide != Wide::None).then(|| self.em.unit(now));
-        if let (Some(unit), true) = (unit, ascii) {
-            self.ascii_or_bail(unit);
+        if counted {
+            self.need(stop, none);
         }
-        if let (Some(unit), true) = (unit, item != Item::AllAny) {
-            let ok = self.test(item, unit, now, true)?;
-            self.need(ok, none);
-        }
-        let next = match unit {
-            Some(unit) if wide == Wide::All && !ascii => self.after_char(now, unit),
-            _ => self.add(now, 1),
-        };
+        let next = self.pass(item, now, true, none)?;
+        let left = counted.then(|| self.add(stop, -1));
         if nested {
             let sp = self.get(self.sp);
             self.store(next, sp, -8);
+            if let Some(left) = left {
+                self.store(left, sp, -16);
+            }
         } else {
             self.set(cur, next);
+            if let Some(left) = left {
+                self.set(top, left);
+            }
         }
         self.live -= 1;
         self.count();
@@ -2103,7 +2201,11 @@ impl<'p> Tries<'p, '_> {
                     Inst::Rep { item, min, .. } => (item, true, min),
                     _ => return None,
                 };
-                let (any, sure) = (self.lead_set(item, repeated)?, self.set_of(item, repeated)?);
+                let any = self.lead_set(item, repeated)?;
+                let mut sure = any;
+                if self.wide(item) == Wide::Ask {
+                    sure[LONG..].fill(false);
+                }
                 for c in 0..256 {
                     all[c] |= any[c];
                     own[c] |= sure[c];
