@@ -201,14 +201,16 @@ In these places the port has behavior of its own on purpose, and tests check it.
 - A match after `\C` in UTF can end before the offset where its search started. The
   global search of the port ends there.
 - `\C` in UTF-8 or UTF-16 together with a back reference can give another result than in the
-  original, whose documentation leaves `\C` in UTF undefined.
+  original, whose documentation leaves `\C` in UTF undefined. See
+  [PCRE2 #1102](https://github.com/PCRE2Project/pcre2/issues/1102).
 - The bytes of padding between the names and the lists of characters are zero.
 - With `PCRE2_NO_UTF_CHECK` on a subject that is not valid UTF, a character that runs past
   the end of the subject stops there.
 - With `PCRE2_MATCH_INVALID_UTF` and a hard partial match, the original can keep the end of a
   scanned substring as the end of the subject after a fragment of valid UTF. In a later
   fragment `\z` and `$` then match before the end, and `/(?:(a)(*scs:(1)ax)|c)\z/` gives a
-  partial match in `a\xffcd`. The port gives no match there.
+  partial match in `a\xffcd`. The port gives no match there. See
+  [PCRE2 #1079](https://github.com/PCRE2Project/pcre2/issues/1079).
 - `pcre2_get_ovector_count()`, `pcre2_get_ovector_pointer()`, `pcre2_get_startchar()`,
   `pcre2_get_match_data_heapframes_size()` and `pcre2_next_match()` of the C interface
   accept a NULL match data and return zero or NULL.
@@ -251,6 +253,6 @@ In these places the port has behavior of its own on purpose, and tests check it.
 - On Windows `pcre2grep` takes its arguments and the names of files in Unicode and shows
   them in UTF-8. The original takes them in the ANSI code page of the system, which
   cannot name every file.
-- On Windows `pcre2grep` opens files and directories with long names. The original fails on
-  a name that makes the full path longer than about 260 characters.
+- On Windows `pcre2grep` opens files and directories with long names, also when the full
+  path is longer than 260 characters.
 - `pcre2grep` reads `.gz` and `.bz2` files with its own decoders, which give the data and the errors of zlib 1.4 and libbz2 1.0.8.

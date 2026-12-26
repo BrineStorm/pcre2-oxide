@@ -113,7 +113,8 @@ pub unsafe fn encode<U: CodeUnit>(
             )
         };
         // The original writes a pattern of another width into the data,
-        // which then decodes into a pattern that nothing accepts.
+        // which then decodes into a pattern that nothing accepts, see
+        // https://github.com/PCRE2Project/pcre2/pull/1211.
         if flags & (U::WIDTH / 8) == 0 {
             return PCRE2_ERROR_BADMODE;
         }

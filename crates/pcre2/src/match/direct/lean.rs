@@ -5,7 +5,7 @@
 //! code unit and for the one that a match must have by itself. A start
 //! that `StartUnits::skip()` would pass fails in it at once.
 
-use super::{grow_depth, Search, GROW};
+use super::{grow_depth, Search};
 use crate::code_unit::CodeUnit;
 use crate::consts::*;
 use crate::find::find_unit;
@@ -13,7 +13,7 @@ use crate::match_data::Word;
 use crate::memory::Block;
 use crate::r#match::engine::{Frames, Results, MATCH_MATCH, MATCH_NOMATCH, READY_STEP};
 use crate::r#match::frame::unset_captures;
-use crate::r#match::native::{Call, StackNeeds, NATIVE_ROOM};
+use crate::r#match::native::{Call, StackNeeds, NATIVE_BAIL, NATIVE_ROOM};
 
 /// The words of captures that a match of code without a stack has room for.
 pub(super) const CAPTURES: usize = 16;
@@ -50,7 +50,7 @@ pub(super) fn run<U: CodeUnit, D: Frames + Results<U>>(
     } else {
         (MATCH_NOMATCH, from)
     };
-    if rc == GROW {
+    if rc == NATIVE_BAIL {
         return None;
     }
     let (eptr, start_used, last_used) = call.ends();
@@ -149,7 +149,7 @@ pub(super) fn run_with_stack<U: CodeUnit, D: Frames + Results<U>>(
         let (bytes, tables) = (search.bytes, search.re.tables);
         let call = Call::with_stack(bytes, from, tables, words, plan.ovec_len, cap.min(most));
         let Some(mut call) = call.filter(|_| cap >= need) else {
-            break (GROW, start, (start, start, start));
+            break (NATIVE_BAIL, start, (start, start, start));
         };
         search.begin(&mut call, start, last);
         match found.take() {
@@ -173,16 +173,16 @@ pub(super) fn run_with_stack<U: CodeUnit, D: Frames + Results<U>>(
         // The try at `done` takes a longer stack, up to the depth of
         // growth.
         if cap >= most {
-            break (GROW, done, ends);
+            break (NATIVE_BAIL, done, ends);
         }
         start = done;
         let want = most.min(cap.saturating_mul(2));
         cap = frames.extend(want.saturating_add(READY_STEP)).len();
         if cap < want {
-            break (GROW, start, ends);
+            break (NATIVE_BAIL, start, ends);
         }
     };
-    if rc == GROW {
+    if rc == NATIVE_BAIL {
         data.put(frames, size);
         return None;
     }

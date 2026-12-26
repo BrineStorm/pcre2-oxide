@@ -4,11 +4,11 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use pcre2_oxide::raw::{
-    compile, match_pattern, substitute, Code, CompileContext, MatchContext, MatchData,
-    PCRE2_ANCHORED, PCRE2_CASELESS, PCRE2_DOLLAR_ENDONLY, PCRE2_ENDANCHORED, PCRE2_ERROR_BADOPTION,
-    PCRE2_ERROR_INTERNAL, PCRE2_ERROR_TIMEOUT, PCRE2_FIRSTLINE, PCRE2_NOTBOL, PCRE2_NOTEMPTY,
-    PCRE2_NOTEMPTY_ATSTART, PCRE2_NOTEOL, PCRE2_NO_AUTO_POSSESS, PCRE2_NO_JIT,
-    PCRE2_NO_START_OPTIMIZE, PCRE2_SUBSTITUTE_GLOBAL, PCRE2_USE_OFFSET_LIMIT,
+    compile, maketables, match_pattern, substitute, Code, CompileContext, MatchContext, MatchData,
+    Tables, PCRE2_ANCHORED, PCRE2_CASELESS, PCRE2_DOLLAR_ENDONLY, PCRE2_ENDANCHORED,
+    PCRE2_ERROR_BADOPTION, PCRE2_ERROR_INTERNAL, PCRE2_ERROR_TIMEOUT, PCRE2_FIRSTLINE,
+    PCRE2_NOTBOL, PCRE2_NOTEMPTY, PCRE2_NOTEMPTY_ATSTART, PCRE2_NOTEOL, PCRE2_NO_AUTO_POSSESS,
+    PCRE2_NO_JIT, PCRE2_NO_START_OPTIMIZE, PCRE2_SUBSTITUTE_GLOBAL, PCRE2_USE_OFFSET_LIMIT,
 };
 
 use crate::guard::Guard;
@@ -16,6 +16,11 @@ use crate::JitExt;
 
 /// Newline conventions, from `PCRE2_NEWLINE_CR` to `PCRE2_NEWLINE_NUL`.
 const NEWLINES: std::ops::RangeInclusive<u32> = 1..=6;
+
+/// The tables of the lower case and of the other case, `lcc_offset` and
+/// `fcc_offset`.
+const LCC: usize = 0;
+const FCC: usize = 256;
 
 fn code(pattern: &[u8], options: u32, newline: u32) -> Code {
     let code = try_code(pattern, options, newline);
@@ -25,7 +30,11 @@ fn code(pattern: &[u8], options: u32, newline: u32) -> Code {
 /// The pattern with native code, or `None` when its program has an opcode
 /// that only the interpreter runs.
 fn try_code(pattern: &[u8], options: u32, newline: u32) -> Option<Code> {
-    let mut cc = CompileContext::new();
+    try_code_in(CompileContext::new(), pattern, options, newline)
+}
+
+/// `try_code()` with the character tables of a context.
+fn try_code_in(mut cc: CompileContext, pattern: &[u8], options: u32, newline: u32) -> Option<Code> {
     assert_eq!(cc.set_newline(newline), 0);
     let code = compile(pattern, options, Some(&cc)).unwrap();
     match code.jit() {
@@ -62,7 +71,19 @@ fn run(
     mc: &MatchContext,
 ) -> (i32, String, (usize, usize)) {
     let mut data = MatchData::from_pattern(code);
-    let rc = match_pattern(code, subject, offset, options, &mut data, Some(mc));
+    run_with(&mut data, code, subject, offset, options, mc)
+}
+
+/// `run()` with the block of the caller.
+fn run_with(
+    data: &mut MatchData,
+    code: &Code,
+    subject: &[u8],
+    offset: usize,
+    options: u32,
+    mc: &MatchContext,
+) -> (i32, String, (usize, usize)) {
+    let rc = match_pattern(code, subject, offset, options, data, Some(mc));
     let ov = data.ovector();
     let used = (data.leftchar(), data.rightchar());
     let text = if rc > 0 {
@@ -108,8 +129,10 @@ fn same_in(
     let guarded = guard.fill(subject, false).unwrap();
     let (_, at_start, start_used) = run(code, guarded, offset, options, mc);
     let guarded = guard.fill(subject, true).unwrap();
-    let (rc, native, used) = run(code, guarded, offset, options, mc);
-    let (_, interp, interp_used) = run(code, subject, offset, options | PCRE2_NO_JIT, mc);
+    let [mut data, mut plain] = [(); 2].map(|()| MatchData::from_pattern(code));
+    let (rc, native, used) = run_with(&mut data, code, guarded, offset, options, mc);
+    let no_jit = options | PCRE2_NO_JIT;
+    let (_, interp, interp_used) = run_with(&mut plain, code, subject, offset, no_jit, mc);
     let case = format!(
         "{what} on {:?} at {offset} with {options:#x}",
         String::from_utf8_lossy(subject)
@@ -121,6 +144,13 @@ fn same_in(
     );
     assert_eq!(native, interp, "{case}");
     assert_eq!(at_start, interp, "{case}");
+    // A later match meets its heap limit with the buffer that is left. The
+    // interpreter takes none when the text of the pattern is missing.
+    let sizes = (data.heapframes_size(), plain.heapframes_size());
+    assert!(
+        sizes.1 == 0 || sizes.0 == sizes.1,
+        "the buffers {sizes:?} of {case}"
+    );
     if rc > 0 {
         assert_eq!(start_used, used, "{case}");
         assert!(
@@ -812,6 +842,9 @@ fn a_long_run_is_skipped_in_a_pattern_of_two_branches() {
         (r"\p{L}+:|\p{N}+;", PCRE2_UTF),
         (r"\d+!|[a-c]*!", 0),
         (r"\d+!|[a-c]*x?!", 0),
+        // The second branch has no run at a start in the run of the first.
+        (r"[a-c]*!|\d*=", 0),
+        (r"[a-c]*x|\d*y", 0),
     ];
     for (pattern, options) in cases {
         let code = code(pattern.as_bytes(), options, 2);
@@ -987,8 +1020,17 @@ fn random_patterns_match_as_in_the_interpreter() {
         "a", "b", "(?i)a", "[ab]", "[^a]", ".", r"\d", r"\w", r"\s", r"\W", r"\b", r"\B", "^", "$",
         r"\A", r"\z", r"\Z", r"\G", "\n", "\r",
     ];
+    const LOOKS: &[&str] = &[
+        "(?=a)",
+        "(?!b)",
+        "(?<=a)",
+        r"(?<!\w)",
+        r"(?=\w*1)",
+        r"(?![ab]+-)",
+        "(?<=[ab]{2})",
+    ];
     const QUANTIFIERS: &[&str] = &[
-        "*", "+", "?", "*?", "+?", "??", "*+", "++", "{2}", "{1,3}", "{2,}?", "{0,2}+",
+        "*", "+", "?", "*?", "+?", "??", "*+", "++", "{2}", "{1,3}", "{2,}?", "{0,2}+", "{0}",
     ];
     const UNITS: &[u8] = b"abAB1 _\n\r\x85-";
     /// A sequence of atoms, branches and groups, nested up to `depth`.
@@ -997,6 +1039,13 @@ fn random_patterns_match_as_in_the_interpreter() {
         for k in 0..1 + rng.next() % 4 {
             if k > 0 && rng.next().is_multiple_of(5) {
                 pattern.push('|');
+            }
+            if rng.next().is_multiple_of(12) {
+                pattern.push_str(rng.pick::<&str>(LOOKS));
+            }
+            // Only the interpreter runs one inside a group.
+            if depth == 2 && rng.next().is_multiple_of(20) {
+                pattern.push_str(r"\K");
             }
             let atom = if depth > 0 && rng.next().is_multiple_of(3) {
                 let open = *rng.pick(&["(", "(?:"]);
@@ -1020,10 +1069,19 @@ fn random_patterns_match_as_in_the_interpreter() {
         pattern
     }
 
+    // Other tables, where two units are the cases of each other, and where
+    // three units have one lower case.
+    let mut pair = maketables();
+    pair[LCC + usize::from(b'1')] = b'_';
+    pair[FCC + usize::from(b'1')] = b'_';
+    pair[FCC + usize::from(b'_')] = b'1';
+    let mut three = pair;
+    three[LCC + usize::from(b'b')] = b'a';
+    let others = [pair, three].map(Arc::new);
+
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
-    let mc = MatchContext::new();
     let mut jitted = 0;
-    for _ in 0..2000 {
+    for _ in 0..3000 {
         let pattern = sequence(&mut rng, 2);
         // Only a pattern with a CR or an LF has native code with a newline
         // that may be a CRLF.
@@ -1038,7 +1096,12 @@ fn random_patterns_match_as_in_the_interpreter() {
             PCRE2_CASELESS,
             PCRE2_NO_AUTO_POSSESS,
         ]);
-        let Some(code) = try_code(pattern.as_bytes(), options, newline) else {
+        let mut cc = CompileContext::new();
+        let tables = rng.next() % 8;
+        if let Some(tables) = others.get(tables as usize) {
+            cc.set_character_tables(Some(Tables::Shared(tables.clone())));
+        }
+        let Some(code) = try_code_in(cc, pattern.as_bytes(), options, newline) else {
             continue;
         };
         jitted += 1;
@@ -1046,7 +1109,18 @@ fn random_patterns_match_as_in_the_interpreter() {
             let subject: Vec<u8> = (0..rng.next() % 10).map(|_| *rng.pick(UNITS)).collect();
             let offset = (rng.next() % (subject.len() as u64 + 1)) as usize;
             let moptions = *rng.pick(&[0, PCRE2_NOTBOL, PCRE2_NOTEOL, PCRE2_NOTEMPTY]);
-            let what = format!("{pattern:?} nl {newline} opt {options:#x}");
+            let mut mc = MatchContext::new();
+            let (which, low) = (rng.next() % 6, (rng.next() % 40) as u32);
+            match which {
+                0 => mc.set_match_limit(low),
+                1 => mc.set_depth_limit(low),
+                2 => mc.set_heap_limit(low),
+                _ => 0,
+            };
+            let limit = ["match", "depth", "heap"].get(which as usize);
+            let what = format!(
+                "{pattern:?} nl {newline} opt {options:#x} tables {tables} limit {limit:?} {low}"
+            );
             same(&code, &subject, offset, moptions, &mc, &what);
         }
     }
@@ -1380,7 +1454,102 @@ fn assertions_stop_at_the_limits_of_the_interpreter() {
             let mut mc = MatchContext::new();
             mc.set_depth_limit(limit);
             same(&code, b"xaab aab1", 0, 0, &mc, pattern);
+            let mut mc = MatchContext::new();
+            mc.set_heap_limit(limit);
+            let subject = b"xaab aab1".repeat(limit as usize);
+            for subject in [&b"xaab aab1"[..], &subject] {
+                same(&code, subject, 0, 0, &mc, pattern);
+            }
         }
+    }
+}
+
+#[test]
+fn frames_of_failed_branches_and_skipped_starts_count() {
+    use pcre2_oxide::raw::{PCRE2_ERROR_MATCHLIMIT, PCRE2_UTF};
+    let long = ["-", &"a".repeat(40), "A-"].concat();
+    let cases = [
+        (
+            r"(?![A-Z-])(?![A-Z-])(?![A-Z-])(?![A-Z-])1|\p{Lu}",
+            "-aA",
+            6,
+        ),
+        (r"(?=.*?-)\p{Lu}", &long, 30),
+    ];
+    for (pattern, subject, fails) in cases {
+        let code = code(pattern.as_bytes(), PCRE2_UTF, 2);
+        for limit in 0..100 {
+            let mut mc = MatchContext::new();
+            mc.set_match_limit(limit);
+            same(&code, subject.as_bytes(), 0, 0, &mc, pattern);
+            if limit == fails {
+                let (rc, ..) = run(&code, subject.as_bytes(), 0, 0, &mc);
+                assert_eq!(rc, PCRE2_ERROR_MATCHLIMIT, "{pattern}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_buffer_grows_as_in_the_interpreter_near_the_heap_limit() {
+    use pcre2_oxide::raw::{PCRE2_MULTILINE, PCRE2_UTF};
+    let cases = [
+        (r"a+a?\w", 0, 0, "___aaa".to_string()),
+        (
+            r"(?:[^\p{L}]|\D ?)+",
+            PCRE2_UTF,
+            PCRE2_NOTEMPTY,
+            "\r\n".repeat(11),
+        ),
+        (
+            r"a{0,1}(\D){1,2}\w{1,4}?",
+            PCRE2_MULTILINE,
+            0,
+            "abc- Bb".into(),
+        ),
+    ];
+    for (pattern, options, moptions, subject) in cases {
+        let code = code(pattern.as_bytes(), options, 2);
+        for repeats in 1..12 {
+            let subject = subject.repeat(repeats);
+            for heap in (0..24).chain([u32::MAX]) {
+                let mut mc = MatchContext::new();
+                mc.set_heap_limit(heap);
+                same(&code, subject.as_bytes(), 0, moptions, &mc, pattern);
+            }
+        }
+    }
+}
+
+#[test]
+fn native_code_stays_inside_a_stack_that_ends_near_its_need() {
+    use crate::call::probe::{SHORT, STACK};
+    let mc = MatchContext::new();
+    let long = "abc".repeat(12) + "x";
+    // Groups full of runs, options and captures, which leave the most words
+    // in one iteration.
+    let runs = format!("(?:{})+x", "a*b*c*".repeat(8));
+    let options = format!("(?:{})+x", "(?:a|b)?c?".repeat(7));
+    let captures = format!("(?:{})+x", "(a)*(b)*(c)*".repeat(4));
+    for pattern in [
+        &runs,
+        &options,
+        &captures,
+        "(?:(?:|a)(?:|b)(?:|c)(?:|d))*(?:|e)(?:|f)(?:|g)(?:|h)x",
+        "(?:(a*)(b)?(?:c|a))+x",
+        "(?:a?b?c?a*?b*?(?:a|b|))*x",
+        "((a)|(b)|(c))+(a)?(b*)x",
+    ] {
+        let code = code(pattern.as_bytes(), PCRE2_NO_AUTO_POSSESS, 2);
+        let before = SHORT.get();
+        for subject in ["x", "abcx", &long, "aaaabbbbccccaaaab"] {
+            for more in 0..40 {
+                STACK.set(Some(more));
+                same(&code, subject.as_bytes(), 0, 0, &mc, pattern);
+                STACK.set(None);
+            }
+        }
+        assert!(SHORT.get() > before, "{pattern} never ran out of stack");
     }
 }
 

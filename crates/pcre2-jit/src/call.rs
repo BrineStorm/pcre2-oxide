@@ -58,10 +58,7 @@ pub(crate) struct Ctx {
     pub classes: *const u8,
     /// The buffer of the frames, the captures first.
     pub buf: *mut u64,
-    /// The words of the captures at the start of the buffer.
-    pub base: usize,
     pub match_limit: u64,
-    pub depth_limit: u64,
     /// The `F_` bits.
     pub flags: u64,
     /// The end of a match.
@@ -89,9 +86,7 @@ const _: () = {
         offset_of!(Ctx, tables),
         offset_of!(Ctx, classes),
         offset_of!(Ctx, buf),
-        offset_of!(Ctx, base),
         offset_of!(Ctx, match_limit),
-        offset_of!(Ctx, depth_limit),
         offset_of!(Ctx, flags),
         offset_of!(Ctx, end),
         offset_of!(Ctx, start_used),
@@ -193,7 +188,7 @@ impl JitCode {
             (0, _) => usize::MAX,
             (frames, words) => need + (grow - 1 - needs.depth) * words / frames,
         };
-        if at.frames.words().len() < need && at.frames.room(0, need, 0).is_err() {
+        if at.frames.words().len() < need && at.frames.room(need).is_err() {
             return BAIL;
         }
         let flags = flags(at);
@@ -211,9 +206,7 @@ impl JitCode {
                 tables: at.tables.as_ptr(),
                 classes: self.classes.as_ptr().cast(),
                 buf,
-                base: at.base,
                 match_limit: limit - 1,
-                depth_limit: 0,
                 flags,
                 last_used: 0,
                 start_used: 0,
@@ -233,7 +226,7 @@ impl JitCode {
                 start = ctx.start;
                 // A try that ran out of stack may have set captures.
                 at.frames.words()[..at.base].fill(Word::UNSET);
-                if cap >= most || at.frames.room(0, most.min(cap * 2), 0).is_err() {
+                if cap >= most || at.frames.room(most.min(cap * 2)).is_err() {
                     return BAIL;
                 }
                 continue;
@@ -242,7 +235,6 @@ impl JitCode {
             at.end = ctx.end;
             at.last_used = ctx.last_used;
             at.start_used = ctx.start_used;
-            at.calls = 0;
             if rc == NATIVE_MATCH {
                 let caps = &at.frames.words()[..at.base];
                 at.otop = (0..at.base / 2)
@@ -294,8 +286,11 @@ impl Native for JitCode {
 
     fn quick(&self, call: &mut Call<'_>) -> i32 {
         let rc = self.run_quick(call);
+        // After `ROOM` the call comes again with a larger stack.
         #[cfg(any(test, feature = "__fuzzing"))]
-        crate::tally::note(rc != BAIL);
+        if rc != ROOM {
+            crate::tally::note(rc != BAIL);
+        }
         rc
     }
 
@@ -351,6 +346,11 @@ impl JitCode {
         // requires.
         let entry: unsafe extern "C" fn(*mut Ctx) -> i32 =
             unsafe { std::mem::transmute(self.mem.addr()) };
+        #[cfg(test)]
+        if let Some(more) = probe::STACK.get() {
+            // SAFETY: as below.
+            return unsafe { probe::run_short(entry, call.as_mut_ptr().cast(), needs, more) };
+        }
         // SAFETY: the code reads and writes only the fields of a `Call`,
         // which are those of a `Ctx`, as checked above. Their pointers are
         // those of the slices that made the `Call`, with their lengths, and
@@ -386,6 +386,8 @@ impl JitCode {
 pub(crate) mod probe {
     use std::cell::Cell;
 
+    use super::{Ctx, Needs, Word, ROOM};
+
     // The initializer is const, and the lint fires on it all the same.
     #[allow(clippy::missing_const_for_thread_local)]
     mod counter {
@@ -395,8 +397,55 @@ pub(crate) mod probe {
             /// The calls of native code on this thread, which tests check
             /// to see that the code ran.
             pub(crate) static ENTRIES: Cell<usize> = const { Cell::new(0) };
+            /// The words that the stack has past the need of the code, for
+            /// a test of its end.
+            pub(crate) static STACK: Cell<Option<usize>> = const { Cell::new(None) };
+            /// The calls that ran out of such a stack.
+            pub(crate) static SHORT: Cell<usize> = const { Cell::new(0) };
         }
     }
 
-    pub(crate) use counter::ENTRIES;
+    pub(crate) use counter::{ENTRIES, SHORT, STACK};
+
+    const MARK: u64 = 0x5a5a_a5a5_1234_4321;
+
+    /// Runs the code with a stack of its need and `more` words, and fails
+    /// when it writes after them. Code that asks for more runs again with
+    /// the whole stack.
+    ///
+    /// # Safety
+    ///
+    /// `entry` is the code that `needs` tells of, and `ctx` is ready for it.
+    pub(super) unsafe fn run_short(
+        entry: unsafe extern "C" fn(*mut Ctx) -> i32,
+        ctx: *mut Ctx,
+        needs: &Needs,
+        more: usize,
+    ) -> i32 {
+        // SAFETY: the words from `buf` to `stack_end` are a slice that the
+        // caller has borrowed for the call.
+        unsafe {
+            let (buf, whole) = ((*ctx).buf, (*ctx).stack_end);
+            let base = ((*ctx).stack - buf as usize) / 8;
+            let words = (whole - buf as usize) / 8;
+            let end = (base + needs.reserve + more).min(words);
+            for k in end..words {
+                buf.add(k).write(MARK);
+            }
+            (*ctx).stack_end = buf as usize + 8 * end;
+            let rc = entry(ctx);
+            for k in end..words {
+                assert!(buf.add(k).read() == MARK, "word {} after the end", k - end);
+            }
+            (*ctx).stack_end = whole;
+            if rc != ROOM {
+                return rc;
+            }
+            SHORT.set(SHORT.get() + 1);
+            for k in 0..base {
+                buf.cast::<Word>().add(k).write(Word::UNSET);
+            }
+            entry(ctx)
+        }
+    }
 }

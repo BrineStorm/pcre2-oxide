@@ -32,11 +32,6 @@ const IN_REGISTERS: usize = 6;
 /// The starts that the wide search looks at one by one first.
 const NEAR: i64 = 4;
 
-/// The starts that the native code looks at for a pattern with one first
-/// code unit before it leaves the search to Rust, which finds a rare code
-/// unit faster.
-const NEAR_STARTS: i64 = 32;
-
 type Set = [bool; 256];
 
 /// The function of a pattern with what its caller has to know.
@@ -608,13 +603,6 @@ impl<'p> Tries<'p, '_> {
         // Nearly every character is a start when nothing is known of it.
         let any = first == FirstUnits::Any && own.is_none();
         let wide = !any && (1..=4).contains(&list.len());
-        let last = if matches!(first, FirstUnits::Unit(..)) && !wide {
-            // The search outside is faster over a long way.
-            let near = self.add(done, NEAR_STARTS);
-            self.em.b.ins().umin(last, near)
-        } else {
-            last
-        };
         let found = self.with_param();
         let from = self.add(done, 1);
         if let Some(before) = self.unit_before() {
@@ -1515,10 +1503,11 @@ impl<'p> Tries<'p, '_> {
         let done = if self.one_branch {
             end
         } else {
-            // Another branch can match right after the run.
+            // Another branch can match right after the run. A branch before
+            // this one may have ruled out more starts.
             let before = self.add(end, -1);
-            let s = self.get(self.start);
-            self.em.b.ins().smax(before, s)
+            let skip = self.get(self.skip);
+            self.em.b.ins().smax(before, skip)
         };
         self.set(self.skip, done);
     }

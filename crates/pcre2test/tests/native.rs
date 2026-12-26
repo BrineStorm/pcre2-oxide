@@ -94,10 +94,9 @@ struct Literal {
 impl Native for Literal {
     fn attempt(&self, at: &mut Attempt<'_>) -> i32 {
         self.calls.fetch_add(1, Ordering::Relaxed);
-        if at.calls >= at.match_limit {
+        if at.match_limit == 0 {
             return PCRE2_ERROR_MATCHLIMIT;
         }
-        at.calls += 1;
         if !at.subject[at.start..].starts_with(&self.text) {
             return NATIVE_NOMATCH;
         }

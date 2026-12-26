@@ -10,9 +10,9 @@
 //! one, runs in the engine of the frames.
 //!
 //! The native code keeps its backtracking points in the buffer of the
-//! frames and counts them as the frames of the original, so the match
-//! limit, the depth limit and the heap limit stop it where they stop the
-//! original.
+//! frames and counts them as the frames of the original. A match that could
+//! reach the match limit, the depth limit or the heap limit goes to the
+//! interpreter, which gives the error of the limit.
 
 use super::direct::Direct;
 use super::program::{Fit, Program};
@@ -103,9 +103,9 @@ pub trait Native: Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSa
     /// after it up to `at.last_start`, or up to an earlier one. Leaves the
     /// last start that is done with in `at.start`. Returns `NATIVE_MATCH`
     /// with the end of the match in `at.end` and the captures at the start
-    /// of the buffer, `NATIVE_NOMATCH`, or a negative error code. The
-    /// captures are unset at the start of a try, and a try that fails
-    /// leaves them unset. The counters of `at` are those of its last try.
+    /// of the buffer, `NATIVE_NOMATCH`, `NATIVE_BAIL` for a search that the
+    /// interpreter takes over, or a negative error code. The captures are
+    /// unset at the start of a try, and a try that fails leaves them unset.
     fn attempt(&self, at: &mut Attempt<'_>) -> i32;
 
     /// The most backtracking points that a try of the code has at once,
@@ -223,19 +223,10 @@ pub struct Attempt<'a> {
     pub poptions: u32,
     /// The character tables of the pattern.
     pub tables: &'a [u8; TABLES_LENGTH],
-    /// One of the `NLTYPE_` values.
-    pub nltype: u32,
-    /// The length of a fixed newline.
-    pub nllen: usize,
-    /// The code units of a fixed newline.
-    pub nl: [u8; 2],
     /// The match limit.
     pub match_limit: u32,
     /// The depth limit.
     pub depth_limit: u32,
-    /// The frames counted against the match limit, the try's own included
-    /// when it returns.
-    pub calls: u32,
     /// The furthest position that the try looked at.
     pub last_used: usize,
     /// The earliest position that the try looked at, which `\b` moves
@@ -268,9 +259,7 @@ pub struct Call<'a> {
     tables: *const u8,
     classes: *const u8,
     buf: *mut Word,
-    base: usize,
     match_limit: u64,
-    depth_limit: u64,
     flags: u64,
     end: usize,
     start_used: usize,
@@ -286,7 +275,7 @@ pub struct Call<'a> {
 
 /// The offsets of the fields of `Call`, for the code generator to check
 /// against its own structure.
-pub const CALL_FIELDS: [usize; 19] = {
+pub const CALL_FIELDS: [usize; 17] = {
     use std::mem::offset_of;
     type C = Call<'static>;
     [
@@ -299,9 +288,7 @@ pub const CALL_FIELDS: [usize; 19] = {
         offset_of!(C, tables),
         offset_of!(C, classes),
         offset_of!(C, buf),
-        offset_of!(C, base),
         offset_of!(C, match_limit),
-        offset_of!(C, depth_limit),
         offset_of!(C, flags),
         offset_of!(C, end),
         offset_of!(C, start_used),
@@ -330,9 +317,7 @@ impl<'a> Call<'a> {
             tables: tables.as_ptr(),
             classes: std::ptr::null(),
             buf: captures.as_mut_ptr(),
-            base: captures.len(),
             match_limit: 0,
-            depth_limit: 0,
             flags: 0,
             end: start_offset,
             start_used: start_offset,
@@ -361,7 +346,6 @@ impl<'a> Call<'a> {
         let buf = words.as_mut_ptr();
         let mut call = Call::new(subject, start_offset, tables, &mut []);
         call.buf = buf;
-        call.base = base;
         let at = buf.expose_provenance();
         call.stack = at + WORD_BYTES * base;
         call.stack_end = at + WORD_BYTES * top;
@@ -482,10 +466,7 @@ pub trait FrameStack {
     /// of the original, pcre2_match.c, `match()` at the top of its loop.
     fn grow_depth(&self) -> usize;
 
-    /// Makes the room for `words` words at `top`, and grows the buffer
-    /// when a point at `depth` reaches `grow_depth()`. A depth of 0 is the
-    /// record of a capture, which is no point. The words in use are the
-    /// first `top` ones. Fails with the error of the heap limit or of
-    /// memory.
-    fn room(&mut self, depth: usize, top: usize, words: usize) -> Result<(), i32>;
+    /// Makes the first `words` words of the buffer ready. Fails when the
+    /// buffer is smaller.
+    fn room(&mut self, words: usize) -> Result<(), i32>;
 }

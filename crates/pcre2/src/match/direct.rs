@@ -10,7 +10,7 @@
 
 use super::engine::{Frames, Results, MATCH_MATCH, MATCH_NOMATCH, READY_STEP, START_FRAMES_SIZE};
 use super::frame::{unset_captures, HEADER_WORDS};
-use super::native::{Attempt, Call, FrameStack, NativeCode, StackNeeds};
+use super::native::{Attempt, Call, FrameStack, NativeCode, StackNeeds, NATIVE_BAIL};
 use super::{behind, GlobalSearch, StartSubject, StartUnits, REQ_CU_MAX};
 use crate::code_unit::{skip_continuation, CodeUnit};
 use crate::compile::{Compiled, Header, RealCode};
@@ -33,11 +33,6 @@ const OPTIONS: u32 = PCRE2_ANCHORED
     | PCRE2_NOTEMPTY
     | PCRE2_NOTEMPTY_ATSTART
     | PCRE2_NO_UTF_CHECK;
-
-/// What `Stack::room()` answers when the buffer would grow. The native code
-/// passes it back, and the match takes the full way, which grows the
-/// buffer and checks the heap limit.
-const GROW: i32 = super::native::NATIVE_BAIL;
 
 /// What a match on the direct way takes from its pattern.
 #[derive(Debug)]
@@ -220,15 +215,9 @@ impl<B: Block<Word>> FrameStack for Stack<'_, B> {
         self.grow_depth
     }
 
-    fn room(&mut self, depth: usize, top: usize, words: usize) -> Result<(), i32> {
-        if depth > 0 && depth >= self.grow_depth {
-            return Err(GROW);
-        }
-        // The size of the buffer has room for the points below the depth
-        // of growth.
-        let need = top.saturating_add(words);
-        self.frames.extend(need.saturating_add(READY_STEP));
-        if self.frames.ready().len() < need {
+    fn room(&mut self, words: usize) -> Result<(), i32> {
+        self.frames.extend(words.saturating_add(READY_STEP));
+        if self.frames.ready().len() < words {
             return Err(PCRE2_ERROR_INTERNAL);
         }
         Ok(())
@@ -342,12 +331,8 @@ pub(super) fn run<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
         moptions: search.options,
         poptions: re.overall_options,
         tables: re.tables,
-        nltype: plan.newline.nltype,
-        nllen: plan.newline.nllen,
-        nl: plan.newline.nl,
         match_limit: settings.match_limit.min(re.limit_match),
         depth_limit: settings.depth_limit.min(re.limit_depth),
-        calls: 0,
         last_used: start_offset,
         start_used: start_offset,
         end: start_offset,
@@ -358,14 +343,14 @@ pub(super) fn run<U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
     let (rc, start) = search.starts().run(start_offset, |first, last| {
         attempt.start = first;
         attempt.last_start = last;
-        attempt.calls = 0;
         attempt.last_used = first;
         attempt.start_used = first;
         (native.attempt(&mut attempt), attempt.start)
     });
     let (eptr, otop) = (attempt.end, attempt.otop);
     let used = (attempt.start_used, attempt.last_used.max(eptr));
-    if rc == GROW {
+    // The full way grows the buffer and checks the heap limit.
+    if rc == NATIVE_BAIL {
         data.put(frames, size);
         return None;
     }

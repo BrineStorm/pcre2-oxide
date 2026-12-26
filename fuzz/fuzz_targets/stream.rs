@@ -168,8 +168,9 @@ fuzz_target!(|data: &[u8]| {
             && expected.0.iter().zip(&limited.0).all(|(a, b)| a == b);
     let same = alike(&expected, &found) && alike(&expected, &read) && within;
     // The least length of a match, which the optimizations of the start use, is
-    // too high in the original for some patterns. Only the search of the whole
-    // text uses it.
+    // too high in the original for some patterns, see
+    // https://github.com/PCRE2Project/pcre2/issues/1099. Only the search
+    // of the whole text uses it.
     let mut lost = || {
         let plain = builder
             .options(options | PCRE2_NO_START_OPTIMIZE)

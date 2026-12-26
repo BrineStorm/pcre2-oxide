@@ -89,8 +89,9 @@ pub fn compare(
     let mut random = Random(seed(&[pattern, subject]));
     // The blocks serve all the rounds, as a program reuses them, and the
     // short one has fewer pairs than the pattern may set.
-    let mut full = MatchData::from_pattern(code);
-    let mut short = MatchData::new(1 + random.low(3));
+    let mut full = [(); 2].map(|()| MatchData::from_pattern(code));
+    let pairs = 1 + random.low(3);
+    let mut short = [(); 2].map(|()| MatchData::new(pairs));
     for round in 0..ROUNDS {
         // The first two rounds are the plain match at both pages.
         let plain = round < 2;
@@ -111,17 +112,18 @@ pub fn compare(
         context.set_depth_limit(limits[1]);
         context.set_heap_limit(limits[2]);
         let placed = subjects.place(subject, round % 2 == 0);
-        let data = match plain || !random.next().is_multiple_of(3) {
+        let [data, other] = match plain || !random.next().is_multiple_of(3) {
             true => &mut full,
             false => &mut short,
         };
         let (native, used) = outcome(code, placed, start, options, &context, data);
         let interpreter_options = options | PCRE2_NO_JIT;
-        let (interpreter, all) = outcome(code, placed, start, interpreter_options, &context, data);
-        if native != interpreter || !crate::within(used, all) {
+        let (interpreter, all) = outcome(code, placed, start, interpreter_options, &context, other);
+        let sizes = [data, other].map(|data| data.heapframes_size());
+        if native != interpreter || !crate::within(used, all) || differ(sizes) {
             return Err(format!(
-                "start {start}, match, depth and heap limits {limits:?}, \
-                 native {native} used {used:?}, interpreter {interpreter} used {all:?}"
+                "start {start}, match, depth and heap limits {limits:?}, native {native} \
+                 used {used:?}, interpreter {interpreter} used {all:?}, buffers {sizes:?}"
             ));
         }
     }
@@ -185,7 +187,8 @@ pub struct Search {
 ///
 /// One series in four also runs with a copy of `code` that gets its native
 /// code in the middle, when its searches have looked at enough text. Some
-/// searches have a block with fewer pairs than the pattern may set.
+/// searches have a block with fewer pairs than the pattern may set. After a
+/// search in a short subject the buffers of the frames are of one size.
 ///
 /// Returns the count of the searches that native code answered by itself
 /// and the count of the ones left out, nothing for a pattern without native
@@ -210,25 +213,32 @@ pub fn compare_series(
     context.set_heap_limit(HEAP_LIMIT);
     let mut budget = context.clone();
     budget.set_work_limit(work);
-    let mut full = [(); 3].map(|()| MatchData::from_pattern(code));
+    // The buffers of the frames grow alike only without a budget, so the
+    // long subjects have blocks of their own.
+    let [mut full, mut far] = [(); 2].map(|()| [(); 3].map(|()| MatchData::from_pattern(code)));
     let mut short = [(); 3].map(|()| MatchData::new(1));
     let mut random = Random(seed(&[searches.first().map_or(b"", |s| &s.subject)]));
     let hot = random.next().is_multiple_of(4).then(|| code.clone());
     if let Some(Err(error)) = hot.as_ref().map(JitExt::jit_when_hot) {
         return Err(format!("no promise of native code: {error}"));
     }
+    // The short subjects of one series in eight have a low heap limit.
+    // The first buffer takes 20 KiB, and native code runs only above that.
+    let mut near = context.clone();
+    let heap = match random.next() % 8 {
+        0 => 16 + random.low(48),
+        _ => HEAP_LIMIT,
+    };
+    near.set_heap_limit(heap);
     let (mut answered, mut left_out) = (0, 0);
     for (number, search) in searches.iter().enumerate() {
         let (start, options) = (search.start, search.options);
         let placed = subjects.place(&search.subject, number % 2 == 0);
-        let limited = if placed.len() > LONG {
-            &budget
-        } else {
-            &context
-        };
-        let data = match random.next() % 8 {
-            0 => &mut short,
-            _ => &mut full,
+        let (few, long) = (random.next().is_multiple_of(8), placed.len() > LONG);
+        let (data, limited, context) = match (long, few) {
+            (true, _) => (&mut far, &budget, &context),
+            (false, true) => (&mut short, &near, &near),
+            (false, false) => (&mut full, &near, &near),
         };
         let (wanted, all) = outcome(plain, placed, start, options, limited, &mut data[1]);
         if wanted == PCRE2_ERROR_WORKLIMIT.to_string() {
@@ -236,25 +246,43 @@ pub fn compare_series(
             continue;
         }
         crate::tally::take();
-        let (native, used) = outcome(code, placed, start, options, &context, &mut data[0]);
+        let (native, used) = outcome(code, placed, start, options, context, &mut data[0]);
         answered += usize::from(crate::tally::take());
-        if native != wanted || !crate::within(used, all) {
+        let sizes = [0, 1].map(|k| data[k].heapframes_size());
+        let grown = !long && differ(sizes);
+        if native != wanted || !crate::within(used, all) || grown {
             return Err(format!(
                 "search {number}, start {start}, options {options:#x}, limits {limits:?}, \
-                 native {native} used {used:?}, interpreter {wanted} used {all:?}"
+                 heap limit {heap}, native {native} used {used:?}, \
+                 interpreter {wanted} used {all:?}, buffers {sizes:?}"
             ));
         }
         if let Some(hot) = &hot {
-            let (late, used) = outcome(hot, placed, start, options, &context, &mut data[2]);
-            if late != wanted || !crate::within(used, all) {
+            let (late, used) = outcome(hot, placed, start, options, context, &mut data[2]);
+            let sizes = [2, 1].map(|k| data[k].heapframes_size());
+            let grown = !long && differ(sizes);
+            if late != wanted || !crate::within(used, all) || grown {
                 return Err(format!(
                     "search {number}, start {start}, options {options:#x}, limits {limits:?}, \
-                     hot {late} used {used:?}, interpreter {wanted} used {all:?}"
+                     heap limit {heap}, hot {late} used {used:?}, \
+                     interpreter {wanted} used {all:?}, buffers {sizes:?}"
                 ));
             }
         }
     }
     Ok(Some((answered, left_out)))
+}
+
+/// The first size of the buffer of the frames without a heap limit.
+const FIRST_BUFFER: usize = 20480;
+
+/// Whether the native code left another size of the buffer of the frames
+/// than the interpreter, which a later match meets its heap limit with.
+/// Either can answer without a buffer, and the next match then takes the
+/// first one.
+fn differ(sizes: [usize; 2]) -> bool {
+    let [less, more] = [sizes[0].min(sizes[1]), sizes[0].max(sizes[1])];
+    less != more && (less != 0 || more > FIRST_BUFFER)
 }
 
 /// What a match returns, as text, and the text that it looked at.

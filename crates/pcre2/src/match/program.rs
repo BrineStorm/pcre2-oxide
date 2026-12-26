@@ -284,6 +284,9 @@ impl Program {
         {
             return None;
         }
+        if re.tables[..] != DEFAULT_TABLES[..] && !cases_pair(&re.tables[..]) {
+            return None;
+        }
         let code = U::as_bytes(re.code)?;
         if reader::op(code, 0) != OP_BRA {
             return None;
@@ -459,9 +462,16 @@ impl Program {
                 OP_BRAMINZERO => Inst::BraMinZero {
                     after: after_group(p + 1)?,
                 },
-                OP_SKIPZERO => Inst::SkipZero {
-                    after: after_group(p + 1)?,
-                },
+                OP_SKIPZERO => {
+                    let after = after_group(p + 1)?;
+                    // The native code trusts `first()` at the first start,
+                    // which with these branches takes more than what
+                    // follows the group.
+                    if reader::op(code, p + 1 + reader::link(code, p + 2)) == OP_ALT {
+                        return None;
+                    }
+                    Inst::SkipZero { after }
+                }
                 _ => return None,
             };
             prog.insts.push(inst);
@@ -740,10 +750,19 @@ fn type_item(op: u8) -> Option<Item> {
     })
 }
 
+/// Whether the code units with one lower case are at most a unit and its
+/// other case, which are the two that a search for a start looks for.
+fn cases_pair(tables: &[u8]) -> bool {
+    let lower = &tables[LCC_OFFSET..LCC_OFFSET + 256];
+    let other = &tables[FCC_OFFSET..FCC_OFFSET + 256];
+    (0..256).all(|a| (0..256).all(|b| a == b || lower[a] != lower[b] || usize::from(other[a]) == b))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::raw::{compile, match_pattern, Code, MatchData};
+    use crate::raw::{compile, match_pattern, Code, CompileContext, MatchData, Tables};
+    use std::sync::Arc;
 
     fn program(pattern: &str, options: u32) -> Option<Program> {
         let code = compile(pattern.as_bytes(), options, None).unwrap();
@@ -835,6 +854,8 @@ mod tests {
             "(?<=\\ba)b",
             "(?<=a{1,2})b",
             "(?>a)",
+            "(?:x|(?=d)){0}[abc]",
+            "((?=c)|(?=d)){0}",
             "a(*THEN)b",
             "a(*ACCEPT)",
             "(?C1)a",
@@ -850,6 +871,30 @@ mod tests {
         assert!(program("a", PCRE2_UCP).is_none());
         assert!(program("^a", PCRE2_MULTILINE).is_none());
         assert!(program("a", PCRE2_AUTO_CALLOUT).is_none());
+    }
+
+    #[test]
+    fn a_group_of_one_branch_that_never_runs_has_a_program() {
+        for pattern in ["(a){0}b", "(?:(a|b)c){0}d", "((?=c)){0}b"] {
+            assert!(program(pattern, 0).is_some(), "{pattern}");
+        }
+    }
+
+    #[test]
+    fn tables_with_three_units_of_one_case_leave_no_program() {
+        let built = |tables| {
+            let mut context = CompileContext::new();
+            context.set_character_tables(Some(Tables::Shared(Arc::new(tables))));
+            let code = compile(b"(?i)a", 0, Some(&context)).unwrap();
+            Program::build(&code.real_code()).is_some()
+        };
+        let mut tables = DEFAULT_TABLES;
+        tables[LCC_OFFSET + usize::from(b'1')] = 0xe9;
+        tables[FCC_OFFSET + usize::from(b'1')] = 0xe9;
+        tables[FCC_OFFSET + 0xe9] = b'1';
+        assert!(built(tables));
+        tables[LCC_OFFSET + usize::from(b'b')] = b'a';
+        assert!(!built(tables));
     }
 
     #[test]

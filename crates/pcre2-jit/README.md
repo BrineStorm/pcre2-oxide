@@ -21,13 +21,15 @@ assert!(re.is_match(b"write to me@example.com").unwrap());
 ```
 
 `jit()` compiles the pattern at once. `jit_when_hot()` compiles it once its searches have
-scanned enough text to repay the cost.
+scanned enough text to repay the cost, in the thread of the search. The compiler needs a thread
+with more than 64 KiB of stack.
 
 A search in native code returns the same matches as the interpreter. A pattern that the code
 generator does not cover keeps matching through the interpreter, and both functions return
 `JitError::Unsupported` for it. The most common ones have one of the following.
 
 - Back references, recursion, and lazy, possessive or atomic groups.
+- Lookarounds with branches or groups inside.
 - `^` and `$` in multiline mode.
 - Patterns of more than about 80 items.
 - The options `FIRSTLINE` and `NO_START_OPTIMIZE`.

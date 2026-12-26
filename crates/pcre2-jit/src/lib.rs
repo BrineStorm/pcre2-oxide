@@ -162,9 +162,10 @@ pub mod fuzzing;
 pub enum JitError {
     /// The target has no native code, or the code generator does not cover
     /// the pattern, such as a back reference, a recursion, a lazy,
-    /// possessive or atomic group, `^` and `$` in multiline mode, a pattern
-    /// of more than about 80 items, and the options `FIRSTLINE` and
-    /// `NO_START_OPTIMIZE`. The same applies under a newline convention with
+    /// possessive or atomic group, a lookaround with branches or groups,
+    /// `^` and `$` in multiline mode, a pattern of more than about 80
+    /// items, and the options `FIRSTLINE` and `NO_START_OPTIMIZE`. The same
+    /// applies under a newline convention with
     /// CRLF, unless the pattern has a CR or an LF.
     Unsupported,
     /// The system gave no executable memory.
@@ -202,7 +203,8 @@ mod sealed {
 pub trait JitExt: sealed::Sealed {
     /// Compiles the pattern into native code, once. The clones of a
     /// `Regex` share it. A pattern with `(*NO_JIT)` gets no code and no
-    /// error, as in the original.
+    /// error, as in the original. The thread needs more than 64 KiB of
+    /// stack.
     fn jit(&self) -> Result<(), JitError>;
 
     /// Gives the pattern native code once its searches have looked at
@@ -213,7 +215,8 @@ pub trait JitExt: sealed::Sealed {
     /// after it. A pattern that is one string of characters never gets
     /// it, as the interpreter finds such a string about as fast. Returns
     /// `Unsupported` for any other pattern that `jit()` has no code for.
-    /// The check takes about a tenth of the time of `jit()`.
+    /// The check takes about a tenth of the time of `jit()`. A thread that
+    /// searches needs the stack that `jit()` needs.
     fn jit_when_hot(&self) -> Result<(), JitError>;
 
     /// Whether the matches of the pattern run in native code.

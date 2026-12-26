@@ -421,7 +421,8 @@ def random_rich(rng, width):
         if mopts & 0x20 and "(*scs:" in text:
             # After a hard partial match in a scanned substring the original
             # keeps the end of the substring for the later fragments, which
-            # STATUS.md lists among the deliberate differences.
+            # STATUS.md lists among the deliberate differences. See
+            # https://github.com/PCRE2Project/pcre2/issues/1079
             mopts = mopts & ~0x20 | 0x10
     if width == 8:
         pattern = list(text.encode("utf-8"))

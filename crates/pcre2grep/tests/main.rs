@@ -157,8 +157,7 @@ fn a_dash_in_a_file_list_on_stdin_searches_the_rest() {
 }
 
 /// A path in a recursive search fits a buffer of 2048 bytes with its
-/// zero. The original on Windows and the system on macOS cannot open such
-/// long names at all.
+/// zero. The test runs on Linux, whose system opens names of that length.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_recursive_name_too_long_for_the_buffer_stops_the_directory() {
