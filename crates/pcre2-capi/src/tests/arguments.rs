@@ -1413,7 +1413,7 @@ fn a_class_with_lists_over_64k_bytes_compiles_in_16_bits() {
 }
 
 /// The functions that read the results of a match take a null pointer for
-/// a block without results. The original reads through it.
+/// a block without results.
 #[test]
 fn null_match_data_has_no_results() {
     macro_rules! check {

@@ -598,7 +598,7 @@ impl<U: CodeUnit, M: Memory> Generator<'_, '_, U, M> {
                 }
             }
 
-            // The nested groups end here. Their links held the chain of
+            // The nested groups end here. Their links kept the chain of
             // the groups that wait.
             while let Some(link) = bralink {
                 let linkoffset = b.code - link + 1;

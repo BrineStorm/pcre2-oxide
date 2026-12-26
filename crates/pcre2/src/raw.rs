@@ -19,12 +19,12 @@
 //!
 //! let code = compile(br"(\w+)@(\w+)\.com".as_slice(), PCRE2_CASELESS, None).unwrap();
 //! let mut match_data = MatchData::from_pattern(&code);
-//! let subject = b"Mail ANNA@example.com today";
+//! let subject = b"Mail INFO@example.com today";
 //! let rc = match_pattern(&code, subject, 0, 0, &mut match_data, None);
 //! assert_eq!(rc, 3);
 //! let ovector = match_data.ovector();
-//! assert_eq!(&subject[ovector[0]..ovector[1]], b"ANNA@example.com");
-//! assert_eq!(&subject[ovector[2]..ovector[3]], b"ANNA");
+//! assert_eq!(&subject[ovector[0]..ovector[1]], b"INFO@example.com");
+//! assert_eq!(&subject[ovector[2]..ovector[3]], b"INFO");
 //! ```
 //!
 //! A compilation error has the code and the offset of the original.

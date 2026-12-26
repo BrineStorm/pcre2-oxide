@@ -10,10 +10,14 @@ pcre2 = { package = "pcre2-oxide-compat", version = "0.1" }
 ```
 
 A crate that depends on `pcre2` through other crates, such as ripgrep through `grep-pcre2`,
-needs a `[patch.crates-io]` entry with the package `pcre2` in `crates/pcre2-patch` of the
-repository.
+needs a `[patch.crates-io]` entry in the `Cargo.toml` of the program.
 
-The port has no JIT. `is_jit_available()` gives false, and `RegexBuilder::jit(true)` makes
+```toml
+[patch.crates-io]
+pcre2 = { git = "https://github.com/BrineStorm/pcre2-oxide" }
+```
+
+This crate has no JIT. `is_jit_available()` gives false, and `RegexBuilder::jit(true)` makes
 `build` fail as it does over a build of PCRE2 without JIT.
 
 Licensed under the BSD licence of PCRE2 with its exception for binaries, see `LICENCE.md`.

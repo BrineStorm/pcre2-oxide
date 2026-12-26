@@ -1,7 +1,7 @@
 [package]
 name = "pcre2-oxide-jit"
 version = "0.1.5"
-description = "Native code for patterns of the pure Rust port of PCRE2, made with Cranelift"
+description = "A Cranelift JIT compiler for pcre2-oxide, the pure Rust port of PCRE2"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

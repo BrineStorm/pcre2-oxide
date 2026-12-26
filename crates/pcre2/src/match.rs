@@ -1753,7 +1753,7 @@ mod tests {
     #[test]
     fn frames_at_the_end_of_the_buffer_count_like_the_original() {
         // A heap limit of one frame size in KiB makes a buffer of exactly
-        // 128 frames, so a frame that the original makes or counts lands
+        // 128 frames, so a frame that the original makes or counts ends
         // on its last word. At that limit the match runs out of heap like
         // the original, and one KiB more lets it finish.
         let b = |n: usize, tail: &[u8]| [vec![b'b'; n], tail.to_vec()].concat();

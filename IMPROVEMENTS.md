@@ -10,8 +10,7 @@ The port gives the results of PCRE2 10.50. This file lists what it has beyond th
   of the C interface and the one with native code use it.
 - A deserialized pattern is checked before its first use, and damaged data gives an error.
 - Deeply nested groups and nested calls of the DFA matcher use the heap past the first
-  levels, so they do not exhaust the stack.
-- With `PCRE2_NO_UTF_CHECK` a search of invalid UTF stays inside the subject.
+  levels.
 - Five functions of the C interface that read match data accept a null pointer.
 
 ## Interface
@@ -33,14 +32,14 @@ The port gives the results of PCRE2 10.50. This file lists what it has beyond th
 - A search can remember the places where the rest of the pattern failed, in a memory of a
   chosen size. A pattern such as `(?:a|a)+b`, whose time doubles with each character in PCRE2,
   then comes to its end. It is off by default and has no effect on patterns with back
-  references, recursion, conditions or verbs.
+  references, recursion, conditions, verbs and some rarer items.
 - `raw` has the 8-, 16- and 32-bit libraries as one generic interface.
 - `pcre2-oxide-compat` replaces the `pcre2` crate without changes to the code that uses it.
 
 ## Building
 
 - Cargo builds everything without a C compiler, and the library runs on WebAssembly.
-- The crates have no dependencies outside the standard library.
+- Apart from `pcre2-oxide-jit`, the crates have no dependencies outside the standard library.
 
 ## Speed
 

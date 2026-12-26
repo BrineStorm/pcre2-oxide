@@ -21,7 +21,7 @@ pub struct Error {
 pub enum ErrorKind {
     /// Compiling a pattern failed.
     Compile,
-    /// Compiling a pattern with JIT failed. The port has no JIT, so a
+    /// Compiling a pattern with JIT failed. This crate has no JIT, so a
     /// request for it always gives this error.
     JIT,
     /// Matching failed with an error, such as a match limit or invalid UTF-8

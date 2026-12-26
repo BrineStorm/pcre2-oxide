@@ -25,7 +25,8 @@ AI output is only as good as its checks, so every claim of correctness rests on 
 
 - The test files of PCRE2 10.50 pass byte for byte in all three widths.
 - The compiled code of over 4000 patterns matches the code of the original library.
-- A fuzzer compares random patterns and subjects with the original library around the clock.
+- A fuzzer compares random patterns and subjects with the original library several times
+  a day.
 - The C interface passes its tests under Miri.
 
 Bugs that slip through these checks are welcome in the

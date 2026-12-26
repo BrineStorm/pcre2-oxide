@@ -47,7 +47,6 @@ pub fn next_match<U: CodeUnit, P: Compiled<U> + ?Sized, D: Results<U> + ?Sized>(
     let (start, end) = (match_data.ovector()[0], match_data.ovector()[1]);
     let length = match_data.subject_length().min(subject.len());
 
-    // The original asserts that a match never ends before its start offset.
     // `\C` in UTF can start a search inside a character, and a step back
     // then ends the match before it. The next search would go back, so the
     // global search ends.

@@ -29,7 +29,7 @@ use crate::r#match::{match_scan, GlobalSearch};
 /// let other = stop.clone();
 /// std::thread::spawn(move || other.cancel());
 ///
-/// // Without the signal this search would go on for years.
+/// // Without the signal this search would run until its match limit.
 /// let slow = Regex::new("(?:a|a)+b").unwrap();
 /// let subject = [&b"a".repeat(60)[..], b"-b"].concat();
 /// let error = slow.until(&stop).find(&subject).unwrap_err();

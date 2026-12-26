@@ -2,7 +2,7 @@
 //! the libraries of the original. The functions and their arguments are
 //! those of pcre2.h, for code units of 8, 16 and 32 bits.
 //!
-//! This crate is the only part of the port with `unsafe` code. Each
+//! Only this crate and `pcre2-oxide-jit` have `unsafe` code. Each
 //! exported function trusts the pointers of the caller as pcre2.h
 //! describes them, and that is the safety contract of every function here.
 

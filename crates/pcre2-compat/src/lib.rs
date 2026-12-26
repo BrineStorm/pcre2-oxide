@@ -30,7 +30,7 @@
 //! pcre2 = { git = "..." }
 //! ```
 //!
-//! The port has no JIT. The functions about it behave as the `pcre2` crate
+//! This crate has no JIT. The functions about it behave as the `pcre2` crate
 //! does over a build of PCRE2 without JIT. `is_jit_available()` gives
 //! false, `RegexBuilder::jit(true)` makes `build` fail with an error of kind
 //! `ErrorKind::JIT`, and `RegexBuilder::jit_if_available(true)` matches
@@ -43,7 +43,7 @@ mod error;
 
 pub use crate::error::{Error, ErrorKind};
 
-/// Returns true if matching can use JIT. The port has none, so this is
+/// Returns true if matching can use JIT. This crate has none, so this is
 /// always false.
 pub fn is_jit_available() -> bool {
     false

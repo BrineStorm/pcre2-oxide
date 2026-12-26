@@ -86,7 +86,7 @@ Each compile case includes `pcre2_code_free()`.
 
 `maint/memory.sh` runs the test program of PCRE2 on each of its test files in each width, once
 with the library of the original and once with the port in its place, under the DHAT tool of
-valgrind on Linux. The workflow `memory.yml` runs it on each push. Over the 90 runs with the
+valgrind on Linux. The workflow `memory.yml`, started by hand, runs it. Over the 90 runs with the
 same output, the port takes 1.00 of the peak heap of the original, 1.02 of its total heap and
 1.20 of its peak resident size, as geometric means. The resident size is larger since the
 library of the port is about twice the size of the original one.

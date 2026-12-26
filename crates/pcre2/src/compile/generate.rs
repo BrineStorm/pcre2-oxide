@@ -247,8 +247,8 @@ pub(super) struct Generator<'a, 'b, U: CodeUnit = u8, M: Memory = Heap> {
     /// The map of the characters below 256 of the class that is being
     /// compiled.
     pub classbits: [u8; 32],
-    /// A run wrote past its room, where the original would write past its
-    /// workspace or its block. Such a write is left out. The first run ends
+    /// A run came to the end of its room, and the writes after it are left
+    /// out. The first run ends
     /// with ERR52 then and the second one with ERR23.
     pub overflow: bool,
 }

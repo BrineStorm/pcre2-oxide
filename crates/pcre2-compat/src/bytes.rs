@@ -204,7 +204,7 @@ impl RegexBuilder {
         self
     }
 
-    /// Requires JIT. The port has none, so `build` fails when this is on.
+    /// Requires JIT. This crate has none, so `build` fails when this is on.
     /// Turns off `jit_if_available`.
     pub fn jit(&mut self, yes: bool) -> &mut RegexBuilder {
         self.config.jit = if yes {
@@ -215,7 +215,7 @@ impl RegexBuilder {
         self
     }
 
-    /// Uses JIT when there is one. The port has none, so patterns match
+    /// Uses JIT when there is one. This crate has none, so patterns match
     /// without it. Turns off `jit`.
     pub fn jit_if_available(&mut self, yes: bool) -> &mut RegexBuilder {
         self.config.jit = if yes {

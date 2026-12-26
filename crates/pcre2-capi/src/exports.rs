@@ -515,7 +515,7 @@ macro_rules! exports {
             }
         }
 
-        /// Fails with the error of a pattern without JIT code, as the port has no JIT.
+        /// Fails with the error of a pattern without JIT code, as this library has no JIT.
         #[export_name = concat!("pcre2_jit_match_", $w)]
         pub unsafe extern "C" fn jit_match(
             _code: *const CodeBlock<U>,
@@ -875,17 +875,17 @@ macro_rules! exports {
 
         // The JIT compiler, absent as in a build of the original without it.
 
-        /// Gives the error of a library without JIT, as the port has no JIT.
+        /// Gives the error of a library without JIT, as this library has no JIT.
         #[export_name = concat!("pcre2_jit_compile_", $w)]
         pub unsafe extern "C" fn jit_compile(code: *mut CodeBlock<U>, options: u32) -> c_int {
             unsafe { misc::jit_compile(code, options) }
         }
 
-        /// Does nothing, as the port has no JIT.
+        /// Does nothing, as this library has no JIT.
         #[export_name = concat!("pcre2_jit_free_unused_memory_", $w)]
         pub extern "C" fn jit_free_unused_memory(_gcontext: *mut GeneralContext) {}
 
-        /// Gives a null pointer, as the port has no JIT.
+        /// Gives a null pointer, as this library has no JIT.
         #[export_name = concat!("pcre2_jit_stack_create_", $w)]
         pub extern "C" fn jit_stack_create(
             _startsize: usize,
@@ -895,7 +895,7 @@ macro_rules! exports {
             std::ptr::null_mut()
         }
 
-        /// Does nothing, as the port has no JIT.
+        /// Does nothing, as this library has no JIT.
         #[export_name = concat!("pcre2_jit_stack_assign_", $w)]
         pub extern "C" fn jit_stack_assign(
             _mcontext: *mut MatchContext<U>,
@@ -904,7 +904,7 @@ macro_rules! exports {
         ) {
         }
 
-        /// Does nothing, as the port has no JIT.
+        /// Does nothing, as this library has no JIT.
         #[export_name = concat!("pcre2_jit_stack_free_", $w)]
         pub extern "C" fn jit_stack_free(_stack: *mut c_void) {}
     };

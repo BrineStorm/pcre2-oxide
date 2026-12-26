@@ -1,7 +1,7 @@
 # pcre2-oxide-jit
 
-Native code for the patterns of [`pcre2-oxide`](https://crates.io/crates/pcre2-oxide), a port
-of PCRE2 to pure Rust. The code is made with
+A JIT compiler for [`pcre2-oxide`](https://crates.io/crates/pcre2-oxide), a port of PCRE2 to
+pure Rust. It turns patterns into native code with
 [Cranelift](https://crates.io/crates/cranelift-codegen).
 
 ```toml
@@ -20,12 +20,12 @@ let _ = re.jit_when_hot();
 assert!(re.is_match(b"write to me@example.com").unwrap());
 ```
 
-`jit()` makes the code at once. `jit_when_hot()` makes it after the searches of the pattern have
-looked at enough text to pay for it.
+`jit()` compiles the pattern at once. `jit_when_hot()` compiles it once its searches have
+scanned enough text to repay the cost.
 
 A search in native code returns the same matches as the interpreter. A pattern that the code
 generator does not cover keeps matching through the interpreter, and both functions return
-`JitError::Unsupported` for it. The most common of them are these:
+`JitError::Unsupported` for it. The most common ones have one of the following.
 
 - Back references, recursion, and lazy, possessive or atomic groups.
 - `^` and `$` in multiline mode.
@@ -33,10 +33,11 @@ generator does not cover keeps matching through the interpreter, and both functi
 - The options `FIRSTLINE` and `NO_START_OPTIMIZE`.
 - Newline conventions with CRLF, unless the pattern has a CR or an LF.
 
-`is_jit()` tells whether a pattern has its code. Partial matches and searches with an offset
-limit run in the interpreter with any pattern.
+`is_jit()` tells whether a pattern has native code. Some searches run in the interpreter with
+any pattern. These are partial matches, searches of a text in parts, and searches with an
+offset limit, a work limit, a timeout, a `Stop` or a memory of failures.
 
-Native code runs on x86-64 with Windows, Linux and macOS, and on AArch64 with Linux and macOS.
+Native code runs on x86-64 with Windows, Linux and macOS, and on ARM64 with Linux and macOS.
 Every other target uses the interpreter. The crate needs Rust 1.95.
 
 Licensed under the BSD licence of PCRE2 with its exception for binaries, see `LICENCE.md`.

@@ -463,7 +463,7 @@ fn original_test_suite() {
     let testdata = root.join("upstream/testdata");
     assert!(
         testdata.is_dir(),
-        "upstream/testdata is missing, clone the original as README.md describes"
+        "upstream/testdata is missing, clone the original as CONTRIBUTING.md describes"
     );
     let record_path = root.join("tests/PASSING.txt");
     let record_text = std::fs::read_to_string(&record_path)

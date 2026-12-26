@@ -1973,7 +1973,7 @@ mod tests {
     #[test]
     fn error_offset_stays_inside_the_pattern() {
         // In UTF mode a lone byte of NEL counts as a newline of two bytes,
-        // which must not carry the position past the end.
+        // which must not move the position past the end.
         let pattern = b"(#\x85";
         let mut cb = block(
             pattern,

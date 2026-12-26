@@ -2,8 +2,8 @@
 
 ## 0.1.5
 
-- `Regex` now can split text, build replacements with a function and take patterns that are no
-  UTF-8
+- `Regex` can now split text, build replacements with a function and accept patterns that are
+  not valid UTF-8
 - Files larger than memory and texts that come in parts can be searched
 - An optional memory of failures lets patterns such as `(?:a|a)+b` fail in time that no longer
   doubles with each character

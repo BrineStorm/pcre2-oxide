@@ -48,7 +48,7 @@ those of a build for Windows, and the sizes of match contexts there are those of
   `Regex::work` measures a search in the units of that limit. `find_iter` and
   `captures_iter` give the matches of a global search of the original, and `split` gives the
   parts between them. `stream` and `find_reader` find the same matches in a text that comes in
-  parts. Patterns can be bytes that are no UTF-8, and a function can make the replacement.
+  parts. Patterns can be bytes that are not valid UTF-8, and a function can make the replacement.
   `replace` and `replace_all` give the subject itself when nothing matches, and `substitute`
   takes the raw options.
 - The documentation of the core has examples on its front page, on `raw` and on the methods
@@ -199,8 +199,7 @@ In these places the port has behavior of its own on purpose, and tests check it.
 - In an expanded pattern on the last line of a file without a newline, which ends with `]{`
   or a repeat count, the driver stops at the end of the line.
 - A match after `\C` in UTF can end before the offset where its search started. The
-  original asserts that this never happens. The global search of the port ends there,
-  where it would go back.
+  global search of the port ends there.
 - `\C` in UTF-8 or UTF-16 together with a back reference can give another result than in the
   original, whose documentation leaves `\C` in UTF undefined.
 - The bytes of padding between the names and the lists of characters are zero.

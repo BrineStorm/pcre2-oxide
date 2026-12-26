@@ -14,7 +14,7 @@
 //! Substitutions do not count.
 //!
 //! After a match in native code, `MatchData::leftchar()` and
-//! `MatchData::rightchar()` can tell fewer characters than the interpreter
+//! `MatchData::rightchar()` can report a shorter text than the interpreter
 //! looked at. They always cover the match. The original has no such text
 //! after a match in its JIT.
 //!
@@ -164,12 +164,12 @@ pub enum JitError {
     /// the pattern, such as a back reference, a recursion, a lazy,
     /// possessive or atomic group, `^` and `$` in multiline mode, a pattern
     /// of more than about 80 items, and the options `FIRSTLINE` and
-    /// `NO_START_OPTIMIZE`. It is also so under a newline convention with
+    /// `NO_START_OPTIMIZE`. The same applies under a newline convention with
     /// CRLF, unless the pattern has a CR or an LF.
     Unsupported,
     /// The system gave no executable memory.
     Memory,
-    /// Cranelift failed on the code. That is a bug of this crate.
+    /// Cranelift failed on the code. That is a bug in this crate.
     Codegen(String),
 }
 

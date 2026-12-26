@@ -3,7 +3,8 @@
 ## Building and testing
 
 The tests read the test files of the original release, cloned into `upstream/`. Line endings
-must stay as they are in the repository, so the clone turns off their conversion.
+must stay as they are in the repository, so the clone turns off their conversion. The
+whole workspace needs Rust 1.95.
 
 ```sh
 git clone --depth 1 --branch pcre2-10.50 -c core.autocrlf=false https://github.com/PCRE2Project/pcre2 upstream

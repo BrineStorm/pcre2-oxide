@@ -2,7 +2,7 @@
 //!
 //! The port follows PCRE2 10.50. It compiles a pattern into the same code as
 //! the original, gives the same matches and reports the same error numbers
-//! and offsets. The test files of the original pass in full.
+//! and offsets. The test suite of the original passes.
 //!
 //! # Example
 //!
@@ -40,7 +40,7 @@
 //!   lookarounds, recursion and atomic groups. The time of a search
 //!   may grow exponentially with the subject.
 //! - A search returns a `Result`, as it can fail on a limit or on a subject
-//!   that is no valid UTF-8 in UTF mode.
+//!   that is not valid UTF-8 in UTF mode.
 //! - Without UTF mode a character is one byte. [`RegexBuilder::utf`] or
 //!   `(*UTF)` at the start of the pattern makes it read UTF-8.
 //! - A compiled pattern has at most 65535 bytes of code, as in the default
@@ -51,7 +51,7 @@
 //! - A replacement has the syntax of `pcre2_substitute()`. `$1a` is group 1
 //!   followed by `a`, and `${name}` is a group by name.
 //!
-//! # Patterns from outside
+//! # Untrusted patterns
 //!
 //! A pattern that a user types can make a search run for a very long time.
 //! [`RegexBuilder::match_limit`], [`RegexBuilder::depth_limit`] and
@@ -66,7 +66,7 @@
 //! [`RegexBuilder::timeout`] is a time for each search,
 //! [`RegexBuilder::work_limit`] a count of steps that gives the same result
 //! on any machine, and [`Regex::until`] lets another thread end a search.
-//! A long search looks at them again and again while it runs.
+//! A long search checks them repeatedly while it runs.
 //!
 //! [`RegexBuilder::failure_memory`] makes many of the slow patterns fast.
 //! A search then remembers the places where the rest of the pattern failed

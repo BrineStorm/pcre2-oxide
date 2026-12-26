@@ -11,7 +11,7 @@
 [![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange?logo=rust)](https://blog.rust-lang.org/)
 [![Licence](https://img.shields.io/badge/licence-BSD--3--Clause%20WITH%20PCRE2--exception-blue)](LICENCE.md)
 
-Every test file of PCRE2 10.50 passes in 8, 16 and 32 bits · Same bytecode and serialized data as the C library · 0.74× the time of the C library without its JIT
+The test suite of PCRE2 10.50 passes in 8, 16 and 32 bits · Same bytecode and serialized data as the C library · 0.74× the time of the C library without its JIT
 
 [Documentation](https://docs.rs/pcre2-oxide) ·
 [Releases](https://github.com/BrineStorm/pcre2-oxide/releases) ·
@@ -39,7 +39,7 @@ use pcre2_oxide::Regex;
 
 fn main() -> Result<(), pcre2_oxide::Error> {
     let date = Regex::new(r"(?<year>\d{4})-(?<month>\d\d)-(?<day>\d\d)")?;
-    let text = b"Released on 2026-11-24, patched on 2026-12-01.";
+    let text = b"Released on 1999-12-31, patched on 2000-01-15.";
 
     for found in date.captures_iter(text) {
         let found = found?;
@@ -56,9 +56,9 @@ fn main() -> Result<(), pcre2_oxide::Error> {
 ## Scope
 
 - `Regex` and `RegexBuilder` for subjects of bytes, with iterators and replacement.
-- A search of files larger than memory and of text that comes in parts.
+- Searches of files larger than memory and of text that arrives in parts.
 - Timeouts, a limit on the steps of a search and searches that another thread can stop, for
-  patterns from users. The compilation of a pattern has no time limit.
+  untrusted patterns. The compilation of a pattern has no time limit.
 - Most of the API of `pcre2.h` in safe Rust in the module `raw`, for code units of 8, 16
   and 32 bits. Compilation, `pcre2_match`, `pcre2_dfa_match`, UTF and Unicode properties,
   substitution, callouts, serialization and pattern conversion are all there.
@@ -70,7 +70,8 @@ fn main() -> Result<(), pcre2_oxide::Error> {
 - `pcre2grep` and the test program `pcre2test`.
 
 `pcre2-oxide-jit` turns common 8-bit patterns into native code on x86-64 and ARM64. It uses
-Cranelift, is built from this repository and is not on crates.io yet. Without it the port has
+Cranelift, needs Rust 1.95 and is not on crates.io yet. Its
+[README](crates/pcre2-jit/README.md) shows how to use it. Without it the port has
 no JIT. The other crates have no dependencies outside the standard library, and only this
 crate and the C interface have `unsafe` code.
 
@@ -79,8 +80,8 @@ crate and the C interface have `unsafe` code.
 - The test files of the original 10.50 pass byte for byte through `pcre2test` in all three
   widths, as `RunTest` and `RunGrepTest` run them without JIT. `tests/PASSING.txt` records
   every passing test.
-- The compiled code of over 4000 patterns from the tests is the same as the code of the
-  library of the original, and their serialized data has the same bytes.
+- The compiled code of over 4000 patterns from the tests is the same as in the C library,
+  and their serialized data has the same bytes.
 - A fuzzer compares random patterns and subjects with the libraries of the original in all
   three widths, through both matchers, substitution, conversion and the POSIX functions.
 - ClusterFuzzLite runs libFuzzer each night and looks for panics, overflows and timeouts.
@@ -94,8 +95,8 @@ crate and the C interface have `unsafe` code.
 
 ## Differences from the original
 
-The port differs from PCRE2 in nine places, and [STATUS.md](STATUS.md) lists each of them with
-its test. Six are checks and limits of its own, such as the check of a serialized pattern
+The port differs from PCRE2 in nine places, and [STATUS.md](STATUS.md) lists each of them.
+Six are checks and limits of its own, such as the check of a serialized pattern
 before its first use. Two concern `\C` in UTF, which the documentation of PCRE2 leaves undefined.
 One is a fault of PCRE2 in a hard partial match of invalid UTF with a scanned substring.
 Elsewhere the port gives the results, errors and offsets of the original. STATUS.md also
@@ -112,7 +113,8 @@ CI tests each change on 64-bit Linux and Windows, on 32-bit x86 Linux
 (`i686-unknown-linux-musl`) and on WebAssembly (`wasm32-wasip1` under Node). A weekly run adds
 macOS and Linux on ARM64, 64-bit Linux with musl, Windows with MSVC and big-endian Linux on
 s390x under QEMU. The test files of PCRE2 10.50 pass on each of them for code units of 8, 16
-and 32 bits. The test of a French locale runs where the system has that locale. The crate also
+and 32 bits. The test of a French locale passes in full on Linux with that locale, and
+26 of its 28 tests pass on Windows. The crate also
 builds for `wasm32-unknown-unknown`, which shares that code and has no test run of its own.
 
 Limits and memory sizes follow the 64-bit build of PCRE2 on every target, so a heap limit
@@ -123,7 +125,8 @@ target above except WebAssembly.
 ## Speed
 
 Through the C interface the port takes 0.74 of the time of the original with its JIT off,
-as a geometric mean over the cases of [PERFORMANCE.md](PERFORMANCE.md). The engine relies on
+as a geometric mean over the cases of [PERFORMANCE.md](PERFORMANCE.md). With its JIT on, the
+original matches much faster than the interpreter of the port. The engine relies on
 inlining across crates, so a program that needs the speed sets `lto = true` and
 `codegen-units = 1` in its release profile.
 
@@ -136,10 +139,10 @@ of Philip Hazel, its maintainers and its contributors, whom [AUTHORS.md](AUTHORS
 
 BSD-3-Clause WITH PCRE2-exception, the same as the original. See [LICENCE.md](LICENCE.md)
 and [AUTHORS.md](AUTHORS.md). A program that ships as a binary includes the notice of
-`LICENCE.md` in its documentation. The exemption at the end of `LICENCE.md` frees software
-that only contains such a binary package. The tables of Unicode are under the licence of
-Unicode in `crates/pcre2/LICENCE-UNICODE.md`. `pcre2grep` also has the licences of zlib and
+`LICENCE.md` in its documentation. The exemption at the end of `LICENCE.md` covers software
+that merely includes such a binary package. The Unicode tables are under the Unicode licence
+in `crates/pcre2/LICENCE-UNICODE.md`. `pcre2grep` also has the licences of zlib and
 bzip2 for its decoders.
 
-Building the port and running its tests is in [CONTRIBUTING.md](CONTRIBUTING.md), and how its
-modules map onto the files of the original is in [ARCHITECTURE.md](ARCHITECTURE.md).
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how to build the port and run its tests, and
+[ARCHITECTURE.md](ARCHITECTURE.md) shows how its modules map onto the files of the original.

@@ -127,7 +127,7 @@ pub struct Regex {
 /// The pattern as it was given.
 struct Pattern {
     text: Box<str>,
-    /// The bytes of a pattern that is no UTF-8. The text then has
+    /// The bytes of a pattern that is not UTF-8. The text then has
     /// replacement characters.
     bytes: Option<Box<[u8]>>,
 }
@@ -182,7 +182,7 @@ impl Regex {
         }
     }
 
-    /// The pattern as it was given. A pattern of bytes that are no UTF-8
+    /// The pattern as it was given. A pattern of bytes that are not UTF-8
     /// has the replacement character U+FFFD in their place, and
     /// [`as_bytes`](Regex::as_bytes) gives it unchanged.
     pub fn as_str(&self) -> &str {
@@ -562,7 +562,7 @@ impl Regex {
     /// The same searches with a signal that can end them, from another
     /// thread with [`Stop::cancel`] or after a time with [`Stop::after`].
     ///
-    /// A search looks at the signal again and again while it runs. One item
+    /// A search checks the signal repeatedly while it runs. One item
     /// of the pattern that goes over the whole subject, such as `.*+`, comes
     /// to its end before the search stops.
     ///

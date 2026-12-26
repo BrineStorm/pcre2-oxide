@@ -27,7 +27,7 @@ pub enum ErrorKind {
 ///
 /// The number is the one of the original. A compile error has a positive
 /// number from 101 and the offset in the pattern at which it was found. A
-/// pattern that is no valid UTF has a negative `PCRE2_ERROR_UTF` number
+/// pattern that is not valid UTF has a negative `PCRE2_ERROR_UTF` number
 /// instead. The other errors have the negative `PCRE2_ERROR_` numbers of
 /// `raw`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,7 +54,7 @@ impl Error {
 
     /// The offset of the error. For a compile error it is the offset in the
     /// pattern, for a substitution the offset in the replacement, and for a
-    /// subject that is no valid UTF string the offset of the bad character.
+    /// subject that is not a valid UTF string the offset of the bad character.
     pub fn offset(&self) -> Option<usize> {
         self.offset
     }
