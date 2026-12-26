@@ -1,12 +1,14 @@
 //! The call into the native code of a pattern.
 //!
 //! A call passes the native code one `Ctx`, which has what the code reads
-//! and the places it writes back. The code never calls back into Rust.
+//! and the places it writes back. The code calls back into Rust only for
+//! `has_long()`.
 
 use std::mem::offset_of;
+use std::sync::Arc;
 
 use pcre2_oxide::raw::internal::{
-    Attempt, Call, Native, StackNeeds, CALL_FIELDS, NATIVE_BAIL, NATIVE_MATCH, NATIVE_ROOM,
+    Ask, Attempt, Call, Native, StackNeeds, CALL_FIELDS, NATIVE_BAIL, NATIVE_MATCH, NATIVE_ROOM,
 };
 use pcre2_oxide::raw::{
     PCRE2_DOLLAR_ENDONLY, PCRE2_ENDANCHORED, PCRE2_ERROR_INTERNAL, PCRE2_NOTBOL, PCRE2_NOTEMPTY,
@@ -130,6 +132,37 @@ pub(crate) mod off {
     pub const REQ: i32 = at(offset_of!(Ctx, req));
 }
 
+/// `has_long()` when the test does not have the character.
+pub(crate) const LONG_NO: i64 = 0;
+/// `has_long()` when there is no valid character of three or four bytes.
+pub(crate) const LONG_BROKEN: i64 = 1;
+
+/// The length of the character at `p` when `ask` has it, for a character
+/// of three or four bytes, or `LONG_NO` or `LONG_BROKEN`.
+///
+/// # Safety
+///
+/// `ask` points to a live test, and `left` bytes from `p` on are readable.
+#[allow(unsafe_code)]
+pub(crate) unsafe extern "C" fn has_long(ask: *const Ask, p: *const u8, left: usize) -> i64 {
+    // SAFETY: the caller gives such pointers.
+    let (ask, bytes) = unsafe { (&*ask, std::slice::from_raw_parts(p, left.min(4))) };
+    let len = match bytes.first() {
+        Some(0xe0..=0xef) => 3,
+        Some(0xf0..=0xf4) => 4,
+        _ => return LONG_BROKEN,
+    };
+    let text = bytes.get(..len).and_then(|c| std::str::from_utf8(c).ok());
+    let has = text
+        .and_then(|text| text.chars().next())
+        .and_then(|c| ask.has(u32::from(c)));
+    match has {
+        Some(true) => len as i64,
+        Some(false) => LONG_NO,
+        None => LONG_BROKEN,
+    }
+}
+
 /// What the code needs of its caller.
 pub(crate) struct Needs {
     /// The frames that the code leaves below the limit of a match.
@@ -150,6 +183,8 @@ pub(crate) struct Needs {
 pub(crate) struct JitCode {
     mem: ExecMemory,
     classes: Box<[[u8; 32]]>,
+    /// The code has the addresses of these tests in it.
+    _asks: Box<[Arc<Ask>]>,
     needs: Needs,
 }
 
@@ -157,14 +192,21 @@ impl JitCode {
     /// # Safety
     ///
     /// `mem` has the code of a function `extern "C" fn(*mut Ctx) -> i32`
-    /// that the emitter made from a program with `classes`. The code reads
+    /// that the emitter made from a program with `classes` and `asks`, whose
+    /// addresses are the only ones that it passes to `has_long()`. It reads
     /// and writes only through the pointers of its `Ctx`, inside the
     /// lengths that the `Ctx` gives. The code writes its
     /// stack only between `stack` and `stack_end`.
-    pub(crate) unsafe fn new(mem: ExecMemory, classes: Box<[[u8; 32]]>, needs: Needs) -> JitCode {
+    pub(crate) unsafe fn new(
+        mem: ExecMemory,
+        classes: Box<[[u8; 32]]>,
+        asks: Box<[Arc<Ask>]>,
+        needs: Needs,
+    ) -> JitCode {
         JitCode {
             mem,
             classes,
+            _asks: asks,
             needs,
         }
     }

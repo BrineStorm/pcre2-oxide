@@ -4,13 +4,17 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::OnceLock;
 
 use cranelift_codegen::control::ControlPlane;
-use cranelift_codegen::ir::Function;
-use cranelift_codegen::isa::OwnedTargetIsa;
+use cranelift_codegen::ir::types::I64;
+use cranelift_codegen::ir::{
+    AbiParam, Function, InstBuilder, MemFlagsData, Signature, UserFuncName,
+};
+use cranelift_codegen::isa::{CallConv, OwnedTargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_codegen::Context;
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use pcre2_oxide::raw::internal::{FirstUnits, NativeCode, Program, RealCode};
 
-use crate::call::JitCode;
+use crate::call::{has_long, JitCode};
 use crate::emit::{self, Emitted, Newline};
 use crate::exec::ExecMemory;
 use crate::JitError;
@@ -40,8 +44,8 @@ pub(crate) fn isa() -> Option<&'static OwnedTargetIsa> {
     .as_ref()
 }
 
-/// Compiles one function into executable memory. The code calls nothing
-/// by name, so it has no relocations. Cranelift panics on some invalid IR
+/// Compiles one function into executable memory. The code calls Rust
+/// only by address, so it has no relocations. Cranelift panics on some invalid IR
 /// in place of an error, and a bug of the emitter must leave the pattern
 /// on the interpreter, so a panic becomes an error. A build with
 /// `panic = "abort"` ends the process there.
@@ -58,6 +62,40 @@ pub(crate) fn assemble(isa: &OwnedTargetIsa, func: Function) -> Result<ExecMemor
     }));
     let bytes = compiled.map_err(|_| JitError::Codegen("Cranelift panicked".into()))??;
     ExecMemory::new(&bytes).ok_or(JitError::Memory)
+}
+
+/// The address of a function that calls `has_long()` and writes its answer
+/// to its fourth argument. It keeps every register, so a loop that rarely
+/// comes to a long character pays nothing for the call in it.
+pub(crate) fn asker() -> Option<i64> {
+    static ASKER: OnceLock<Option<ExecMemory>> = OnceLock::new();
+    let code = ASKER.get_or_init(|| {
+        let isa = isa()?;
+        let mut sig = Signature::new(CallConv::PreserveAll);
+        sig.params.extend([AbiParam::new(I64); 4]);
+        let mut func = Function::with_name_signature(UserFuncName::default(), sig);
+        let mut fctx = FunctionBuilderContext::new();
+        let mut b = FunctionBuilder::new(&mut func, &mut fctx);
+        let entry = b.create_block();
+        b.append_block_params_for_function_params(entry);
+        b.switch_to_block(entry);
+        let mut sig = Signature::new(isa.default_call_conv());
+        sig.params.extend([AbiParam::new(I64); 3]);
+        sig.returns.push(AbiParam::new(I64));
+        let sig = b.import_signature(sig);
+        let callee = has_long as *const () as usize as i64;
+        let callee = b.ins().iconst(I64, callee);
+        let args = b.block_params(entry).to_vec();
+        let call = b.ins().call_indirect(sig, callee, &args[..3]);
+        let len = b.inst_results(call)[0];
+        b.ins().store(MemFlagsData::trusted(), len, args[3], 0);
+        b.ins().return_(&[]);
+        b.seal_all_blocks();
+        b.finalize(isa.frontend_config());
+        assemble(isa, func).ok()
+    });
+    code.as_ref()
+        .map(|code| code.addr().expose_provenance() as i64)
 }
 
 /// The function of `program` before Cranelift compiles it. A program that
@@ -100,16 +138,17 @@ pub(crate) fn compile(re: RealCode<'_, u8>, program: &Program) -> Result<NativeC
         maps.push(map);
     }
     // SAFETY: the emitter made the code from `program`. Its classes and the
-    // map of the first code units after them are the maps of the code.
-    let native = unsafe { JitCode::new(mem, maps.into(), needs) };
+    // map of the first code units after them are the maps of the code, and
+    // the tests are those whose addresses the code has.
+    let native =
+        unsafe { JitCode::new(mem, maps.into(), program.asks().cloned().collect(), needs) };
     Ok(NativeCode::new(program, Box::new(native)))
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use cranelift_codegen::ir::{types, AbiParam, InstBuilder, Signature, UserFuncName};
-    use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+    use cranelift_codegen::ir::types;
 
     /// A function that adds `n` to its argument, as a test of the path to
     /// executable memory.

@@ -10,6 +10,8 @@
 //! ones above them what `Wide` tells. The engine of the frames
 //! takes a search that comes to a character which only it knows.
 
+use std::sync::Arc;
+
 use super::property::has_prop;
 use super::repeat_char::{REPTYPE_MAX, REPTYPE_MIN, REPTYPE_POS, REP_MAX, REP_MIN, REP_TYP};
 use crate::code_unit::CodeUnit;
@@ -91,14 +93,43 @@ pub enum Wide {
     None,
     /// It matches all of them.
     All,
-    /// It has maps of those of two bytes, and only the engine of the frames
-    /// knows the longer ones.
+    /// It has maps of those of two bytes, and its `Ask` tells of any.
     Ask,
 }
 
+/// The test of the characters of an item that is `Wide::Ask`. It has its
+/// own copy of the data, so it can outlive the pattern.
+#[derive(Clone, Debug)]
+pub struct Ask(Test);
+
+#[derive(Clone, Debug)]
+enum Test {
+    /// A property by its type and value, and whether the item has the
+    /// characters with it or those without it.
+    Prop(u8, u8, bool),
+    HSpace(bool),
+    VSpace(bool),
+    /// A class by its opcode, its data and the lists of characters.
+    Class(u8, Box<[u8]>, Arc<[u8]>),
+}
+
+impl Ask {
+    /// Whether the item matches a character, or `None` for a property that
+    /// does not exist.
+    pub fn has(&self, c: u32) -> Option<bool> {
+        Some(match &self.0 {
+            Test::Prop(kind, value, with) => has_prop(c, *kind, *value)? == *with,
+            Test::HSpace(with) => is_hspace(c) == *with,
+            Test::VSpace(with) => is_vspace(c) == *with,
+            Test::Class(op, data, lists) => class_matches(*op, c, data, lists, true),
+        })
+    }
+}
+
 /// The bitmap of the units of an item, after it those of its characters
-/// below `CHARS` for `Wide::Ask`, and what it does with the others.
-type Set = (Vec<[u8; 32]>, Wide);
+/// below `CHARS` for `Wide::Ask`, what it does with the others and its test
+/// for `Wide::Ask`.
+type Set = (Vec<[u8; 32]>, Wide, Option<Ask>);
 
 /// The end of the characters of up to two bytes in UTF-8.
 const CHARS: usize = 0x800;
@@ -232,6 +263,9 @@ pub struct Program {
     classes: Vec<[u8; 32]>,
     /// `Wide` of each class.
     wides: Vec<Wide>,
+    /// The tests of the classes that are `Wide::Ask`, with the index of the
+    /// class.
+    asks: Vec<(u16, Arc<Ask>)>,
     utf: bool,
     /// The characters of words, when the edges of words depend on
     /// properties.
@@ -349,6 +383,7 @@ impl Program {
             insts: Vec::with_capacity(starts.len()),
             classes: Vec::new(),
             wides: Vec::new(),
+            asks: Vec::new(),
             utf,
             edges: None,
             fit,
@@ -384,7 +419,7 @@ impl Program {
                 OP_WORD_BOUNDARY => Inst::WordBoundary(true),
                 OP_NOT_UCP_WORD_BOUNDARY | OP_UCP_WORD_BOUNDARY => {
                     if prog.edges.is_none() {
-                        let set = set_of(|c| has_prop(c, PT_WORD, 0))?;
+                        let set = set_of(Test::Prop(PT_WORD, 0, true))?;
                         prog.edges = Some(prog.add(set)?);
                     }
                     Inst::WordBoundary(op == OP_UCP_WORD_BOUNDARY)
@@ -414,7 +449,7 @@ impl Program {
                         true => class_set(re, code, p)?,
                         false => {
                             let map = code.get(p + 1..p + 33)?.try_into().ok()?;
-                            (vec![map], Wide::None)
+                            (vec![map], Wide::None, None)
                         }
                     })?;
                     let cr = reader::op(code, at);
@@ -510,8 +545,10 @@ impl Program {
     }
 
     /// Adds a class.
-    fn add(&mut self, (maps, wide): Set) -> Option<Item> {
-        let item = Item::Class(u16::try_from(self.classes.len()).ok()?);
+    fn add(&mut self, (maps, wide, ask): Set) -> Option<Item> {
+        let index = u16::try_from(self.classes.len()).ok()?;
+        let item = Item::Class(index);
+        self.asks.extend(ask.map(|ask| (index, Arc::new(ask))));
         self.classes.extend(maps);
         self.wides.resize(self.classes.len(), wide);
         Some(item)
@@ -541,6 +578,18 @@ impl Program {
             Item::Class(i) if self.wide(item) == Wide::Ask => Some(usize::from(i) + 1),
             _ => None,
         }
+    }
+
+    /// The test of the characters of an item that is `Wide::Ask`.
+    pub fn ask(&self, item: Item) -> Option<&Arc<Ask>> {
+        let Item::Class(i) = item else { return None };
+        let found = self.asks.iter().find(|(index, _)| *index == i);
+        found.map(|(_, ask)| ask)
+    }
+
+    /// The tests that `ask()` gives.
+    pub fn asks(&self) -> impl Iterator<Item = &Arc<Ask>> {
+        self.asks.iter().map(|(_, ask)| ask)
     }
 
     /// The characters of words for their edges, which is `Wide::Ask`.
@@ -669,30 +718,29 @@ fn is_set(op: u8) -> bool {
     )
 }
 
-/// The set of the characters that `has` tells of.
-fn set_of(has: impl Fn(u32) -> Option<bool>) -> Option<Set> {
+/// The set of the characters that `test` has.
+fn set_of(test: Test) -> Option<Set> {
+    let ask = Ask(test);
     let mut maps = vec![[0; 32]; 1 + CHARS / 256];
     for c in 0..CHARS {
-        maps[1 + c / 256][c % 256 / 8] |= u8::from(has(c as u32)?) << (c % 8);
+        maps[1 + c / 256][c % 256 / 8] |= u8::from(ask.has(c as u32)?) << (c % 8);
     }
     // The units of the other characters are not in the first map.
     let (units, chars) = maps.split_at_mut(1);
     units[0][..16].copy_from_slice(&chars[0][..16]);
-    Some((maps, Wide::Ask))
+    Some((maps, Wide::Ask, Some(ask)))
 }
 
 /// The set of a type at `p` for which `is_set()` is true.
 fn type_set(code: &[u8], p: usize) -> Option<Set> {
     let op = reader::op(code, p);
-    set_of(|c| {
-        Some(match op {
-            OP_PROP | OP_NOTPROP => {
-                let (kind, value) = (reader::op(code, p + 1), reader::op(code, p + 2));
-                has_prop(c, kind, value)? == (op == OP_PROP)
-            }
-            OP_HSPACE | OP_NOT_HSPACE => is_hspace(c) == (op == OP_HSPACE),
-            _ => is_vspace(c) == (op == OP_VSPACE),
-        })
+    set_of(match op {
+        OP_PROP | OP_NOTPROP => {
+            let (kind, value) = (reader::op(code, p + 1), reader::op(code, p + 2));
+            Test::Prop(kind, value, op == OP_PROP)
+        }
+        OP_HSPACE | OP_NOT_HSPACE => Test::HSpace(op == OP_HSPACE),
+        _ => Test::VSpace(op == OP_VSPACE),
     })
 }
 
@@ -703,7 +751,7 @@ fn class_set<U: CodeUnit>(re: &RealCode<'_, U>, code: &[u8], p: usize) -> Option
     if matches!(op, OP_XCLASS | OP_ECLASS) {
         let data = code.get(p + 1 + U::LINK_SIZE..end)?;
         let lists = U::as_bytes(re.char_lists)?;
-        return set_of(|c| Some(class_matches(op, c, data, lists, true)));
+        return set_of(Test::Class(op, data.into(), lists.into()));
     }
     let data = code.get(p + 1..end)?;
     let mut map: [u8; 32] = data.try_into().ok()?;
@@ -712,11 +760,11 @@ fn class_set<U: CodeUnit>(re: &RealCode<'_, U>, code: &[u8], p: usize) -> Option
     let wide = match op {
         OP_CLASS if above.iter().all(|&bits| bits == 0) => Wide::None,
         OP_NCLASS if above.iter().all(|&bits| bits == 0xff) => Wide::All,
-        _ => return set_of(|c| Some(class_matches(op, c, data, &[], true))),
+        _ => return set_of(Test::Class(op, data.into(), [].into())),
     };
     // Each byte of a character that the set has is in the map as well.
     above.fill(if wide == Wide::All { 0xff } else { 0 });
-    Some((vec![map], wide))
+    Some((vec![map], wide, None))
 }
 
 /// The counts of a repeat of a character or a type, and the place of its
@@ -1015,6 +1063,13 @@ mod tests {
                             let has = prog.classes()[n + c / 256][c % 256 / 8] >> (c % 8) & 1;
                             let c = char::from_u32(c as u32).unwrap();
                             assert_eq!(has != 0, matches(&code, c), "{what} {c:?}");
+                        }
+                    }
+                    assert_eq!(prog.ask(item).is_some(), kind == Wide::Ask, "{what}");
+                    if let (Some(ask), true) = (prog.ask(item), pattern == set) {
+                        for &c in &wide {
+                            let has = ask.has(u32::from(c));
+                            assert_eq!(has, Some(matches(&code, c)), "{what} {c:?}");
                         }
                     }
                     if kind != Wide::Ask && pattern == set {

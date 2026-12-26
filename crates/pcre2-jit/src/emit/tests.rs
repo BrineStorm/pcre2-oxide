@@ -1215,6 +1215,8 @@ fn a_subject_without_the_text_of_the_pattern_runs_no_code() {
 /// Patterns of UTF whose items take, leave or do not know the characters
 /// from 128 on.
 const UTF_PATTERNS: &[&str] = &[
+    r"[a€😀]+\b",
+    r"\p{Han}+x|\d\w",
     "(?<=é)b",
     "(?<=.)b",
     r"(?<!\D)\D",
@@ -1307,9 +1309,16 @@ fn utf_matches_as_in_the_interpreter() {
 }
 
 #[test]
-fn characters_of_two_bytes_stay_in_native_code() {
+fn characters_of_several_bytes_stay_in_native_code() {
     use pcre2_oxide::raw::{PCRE2_UCP, PCRE2_UTF};
-    let subject = "Γειάσο, λέω ñé 12 été x".as_bytes();
+    let subjects = [
+        "Γειάσο, λέω ñé 12 été x",
+        "ab€ 漢字かな 12 กข x",
+        "𝒜𝒷𝒸 😀😀 𞤀𞤢 7 漢x",
+        "\u{2028}é漢 \u{3000}1\u{10ffff}",
+        "漢",
+        "",
+    ];
     let bails = || crate::call::probe::BAILS.with(|n| n.get());
     let mc = MatchContext::new();
     let patterns = [
@@ -1317,16 +1326,81 @@ fn characters_of_two_bytes_stay_in_native_code() {
         r"\w{3,5}\s",
         r"\w+?\s\d",
         r"\b\w+\b",
+        r"\B\w",
         r"[\p{L}\d]+x",
         r"(?:\p{Ll}{1,2}|\s)+\d",
         r".{2,5}\d",
         r"\S+\s",
+        r"\p{Han}+x",
+        r"[^\p{Han}\s]+\s\p{Han}",
+        r"[a€😀]{2}",
+        r"[^a€😀]+€",
+        r"\h\d",
+        r"\V+\v\w+",
+        r"(?<=\p{L})\d",
+        r"(\w)+ (\W)*",
+        r"\w*(\p{Han})\w*",
     ];
     for pattern in patterns {
         let code = code(pattern.as_bytes(), PCRE2_UTF | PCRE2_UCP, 2);
-        let before = bails();
-        same(&code, subject, 0, 0, &mc, pattern);
-        assert_eq!(bails(), before, "{pattern}");
+        for subject in subjects {
+            let before = bails();
+            for (offset, _) in subject.char_indices() {
+                same(&code, subject.as_bytes(), offset, 0, &mc, pattern);
+            }
+            same(&code, subject.as_bytes(), subject.len(), 0, &mc, pattern);
+            assert_eq!(bails(), before, "{pattern} {subject}");
+        }
+    }
+}
+
+#[test]
+fn a_long_character_of_two_branches_is_as_in_the_interpreter() {
+    use pcre2_oxide::raw::{PCRE2_UCP, PCRE2_UTF};
+    // The first units of the branches differ but for the long characters.
+    let mc = MatchContext::new();
+    for pattern in [
+        r"\p{Lu}+1|\p{Ll}+2",
+        r"\p{Han}+1|[a€漢]+2",
+        r"(?:\p{Lu}*x|\p{Ll}*3)",
+    ] {
+        let code = code(pattern.as_bytes(), PCRE2_UTF | PCRE2_UCP, 2);
+        for subject in ["ꙀꙀꙁꙁ2", "漢漢漢2 漢1", "ABꙀꙁab3", "€漢字1", "𐐀𐐀𐐨𐐨2x"]
+        {
+            for (offset, _) in subject.char_indices() {
+                same(&code, subject.as_bytes(), offset, 0, &mc, pattern);
+            }
+        }
+    }
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn a_long_character_is_asked_for_by_its_bytes() {
+    use crate::call::{has_long, LONG_BROKEN, LONG_NO};
+    use pcre2_oxide::raw::{PCRE2_UCP, PCRE2_UTF};
+    let code = compile(r"[\p{Han}😀]".as_bytes(), PCRE2_UTF | PCRE2_UCP, None).unwrap();
+    let prog = pcre2_oxide::raw::internal::Program::build(&code.real_code()).unwrap();
+    let ask = &**prog.asks().next().unwrap();
+    // SAFETY: the test and the bytes are live.
+    let has = |bytes: &[u8]| unsafe { has_long(ask, bytes.as_ptr(), bytes.len()) };
+    assert_eq!(has("漢x".as_bytes()), 3);
+    assert_eq!(has("😀".as_bytes()), 4);
+    assert_eq!(has("€".as_bytes()), LONG_NO);
+    assert_eq!(has("𝒜".as_bytes()), LONG_NO);
+    let broken: [&[u8]; 9] = [
+        b"",
+        b"a",
+        b"\xc3\xa9",
+        b"\xe6\xbc",
+        b"\xf0\x9f\x98",
+        b"\xe6\xbcx",
+        b"\xed\xa0\x80",
+        b"\xf4\x90\x80\x80",
+        b"\xff\xbf\xbf\xbf",
+    ];
+    for bytes in broken {
+        assert_eq!(has(bytes), LONG_BROKEN, "{bytes:x?}");
     }
 }
 

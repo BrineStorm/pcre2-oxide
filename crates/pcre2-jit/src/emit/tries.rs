@@ -4,15 +4,16 @@
 //! frames as the interpreter and turns back when a limit or the room ends.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use cranelift_codegen::entity::EntityRef;
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::types::{I16, I32, I64, I8, I8X16};
 use cranelift_codegen::ir::{
-    AbiParam, Block, BlockArg, Function, InstBuilder, MemFlagsData, Signature, StackSlot,
+    AbiParam, Block, BlockArg, Function, InstBuilder, MemFlagsData, SigRef, Signature, StackSlot,
     StackSlotData, StackSlotKind, UserFuncName, Value,
 };
-use cranelift_codegen::isa::OwnedTargetIsa;
+use cranelift_codegen::isa::{CallConv, OwnedTargetIsa};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use pcre2_oxide::raw::internal::{
     FirstUnits, Inst, Item, Program, RepMode, Wide, CTYPES_OFFSET, CTYPE_WORD, FCC_OFFSET,
@@ -20,7 +21,8 @@ use pcre2_oxide::raw::internal::{
 };
 
 use super::{Emitter, Entry, Newline};
-use crate::call::{off, Needs, BAIL, F_EMPTY_FAILS, F_END_ANCHORED, ROOM};
+use crate::call::{off, Needs, BAIL, F_EMPTY_FAILS, F_END_ANCHORED, LONG_BROKEN, LONG_NO, ROOM};
+use crate::codegen::asker;
 
 /// The longest program that gets native code.
 const MOST_INSTS: usize = 80;
@@ -80,6 +82,12 @@ struct Tries<'p, 'f> {
     /// Every match passes here, so a capture needs no undoing.
     sure: bool,
     leads: Vec<usize>,
+    /// Characters of more than two bytes go to the interpreter, since the
+    /// starts that `leads` passes could match one in another branch.
+    long_bails: bool,
+    /// The signature of `asker()` and the place of its answer, when the
+    /// code calls it.
+    long_sig: Option<(SigRef, StackSlot)>,
     /// The first and the last unit that a word boundary or an assertion
     /// looked at, when the pattern has one, as the text that a match used.
     used: Option<(Variable, Variable)>,
@@ -207,6 +215,8 @@ pub(crate) fn function(
         nested: false,
         sure: false,
         leads: Vec::new(),
+        long_bails: false,
+        long_sig: None,
         used,
         one_branch: false,
         apart: false,
@@ -217,7 +227,7 @@ pub(crate) fn function(
         low: 0,
         iteration: (0, 1),
     };
-    tries.leads = tries.find_leads().unwrap_or_default();
+    (tries.leads, tries.long_bails) = tries.find_leads().unwrap_or_default();
     tries.set(start, first);
     tries.set(req, known);
     tries.set(sp, stack);
@@ -1189,10 +1199,16 @@ impl<'p> Tries<'p, '_> {
         let next = self.add(p, 1);
         self.jump_with(done, next);
         self.at(high);
-        let c = self.two_bytes(p, unit);
+        let long = self.block();
+        let c = self.two_bytes(p, unit, long);
         let ok = self.em.in_map(n, c);
         self.need(ok, fail);
         let next = self.add(p, 2);
+        self.jump_with(done, next);
+        let len = self.long(item, p, unit, long);
+        let ok = self.em.b.ins().icmp_imm_s(IntCC::NotEqual, len, LONG_NO);
+        self.need(ok, fail);
+        let next = self.em.b.ins().iadd(p, len);
         self.jump_with(done, next);
         self.at(done);
         Some(self.param(done))
@@ -1208,17 +1224,17 @@ impl<'p> Tries<'p, '_> {
         self.br(is, high, low);
     }
 
-    /// The character of two bytes that starts with `unit` at `p`. A longer
-    /// one is left to the interpreter, and so is a broken one, which only a
-    /// subject without a check has.
-    fn two_bytes(&mut self, p: Value, unit: Value) -> Value {
+    /// The character of two bytes that starts with `unit` at `p`. Any other
+    /// unit from 128 on goes to `long`. A broken character, which only a
+    /// subject without a check has, is left to the interpreter.
+    fn two_bytes(&mut self, p: Value, unit: Value, long: Block) -> Value {
         let above = self.add(unit, -0xc2);
         let two = self
             .em
             .b
             .ins()
             .icmp_imm_u(IntCC::UnsignedLessThan, above, LONG as i64 - 0xc2);
-        self.need(two, self.bail);
+        self.need(two, long);
         let second = self.add(p, 1);
         let inside = self.cmp(IntCC::UnsignedLessThan, second, self.em.e.len);
         self.need(inside, self.bail);
@@ -1227,6 +1243,42 @@ impl<'p> Tries<'p, '_> {
         let head = self.em.b.ins().band_imm_u(unit, 0x1f);
         let head = self.em.b.ins().ishl_imm_u(head, 6);
         self.em.b.ins().bor(head, tail)
+    }
+
+    /// Asks Rust in the block `long` for the character of more than two bytes
+    /// at `p`, and gives its length, or `LONG_NO` when the item does not match
+    /// it.
+    fn long(&mut self, item: Item, p: Value, unit: Value, long: Block) -> Value {
+        self.em.b.set_cold_block(long);
+        self.at(long);
+        let ask = self.em.prog.ask(item).filter(|_| !self.long_bails);
+        let ask = ask.map(|ask| Arc::as_ptr(ask).expose_provenance());
+        let Some((ask, asker)) = ask.zip(asker()) else {
+            self.jump(self.bail);
+            // Nothing comes here.
+            let dead = self.block();
+            self.at(dead);
+            return self.em.int(LONG_NO);
+        };
+        let is = (self.em.b.ins()).icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, unit, LONG as i64);
+        self.need(is, self.bail);
+        let (sig, slot) = *self.long_sig.get_or_insert_with(|| {
+            let mut sig = Signature::new(CallConv::PreserveAll);
+            sig.params.extend([AbiParam::new(I64); 4]);
+            let slot = StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3);
+            let slot = self.em.b.create_sized_stack_slot(slot);
+            (self.em.b.import_signature(sig), slot)
+        });
+        let ask = self.em.int(ask as i64);
+        let callee = self.em.int(asker);
+        let addr = self.em.b.ins().iadd(self.em.e.subject, p);
+        let left = self.em.b.ins().isub(self.em.e.len, p);
+        let out = self.em.b.ins().stack_addr(I64, slot, 0);
+        (self.em.b.ins()).call_indirect(sig, callee, &[ask, addr, left, out]);
+        let len = self.load(out, 0);
+        let ok = (self.em.b.ins()).icmp_imm_s(IntCC::NotEqual, len, LONG_BROKEN);
+        self.need(ok, self.bail);
+        len
     }
 
     /// The place after the character that starts with `unit` at `e`.
@@ -1365,8 +1417,9 @@ impl<'p> Tries<'p, '_> {
 
     fn word_bit(&mut self, at: Value) -> Value {
         let unit = self.em.unit(at);
-        let maps = self.em.prog.edges().and_then(|item| self.characters(item));
-        let Some(n) = maps else {
+        let edges = self.em.prog.edges();
+        let maps = edges.and_then(|item| Some((item, self.characters(item)?)));
+        let Some((item, n)) = maps else {
             return self.word_type(unit);
         };
         let (low, high, done) = (self.block(), self.block(), self.with_param());
@@ -1375,8 +1428,14 @@ impl<'p> Tries<'p, '_> {
         let bit = self.word_type(unit);
         self.jump_with(done, bit);
         self.at(high);
-        let c = self.two_bytes(at, unit);
+        let long = self.block();
+        let c = self.two_bytes(at, unit, long);
         let is = self.em.in_map(n, c);
+        let (yes, no) = (self.em.int(i64::from(CTYPE_WORD)), self.em.int(0));
+        let bit = self.em.b.ins().select(is, yes, no);
+        self.jump_with(done, bit);
+        let len = self.long(item, at, unit, long);
+        let is = self.em.b.ins().icmp_imm_s(IntCC::NotEqual, len, LONG_NO);
         let (yes, no) = (self.em.int(i64::from(CTYPE_WORD)), self.em.int(0));
         let bit = self.em.b.ins().select(is, yes, no);
         self.jump_with(done, bit);
@@ -2160,8 +2219,8 @@ impl<'p> Tries<'p, '_> {
     }
 
     /// The repeats that branches begin with, when a failed try rules out
-    /// the starts inside their runs.
-    fn find_leads(&self) -> Option<Vec<usize>> {
+    /// the starts inside their runs, and whether that needs `long_bails`.
+    fn find_leads(&self) -> Option<(Vec<usize>, bool)> {
         let ket = *self.kets.first()?;
         let branches = self.branches(0, ket)?;
         let insts = self.insts();
@@ -2217,6 +2276,7 @@ impl<'p> Tries<'p, '_> {
             }
             sets.push((all, own));
         }
+        let mut shared = false;
         for (k, (a, own_a)) in sets.iter().enumerate() {
             for (b, own_b) in &sets[k + 1..] {
                 // The search goes to the interpreter at a character that
@@ -2224,8 +2284,10 @@ impl<'p> Tries<'p, '_> {
                 if (0..256).any(|c| a[c] && b[c] && (own_a[c] || own_b[c])) {
                     return None;
                 }
+                shared |= (0..256).any(|c| a[c] && b[c]);
             }
         }
-        Some(leads)
+        let long_bails = shared && !leads.is_empty();
+        Some((leads, long_bails))
     }
 }

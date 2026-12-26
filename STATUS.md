@@ -173,9 +173,9 @@ Native code for the common patterns of 8 bits, in the crate `pcre2-oxide-jit` on
    most of it in Cranelift, and `jit_when_hot()` makes native code only for a pattern
    whose searches looked at enough text.
 10. Done. Native code for patterns in UTF, also with Unicode properties. It knows the
-   characters of up to two bytes in UTF-8 of each set, and the longer ones where the set
-   has all or none of them. A search that comes to any other character goes to the
-   interpreter, and so does a subject with invalid UTF.
+   characters of up to two bytes in UTF-8 of each set, and asks the library about the longer
+   ones where the set has only some of them. A search in a subject with invalid UTF goes to
+   the interpreter.
 11. Done. Native code for `\K` outside of groups. A search that refuses empty matches stays
    on the interpreter with such a pattern. The code finds the first code units of a match
    by itself where the study of the pattern has none, such as for a property.
