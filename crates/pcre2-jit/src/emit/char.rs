@@ -4,7 +4,8 @@ use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::types::{I64, I8};
 use cranelift_codegen::ir::{Block, BlockArg, InstBuilder, MemFlagsData, Value};
 use pcre2_oxide::raw::internal::{
-    Item, CTYPES_OFFSET, FCC_OFFSET, LCC_OFFSET, OP_CIRC, OP_DOLL, OP_EOD, OP_EODN, OP_SOD, OP_SOM,
+    Item, CTYPES_OFFSET, FCC_OFFSET, LCC_OFFSET, OP_CIRC, OP_CIRCM, OP_DOLL, OP_DOLLM, OP_EOD,
+    OP_EODN, OP_SOD, OP_SOM,
 };
 use pcre2_oxide::raw::{
     PCRE2_NEWLINE_ANY, PCRE2_NEWLINE_ANYCRLF, PCRE2_NEWLINE_CR, PCRE2_NEWLINE_CRLF,
@@ -12,7 +13,7 @@ use pcre2_oxide::raw::{
 };
 
 use super::Emitter;
-use crate::call::{F_DOLLAR_ENDONLY, F_NOTBOL, F_NOTEOL};
+use crate::call::{F_ALT_CIRCUMFLEX, F_DOLLAR_ENDONLY, F_NOTBOL, F_NOTEOL};
 
 const CR: u8 = 0x0d;
 const LF: u8 = 0x0a;
@@ -238,6 +239,55 @@ impl Emitter<'_, '_> {
         self.b.block_params(done)[0]
     }
 
+    /// Whether a newline ends at `eptr`, which is after the start of the
+    /// subject, `WAS_NEWLINE`.
+    fn newline_before(&mut self, eptr: Value) -> Value {
+        let before = self.b.ins().iadd_imm_s(eptr, -1);
+        let unit = self.unit(before);
+        let mut is = |c: u8| self.b.ins().icmp_imm_u(IntCC::Equal, unit, i64::from(c));
+        match self.newline {
+            Newline::One(c) => is(c),
+            Newline::AnyCrlf => {
+                let (cr, lf) = (is(CR), is(LF));
+                self.b.ins().bor(cr, lf)
+            }
+            Newline::Any => {
+                // From LF to CR, and NEL.
+                let nel = is(0x85);
+                let from_lf = self.b.ins().iadd_imm_s(unit, -i64::from(LF));
+                let lf_to_cr = self
+                    .b
+                    .ins()
+                    .icmp_imm_u(IntCC::UnsignedLessThanOrEqual, from_lf, 3);
+                self.b.ins().bor(lf_to_cr, nel)
+            }
+            Newline::Two(first, second) => {
+                let is_second = is(second);
+                let two = self.b.ins().iadd_imm_s(eptr, -2);
+                let room = self
+                    .b
+                    .ins()
+                    .icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, eptr, 2);
+                let maybe = self.b.ins().band(is_second, room);
+                let (check, done) = (self.b.create_block(), self.b.create_block());
+                let result = self.b.append_block_param(done, I8);
+                let no = self.b.ins().iconst(I8, 0);
+                self.b
+                    .ins()
+                    .brif(maybe, check, &[], done, &[BlockArg::Value(no)]);
+                self.b.switch_to_block(check);
+                let unit = self.unit(two);
+                let is_first = self
+                    .b
+                    .ins()
+                    .icmp_imm_u(IntCC::Equal, unit, i64::from(first));
+                self.b.ins().jump(done, &[BlockArg::Value(is_first)]);
+                self.b.switch_to_block(done);
+                result
+            }
+        }
+    }
+
     /// The end of the subject or a newline at its end, `OP_EODN`.
     fn newline_or_end(&mut self, eptr: Value) -> Value {
         let at_end = self
@@ -252,7 +302,7 @@ impl Emitter<'_, '_> {
         self.b.ins().bor(at_end, last_newline)
     }
 
-    /// `^`, `$`, `\A`, `\G`, `\z` and `\Z` without multiline.
+    /// `^`, `$`, `\A`, `\G`, `\z` and `\Z`.
     pub(super) fn anchor(&mut self, op: u8, next: Block) -> Option<()> {
         let eptr = self.b.use_var(self.eptr);
         let ok = match op {
@@ -285,6 +335,33 @@ impl Emitter<'_, '_> {
                 self.b.ins().jump(next, &[]);
                 self.b.switch_to_block(or_newline);
                 self.newline_or_end(eptr)
+            }
+            OP_CIRCM => {
+                let (first, later) = (self.b.create_block(), self.b.create_block());
+                self.b.ins().brif(eptr, later, &[], first, &[]);
+                self.b.switch_to_block(first);
+                let notbol = self.flag(F_NOTBOL);
+                self.fail_if(notbol, eptr);
+                self.b.ins().jump(next, &[]);
+                // After a newline, unless it ends the subject.
+                self.b.switch_to_block(later);
+                let at_end = self.b.ins().icmp(IntCC::Equal, eptr, self.e.len);
+                let alt = self.flag(F_ALT_CIRCUMFLEX);
+                let ends = self.b.ins().band_not(at_end, alt);
+                self.fail_if(ends, eptr);
+                self.newline_before(eptr)
+            }
+            OP_DOLLM => {
+                // Before any newline or at the end.
+                let (inside, end) = (self.b.create_block(), self.b.create_block());
+                let before = self.b.ins().icmp(IntCC::UnsignedLessThan, eptr, self.e.len);
+                self.b.ins().brif(before, inside, &[], end, &[]);
+                self.b.switch_to_block(end);
+                let noteol = self.flag(F_NOTEOL);
+                self.fail_if(noteol, eptr);
+                self.b.ins().jump(next, &[]);
+                self.b.switch_to_block(inside);
+                self.newline_at(eptr)
             }
             _ => return None,
         };

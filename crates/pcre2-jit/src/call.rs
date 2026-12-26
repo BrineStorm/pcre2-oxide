@@ -11,8 +11,8 @@ use pcre2_oxide::raw::internal::{
     Ask, Attempt, Call, Native, StackNeeds, CALL_FIELDS, NATIVE_BAIL, NATIVE_MATCH, NATIVE_ROOM,
 };
 use pcre2_oxide::raw::{
-    PCRE2_DOLLAR_ENDONLY, PCRE2_ENDANCHORED, PCRE2_ERROR_INTERNAL, PCRE2_NOTBOL, PCRE2_NOTEMPTY,
-    PCRE2_NOTEMPTY_ATSTART, PCRE2_NOTEOL,
+    PCRE2_ALT_CIRCUMFLEX, PCRE2_DOLLAR_ENDONLY, PCRE2_ENDANCHORED, PCRE2_ERROR_INTERNAL,
+    PCRE2_NOTBOL, PCRE2_NOTEMPTY, PCRE2_NOTEMPTY_ATSTART, PCRE2_NOTEOL,
 };
 
 use pcre2_oxide::raw::match_data::Word;
@@ -36,6 +36,9 @@ pub(crate) const F_DOLLAR_ENDONLY: u64 = 4;
 pub(crate) const F_EMPTY_FAILS: u64 = 8;
 /// A match ends at the end of the subject, `PCRE2_ENDANCHORED`.
 pub(crate) const F_END_ANCHORED: u64 = 16;
+/// `^` in multiline mode matches after a newline that ends the subject,
+/// `PCRE2_ALT_CIRCUMFLEX`.
+pub(crate) const F_ALT_CIRCUMFLEX: u64 = 32;
 
 /// What a call passes to the native code. Every field is a word, so the
 /// offsets are the same on every target. The fields are those of a `Call`,
@@ -308,6 +311,7 @@ fn bits(moptions: u32, poptions: u32, at_offset: bool) -> u64 {
             (moptions | poptions) & PCRE2_ENDANCHORED != 0,
             F_END_ANCHORED,
         ),
+        (poptions & PCRE2_ALT_CIRCUMFLEX != 0, F_ALT_CIRCUMFLEX),
     ];
     bits.iter().filter(|(on, _)| *on).fold(0, |f, (_, b)| f | b)
 }
@@ -377,7 +381,8 @@ impl JitCode {
             | PCRE2_NOTEMPTY
             | PCRE2_NOTEMPTY_ATSTART
             | PCRE2_ENDANCHORED
-            | PCRE2_DOLLAR_ENDONLY;
+            | PCRE2_DOLLAR_ENDONLY
+            | PCRE2_ALT_CIRCUMFLEX;
         let (moptions, poptions) = call.options();
         let flags = match (moptions | poptions) & LOOKED_AT {
             0 => 0,

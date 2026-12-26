@@ -36,8 +36,8 @@ FINDINGS = pathlib.Path(__file__).resolve().parent.parent / "target" / "fuzz" / 
 
 
 UTF, MATCH_INVALID_UTF, NO_UTF_CHECK = 0x00080000, 0x04000000, 0x40000000
-# ENDANCHORED, DOLLAR_ENDONLY, UNGREEDY and NO_AUTO_POSSESS.
-MORE_OPTIONS = [0x20000000, 0x00000010, 0x00040000, 0x00004000]
+# ENDANCHORED, DOLLAR_ENDONLY, UNGREEDY, NO_AUTO_POSSESS, and MULTILINE alone and with ALT_CIRCUMFLEX.
+MORE_OPTIONS = [0x20000000, 0x00000010, 0x00040000, 0x00004000, 0x00000400, 0x00200400]
 NEWLINES = ["(*CR)", "(*LF)", "(*NUL)"] * 4 + ["(*CRLF)", "(*ANYCRLF)"]
 # These options leave a pattern without native code, so few cases keep them.
 INTERPRETED = needle_fuzz.NO_START_OPTIMIZE | needle_fuzz.FIRSTLINE

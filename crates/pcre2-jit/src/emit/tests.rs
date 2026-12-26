@@ -296,6 +296,84 @@ fn characters_repeats_and_anchors_match_as_in_the_interpreter() {
     }
 }
 
+/// Patterns with `^` and `$` for multiline mode.
+const LINES: &[&str] = &[
+    "^",
+    "$",
+    "^$",
+    "^a",
+    "b$",
+    "^a|b$",
+    r"^\w+$",
+    "^.*$",
+    r"(?:^|\s)b",
+    r"a$\s^b",
+    r"(?s)a.^b",
+    "(^a|b$)+",
+    r"(?<=^a)b",
+    r"(?!^)b",
+    r"[\r\n]+^",
+    r"\r?\n^b|$",
+    r"\n$",
+    r"\A^a|\r$|\z",
+];
+
+/// Subjects with newlines of each kind at the start, inside and at the end.
+const LINE_SUBJECTS: &[&[u8]] = &[
+    b"\n",
+    b"\r\n",
+    b"\n\n",
+    b"\r\n\r\n",
+    b"b\na",
+    b"ab\nb\n",
+    b"ab\r\nb\r\n",
+    b"ab\rb\r",
+    b"a\n\rb\n\r",
+    b"a\x85b\x85",
+    b"a\x0bb\x0ca\x0b",
+    b"a\x00b\x00",
+];
+
+#[test]
+fn anchors_of_lines_match_as_in_the_interpreter() {
+    use pcre2_oxide::raw::{PCRE2_ALT_CIRCUMFLEX, PCRE2_MULTILINE, PCRE2_UTF};
+    let mc = MatchContext::new();
+    for newline in NEWLINES {
+        for options in [
+            0,
+            PCRE2_ALT_CIRCUMFLEX,
+            PCRE2_DOLLAR_ENDONLY,
+            PCRE2_ENDANCHORED,
+            PCRE2_UTF,
+        ] {
+            // Some newlines of this convention take several bytes in UTF.
+            if options == PCRE2_UTF && newline == 4 {
+                continue;
+            }
+            let what = format!("nl {newline} opt {options:#x}");
+            ran(&what, || {
+                for &pattern in LINES {
+                    let options = options | PCRE2_MULTILINE;
+                    let Some(code) = some_code(pattern, options, newline) else {
+                        continue;
+                    };
+                    let what = format!("{pattern} {what}");
+                    for subject in SUBJECTS.iter().chain(LINE_SUBJECTS) {
+                        if options & PCRE2_UTF != 0 && !subject.is_ascii() {
+                            continue;
+                        }
+                        for offset in 0..=subject.len() {
+                            for moptions in [0, PCRE2_NOTBOL, PCRE2_NOTEOL, PCRE2_NOTEMPTY] {
+                                same(&code, subject, offset, moptions, &mc, &what);
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    }
+}
+
 #[test]
 fn the_limits_stop_the_native_code_where_they_stop_the_interpreter() {
     // The core counts a try that fails at its first characters without

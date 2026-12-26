@@ -159,7 +159,8 @@ pub enum Inst {
     End,
     /// A character without repeat.
     One(Item),
-    /// `OP_SOD`, `OP_SOM`, `OP_EODN`, `OP_EOD`, `OP_DOLL` and `OP_CIRC`.
+    /// `OP_SOD`, `OP_SOM`, `OP_EODN`, `OP_EOD`, `OP_DOLL`, `OP_DOLLM`,
+    /// `OP_CIRC` and `OP_CIRCM`.
     Anchor(u8),
     /// `\b` when true, `\B` when false.
     WordBoundary(bool),
@@ -434,7 +435,9 @@ impl Program {
                 }
                 OP_REVERSE => Inst::Behind(reader::imm2(code, p + 1)),
                 OP_KET if is_look(before_ket(code, p)?) => Inst::LookEnd,
-                OP_SOD | OP_SOM | OP_EODN | OP_EOD | OP_DOLL | OP_CIRC => Inst::Anchor(op),
+                OP_SOD | OP_SOM | OP_EODN | OP_EOD | OP_DOLL | OP_DOLLM | OP_CIRC | OP_CIRCM => {
+                    Inst::Anchor(op)
+                }
                 OP_NOT_WORD_BOUNDARY => Inst::WordBoundary(false),
                 OP_WORD_BOUNDARY => Inst::WordBoundary(true),
                 OP_NOT_UCP_WORD_BOUNDARY | OP_UCP_WORD_BOUNDARY => {
@@ -683,7 +686,8 @@ fn length(code: &[u8], p: usize, utf: bool) -> Option<usize> {
     }
     Some(match op {
         OP_END | OP_SOD | OP_SOM | OP_NOT_WORD_BOUNDARY | OP_WORD_BOUNDARY | OP_EODN | OP_EOD
-        | OP_DOLL | OP_CIRC | OP_BRAZERO | OP_BRAMINZERO | OP_SKIPZERO | OP_SET_SOM => 1,
+        | OP_DOLL | OP_DOLLM | OP_CIRC | OP_CIRCM | OP_BRAZERO | OP_BRAMINZERO | OP_SKIPZERO
+        | OP_SET_SOM => 1,
         OP_NOT_DIGIT..=OP_ANYBYTE => 1,
         OP_CHAR..=OP_NOTI => 2,
         OP_STAR..=OP_NOTPOSUPTOI => {
@@ -975,7 +979,7 @@ mod tests {
         }
         assert!(program("a", PCRE2_UCP).is_none());
         assert!(program("(a)\\1", PCRE2_MATCH_UNSET_BACKREF).is_none());
-        assert!(program("^a", PCRE2_MULTILINE).is_none());
+        assert!(program("^a$", PCRE2_MULTILINE).is_some());
         assert!(program("a", PCRE2_AUTO_CALLOUT).is_none());
     }
 

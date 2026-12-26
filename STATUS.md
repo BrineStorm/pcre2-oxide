@@ -134,8 +134,8 @@ The code of version 0.1.6 is in `main` and passes CI and `platforms.yml`. It add
 waits for a day of fuzzing without a new finding.
 
 The branch `next` has drafts for the version after it. There native code also matches
-all characters in UTF, back references, and lookarounds with groups and alternatives.
-Multiline anchors, `\R`, atomic groups and possessive groups come after that.
+all characters in UTF, back references, multiline anchors, and lookarounds with groups and
+alternatives. `\R`, atomic groups and possessive groups come after that.
 
 Each change that the first run of `mutants.yml` lists as missed has a test or changes no
 result.

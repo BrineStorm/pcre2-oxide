@@ -163,11 +163,11 @@ pub enum JitError {
     /// The target has no native code, or the code generator does not cover
     /// the pattern, such as a repeated back reference, a caseless one in
     /// UTF, one to a name of several groups, a recursion, a lazy,
-    /// possessive or atomic group, a lookaround inside another,
-    /// `^` and `$` in multiline mode, a pattern of more than about 80
-    /// items, and the options `FIRSTLINE`, `NO_START_OPTIMIZE` and
-    /// `MATCH_UNSET_BACKREF`. The same applies under a newline convention
-    /// with CRLF, unless the pattern has a CR or an LF.
+    /// possessive or atomic group, a lookaround inside another, a pattern
+    /// of more than about 80 items, and the options `FIRSTLINE`,
+    /// `NO_START_OPTIMIZE` and `MATCH_UNSET_BACKREF`. The same applies
+    /// under a newline convention with CRLF, unless the pattern has a CR
+    /// or an LF.
     Unsupported,
     /// The system gave no executable memory.
     Memory,
@@ -529,7 +529,7 @@ mod tests {
         for pattern in [
             r"(a)\1+",
             r"(?:ab|c)+?x\d",
-            r"(?m)^a+b",
+            r"(?>a+)b",
             r"(*CRLF)a+b",
             r"(*NO_START_OPT)a+b",
             &words.join("|"),
