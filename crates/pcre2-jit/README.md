@@ -29,6 +29,7 @@ generator does not cover keeps matching through the interpreter, and both functi
 `JitError::Unsupported` for it. The most common ones have one of the following.
 
 - Repeated back references, recursion, and lazy, possessive or atomic groups.
+- Lookbehinds of varying length, and lookarounds inside others.
 - `^` and `$` in multiline mode.
 - Patterns of more than about 80 items.
 - The options `FIRSTLINE` and `NO_START_OPTIMIZE`.

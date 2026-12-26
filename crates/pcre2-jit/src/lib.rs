@@ -22,8 +22,8 @@
 //! use pcre2_oxide::Regex;
 //! use pcre2_oxide_jit::{JitError, JitExt};
 //!
-//! let re = Regex::new(r"(\w+) \1").unwrap();
-//! // Back references are left to the interpreter.
+//! let re = Regex::new(r"(?>\w+) \w+").unwrap();
+//! // Atomic groups are left to the interpreter.
 //! assert!(matches!(re.jit(), Err(JitError::Unsupported)));
 //! assert!(!re.is_jit());
 //! assert!(re.is_match(b"hey hey").unwrap());
@@ -161,8 +161,8 @@ pub mod fuzzing;
 #[non_exhaustive]
 pub enum JitError {
     /// The target has no native code, or the code generator does not cover
-    /// the pattern, such as a back reference, a recursion, a lazy,
-    /// possessive or atomic group, a lookaround with branches or groups,
+    /// the pattern, such as a repeated back reference, a recursion, a lazy,
+    /// possessive or atomic group, a lookaround inside another,
     /// `^` and `$` in multiline mode, a pattern of more than about 80
     /// items, and the options `FIRSTLINE` and `NO_START_OPTIMIZE`. The same
     /// applies under a newline convention with
