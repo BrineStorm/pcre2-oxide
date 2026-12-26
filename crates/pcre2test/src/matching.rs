@@ -22,7 +22,7 @@ use crate::memory::{TestBlock, TestMemory};
 use crate::modifiers::*;
 use crate::{Outcome, Session};
 use pcre2_oxide::raw::memory::Memory;
-use pcre2_oxide_jit::{JitError, JitExt};
+use pcre2_oxide_jit::{jit_code, JitError};
 use std::any::Any;
 use std::sync::Arc;
 
@@ -55,11 +55,11 @@ impl<U: CodeUnit> Session<'_, U> {
         let Some(code) = (code as &dyn Any).downcast_ref::<TestCode<u8>>() else {
             return;
         };
-        if code.is_jit() {
+        if code.has_native() {
             return;
         }
-        match code.jit() {
-            Ok(()) if code.is_jit() => self.native_patterns += 1,
+        match jit_code(code) {
+            Ok(()) if code.has_native() => self.native_patterns += 1,
             Ok(()) | Err(JitError::Unsupported) => {}
             Err(error) => self.cprint(Clr::TestError, &format!("** {error}\n")),
         }

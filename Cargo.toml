@@ -5,7 +5,7 @@ exclude = ["target"]
 
 [workspace.package]
 edition = "2021"
-rust-version = "1.97"
+rust-version = "1.95"
 license = "BSD-3-Clause WITH PCRE2-exception"
 repository = "https://github.com/BrineStorm/pcre2-oxide"
 

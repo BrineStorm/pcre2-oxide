@@ -38,7 +38,7 @@ those of a build for Windows, and the sizes of match contexts there are those of
   A pattern with a choice has a text for each branch, and a subject without them fails before the search is set up.
   The text of a lookbehind at the start of a pattern, as in `(?<=id=)\d+`, is searched too.
 - The core crate is `pcre2-oxide`. The interface of the C library is in its module `raw`,
-  and it needs Rust 1.88 or newer, the other crates 1.97. `Error` gives the number, the offset and the
+  and it needs Rust 1.88 or newer, as the interfaces do. The crate with native code needs 1.95. `Error` gives the number, the offset and the
   message of the original, with `Display` and `std::error::Error`. `Regex` and `RegexBuilder`
   compile with options and limits, find the first match from any offset, also many times in one subject with
   `Regex::searcher`, and give its groups
@@ -63,7 +63,7 @@ those of a build for Windows, and the sizes of match contexts there are those of
 - `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and `pcre2-oxide-sys-cdylib` 0.1.5
   are packaged. The tests that read the original and its corpora do nothing in an
   unpacked package. `pcre2grep` and `pcre2test` stay out of crates.io.
-- CI runs fmt, clippy, the tests on Linux and Windows, a build with Rust 1.97 and one of the core with 1.88, Miri for the C
+- CI runs fmt, clippy, the tests on Linux and Windows, a build with Rust 1.95 and one of the core and its interfaces with 1.88, Miri for the C
   interface and `cargo package`. On Linux with the French locale `testinput3` passes in full.
 - The workspace runs on 32-bit and on big-endian targets, and the core, the compat crate and
   `pcre2test` run on wasm. On `i686-unknown-linux-musl` and `wasm32-wasip1` every test file
@@ -138,13 +138,14 @@ Native code for the common patterns of 8 bits, in the crate `pcre2-oxide-jit` on
    but run on no machine of the tests yet.
 3. Done. Code for single characters, classes, anchors, `\b`, the branches of the whole
    pattern, the end and the limits, for every newline convention. Patterns with other
-   instructions stay on the interpreter.
+   instructions stay on the interpreter, and so does one whose start may move past the LF
+   of a CRLF.
 4. Done. Code for repeats of a character, a type or a class, lazy, greedy and possessive,
    with their backtracking points.
 5. Done. Code for groups, their branches and captures, repeated groups and `?` before a
-   group. Possessive groups stay on the interpreter.
+   group. Possessive and lazy groups stay on the interpreter.
 6. Done. The oracle test runs the 8-bit test files once more with native code for the
-   patterns that have it, about 2100 of them, and the outputs stay the same.
+   patterns that have it, more than 2000 of them, and the outputs stay the same.
    `tests/PASSING.txt` records these runs under the names with `-jit`.
 7. Done. `maint/fuzz.py --jit` compares native code with the interpreter and the original,
    also with low limits and from later starts. The subjects lie next to pages without
@@ -171,6 +172,8 @@ Native code for the common patterns of 8 bits, in the crate `pcre2-oxide-jit` on
    by itself where the study of the pattern has none, such as for a property.
 12. Done. Native code for lookaheads and lookbehinds of one branch without groups, and so
    for the whole words of `grep -w`. Lookbehinds of varying length stay on the interpreter.
+13. Done. The crate is ready for a release. It has a package with a README and licences, and
+   Cranelift 0.135 with long-term support, which needs Rust 1.95.
 
 Every step ends with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
 `cargo deny check`, `cargo test` and `maint/original_memory.py --check` on the release build of `pcre2.dll`, and

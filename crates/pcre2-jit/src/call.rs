@@ -298,14 +298,14 @@ impl Native for JitCode {
 
     fn quick(&self, call: &mut Call<'_>) -> i32 {
         let rc = self.run_quick(call);
-        #[cfg(any(test, feature = "fuzzing"))]
+        #[cfg(any(test, feature = "__fuzzing"))]
         crate::tally::note(rc != BAIL);
         rc
     }
 
     fn attempt(&self, at: &mut Attempt<'_>) -> i32 {
         let rc = self.run_attempt(at);
-        #[cfg(any(test, feature = "fuzzing"))]
+        #[cfg(any(test, feature = "__fuzzing"))]
         crate::tally::note(rc != BAIL);
         rc
     }

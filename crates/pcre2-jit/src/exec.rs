@@ -68,7 +68,7 @@ pub(crate) mod sys {
     const MEM_COMMIT: u32 = 0x1000;
     const MEM_RESERVE: u32 = 0x2000;
     const MEM_RELEASE: u32 = 0x8000;
-    #[cfg(any(test, feature = "fuzzing"))]
+    #[cfg(any(test, feature = "__fuzzing"))]
     const PAGE_NOACCESS: u32 = 0x01;
     const PAGE_READWRITE: u32 = 0x04;
     const PAGE_EXECUTE_READ: u32 = 0x20;
@@ -119,7 +119,7 @@ pub(crate) mod sys {
     ///
     /// `ptr` and `len` are whole pages of a region from `alloc` that no
     /// reference points to.
-    #[cfg(any(test, feature = "fuzzing"))]
+    #[cfg(any(test, feature = "__fuzzing"))]
     pub(crate) unsafe fn forbid(ptr: NonNull<u8>, len: usize) -> bool {
         let mut old = 0;
         // SAFETY: the caller gives pages of this process from `alloc`.
@@ -184,7 +184,7 @@ pub(crate) mod sys {
     ///
     /// `ptr` and `len` are whole pages of a region from `alloc` that no
     /// reference points to.
-    #[cfg(any(test, feature = "fuzzing"))]
+    #[cfg(any(test, feature = "__fuzzing"))]
     pub(crate) unsafe fn forbid(ptr: NonNull<u8>, len: usize) -> bool {
         // SAFETY: the caller gives pages of this process from `alloc`.
         unsafe { libc::mprotect(ptr.as_ptr().cast(), len, libc::PROT_NONE) == 0 }

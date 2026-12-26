@@ -5,8 +5,8 @@
 //! then run each try in that code, and return what the interpreter
 //! returns. A pattern that the code generator does not cover stays on the
 //! interpreter. So does a partial match, a match with a budget of work,
-//! a function that stops it or a memory of failures, and most matches with
-//! an offset limit.
+//! a function that stops it or a memory of failures, and a match with an
+//! offset limit.
 //!
 //! `jit_when_hot()` makes the code later, once the searches of the pattern
 //! have looked at 64 KiB of text, and more for a large pattern. A pattern
@@ -80,7 +80,7 @@ mod emit;
 mod exec;
 
 #[cfg(all(
-    any(test, feature = "fuzzing"),
+    any(test, feature = "__fuzzing"),
     any(
         all(
             target_arch = "x86_64",
@@ -93,7 +93,7 @@ mod exec;
 mod guard;
 /// Other targets have no pages to guard, and their subjects stay in place.
 #[cfg(all(
-    feature = "fuzzing",
+    feature = "__fuzzing",
     not(any(
         all(
             target_arch = "x86_64",
@@ -122,7 +122,7 @@ mod guard {
 
 /// Tells the tests and the fuzzers who gave the answer of a search. Code
 /// that always leaves its search to the interpreter agrees with it too.
-#[cfg(any(test, feature = "fuzzing"))]
+#[cfg(any(test, feature = "__fuzzing"))]
 #[allow(dead_code)]
 // The initializer is const, and the lint fires on it all the same.
 #[allow(clippy::missing_const_for_thread_local)]
@@ -151,7 +151,7 @@ mod tally {
 
 /// The comparison of native code with the interpreter for the fuzzers.
 /// It is outside semver.
-#[cfg(feature = "fuzzing")]
+#[cfg(feature = "__fuzzing")]
 #[doc(hidden)]
 pub mod fuzzing;
 
@@ -161,7 +161,7 @@ pub mod fuzzing;
 #[non_exhaustive]
 pub enum JitError {
     /// The pattern has a part that the code generator does not cover, such
-    /// as a back reference, or the target has no native code.
+    /// as a back reference or a lazy group, or the target has no native code.
     Unsupported,
     /// The system gave no executable memory.
     Memory,
@@ -181,8 +181,21 @@ impl fmt::Display for JitError {
 
 impl std::error::Error for JitError {}
 
-/// Native code for a compiled pattern.
-pub trait JitExt {
+/// The example of the README, which the tests run.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
+mod sealed {
+    pub trait Sealed {}
+
+    impl Sealed for pcre2_oxide::Regex {}
+    impl Sealed for pcre2_oxide::raw::Code<u8> {}
+}
+
+/// Native code for a compiled pattern. Only `Regex` and `raw::Code<u8>`
+/// have it.
+pub trait JitExt: sealed::Sealed {
     /// Compiles the pattern into native code, once. The clones of a
     /// `Regex` share it. A pattern with `(*NO_JIT)` gets no code and no
     /// error, as in the original.
@@ -205,16 +218,22 @@ pub trait JitExt {
     fn is_jit(&self) -> bool;
 }
 
-impl<M: Memory> JitExt for Code<u8, M> {
+/// `JitExt::jit()` for a pattern in any memory. It is outside semver.
+#[doc(hidden)]
+pub fn jit_code<M: Memory>(code: &Code<u8, M>) -> Result<(), JitError> {
+    if code.has_native() || code.real_code().header.flags & PCRE2_NOJIT != 0 {
+        return Ok(());
+    }
+    let program = Program::build(&code.real_code()).ok_or(JitError::Unsupported)?;
+    // Another thread may have given the pattern its code first, which is
+    // as good as this one.
+    code.set_native(native(code.real_code(), &program)?);
+    Ok(())
+}
+
+impl JitExt for Code<u8> {
     fn jit(&self) -> Result<(), JitError> {
-        if self.has_native() || self.real_code().header.flags & PCRE2_NOJIT != 0 {
-            return Ok(());
-        }
-        let program = Program::build(&self.real_code()).ok_or(JitError::Unsupported)?;
-        // Another thread may have given the pattern its code first, which
-        // is as good as this one.
-        self.set_native(native(self.real_code(), &program)?);
-        Ok(())
+        jit_code(self)
     }
 
     fn jit_when_hot(&self) -> Result<(), JitError> {
@@ -316,7 +335,7 @@ const NATIVE: bool = cfg!(any(
 
 /// Whether the text that native code says a match looked at lies inside
 /// the text that the interpreter looked at.
-#[cfg(any(test, feature = "fuzzing"))]
+#[cfg(any(test, feature = "__fuzzing"))]
 fn within(native: (usize, usize), interpreter: (usize, usize)) -> bool {
     interpreter.0 <= native.0 && native.1 <= interpreter.1
 }

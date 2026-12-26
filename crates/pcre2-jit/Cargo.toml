@@ -8,11 +8,13 @@ license.workspace = true
 repository.workspace = true
 keywords = ["regex", "pcre", "pcre2", "jit"]
 categories = ["text-processing"]
-publish = false
+readme = "README.md"
+exclude = ["examples/jit_race.rs"]
 
 [features]
-# The comparison with the interpreter that the fuzzers run.
-fuzzing = []
+# The comparison with the interpreter that the fuzzers run. It is outside
+# semver.
+__fuzzing = []
 
 [dependencies]
 # The crate calls hidden parts of the core, which are outside semver.
@@ -20,11 +22,12 @@ pcre2-oxide = { path = "../pcre2", version = "=0.1.5" }
 
 # The targets with native code. The list repeats the one in lib.rs. Every
 # other target builds without Cranelift, and its patterns stay on the
-# interpreter. Cranelift is pinned, as each release raises its MSRV.
+# interpreter. Cranelift stays on a release with long-term
+# support, which gets fixes for two years.
 [target.'cfg(any(all(target_arch = "x86_64", any(windows, target_os = "linux", target_os = "macos")), all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos"))))'.dependencies]
-cranelift-codegen = "=0.138.0"
-cranelift-frontend = "=0.138.0"
-cranelift-native = "=0.138.0"
+cranelift-codegen = "0.135.12"
+cranelift-frontend = "0.135.12"
+cranelift-native = "0.135.12"
 
 [target.'cfg(all(unix, any(all(target_arch = "x86_64", any(target_os = "linux", target_os = "macos")), all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos")))))'.dependencies]
 libc = "0.2"

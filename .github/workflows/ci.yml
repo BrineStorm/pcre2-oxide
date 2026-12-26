@@ -151,11 +151,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.97
+      - uses: dtolnay/rust-toolchain@1.95
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --workspace --all-targets
 
-  # The core needs less than the rest of the workspace.
+  # The core and its interfaces need less than the rest of the workspace.
   msrv-core:
     runs-on: ubuntu-latest
     steps:
@@ -167,6 +167,7 @@ jobs:
       - name: Clone the original
         run: git clone --depth 1 --branch "$PCRE2_TAG" -c core.autocrlf=false https://github.com/PCRE2Project/pcre2 upstream
       - run: cargo check --locked -p pcre2-oxide --all-targets
+      - run: cargo check --locked -p pcre2-oxide-compat -p pcre2-oxide-sys -p pcre2-oxide-sys-cdylib
       - run: cargo check --locked -p pcre2-oxide --target wasm32-unknown-unknown
       - run: cargo test --locked -p pcre2-oxide --lib
 

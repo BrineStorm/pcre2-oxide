@@ -11,7 +11,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 pcre2-oxide = { path = "../crates/pcre2" }
-pcre2-oxide-jit = { path = "../crates/pcre2-jit", features = ["fuzzing"] }
+pcre2-oxide-jit = { path = "../crates/pcre2-jit", features = ["__fuzzing"] }
 
 # A workspace of its own keeps libFuzzer out of the build of the main
 # workspace, which has no outside dependencies.
