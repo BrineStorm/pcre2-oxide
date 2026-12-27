@@ -174,10 +174,11 @@ pub(crate) fn function(
         }
     }
     let mut reserve = 6 * insts.len() + 8;
-    // Each atomic or possessive group saves the captures in it, also those
-    // of the ones inside, and its place on the stack.
+    // Each assertion, atomic group and possessive group saves the captures
+    // in it, also those of the ones inside, and its place on the stack.
     for (at, inst) in insts.iter().enumerate() {
-        let ket = match inst {
+        let ket = match *inst {
+            Inst::Look { end, .. } => end as usize,
             Inst::Once { .. } | Inst::Group { .. } => *kets.get(at)?,
             _ => continue,
         };
@@ -188,7 +189,7 @@ pub(crate) fn function(
                 ..
             })
         );
-        if possessive || matches!(inst, Inst::Once { .. }) {
+        if possessive || !matches!(inst, Inst::Group { .. }) {
             let inside = insts.get(at..=ket)?;
             let caps = inside.iter().filter(|inst| match **inst {
                 Inst::Ket { cap, .. } => cap != 0,
@@ -505,8 +506,16 @@ impl<'p> Tries<'p, '_> {
 
     /// Whether the instructions leave a place to go back to.
     fn has_choice(&self, from: usize, to: usize) -> bool {
-        self.insts()[from..to].iter().any(|inst| match *inst {
+        let gives_back = |inst: &Inst| match *inst {
             Inst::Rep { mode, min, max, .. } => min != max && mode != RepMode::Possessive,
+            _ => false,
+        };
+        self.has_turns(from, to) || self.insts()[from..to].iter().any(gives_back)
+    }
+
+    /// Whether a match can go past some of the instructions or repeat them.
+    fn has_turns(&self, from: usize, to: usize) -> bool {
+        self.insts()[from..to].iter().any(|inst| match *inst {
             Inst::Alt { .. } | Inst::BraZero { .. } | Inst::BraMinZero { .. } => true,
             Inst::Ket { kind, .. } => kind != OP_KET,
             _ => false,
@@ -1057,11 +1066,7 @@ impl<'p> Tries<'p, '_> {
         let negative = kind == Once::Not;
         let live = self.live;
         // A branch that a later match does not take can leave its captures.
-        let turns = self.insts()[at + 1..end].iter().any(|inst| match *inst {
-            Inst::Alt { .. } | Inst::BraZero { .. } | Inst::BraMinZero { .. } => true,
-            Inst::Ket { kind, .. } => kind != OP_KET,
-            _ => false,
-        });
+        let turns = self.has_turns(at + 1, end);
         let sure = self.sure;
         self.sure &= !negative && !turns;
         let caps = match self.sure {
@@ -2373,7 +2378,8 @@ impl<'p> Tries<'p, '_> {
     ) -> Option<Block> {
         let gstart = self.var();
         let needs = cap != 0 || branches.len() > 1;
-        let fail = if self.nested && needs && choice {
+        // Nothing goes back into an atomic group.
+        let fail = if self.nested && needs && choice && runs != Runs::Once {
             let old = self.get(gstart);
             self.push(&[old]);
             let undo = self.block();
@@ -2418,6 +2424,10 @@ impl<'p> Tries<'p, '_> {
         self.mark(mark, 1);
         self.jump(after);
         self.at(none);
+        // A negative assertion looked at this text.
+        if self.apart {
+            self.note_last(false);
+        }
         let e = self.get(gstart);
         self.set(self.eptr, e);
         self.low = low;
@@ -2714,6 +2724,10 @@ impl<'p> Tries<'p, '_> {
         self.sure = sure;
 
         self.at(iter_fail);
+        // A negative assertion looked at this text.
+        if self.apart {
+            self.note_last(false);
+        }
         let [word] = self.pop::<1>();
         if save {
             let [s] = self.pop::<1>();

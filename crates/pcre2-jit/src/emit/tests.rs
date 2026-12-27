@@ -515,6 +515,14 @@ const LATE: &[&str] = &[
     r"[a-c]+\d|z+",
     r"[a-c]+\r?9",
     r"\w+\n\d",
+    r"(?>ab|cd)[a-c]*9",
+    r"(?:ab|c)*+9",
+    r"(?:ab)??c+9",
+    r"(?:a|bc)+?\d",
+    r"\R\w+\d",
+    r"[^b]c\R\w*9|\R9",
+    r"(?m)^a\w*9",
+    r"(?m)c$|z9",
 ];
 
 const LATE_SUBJECTS: &[&[u8]] = &[
@@ -1069,7 +1077,18 @@ fn the_search_by_two_units_finds_each_start() {
     // the end of the subject.
     let mut guard = Guard::new(128).unwrap();
     let mc = MatchContext::new();
-    let patterns = ["zebra|giraffe|elephant", "(?i)ab|cd", "ab+c|x[yz]", "ab|ba"];
+    let patterns = [
+        "zebra|giraffe|elephant",
+        "(?i)ab|cd",
+        "ab+c|x[yz]",
+        "ab|ba",
+        r"(?>ab|cd)x|b\R",
+        "(?:ab)*+cd|xz",
+        "(?:ab)??cd",
+        r"\Rb|ab",
+        "(?m)^ab|cd$",
+        "(?:ab|cd)+?x",
+    ];
     for pattern in patterns {
         let code = code(pattern.as_bytes(), 0, 2);
         for found in [
@@ -1080,6 +1099,10 @@ fn the_search_by_two_units_finds_each_start() {
             b"abbbc",
             b"xz",
             b"ba",
+            b"ababcd",
+            b"cdx",
+            b"\nab",
+            b"\r\nb\r\n",
         ] {
             for at in (0..=60).step_by(7).chain(60..=64) {
                 let mut subject = b"eeaeceaxeazeb".repeat(5)[..at].to_vec();
@@ -1178,9 +1201,10 @@ impl Rng {
 
 #[test]
 fn random_patterns_match_as_in_the_interpreter() {
+    use pcre2_oxide::raw::{PCRE2_ALT_CIRCUMFLEX, PCRE2_MULTILINE};
     const ATOMS: &[&str] = &[
         "a", "b", "(?i)a", "[ab]", "[^a]", ".", r"\d", r"\w", r"\s", r"\W", r"\b", r"\B", "^", "$",
-        r"\A", r"\z", r"\Z", r"\G", "\n", "\r",
+        r"\A", r"\z", r"\Z", r"\G", "\n", "\r", r"\R",
     ];
     const LOOKS: &[&str] = &[
         "(?=a)",
@@ -1215,7 +1239,7 @@ fn random_patterns_match_as_in_the_interpreter() {
                 pattern.push_str(r"\K");
             }
             let atom = if depth > 0 && rng.next().is_multiple_of(3) {
-                let open = *rng.pick(&["(", "(?:", "(?>"]);
+                let open = *rng.pick(&["(", "(?:", "(?>", "(?|"]);
                 let mut group = format!("{open}{}", sequence(rng, depth - 1));
                 if rng.next().is_multiple_of(3) {
                     group.push('|');
@@ -1228,6 +1252,8 @@ fn random_patterns_match_as_in_the_interpreter() {
             };
             // A quantifier after an assertion is an error.
             let assertion = ["^", "$", r"\b", r"\B", r"\A", r"\z", r"\Z", r"\G"].contains(&&*atom);
+            // Only the interpreter repeats this one.
+            let assertion = assertion || atom == r"\R";
             pattern.push_str(&atom);
             if !assertion && rng.next().is_multiple_of(2) {
                 pattern.push_str(rng.pick::<&str>(QUANTIFIERS));
@@ -1262,6 +1288,8 @@ fn random_patterns_match_as_in_the_interpreter() {
             PCRE2_DOLLAR_ENDONLY,
             PCRE2_CASELESS,
             PCRE2_NO_AUTO_POSSESS,
+            PCRE2_MULTILINE,
+            PCRE2_MULTILINE | PCRE2_ALT_CIRCUMFLEX,
         ]);
         let mut cc = CompileContext::new();
         let tables = rng.next() % 8;
@@ -1296,7 +1324,7 @@ fn random_patterns_match_as_in_the_interpreter() {
             same(&code, &subject, offset, moptions, &mc, &what);
         }
     }
-    assert!(jitted > 1200, "only {jitted} patterns have native code");
+    assert!(jitted > 2300, "only {jitted} patterns have native code");
 }
 
 /// The bytes of a hex string of the corpus, where `-` is the empty
@@ -1339,7 +1367,7 @@ fn patterns_of_the_original_tests_compile_and_match_as_in_the_interpreter() {
         }
     }
     // A change that leaves more patterns without native code shows here.
-    assert!(jitted > 2000, "only {jitted} patterns have native code");
+    assert!(jitted > 2350, "only {jitted} patterns have native code");
 }
 
 #[test]
@@ -1738,6 +1766,30 @@ const LOOKS: &[&str] = &[
 ];
 
 /// Groups that take as few turns as they can.
+#[test]
+fn newlines_stop_at_the_limits_of_the_interpreter() {
+    use pcre2_oxide::raw::PCRE2_MULTILINE;
+    for pattern in ANY_NEWLINES.iter().chain(LINES) {
+        for newline in [1, 2] {
+            let options = PCRE2_MULTILINE | PCRE2_NO_AUTO_POSSESS;
+            let Some(code) = some_code(pattern, options, newline) else {
+                continue;
+            };
+            for limit in 0..20 {
+                let mut limits = [(); 3].map(|()| MatchContext::new());
+                limits[0].set_match_limit(limit);
+                limits[1].set_depth_limit(limit);
+                limits[2].set_heap_limit(limit);
+                for mc in &limits {
+                    for subject in LINE_SUBJECTS {
+                        same(&code, subject, 0, 0, mc, pattern);
+                    }
+                }
+            }
+        }
+    }
+}
+
 const LAZY: &[&str] = &[
     r"(?:a|b)*?c",
     r"(?:a|b)+?c",
@@ -2002,6 +2054,10 @@ fn native_code_stays_inside_a_stack_that_ends_near_its_need() {
         "(?:(a)|(b)|c)*?x",
         "(?:(a)??(b)??(c)??[abc]?)+?x",
         "(?:(?:(a)|b|)*?(c)?)+x",
+        r"(?:(?=(?>(a)|(b)|c)\w?)\w)+x",
+        r"(?:(?!(?:(a)|(b))*+x)\w)+x",
+        r"(?:(?=(?:(a)|(b)|c)+?c?)\w)+x",
+        r"(?:(?=(a)?(b)?(c)?)(?=(\w)(\w)?)\w)+x",
     ] {
         let code = code(pattern.as_bytes(), PCRE2_NO_AUTO_POSSESS, 2);
         let before = SHORT.get();
@@ -2112,6 +2168,12 @@ const REFERENCES: &[&str] = &[
     r"(\w)(?!\1)\w",
     r"(.{9,})\1",
     r"(?|(a)|(b))\1",
+    r"(?:(\w)\1)*+\w",
+    r"(?>(\w)\1)+c",
+    r"(?:(a+)|b\1)+?c",
+    r"(?:(?:(a)|b)*?\1)+c",
+    r"(?:(\w)|\1b)*+-",
+    r"(?>(a|ab)(?:\1|))+?c",
 ];
 
 #[test]

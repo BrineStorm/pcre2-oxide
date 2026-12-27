@@ -38,7 +38,7 @@ FINDINGS = pathlib.Path(__file__).resolve().parent.parent / "target" / "fuzz" / 
 UTF, MATCH_INVALID_UTF, NO_UTF_CHECK = 0x00080000, 0x04000000, 0x40000000
 # ENDANCHORED, DOLLAR_ENDONLY, UNGREEDY, NO_AUTO_POSSESS, and MULTILINE alone and with ALT_CIRCUMFLEX.
 MORE_OPTIONS = [0x20000000, 0x00000010, 0x00040000, 0x00004000, 0x00000400, 0x00200400]
-NEWLINES = ["(*CR)", "(*LF)", "(*NUL)"] * 4 + ["(*CRLF)", "(*ANYCRLF)"]
+NEWLINES = ["(*CR)", "(*LF)", "(*NUL)", "(*BSR_ANYCRLF)", "(*BSR_UNICODE)"] * 4 + ["(*CRLF)", "(*ANYCRLF)"]
 # These options leave a pattern without native code, so few cases keep them.
 INTERPRETED = needle_fuzz.NO_START_OPTIMIZE | needle_fuzz.FIRSTLINE
 # The parts of the native patterns in UTF.
@@ -98,14 +98,20 @@ def with_references(rng, atoms):
         part = rng.choice([part, part, f"(?:{part}|{rng.choice(atoms)})", f"(?={part})", f"(?!{part})", rng.choice(atoms) + part])
         parts.insert(rng.choice([len(parts), len(parts), rng.randint(0, len(parts))]), part)
     pattern = "".join(parts)
-    return rng.choice([pattern, pattern, f"(?:{pattern})+", f"(?:{pattern}|{rng.choice(atoms)})+{rng.choice(atoms)}"])
+    if rng.random() < 0.5:
+        return pattern
+    opening, end = rng.choice([("(?:", ")+"), ("(?:", ")+?"), ("(?:", ")*+"), ("(?>", ")+")])
+    if rng.random() < 0.5:
+        return opening + pattern + end
+    return f"{opening}{pattern}|{rng.choice(atoms)}{end}{rng.choice(atoms)}"
 
 
 def short_subject(rng, utf):
     length = rng.choice([0, 1, 2, 3, 5, 9, 16, 17, 33, 70])
     if not utf:
-        return bytes(rng.choice(b"aabbccxx1 \n\r_\xe9") for _ in range(length))
-    letters = "aabbccxx1 \n\r_"
+        units = b"aabbccxx1 \n\r_\xe9" + (b"\x0b\x0c\x85" if rng.random() < 0.3 else b"")
+        return bytes(rng.choice(units) for _ in range(length))
+    letters = "aabbccxx1 \n\r_" + ("\x0b\x0c\x85\u2028\u2029" if rng.random() < 0.3 else "")
     if rng.random() < 0.6:
         letters += "\u00e9\u00e9\u20ac\u03bbK\u212a\u00a0\U0001f600"
     subject = "".join(rng.choice(letters) for _ in range(length)).encode()

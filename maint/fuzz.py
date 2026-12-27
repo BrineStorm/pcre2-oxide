@@ -144,7 +144,11 @@ NATIVE_QUANTIFIERS = [
 ]
 NATIVE_GROUPS = ["(", "(", "(?:", "(?:", "(?|", "(?i:", "(?s:", "(?m:", "(?<n>", "(?>", "(?>"]
 # Most patterns have no native code with the conventions that have a CRLF.
-NATIVE_STARTS = ["(*CR)", "(*LF)", "(*NUL)"] * 4 + ["(*CRLF)", "(*ANYCRLF)", "(*ANY)"]
+NATIVE_STARTS = ["(*CR)", "(*LF)", "(*NUL)", "(*BSR_ANYCRLF)", "(*BSR_UNICODE)"] * 4 + [
+    "(*CRLF)", "(*ANYCRLF)", "(*ANY)",
+]
+# Newlines of one byte that the units of the subjects lack.
+MORE_NEWLINES = [b"\x0b", b"\x0c", b"\x85"]
 
 # What the rich cases add to the above.
 RICH_OPTIONS = [
@@ -478,7 +482,10 @@ def random_match(rng, width=8, native=False):
         pattern = without_c_walk(random_pattern(rng, utf), utf, width).encode("utf-8")
     units = SUBJECT_UNITS if utf else SUBJECT_UNITS[:9]
     most = 40 if native and rng.random() < 0.2 else 12
-    subject = "".join(rng.choice(units) for _ in range(rng.randint(0, most))).encode("utf-8")
+    units = [unit.encode("utf-8") for unit in units]
+    if native and rng.random() < 0.3:
+        units += MORE_NEWLINES
+    subject = b"".join(rng.choice(units) for _ in range(rng.randint(0, most)))
     if not utf and rng.random() < 0.2:
         subject += bytes([rng.randrange(256)])
     return copts, pattern, mopts, subject

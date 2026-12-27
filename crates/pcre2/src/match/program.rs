@@ -192,8 +192,8 @@ pub enum Inst {
         /// The `Alt` of the next branch, or `NONE`.
         next: u32,
     },
-    /// A capture group or a group that may match empty, which makes a
-    /// frame of a group for each branch.
+    /// A capture group, a possessive group or a group that may match empty,
+    /// which makes a frame of a group for each branch.
     Group {
         /// The `Alt` of the next branch, or `NONE`.
         next: u32,
@@ -214,7 +214,7 @@ pub enum Inst {
     },
     /// The end of a group.
     Ket {
-        /// `OP_KET`, `OP_KETRMAX` or `OP_KETRMIN`.
+        /// `OP_KET`, `OP_KETRMAX`, `OP_KETRMIN` or `OP_KETRPOS`.
         kind: u8,
         /// The instruction of the start of the group.
         bra: u32,
