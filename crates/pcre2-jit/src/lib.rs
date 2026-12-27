@@ -163,8 +163,8 @@ pub enum JitError {
     /// The target has no native code, or the code generator does not cover
     /// the pattern, such as a repeated `\R`, a repeated back reference, a
     /// caseless one in UTF, one to a name of several groups, a recursion,
-    /// a lazy group, a lookaround inside another, a pattern of more than
-    /// about 80 items, and the options `FIRSTLINE`, `NO_START_OPTIMIZE` and
+    /// a lookaround inside another, a pattern of more than about 80 items,
+    /// and the options `FIRSTLINE`, `NO_START_OPTIMIZE` and
     /// `MATCH_UNSET_BACKREF`. The same applies under a newline convention
     /// with CRLF, unless the pattern has a CR or an LF.
     Unsupported,
@@ -527,7 +527,7 @@ mod tests {
         let words: Vec<String> = (0..400).map(|n| format!("w{n}")).collect();
         for pattern in [
             r"(a)\1+",
-            r"(?:ab|c)+?x\d",
+            r"(a|b)\R+",
             r"a(?R)?b",
             r"(*CRLF)a+b",
             r"(*NO_START_OPT)a+b",

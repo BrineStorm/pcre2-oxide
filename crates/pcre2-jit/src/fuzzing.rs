@@ -378,7 +378,7 @@ mod tests {
         let mut subjects = Subjects::default();
         for (pattern, native) in [
             (r"(a|b)+c\b", crate::NATIVE),
-            (r"(a|b)+?c\b", false),
+            (r"(a|b)+?c\b", crate::NATIVE),
             (r"(a)\1+", false),
             ("(*NO_JIT)a", false),
         ] {

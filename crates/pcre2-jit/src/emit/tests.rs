@@ -44,16 +44,11 @@ fn try_code_in(mut cc: CompileContext, pattern: &[u8], options: u32, newline: u3
     }
 }
 
-/// Groups that take as few turns as they can. Only the interpreter runs
-/// them.
-const INTERPRETED: &[&str] = &["(a|b)+?c", "(?:ab)??c", "(a|)+?b", "((a)|(b))*?c"];
-
 /// The pattern with native code, or `None` when it must have none. Fails
 /// when a pattern has native code without need or misses it.
 fn some_code(pattern: &str, options: u32, newline: u32) -> Option<Code> {
     let crlf = pattern.contains(['\r', '\n']) || pattern.contains(r"\r") || pattern.contains(r"\n");
-    let interpreted = INTERPRETED.contains(&pattern)
-        || options & (PCRE2_FIRSTLINE | PCRE2_NO_START_OPTIMIZE) != 0
+    let interpreted = options & (PCRE2_FIRSTLINE | PCRE2_NO_START_OPTIMIZE) != 0
         || (3..=5).contains(&newline) && !crlf;
     let code = try_code(pattern.as_bytes(), options, newline);
     let what = format!("{pattern:?} nl {newline} opt {options:#x}");
@@ -671,6 +666,9 @@ fn same_data(
 /// Patterns whose code has a stack, some with a code unit that every match
 /// must have and some that match the empty string.
 const DEEP: &[(&str, u32)] = &[
+    ("(a|b)*?c", 0),
+    ("(?:(a)|b|)+?y", 0),
+    ("(?:(?:a|b)+?(x)??)*?c", 0),
     ("(a|b|ab)*c", 0),
     ("(?:x[a-z])+y", 0),
     ("(x[a-z]+)+y", 0),
@@ -870,6 +868,8 @@ fn long_subjects_grow_the_buffer_as_in_the_interpreter() {
         "(?:(a)|(b))*+x",
         "(?:(?:(a)|b){3}+)*+x",
         "((a)(b))++y",
+        "(?:(a)|b)*?x",
+        "(?:(a|)(b)??)+?y",
     ] {
         let code = code(pattern.as_bytes(), 0, 2);
         for heap in [0, 1, 2, 5, 20, 100, 1000, u32::MAX] {
@@ -1296,7 +1296,6 @@ fn random_patterns_match_as_in_the_interpreter() {
             same(&code, &subject, offset, moptions, &mc, &what);
         }
     }
-    // Lazy groups stay on the interpreter.
     assert!(jitted > 1200, "only {jitted} patterns have native code");
 }
 
@@ -1534,6 +1533,23 @@ fn characters_of_several_bytes_stay_in_native_code() {
 }
 
 #[test]
+fn an_empty_turn_of_a_group_is_the_last_one() {
+    use crate::call::probe::{SHORT, STACK};
+    // Another turn after it would go on until the stack ends.
+    let mc = MatchContext::new();
+    for pattern in ["(a|)*?c", "(?:a*?b*?)+?c", "(a?)+?$", "(|a)*c", "(|a)*+c"] {
+        let code = code(pattern.as_bytes(), 0, 2);
+        for subject in [&b"c"[..], b"bc", b"aabc", b"xaaaaaaxc"] {
+            let before = SHORT.get();
+            STACK.set(Some(200));
+            ran(pattern, || same(&code, subject, 0, 0, &mc, pattern));
+            STACK.set(None);
+            assert_eq!(SHORT.get(), before, "{pattern} ran out of stack");
+        }
+    }
+}
+
+#[test]
 fn a_long_character_of_two_branches_is_as_in_the_interpreter() {
     use pcre2_oxide::raw::{PCRE2_UCP, PCRE2_UTF};
     // The first units of the branches differ but for the long characters.
@@ -1721,6 +1737,40 @@ const LOOKS: &[&str] = &[
     r"((?=(a|b))\w)?((?!(c))\w)*2",
 ];
 
+/// Groups that take as few turns as they can.
+const LAZY: &[&str] = &[
+    r"(?:a|b)*?c",
+    r"(?:a|b)+?c",
+    r"(a|b)+?c",
+    r"(a)??b",
+    r"(a|ab)??(b|c)",
+    r"(?:ab)??c",
+    r"(a|)*?b",
+    r"(a|)+?b",
+    r"(?:a*)*?b",
+    r"(a?)+?b",
+    r"(?:a*?b*?)+?c",
+    r"((a)|(b))*?c",
+    r"((a)|(b))+?$",
+    r"(?:(a)|b)*?(?:(b)|c)",
+    r"(?:(?:a|b)*?c)+?2",
+    r"(?:(a|b)+c)*?2",
+    r"(?:(a|b)*?2)+b",
+    r"(?:(a)??b)*?c",
+    r"(?|(a)|(b))*?c",
+    r"(?:a|b){2,}?c",
+    r"(?:a|b){1,3}?c",
+    r"(?>(?:a|b)*?c)2",
+    r"(?>a|ab)*?c",
+    r"(?:(?:a|b)+?c)*+2",
+    r"(?=(?:a|b)*?c)a",
+    r"(?!(?:a|b)+?c)a",
+    r"(?!(a|b)??c)a",
+    r"(?:(?=a)a|b)*?c",
+    r"(?:\w+?|\s)*?2",
+    r"(a+|b)*?\1c",
+];
+
 /// Atomic and possessive groups, alone, repeated and next to other parts.
 const ATOMIC: &[&str] = &[
     r"(?>a+)b",
@@ -1822,7 +1872,7 @@ fn groups_without_a_way_back_match_as_in_the_interpreter() {
         &long,
     ];
     let mc = MatchContext::new();
-    for pattern in LOOKS.iter().chain(ATOMIC) {
+    for pattern in LOOKS.iter().chain(ATOMIC).chain(LAZY) {
         for options in [0, PCRE2_UTF, PCRE2_UTF | PCRE2_UCP] {
             let code = code(pattern.as_bytes(), options, 2);
             ran(pattern, || {
@@ -1839,7 +1889,7 @@ fn groups_without_a_way_back_match_as_in_the_interpreter() {
 
 #[test]
 fn groups_without_a_way_back_stop_at_the_limits_of_the_interpreter() {
-    for pattern in LOOKS.iter().chain(ATOMIC) {
+    for pattern in LOOKS.iter().chain(ATOMIC).chain(LAZY) {
         let code = code(pattern.as_bytes(), 0, 2);
         for limit in 0..30 {
             let mut mc = MatchContext::new();
@@ -1949,6 +1999,9 @@ fn native_code_stays_inside_a_stack_that_ends_near_its_need() {
         "(?:(?>(?>(?>(a)|b)(b)?)(c)?))+x",
         "(?:(?:(a)|(b))*+(?:(c)|(x)y)*+[abc]?)+x",
         "(?:(?:(?:(a)|b)++(c)?)*+|(?:(a)|(b)|c)++)+x",
+        "(?:(a)|(b)|c)*?x",
+        "(?:(a)??(b)??(c)??[abc]?)+?x",
+        "(?:(?:(a)|b|)*?(c)?)+x",
     ] {
         let code = code(pattern.as_bytes(), PCRE2_NO_AUTO_POSSESS, 2);
         let before = SHORT.get();

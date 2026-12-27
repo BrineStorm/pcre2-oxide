@@ -17,7 +17,8 @@ use cranelift_codegen::isa::{CallConv, OwnedTargetIsa};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use pcre2_oxide::raw::internal::{
     FirstUnits, Inst, Item, Program, RepMode, Wide, CTYPES_OFFSET, CTYPE_WORD, FCC_OFFSET,
-    LCC_OFFSET, NATIVE_MATCH, NATIVE_NOMATCH, NONE, OP_KET, OP_KETRMAX, OP_KETRPOS, UNLIMITED,
+    LCC_OFFSET, NATIVE_MATCH, NATIVE_NOMATCH, NONE, OP_KET, OP_KETRMAX, OP_KETRMIN, OP_KETRPOS,
+    UNLIMITED,
 };
 
 use super::{Emitter, Entry, Newline};
@@ -117,6 +118,16 @@ enum Runs {
     Frames,
     /// Each branch takes a frame, and nothing goes back into them.
     Once,
+}
+
+/// Whether a bracket can match no times at all.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Zero {
+    No,
+    /// After the tries with the bracket.
+    Last,
+    /// Before them.
+    First,
 }
 
 /// A bracket that nothing goes back into after its end.
@@ -984,9 +995,10 @@ impl<'p> Tries<'p, '_> {
                     i += 1;
                 }
                 Inst::Bra { .. } | Inst::Group { .. } | Inst::Once { .. } => {
-                    (fail, i) = self.group(i, false, fail)?;
+                    (fail, i) = self.group(i, Zero::No, fail)?;
                 }
-                Inst::BraZero { .. } => (fail, i) = self.group(i + 1, true, fail)?,
+                Inst::BraZero { .. } => (fail, i) = self.group(i + 1, Zero::Last, fail)?,
+                Inst::BraMinZero { .. } => (fail, i) = self.group(i + 1, Zero::First, fail)?,
                 Inst::SkipZero { after } => i = after as usize,
                 Inst::SetStart => {
                     let e = self.get(self.eptr);
@@ -1046,7 +1058,7 @@ impl<'p> Tries<'p, '_> {
         let live = self.live;
         // A branch that a later match does not take can leave its captures.
         let turns = self.insts()[at + 1..end].iter().any(|inst| match *inst {
-            Inst::Alt { .. } | Inst::BraZero { .. } => true,
+            Inst::Alt { .. } | Inst::BraZero { .. } | Inst::BraMinZero { .. } => true,
             Inst::Ket { kind, .. } => kind != OP_KET,
             _ => false,
         });
@@ -1077,7 +1089,7 @@ impl<'p> Tries<'p, '_> {
                 matches!(
                     inst,
                     Inst::Ket {
-                        kind: OP_KETRMAX,
+                        kind: OP_KETRMAX | OP_KETRMIN,
                         ..
                     }
                 )
@@ -2206,7 +2218,7 @@ impl<'p> Tries<'p, '_> {
 
     /// A bracket. Returns the block that goes back into it and the index
     /// after its ket.
-    fn group(&mut self, bra: usize, zero: bool, fail: Block) -> Option<(Block, usize)> {
+    fn group(&mut self, bra: usize, zero: Zero, fail: Block) -> Option<(Block, usize)> {
         let ket = *self.kets.get(bra)?;
         let Inst::Ket {
             kind, cap, pops, ..
@@ -2222,22 +2234,27 @@ impl<'p> Tries<'p, '_> {
         let branches = self.branches(bra, ket)?;
         let choice = self.has_choice(bra + 1, ket);
         // A possessive group with no iteration takes no frame.
-        if zero && kind != OP_KETRPOS {
+        if zero != Zero::No && kind != OP_KETRPOS {
             self.count();
         }
-        let back = if kind == OP_KET && !zero {
-            self.plain(&branches, runs, cap, choice, fail)?
-        } else if kind == OP_KET {
-            self.optional(&branches, runs, cap, fail)?
-        } else if kind == OP_KETRMAX {
-            let captures = self.has_capture(bra + 1, ket + 1);
-            self.repeated(&branches, runs, cap, pops, choice, captures, zero, fail)?
-        } else if kind == OP_KETRPOS {
-            let caps = self.captures(bra + 1, ket + 1);
-            self.possessive(&branches, cap, &caps, zero, fail)?
-        } else {
-            // Lazy groups stay on the interpreter.
-            return None;
+        let back = match (kind, zero) {
+            (OP_KET, Zero::No) => self.plain(&branches, runs, cap, choice, fail)?,
+            (OP_KET, Zero::Last) => self.optional(&branches, runs, cap, fail)?,
+            (OP_KET, Zero::First) => self.optional_last(&branches, runs, cap, fail)?,
+            (OP_KETRMAX, Zero::No | Zero::Last) => {
+                let captures = self.has_capture(bra + 1, ket + 1);
+                let zero = zero == Zero::Last;
+                self.repeated(&branches, runs, cap, pops, choice, captures, zero, fail)?
+            }
+            (OP_KETRMIN, Zero::No | Zero::First) => {
+                let zero = zero == Zero::First;
+                self.repeated_lazily(&branches, runs, cap, pops, choice, zero, fail)?
+            }
+            (OP_KETRPOS, Zero::No | Zero::Last) => {
+                let caps = self.captures(bra + 1, ket + 1);
+                self.possessive(&branches, cap, &caps, zero == Zero::Last, fail)?
+            }
+            _ => return None,
         };
         Some((back, ket + 1))
     }
@@ -2421,6 +2438,185 @@ impl<'p> Tries<'p, '_> {
         }
         self.at(after);
         Some(back)
+    }
+
+    /// A bracket that matches not at all or once, the first rather. Its
+    /// frame for no match is counted.
+    fn optional_last(
+        &mut self,
+        branches: &[(usize, usize)],
+        runs: Runs,
+        cap: u16,
+        fail: Block,
+    ) -> Option<Block> {
+        let (gstart, mark, nested) = (self.var(), self.var(), self.nested);
+        if nested {
+            let old = self.get(gstart);
+            self.push(&[old]);
+        }
+        let e = self.get(self.eptr);
+        self.set(gstart, e);
+        let (none, after, back) = (self.block(), self.block(), self.block());
+        let (live, low) = (self.live, self.low);
+        self.mark(mark, 0);
+        self.jump(after);
+
+        self.at(back);
+        let m = if nested {
+            self.pop::<1>()[0]
+        } else {
+            self.get(mark)
+        };
+        let (again, once) = (self.block(), self.block());
+        self.br(m, again, once);
+        self.at(once);
+        // A negative assertion looked at this text.
+        if self.apart {
+            self.note_last(false);
+        }
+        let e = self.get(gstart);
+        self.set(self.eptr, e);
+        // The frame for no match is gone.
+        (self.live, self.low) = (live - 1, low);
+        let sure = std::mem::replace(&mut self.sure, false);
+        let into = self.body(branches, runs, gstart, none)?;
+        let into = self.capture(cap, gstart, into);
+        self.sure = sure;
+        self.mark(mark, 1);
+        self.jump(after);
+        self.at(again);
+        self.jump(into);
+        self.at(none);
+        if nested {
+            let [old] = self.pop::<1>();
+            self.set(gstart, old);
+        }
+        self.jump(fail);
+        self.at(after);
+        self.live = self.live.max(live);
+        self.low = low + usize::from(nested);
+        Some(back)
+    }
+
+    /// A bracket with a lazy repeat without an upper limit. With `zero`, the
+    /// frame for no iteration is counted.
+    ///
+    /// The rest of the pattern starts with a word on the stack, the position
+    /// and two bits. The word stays there during the next iteration, and
+    /// tells what to go back to when that one fails.
+    #[allow(clippy::too_many_arguments)]
+    fn repeated_lazily(
+        &mut self,
+        branches: &[(usize, usize)],
+        runs: Runs,
+        cap: u16,
+        pops: bool,
+        choice: bool,
+        zero: bool,
+        fail: Block,
+    ) -> Option<Block> {
+        /// No iteration is before the word.
+        const FIRST: i64 = 1;
+        /// The iteration before the word was empty, so no other follows.
+        const EMPTY: i64 = 2;
+        let needs = cap != 0 || branches.len() > 1 || pops;
+        let save = needs && choice;
+        let gstart = self.var();
+        let (iter, iter_fail) = (self.block(), self.block());
+        let (back, after) = (self.block(), self.block());
+        let begins = self.live;
+        let live = begins - usize::from(zero);
+        let word = self.place(FIRST);
+        self.push(&[word]);
+        let low = self.low;
+        self.jump(if zero { after } else { iter });
+
+        self.at(iter);
+        self.live = live;
+        let sp = self.get(self.sp);
+        let top = self.add(sp, self.reserve);
+        let ok = self.cmp(IntCC::UnsignedLessThanOrEqual, top, self.stack_end);
+        self.need(ok, self.room);
+        self.room_used = true;
+        let outer = std::mem::replace(&mut self.nested, true);
+        let again = std::mem::replace(&mut self.again, true);
+        let sure = std::mem::replace(&mut self.sure, false);
+        if save {
+            let old = self.get(gstart);
+            self.push(&[old]);
+        }
+        if needs {
+            let e = self.get(self.eptr);
+            self.set(gstart, e);
+        }
+        let into = self.body(branches, runs, gstart, iter_fail)?;
+        let into = self.capture(cap, gstart, into);
+        let inside = self.live;
+        if pops {
+            let (s, e) = (self.get(gstart), self.get(self.eptr));
+            let (empty, more) = (self.block(), self.block());
+            let is = self.cmp(IntCC::Equal, e, s);
+            self.br(is, empty, more);
+            self.at(empty);
+            let word = self.place(EMPTY);
+            self.push(&[word]);
+            self.low -= 1;
+            self.jump(after);
+            self.at(more);
+        }
+        self.count();
+        let word = self.place(0);
+        self.push(&[word]);
+        let (frames, words) = (self.live - live, self.low - low);
+        if frames * self.iteration.1 > self.iteration.0 * words {
+            self.iteration = (frames, words);
+        }
+        self.jump(after);
+        self.nested = outer;
+        self.again = again;
+        self.sure = sure;
+
+        self.at(iter_fail);
+        if save {
+            let [old] = self.pop::<1>();
+            self.set(gstart, old);
+        }
+        let [word] = self.pop::<1>();
+        let first = self.em.b.ins().band_imm_u(word, FIRST);
+        self.br(first, fail, into);
+
+        self.at(back);
+        // A negative assertion looked at this text.
+        if self.apart {
+            self.note_last(false);
+        }
+        let sp = self.get(self.sp);
+        let word = self.load(sp, -8);
+        if pops {
+            let (empty, more) = (self.block(), self.block());
+            let is = self.em.b.ins().band_imm_u(word, EMPTY);
+            self.br(is, empty, more);
+            self.at(empty);
+            self.pop::<1>();
+            self.jump(into);
+            self.at(more);
+        }
+        let e = self.em.b.ins().ushr_imm_u(word, 2);
+        self.set(self.eptr, e);
+        self.jump(iter);
+
+        self.at(after);
+        self.low = low;
+        // Only an empty iteration leaves frames that no finished one has.
+        self.live = if pops { begins.max(inside) } else { begins };
+        Some(back)
+    }
+
+    /// The position with two bits below it.
+    fn place(&mut self, bits: i64) -> Value {
+        let e = self.get(self.eptr);
+        let e = self.em.b.ins().ishl_imm_u(e, 2);
+        self.add(e, bits)
     }
 
     /// A bracket with a greedy repeat without an upper limit.
