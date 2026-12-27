@@ -311,6 +311,33 @@ const ANY_NEWLINES: &[&str] = &[
     r"(?!\R)\s",
     r"(?!a\R)\w",
     r"\R\b\w",
+    r"\R*",
+    r"\R+",
+    r"\R?b",
+    r"\R{2,3}",
+    r"\R{3}|\R{2}",
+    r"\R{1,2}?b",
+    r"\w\R*\w",
+    r"\w\R+?\w",
+    r"\w\R??\w",
+    r"\R*+\w",
+    r"\R++\s|b",
+    r"\R+\n",
+    r"\R*\R",
+    r"\R+\r",
+    r"\R{0,2}\s",
+    r"\R{2,}\R",
+    r"\R*?\R$",
+    r"(\R+)\n",
+    r"(?:\w\R*)+\n",
+    r"(?:\w\R+?)+$",
+    r"(?:\R*\w)*?\n\b",
+    r"(?:\R{1,2}|\w)+\n",
+    r"(?:\w|\R{1,2}?)+?b\s",
+    r"(?>\R+)\n|a\R*",
+    r"(?:\R*\w)*+\R",
+    r"(?=(\R+))\s\1",
+    r"(?!\R{2})\s",
 ];
 
 #[test]
@@ -406,6 +433,9 @@ const LINE_SUBJECTS: &[&[u8]] = &[
     b"a\x85b\x85",
     b"a\x0bb\x0ca\x0b",
     b"a\x00b\x00",
+    b"a\r\n\r\n\n\r\nb",
+    b"\n\r\r\n\r\rb\r\n\n",
+    b"a\x85\x0b\r\n\x0c\nb",
 ];
 
 #[test]
@@ -1252,8 +1282,6 @@ fn random_patterns_match_as_in_the_interpreter() {
             };
             // A quantifier after an assertion is an error.
             let assertion = ["^", "$", r"\b", r"\B", r"\A", r"\z", r"\Z", r"\G"].contains(&&*atom);
-            // Only the interpreter repeats this one.
-            let assertion = assertion || atom == r"\R";
             pattern.push_str(&atom);
             if !assertion && rng.next().is_multiple_of(2) {
                 pattern.push_str(rng.pick::<&str>(QUANTIFIERS));

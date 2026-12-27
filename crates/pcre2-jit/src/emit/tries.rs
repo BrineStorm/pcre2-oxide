@@ -120,6 +120,16 @@ enum Runs {
     Once,
 }
 
+/// What a repeat takes at each step.
+#[derive(Clone, Copy)]
+enum Step {
+    Item(Item),
+    /// `\R`, with whether it takes all the Unicode newlines.
+    Newline {
+        unicode: bool,
+    },
+}
+
 /// Whether a bracket can match no times at all.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Zero {
@@ -507,7 +517,9 @@ impl<'p> Tries<'p, '_> {
     /// Whether the instructions leave a place to go back to.
     fn has_choice(&self, from: usize, to: usize) -> bool {
         let gives_back = |inst: &Inst| match *inst {
-            Inst::Rep { mode, min, max, .. } => min != max && mode != RepMode::Possessive,
+            Inst::Rep { mode, min, max, .. } | Inst::NewlineRep { mode, min, max, .. } => {
+                min != max && mode != RepMode::Possessive
+            }
             _ => false,
         };
         self.has_turns(from, to) || self.insts()[from..to].iter().any(gives_back)
@@ -768,7 +780,12 @@ impl<'p> Tries<'p, '_> {
                     Inst::Look { end, .. } => {
                         let end = end as usize;
                         let mut items = self.insts().get(i + 1..end)?.iter();
-                        if items.any(|item| matches!(item, Inst::Rep { .. } | Inst::Ket { .. })) {
+                        if items.any(|item| {
+                            matches!(
+                                item,
+                                Inst::Rep { .. } | Inst::NewlineRep { .. } | Inst::Ket { .. }
+                            )
+                        }) {
                             return None;
                         }
                         i = end + 1;
@@ -991,7 +1008,9 @@ impl<'p> Tries<'p, '_> {
                     i += 1;
                 }
                 Inst::Newline { unicode } => {
-                    self.newline(unicode, fail);
+                    let e = self.get(self.eptr);
+                    let end = self.newline(e, unicode, fail);
+                    self.set(self.eptr, end);
                     i += 1;
                 }
                 Inst::Rep {
@@ -1000,7 +1019,16 @@ impl<'p> Tries<'p, '_> {
                     min,
                     max,
                 } => {
-                    fail = self.rep(i, item, mode, min, max, fail)?;
+                    fail = self.rep(i, Step::Item(item), mode, min, max, fail)?;
+                    i += 1;
+                }
+                Inst::NewlineRep {
+                    unicode,
+                    mode,
+                    min,
+                    max,
+                } => {
+                    fail = self.rep(i, Step::Newline { unicode }, mode, min, max, fail)?;
                     i += 1;
                 }
                 Inst::Bra { .. } | Inst::Group { .. } | Inst::Once { .. } => {
@@ -1405,10 +1433,10 @@ impl<'p> Tries<'p, '_> {
         Some(())
     }
 
-    /// `\R`, which takes a CR and the LF after it together and gives
-    /// nothing back.
-    fn newline(&mut self, unicode: bool, fail: Block) {
-        let (e, len) = (self.get(self.eptr), self.em.e.len);
+    /// The end of the newline sequence of `\R` at `e`, which takes a CR and
+    /// the LF after it together.
+    fn newline(&mut self, e: Value, unicode: bool, fail: Block) -> Value {
+        let len = self.em.e.len;
         let inside = self.cmp(IntCC::UnsignedLessThan, e, len);
         self.need(inside, fail);
         let unit = self.em.unit(e);
@@ -1471,8 +1499,46 @@ impl<'p> Tries<'p, '_> {
             self.jump_with(done, end);
         }
         self.at(done);
-        let end = self.param(done);
-        self.set(self.eptr, end);
+        self.param(done)
+    }
+
+    /// The end of what a repeat takes at `p`.
+    fn take(&mut self, step: Step, p: Value, fail: Block) -> Option<Value> {
+        match step {
+            Step::Item(item) => self.pass(item, p, true, fail),
+            Step::Newline { unicode } => Some(self.newline(p, unicode, fail)),
+        }
+    }
+
+    /// The place before the last thing that a repeat took, which ends at
+    /// `now`, in a run that starts at `low`.
+    fn give_back(&mut self, step: Step, now: Value, low: Value) -> Value {
+        let last = self.add(now, -1);
+        let unicode = match step {
+            Step::Item(item) if self.wide(item) == Wide::None => return last,
+            Step::Item(_) => return self.char_start(last, low),
+            Step::Newline { unicode } => unicode,
+        };
+        let last = if unicode && self.em.prog.utf() {
+            self.char_start(last, low)
+        } else {
+            last
+        };
+        // A CRLF is given back as a whole.
+        let (look, done) = (self.block(), self.with_param());
+        let inside = self.cmp(IntCC::UnsignedGreaterThan, last, low);
+        (self.em.b.ins()).brif(inside, look, &[], done, &[BlockArg::Value(last)]);
+        self.at(look);
+        let before = self.add(last, -1);
+        let (unit, unit_before) = (self.em.unit(last), self.em.unit(before));
+        let is_lf = self.is_unit(unit, 0x0a);
+        let is_cr = self.is_unit(unit_before, 0x0d);
+        let both = self.em.b.ins().band(is_lf, is_cr);
+        let both = self.em.b.ins().uextend(I64, both);
+        let start = self.em.b.ins().isub(last, both);
+        self.jump_with(done, start);
+        self.at(done);
+        self.param(done)
     }
 
     fn is_unit(&mut self, unit: Value, c: u8) -> Value {
@@ -1898,31 +1964,22 @@ impl<'p> Tries<'p, '_> {
     }
 
     /// The least count of a repeat.
-    fn least(&mut self, item: Item, min: u32, fail: Block) -> Option<()> {
+    fn least(&mut self, step: Step, min: u32, fail: Block) -> Option<()> {
         if min == 0 {
             return Some(());
         }
-        if self.wide(item) != Wide::None {
-            if min <= 4 {
-                for _ in 0..min {
-                    self.one(item, fail)?;
-                }
-                return Some(());
+        let item = match step {
+            Step::Item(item) if self.wide(item) == Wide::None => item,
+            Step::Item(item) => return self.times(min, 4, |s| s.one(item, fail)),
+            Step::Newline { unicode } => {
+                return self.times(min, 2, |s| {
+                    let e = s.get(s.eptr);
+                    let end = s.newline(e, unicode, fail);
+                    s.set(s.eptr, end);
+                    Some(())
+                });
             }
-            let (head, look, done) = (self.with_param(), self.block(), self.block());
-            let zero = self.em.int(0);
-            self.jump_with(head, zero);
-            self.at(head);
-            let k = self.param(head);
-            let over = self.em.b.ins().icmp_imm_u(IntCC::Equal, k, i64::from(min));
-            self.br(over, done, look);
-            self.at(look);
-            self.one(item, fail)?;
-            let next = self.add(k, 1);
-            self.jump_with(head, next);
-            self.at(done);
-            return Some(());
-        }
+        };
         let (e, len) = (self.get(self.eptr), self.em.e.len);
         let after = self.add(e, i64::from(min));
         let ok = self.cmp(IntCC::UnsignedLessThanOrEqual, after, len);
@@ -1956,9 +2013,35 @@ impl<'p> Tries<'p, '_> {
         Some(())
     }
 
-    /// The end of the run of an item up to `stop`, of `most` characters at
-    /// most when their number is not that of the units.
-    fn run(&mut self, item: Item, from: Value, stop: Value, most: Option<Value>) -> Option<Value> {
+    /// Writes code that runs `count` times, in a loop when that is more
+    /// than `flat`.
+    fn times(
+        &mut self,
+        count: u32,
+        flat: u32,
+        mut write: impl FnMut(&mut Self) -> Option<()>,
+    ) -> Option<()> {
+        if count <= flat {
+            return (0..count).try_for_each(|_| write(self));
+        }
+        let (head, look, done) = (self.with_param(), self.block(), self.block());
+        let zero = self.em.int(0);
+        self.jump_with(head, zero);
+        self.at(head);
+        let k = self.param(head);
+        let over = (self.em.b.ins()).icmp_imm_u(IntCC::Equal, k, i64::from(count));
+        self.br(over, done, look);
+        self.at(look);
+        write(self)?;
+        let next = self.add(k, 1);
+        self.jump_with(head, next);
+        self.at(done);
+        Some(())
+    }
+
+    /// The end of the run of a repeat up to `stop`, of `most` steps at most
+    /// when their number is not that of the units.
+    fn run(&mut self, step: Step, from: Value, stop: Value, most: Option<Value>) -> Option<Value> {
         let (head, look, done) = (self.with_param(), self.block(), self.block());
         let mut args = vec![BlockArg::Value(from)];
         let left = most.map(|most| {
@@ -1971,19 +2054,22 @@ impl<'p> Tries<'p, '_> {
         let inside = self.cmp(IntCC::UnsignedLessThan, p, stop);
         self.br(inside, look, done);
         self.at(look);
-        if left.is_some() || self.wide(item) == Wide::Ask {
-            if let Some(left) = left {
-                self.need(left, done);
+        let item = match step {
+            Step::Item(item) if left.is_none() && self.wide(item) != Wide::Ask => item,
+            _ => {
+                if let Some(left) = left {
+                    self.need(left, done);
+                }
+                let next = self.take(step, p, done)?;
+                let mut args = vec![BlockArg::Value(next)];
+                if let Some(left) = left {
+                    args.push(BlockArg::Value(self.add(left, -1)));
+                }
+                self.em.b.ins().jump(head, &args);
+                self.at(done);
+                return Some(p);
             }
-            let next = self.pass(item, p, true, done)?;
-            let mut args = vec![BlockArg::Value(next)];
-            if let Some(left) = left {
-                args.push(BlockArg::Value(self.add(left, -1)));
-            }
-            self.em.b.ins().jump(head, &args);
-            self.at(done);
-            return Some(p);
-        }
+        };
         // Each byte of a wide character is in the set of an item that has
         // them all.
         let unit = self.em.unit(p);
@@ -2014,20 +2100,24 @@ impl<'p> Tries<'p, '_> {
     fn rep(
         &mut self,
         i: usize,
-        item: Item,
+        step: Step,
         mode: RepMode,
         min: u32,
         max: u32,
         fail: Block,
     ) -> Option<Block> {
-        self.least(item, min, fail)?;
+        self.least(step, min, fail)?;
         if min == max {
             return Some(fail);
         }
         let lead = self.leads.contains(&i);
         let (from, len) = (self.get(self.eptr), self.em.e.len);
-        // The run can have wide characters, which are given back whole.
-        let whole = self.wide(item) != Wide::None;
+        // The run can have wide characters or newline sequences, which are
+        // given back whole.
+        let whole = match step {
+            Step::Item(item) => self.wide(item) != Wide::None,
+            Step::Newline { .. } => true,
+        };
         let most = (whole && max != UNLIMITED).then(|| self.em.int(i64::from(max - min)));
         let stop = if max == UNLIMITED || whole {
             len
@@ -2036,12 +2126,12 @@ impl<'p> Tries<'p, '_> {
             self.em.b.ins().umin(most, len)
         };
         if mode == RepMode::Min {
-            return self.lazy(item, from, stop, most, lead, fail);
+            return self.lazy(step, from, stop, most, lead, fail);
         }
-        let end = if item == Item::AllAny && most.is_none() {
+        let end = if matches!(step, Step::Item(Item::AllAny)) && most.is_none() {
             stop
         } else {
-            self.run(item, from, stop, most)?
+            self.run(step, from, stop, most)?
         };
         if lead {
             self.note_run(end);
@@ -2073,12 +2163,7 @@ impl<'p> Tries<'p, '_> {
             self.set(self.sp, under);
             self.jump(fail);
             self.at(more);
-            let now = self.add(now, -1);
-            let now = if whole {
-                self.char_start(now, low)
-            } else {
-                now
-            };
+            let now = self.give_back(step, now, low);
             self.store(now, sp, -8);
             self.set(self.eptr, now);
         } else {
@@ -2086,9 +2171,9 @@ impl<'p> Tries<'p, '_> {
             let is = self.cmp(IntCC::Equal, now, low);
             self.br(is, fail, more);
             self.at(more);
-            let now = self.add(now, -1);
-            let now = match self.insts().get(i + 1) {
-                Some(&Inst::One(next)) if next != Item::AllAny => {
+            let now = match (step, self.insts().get(i + 1)) {
+                (Step::Item(_), Some(&Inst::One(next))) if next != Item::AllAny => {
+                    let now = self.add(now, -1);
                     let now = if whole && self.wide(next) != Wide::None {
                         self.char_start(now, low)
                     } else {
@@ -2096,8 +2181,7 @@ impl<'p> Tries<'p, '_> {
                     };
                     self.back_to(next, now, low, whole, fail)?
                 }
-                _ if whole => self.char_start(now, low),
-                _ => now,
+                _ => self.give_back(step, now, low),
             };
             self.set(cur, now);
             self.set(self.eptr, now);
@@ -2154,7 +2238,7 @@ impl<'p> Tries<'p, '_> {
 
     fn lazy(
         &mut self,
-        item: Item,
+        step: Step,
         from: Value,
         stop: Value,
         most: Option<Value>,
@@ -2163,7 +2247,7 @@ impl<'p> Tries<'p, '_> {
     ) -> Option<Block> {
         let nested = self.nested;
         let counted = most.is_some();
-        // The end of the run, or the characters that are left of it.
+        // The end of the run, or the steps that are left of it.
         let stop = most.unwrap_or(stop);
         let (cur, top) = (self.var(), self.var());
         if nested {
@@ -2189,7 +2273,7 @@ impl<'p> Tries<'p, '_> {
         if counted {
             self.need(stop, none);
         }
-        let next = self.pass(item, now, true, none)?;
+        let next = self.take(step, now, none)?;
         let left = counted.then(|| self.add(stop, -1));
         if nested {
             let sp = self.get(self.sp);

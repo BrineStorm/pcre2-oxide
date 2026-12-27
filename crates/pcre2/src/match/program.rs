@@ -181,6 +181,18 @@ pub enum Inst {
         /// The most count, `UNLIMITED` for no maximum.
         max: u32,
     },
+    /// A repeated `\R`. A CRLF is given back as a whole.
+    NewlineRep {
+        /// Whether it can be any newline of Unicode, or CR, LF and CRLF
+        /// alone.
+        unicode: bool,
+        /// How the repeat backtracks.
+        mode: RepMode,
+        /// The least count.
+        min: u32,
+        /// The most count, `UNLIMITED` for no maximum.
+        max: u32,
+    },
     /// The bracket of the whole pattern, which makes a frame for each
     /// branch, `GROUPLOOP` at depth 0.
     OuterBra {
@@ -335,6 +347,7 @@ impl Program {
         };
         let utf = re.overall_options & PCRE2_UTF != 0;
         let ucp = re.overall_options & PCRE2_UCP != 0;
+        let unicode = u32::from(re.bsr_convention) != PCRE2_BSR_ANYCRLF;
         if !fit.fits(re) || !utf && fit.mode != 0 {
             return None;
         }
@@ -462,9 +475,7 @@ impl Program {
                     Inst::WordBoundary(op == OP_UCP_WORD_BOUNDARY)
                 }
                 op if is_set(op) => Inst::One(prog.add(type_set(code, p)?)?),
-                OP_ANYNL => Inst::Newline {
-                    unicode: u32::from(re.bsr_convention) != PCRE2_BSR_ANYCRLF,
-                },
+                OP_ANYNL => Inst::Newline { unicode },
                 OP_NOT_DIGIT..=OP_ANYBYTE => Inst::One(type_item(op)?),
                 OP_CHAR..=OP_NOTI => Inst::One(char_item(op, reader::op(code, p + 1 + byte))),
                 OP_STAR..=OP_NOTPOSUPTOI => {
@@ -478,10 +489,20 @@ impl Program {
                     let r = usize::from(op - OP_TYPESTAR);
                     let (min, max, at) = counts(code, p, r);
                     let item = match reader::op(code, at) {
-                        op if is_set(op) && utf => prog.add(type_set(code, at)?)?,
-                        op => type_item(op)?,
+                        OP_ANYNL => None,
+                        op if is_set(op) && utf => Some(prog.add(type_set(code, at)?)?),
+                        op => Some(type_item(op)?),
                     };
-                    repeat(item, ONE_TYP[r], min, max, RepMode::Max)?
+                    match item {
+                        Some(item) => repeat(item, ONE_TYP[r], min, max, RepMode::Max)?,
+                        None if min > max => return None,
+                        None => Inst::NewlineRep {
+                            unicode,
+                            mode: rep_mode(ONE_TYP[r], RepMode::Max),
+                            min,
+                            max,
+                        },
+                    }
                 }
                 OP_CLASS | OP_NCLASS | OP_XCLASS | OP_ECLASS => {
                     let at = p + class_length(code, p);
@@ -848,17 +869,20 @@ fn counts(code: &[u8], p: usize, r: usize) -> (u32, u32, usize) {
 /// A repeat, or `None` for counts out of order, which only damaged code
 /// has. A greedy repeat takes `max_mode`.
 fn repeat(item: Item, typ: u8, min: u32, max: u32, max_mode: RepMode) -> Option<Inst> {
-    let mode = match typ {
-        REPTYPE_MIN => RepMode::Min,
-        REPTYPE_MAX => max_mode,
-        _ => RepMode::Possessive,
-    };
     (min <= max).then_some(Inst::Rep {
         item,
-        mode,
+        mode: rep_mode(typ, max_mode),
         min,
         max,
     })
+}
+
+fn rep_mode(typ: u8, max_mode: RepMode) -> RepMode {
+    match typ {
+        REPTYPE_MIN => RepMode::Min,
+        REPTYPE_MAX => max_mode,
+        _ => RepMode::Possessive,
+    }
 }
 
 fn char_item(op: u8, c: u8) -> Item {
@@ -978,6 +1002,31 @@ mod tests {
     }
 
     #[test]
+    fn repeats_of_newline_sequences_keep_their_counts_and_modes() {
+        for (start, unicode) in [("", true), ("(*BSR_ANYCRLF)", false)] {
+            for (repeat, i, mode, min, max) in [
+                ("*", 1, RepMode::Max, 0, UNLIMITED),
+                ("+?", 1, RepMode::Min, 1, UNLIMITED),
+                ("?+", 1, RepMode::Possessive, 0, 1),
+                ("{3}", 1, RepMode::Max, 3, 3),
+                ("{2,5}?", 2, RepMode::Min, 0, 3),
+            ] {
+                let pattern = format!("{start}\\R{repeat}");
+                for options in [0, PCRE2_UTF] {
+                    let built = program(&pattern, options | PCRE2_NO_AUTO_POSSESS).unwrap();
+                    let rep = Inst::NewlineRep {
+                        unicode,
+                        mode,
+                        min,
+                        max,
+                    };
+                    assert_eq!(built.insts()[i], rep, "{pattern}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn other_opcodes_and_options_leave_no_program() {
         for pattern in [
             "(a)\\1+",
@@ -997,7 +1046,6 @@ mod tests {
             "a(*THEN)b",
             "a(*ACCEPT)",
             "(?C1)a",
-            "\\R+",
         ] {
             assert!(program(pattern, 0).is_none(), "{pattern}");
         }
@@ -1008,7 +1056,6 @@ mod tests {
             "\\C",
             "\\C*",
             "\\X",
-            "\\R+",
             "(*ANY)a",
             "(?i)(a)\\1",
         ] {
