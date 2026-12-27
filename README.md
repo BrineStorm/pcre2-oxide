@@ -69,8 +69,8 @@ fn main() -> Result<(), pcre2_oxide::Error> {
   that replaces `libpcre2-8`, `libpcre2-16`, `libpcre2-32` and `libpcre2-posix`.
 - `pcre2grep` and the test program `pcre2test`.
 
-`pcre2-oxide-jit` turns common 8-bit patterns into native code on x86-64 and ARM64. It uses
-Cranelift, needs Rust 1.95 and is not on crates.io yet. Its
+The crate [`pcre2-oxide-jit`](https://crates.io/crates/pcre2-oxide-jit) turns common 8-bit
+patterns into native code on x86-64 and ARM64. It uses Cranelift and needs Rust 1.95. Its
 [README](crates/pcre2-jit/README.md) shows how to use it. Without it the port has
 no JIT. The other crates have no dependencies outside the standard library, and only this
 crate and the C interface have `unsafe` code.
@@ -126,7 +126,8 @@ target above except WebAssembly.
 
 Through the C interface the port takes 0.74 of the time of the original with its JIT off,
 as a geometric mean over the cases of [PERFORMANCE.md](PERFORMANCE.md). With its JIT on, the
-original matches much faster than the interpreter of the port. The engine relies on
+original matches much faster than the interpreter of the port. On the patterns of its
+benchmark `pcre2-oxide-jit` takes 0.73 to 0.79 of the time of that JIT. The engine relies on
 inlining across crates, so a program that needs the speed sets `lto = true` and
 `codegen-units = 1` in its release profile.
 

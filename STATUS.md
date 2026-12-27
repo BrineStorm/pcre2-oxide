@@ -61,9 +61,10 @@ those of a build for Windows, and the sizes of match contexts there are those of
 - The core and the compat crate contain copies of `LICENCE.md` and `AUTHORS.md`. The core names
   the licence of Unicode for its tables, and `pcre2grep` the licences of zlib and bzip2 for
   its decoders.
-- `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and `pcre2-oxide-sys-cdylib` 0.1.5
-  are packaged. The tests that read the original and its corpora do nothing in an
-  unpacked package. `pcre2grep` and `pcre2test` stay out of crates.io.
+- `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-jit`, `pcre2-oxide-sys` and
+  `pcre2-oxide-sys-cdylib` 0.1.6 are packaged. The tests that read the original and its
+  corpora do nothing in an unpacked package. `pcre2grep` and `pcre2test` stay out of
+  crates.io.
 - CI runs fmt, clippy, the tests on Linux and Windows, a build with Rust 1.95 and one of the core and its interfaces with 1.88, Miri for the C
   interface and `cargo package`. On Linux with the French locale `testinput3` passes in full.
 - The workspace runs on 32-bit and on big-endian targets, and the core, the compat crate and
@@ -125,13 +126,9 @@ those of a build for Windows, and the sizes of match contexts there are those of
 
 ## Next
 
-Version 0.1.5 of `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-sys` and
-`pcre2-oxide-sys-cdylib` is on crates.io, with the tag `v0.1.5` and release archives for
+Version 0.1.6 of `pcre2-oxide`, `pcre2-oxide-compat`, `pcre2-oxide-jit`, `pcre2-oxide-sys`
+and `pcre2-oxide-sys-cdylib` is on crates.io, with the tag `v0.1.6` and release archives for
 Windows, Linux and macOS on GitHub. It follows PCRE2 10.50.
-
-The code of version 0.1.6 is in `main` and passes CI and `platforms.yml`. It adds the crate
-`pcre2-oxide-jit`, faster searches for a text that every match has, and fixes. It
-waits for a day of fuzzing without a new finding.
 
 The branch `next` has drafts for the version after it. There native code also matches
 all characters in UTF, back references, and lookarounds with groups and alternatives.
@@ -181,7 +178,7 @@ Native code for the common patterns of 8 bits, in the crate `pcre2-oxide-jit` on
    by itself where the study of the pattern has none, such as for a property.
 12. Done. Native code for lookaheads and lookbehinds of one branch without groups, and so
    for the whole words of `grep -w`. Lookbehinds of varying length stay on the interpreter.
-13. Done. The crate is ready for a release. It has a package with a README and licences, and
+13. Done. The crate is on crates.io. It has a package with a README and licences, and
    Cranelift 0.135 with long-term support, which needs Rust 1.95.
 
 Every step ends with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,

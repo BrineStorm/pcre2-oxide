@@ -50,7 +50,7 @@ flowchart LR
 | pcre2-oxide | crates/pcre2 | The core. Regex for Rust, the functions of pcre2.h in module raw |
 | pcre2-oxide-compat | crates/pcre2-compat | The API of the pcre2 crate 0.2.11 |
 | pcre2 (patch) | crates/pcre2-patch | The compat crate under the name pcre2 for [patch.crates-io] |
-| pcre2-oxide-jit | crates/pcre2-jit | Native code for patterns, made with Cranelift, not on crates.io yet |
+| pcre2-oxide-jit | crates/pcre2-jit | Native code for patterns, made with Cranelift |
 | pcre2-oxide-sys | crates/pcre2-capi | The C ABI of pcre2.h and pcre2posix.h, with unsafe like pcre2-oxide-jit |
 | pcre2-oxide-sys-cdylib | crates/pcre2-dll | Builds the C ABI as pcre2.dll or libpcre2.so |
 | pcre2test | crates/pcre2test | The test driver and the fuzzer |
