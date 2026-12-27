@@ -29,7 +29,7 @@ fn check_links(prog: &Program) -> Result<(), String> {
     let is_bra = |i: u32| {
         matches!(
             at(i),
-            Some(Inst::OuterBra { .. } | Inst::Bra { .. } | Inst::Group { .. })
+            Some(Inst::OuterBra { .. } | Inst::Bra { .. } | Inst::Group { .. } | Inst::Once { .. })
         )
     };
     if insts.last() != Some(&Inst::End) || !matches!(insts.first(), Some(Inst::OuterBra { .. })) {
@@ -37,7 +37,10 @@ fn check_links(prog: &Program) -> Result<(), String> {
     }
     for (i, inst) in insts.iter().enumerate() {
         let ok = match *inst {
-            Inst::OuterBra { next } | Inst::Bra { next } | Inst::Group { next } => is_alt(next),
+            Inst::OuterBra { next }
+            | Inst::Bra { next }
+            | Inst::Group { next }
+            | Inst::Once { next } => is_alt(next),
             Inst::Alt { ket, next } => {
                 is_alt(next) && matches!(at(ket), Some(Inst::Ket { .. } | Inst::LookEnd))
             }

@@ -22,8 +22,8 @@
 //! use pcre2_oxide::Regex;
 //! use pcre2_oxide_jit::{JitError, JitExt};
 //!
-//! let re = Regex::new(r"(?>\w+) \w+").unwrap();
-//! // Atomic groups are left to the interpreter.
+//! let re = Regex::new(r"(\w+) (?1)").unwrap();
+//! // Recursion is left to the interpreter.
 //! assert!(matches!(re.jit(), Err(JitError::Unsupported)));
 //! assert!(!re.is_jit());
 //! assert!(re.is_match(b"hey hey").unwrap());
@@ -163,7 +163,7 @@ pub enum JitError {
     /// The target has no native code, or the code generator does not cover
     /// the pattern, such as a repeated `\R`, a repeated back reference, a
     /// caseless one in UTF, one to a name of several groups, a recursion,
-    /// a lazy, possessive or atomic group, a lookaround inside another, a
+    /// a lazy or possessive group, a lookaround inside another, a
     /// pattern of more than about 80 items, and the options `FIRSTLINE`,
     /// `NO_START_OPTIMIZE` and `MATCH_UNSET_BACKREF`. The same applies
     /// under a newline convention with CRLF, unless the pattern has a CR
@@ -529,7 +529,7 @@ mod tests {
         for pattern in [
             r"(a)\1+",
             r"(?:ab|c)+?x\d",
-            r"(?>a+)b",
+            r"a(?R)?b",
             r"(*CRLF)a+b",
             r"(*NO_START_OPT)a+b",
             &words.join("|"),

@@ -108,6 +108,28 @@ struct Tries<'p, 'f> {
     iteration: (usize, usize),
 }
 
+/// How a bracket runs its branches.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Runs {
+    /// The last branch takes no frame.
+    InPlace,
+    /// Each branch takes a frame.
+    Frames,
+    /// Each branch takes a frame, and nothing goes back into them.
+    Once,
+}
+
+/// A bracket that nothing goes back into after its end.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Once {
+    /// A positive assertion.
+    Is,
+    /// A negative assertion.
+    Not,
+    /// An atomic group.
+    Group,
+}
+
 /// The function of the tries of `prog`, or `None` when the emitter does not
 /// cover it.
 pub(crate) fn function(
@@ -140,7 +162,19 @@ pub(crate) fn function(
             *kets.get_mut(bra as usize)? = k;
         }
     }
-    let reserve = 6 * insts.len() + 8;
+    let mut reserve = 6 * insts.len() + 8;
+    // Each atomic group saves the captures in it, also those of the atomic
+    // groups inside, and its place on the stack.
+    for (at, inst) in insts.iter().enumerate() {
+        if matches!(inst, Inst::Once { .. }) {
+            let inside = insts.get(at..*kets.get(at)?)?;
+            let caps = inside.iter().filter(|inst| match **inst {
+                Inst::Ket { cap, .. } => cap != 0,
+                _ => false,
+            });
+            reserve += 2 * caps.count() + 1;
+        }
+    }
 
     let mut sig = Signature::new(isa.default_call_conv());
     sig.params.push(AbiParam::new(I64));
@@ -428,6 +462,7 @@ impl<'p> Tries<'p, '_> {
         let (Inst::OuterBra { next }
         | Inst::Bra { next }
         | Inst::Group { next }
+        | Inst::Once { next }
         | Inst::Look { next, .. }) = *insts.get(bra)?
         else {
             return None;
@@ -710,7 +745,8 @@ impl<'p> Tries<'p, '_> {
                     Inst::SetStart
                     | Inst::WordBoundary(_)
                     | Inst::Bra { next: NONE }
-                    | Inst::Group { next: NONE } => i += 1,
+                    | Inst::Group { next: NONE }
+                    | Inst::Once { next: NONE } => i += 1,
                     Inst::One(item) => break self.lead_set(item, false)?,
                     Inst::Rep { item, min, .. } if min > 0 => break self.lead_set(item, true)?,
                     _ => return None,
@@ -936,7 +972,7 @@ impl<'p> Tries<'p, '_> {
                     fail = self.rep(i, item, mode, min, max, fail)?;
                     i += 1;
                 }
-                Inst::Bra { .. } | Inst::Group { .. } => {
+                Inst::Bra { .. } | Inst::Group { .. } | Inst::Once { .. } => {
                     (fail, i) = self.group(i, false, fail)?;
                 }
                 Inst::BraZero { .. } => (fail, i) = self.group(i + 1, true, fail)?,
@@ -975,12 +1011,27 @@ impl<'p> Tries<'p, '_> {
     }
 
     /// The assertion at `at`. When it is true, the code goes on where it
-    /// was, and the ways back into its branches are gone. Returns the block
-    /// that takes its captures back after a failure behind it.
+    /// was.
     fn look(&mut self, at: usize, end: usize, negative: bool, fail: Block) -> Option<Block> {
         let e = self.get(self.eptr);
         let keep = self.var();
         self.set(keep, e);
+        let kind = if negative { Once::Not } else { Once::Is };
+        self.once(at, end, kind, keep, fail)
+    }
+
+    /// The assertion or the atomic group at `at`, which starts at `keep`.
+    /// The ways back into its branches are gone after its end. Returns the
+    /// block that takes its captures back after a failure behind it.
+    fn once(
+        &mut self,
+        at: usize,
+        end: usize,
+        kind: Once,
+        keep: Variable,
+        fail: Block,
+    ) -> Option<Block> {
+        let negative = kind == Once::Not;
         let live = self.live;
         // A branch that a later match does not take can leave its captures.
         let turns = self.insts()[at + 1..end].iter().any(|inst| match *inst {
@@ -1028,10 +1079,11 @@ impl<'p> Tries<'p, '_> {
         let (sp, low) = (self.get(self.sp), self.low);
         // Nothing goes back into it, so its state needs no stack.
         let nested = std::mem::replace(&mut self.nested, false);
-        self.apart = negative;
+        let apart = self.apart;
+        self.apart |= negative;
         let branches = self.branches(at, end)?;
-        let back = self.body(&branches, true, keep, bad)?;
-        self.apart = false;
+        let back = self.body(&branches, Runs::Frames, keep, bad)?;
+        self.apart = apart;
         self.nested = nested;
         self.sure = sure;
         let keeps = !negative
@@ -1054,12 +1106,14 @@ impl<'p> Tries<'p, '_> {
             let reads = |inst: &Inst| matches!(inst, Inst::One(Item::Char(_)));
             let one_more = !self.em.prog.utf() && self.insts().get(at + 1..end)?.iter().all(reads);
             self.note_last(one_more);
-        } else {
+        } else if kind == Once::Is {
             // A match goes on after its end.
             self.note_last(false);
         }
-        let e = self.get(keep);
-        self.set(self.eptr, e);
+        if kind != Once::Group {
+            let e = self.get(keep);
+            self.set(self.eptr, e);
+        }
         if negative {
             self.live = live;
             return Some(fail);
@@ -2138,21 +2192,23 @@ impl<'p> Tries<'p, '_> {
         else {
             return None;
         };
-        let counts_all = matches!(self.insts().get(bra)?, Inst::Group { .. });
+        let runs = match self.insts().get(bra)? {
+            Inst::Once { .. } => Runs::Once,
+            Inst::Group { .. } => Runs::Frames,
+            _ => Runs::InPlace,
+        };
         let branches = self.branches(bra, ket)?;
         let choice = self.has_choice(bra + 1, ket);
         if zero {
             self.count();
         }
         let back = if kind == OP_KET && !zero {
-            self.plain(&branches, counts_all, cap, choice, fail)?
+            self.plain(&branches, runs, cap, choice, fail)?
         } else if kind == OP_KET {
-            self.optional(&branches, counts_all, cap, fail)?
+            self.optional(&branches, runs, cap, fail)?
         } else if kind == OP_KETRMAX {
             let captures = self.has_capture(bra + 1, ket + 1);
-            self.repeated(
-                &branches, counts_all, cap, pops, choice, captures, zero, fail,
-            )?
+            self.repeated(&branches, runs, cap, pops, choice, captures, zero, fail)?
         } else {
             // Lazy groups stay on the interpreter.
             return None;
@@ -2164,10 +2220,15 @@ impl<'p> Tries<'p, '_> {
     fn body(
         &mut self,
         branches: &[(usize, usize)],
-        counts_all: bool,
+        runs: Runs,
         gstart: Variable,
         fail: Block,
     ) -> Option<Block> {
+        if runs == Runs::Once {
+            let (at, end) = (branches.first()?.0 - 1, branches.last()?.1);
+            return self.once(at, end, Once::Group, gstart, fail);
+        }
+        let counts_all = runs == Runs::Frames;
         if let [(from, to)] = *branches {
             if counts_all {
                 self.count();
@@ -2262,7 +2323,7 @@ impl<'p> Tries<'p, '_> {
     fn plain(
         &mut self,
         branches: &[(usize, usize)],
-        counts_all: bool,
+        runs: Runs,
         cap: u16,
         choice: bool,
         fail: Block,
@@ -2286,7 +2347,7 @@ impl<'p> Tries<'p, '_> {
             let e = self.get(self.eptr);
             self.set(gstart, e);
         }
-        let back = self.body(branches, counts_all, gstart, fail)?;
+        let back = self.body(branches, runs, gstart, fail)?;
         Some(self.capture(cap, gstart, back))
     }
 
@@ -2294,7 +2355,7 @@ impl<'p> Tries<'p, '_> {
     fn optional(
         &mut self,
         branches: &[(usize, usize)],
-        counts_all: bool,
+        runs: Runs,
         cap: u16,
         fail: Block,
     ) -> Option<Block> {
@@ -2308,7 +2369,7 @@ impl<'p> Tries<'p, '_> {
         let (none, after, back) = (self.block(), self.block(), self.block());
         let low = self.low;
         let sure = std::mem::replace(&mut self.sure, false);
-        let into = self.body(branches, counts_all, gstart, none)?;
+        let into = self.body(branches, runs, gstart, none)?;
         let into = self.capture(cap, gstart, into);
         self.sure = sure;
         self.mark(mark, 1);
@@ -2341,7 +2402,7 @@ impl<'p> Tries<'p, '_> {
     fn repeated(
         &mut self,
         branches: &[(usize, usize)],
-        counts_all: bool,
+        runs: Runs,
         cap: u16,
         pops: bool,
         choice: bool,
@@ -2392,7 +2453,7 @@ impl<'p> Tries<'p, '_> {
             let e = self.get(self.eptr);
             self.set(gstart, e);
         }
-        let into = self.body(branches, counts_all, gstart, iter_fail)?;
+        let into = self.body(branches, runs, gstart, iter_fail)?;
         let into = self.capture(cap, gstart, into);
         let words = self.low - low + 1 + usize::from(save);
         let e = self.get(self.eptr);

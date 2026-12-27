@@ -144,7 +144,7 @@ NATIVE_QUANTIFIERS = [
 ]
 # A possessive or lazy group has no native code.
 NATIVE_GROUP_QUANTIFIERS = [q for q in NATIVE_QUANTIFIERS if len(q) < 2 or q[-1] not in "+?"]
-NATIVE_GROUPS = ["(", "(", "(?:", "(?:", "(?|", "(?i:", "(?s:", "(?m:", "(?<n>"]
+NATIVE_GROUPS = ["(", "(", "(?:", "(?:", "(?|", "(?i:", "(?s:", "(?m:", "(?<n>", "(?>", "(?>"]
 # Most patterns have no native code with the conventions that have a CRLF.
 NATIVE_STARTS = ["(*CR)", "(*LF)", "(*NUL)"] * 4 + ["(*CRLF)", "(*ANYCRLF)", "(*ANY)"]
 

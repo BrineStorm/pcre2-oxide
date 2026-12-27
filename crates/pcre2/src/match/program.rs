@@ -198,6 +198,12 @@ pub enum Inst {
         /// The `Alt` of the next branch, or `NONE`.
         next: u32,
     },
+    /// `OP_ONCE`, an atomic group. It makes a frame of a group for each
+    /// branch, and nothing goes back into it after its end.
+    Once {
+        /// The `Alt` of the next branch, or `NONE`.
+        next: u32,
+    },
     /// The start of a branch after the first, where the branch before it
     /// goes on to the end of the group.
     Alt {
@@ -382,7 +388,10 @@ impl Program {
             })
         };
         let after_group = |pos: usize| {
-            if !matches!(reader::op(code, pos), OP_BRA | OP_CBRA | OP_SBRA | OP_SCBRA) {
+            if !matches!(
+                reader::op(code, pos),
+                OP_BRA | OP_CBRA | OP_SBRA | OP_SCBRA | OP_ONCE
+            ) {
                 return None;
             }
             target(reader::group_end(code, pos)? + 1 + U::LINK_SIZE)
@@ -510,7 +519,7 @@ impl Program {
                     let link = reader::link(code, p + 1);
                     let bra = p.checked_sub(link).filter(|_| link != 0)?;
                     let bra_op = reader::op(code, bra);
-                    if !matches!(bra_op, OP_BRA | OP_CBRA | OP_SBRA | OP_SCBRA)
+                    if !matches!(bra_op, OP_BRA | OP_CBRA | OP_SBRA | OP_SCBRA | OP_ONCE)
                         || reader::group_end(code, bra)? != p
                         || (bra == 0 && op != OP_KET)
                     {
@@ -534,6 +543,7 @@ impl Program {
                 OP_BRA if p == 0 => Inst::OuterBra { next: next_alt(p)? },
                 OP_BRA => Inst::Bra { next: next_alt(p)? },
                 OP_CBRA | OP_SBRA | OP_SCBRA => Inst::Group { next: next_alt(p)? },
+                OP_ONCE => Inst::Once { next: next_alt(p)? },
                 OP_BRAZERO => Inst::BraZero {
                     after: after_group(p + 1)?,
                 },
@@ -570,7 +580,10 @@ impl Program {
                 Inst::Look { .. } => look = Some(0),
                 Inst::Behind(count) => look = look.max(Some(*count)),
                 Inst::LookEnd => look = None,
-                Inst::OuterBra { .. } | Inst::Bra { .. } | Inst::Group { .. } => depth += 1,
+                Inst::OuterBra { .. }
+                | Inst::Bra { .. }
+                | Inst::Group { .. }
+                | Inst::Once { .. } => depth += 1,
                 Inst::Ket { .. } => depth -= 1,
                 Inst::SetStart if depth != 1 => return None,
                 _ => {}
@@ -716,7 +729,7 @@ fn length(code: &[u8], p: usize, utf: bool) -> Option<usize> {
                     _ => 0,
                 }
         }
-        OP_ALT | OP_KET | OP_KETRMAX | OP_KETRMIN | OP_BRA | OP_SBRA => 3,
+        OP_ALT | OP_KET | OP_KETRMAX | OP_KETRMIN | OP_BRA | OP_SBRA | OP_ONCE => 3,
         OP_CBRA | OP_SCBRA => 5,
         OP_REF => 3,
         // The cases of characters in UTF have other lengths.
@@ -963,7 +976,8 @@ mod tests {
             "(?<=\\ba)b",
             "(?<=a|b\\b)b",
             "(?<=a{1,2})b",
-            "(?>a)",
+            "(?>a\\Kb)",
+            "(?>(?=a(?=b)))",
             "(?:x|(?=d)){0}[abc]",
             "((?=c)|(?=d)){0}",
             "a(*THEN)b",

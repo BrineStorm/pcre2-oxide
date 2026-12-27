@@ -29,7 +29,7 @@ generator does not cover keeps matching through the interpreter, and both functi
 `JitError::Unsupported` for it. The most common ones have one of the following.
 
 - A repeated `\R`, repeated back references, caseless ones in UTF, and those to a name of several groups.
-- Recursion, and lazy, possessive or atomic groups.
+- Recursion, and lazy or possessive groups.
 - Lookbehinds of varying length, and lookarounds inside others.
 - Patterns of more than about 80 items.
 - The options `FIRSTLINE`, `NO_START_OPTIMIZE` and `MATCH_UNSET_BACKREF`.

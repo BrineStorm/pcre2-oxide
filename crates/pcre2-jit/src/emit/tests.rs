@@ -1210,7 +1210,7 @@ fn random_patterns_match_as_in_the_interpreter() {
                 pattern.push_str(r"\K");
             }
             let atom = if depth > 0 && rng.next().is_multiple_of(3) {
-                let open = *rng.pick(&["(", "(?:"]);
+                let open = *rng.pick(&["(", "(?:", "(?>"]);
                 let mut group = format!("{open}{}", sequence(rng, depth - 1));
                 if rng.next().is_multiple_of(3) {
                     group.push('|');
@@ -1716,8 +1716,57 @@ const LOOKS: &[&str] = &[
     r"((?=(a|b))\w)?((?!(c))\w)*2",
 ];
 
+/// Atomic groups, alone, repeated and next to other parts.
+const ATOMIC: &[&str] = &[
+    r"(?>a+)b",
+    r"(?>a+)ab",
+    r"(?>a|ab)c",
+    r"(?>ab|a)b",
+    r"(?>)a",
+    r"(?>a*)",
+    r"(?>\w+)\d",
+    r"(?>\w+?)\d",
+    r"(?>(a)|(b))\w?c",
+    r"(?>(a+)|(b))b(\d)?",
+    r"\w*(?>(a)|(b))\w?c",
+    r"\w*?(?>(a)|(b)|(\d))\w?\d",
+    r"(?>(?:a|b)*)b",
+    r"(?>(?:(a)|b)+(\d)?)\s",
+    r"(?:(?>(?:(a)|(b))+)\w?)+\d",
+    r"(?>a)*b",
+    r"(?>a|ab)*c",
+    r"(?>a*)*b",
+    r"(?>a*)+\d",
+    r"(?>a+)?b",
+    r"(?>(a)|b)?\w",
+    r"x(?>a){0}b|a",
+    r"(?>(a)|(b))+c",
+    r"(?>(a)|(b)|)+\d",
+    r"(?>(?:(a)|(b))+\d?)*c?",
+    r"(?:(?>(a)|(b))\w)+c",
+    r"(?:(?>(a)|(b))+\w)+2",
+    r"(?:(?>(a)|(b))?\w)+c",
+    r"(?:(?>(a)|(b))*\w)+(?!\w)",
+    r"(?>(?>(a)|b)+(c))|\w",
+    r"(?>(?>(?>(a)(b)?)(b)?)(c)?)+\d",
+    r"(?:(?>(?>(?>()())())())\w)+1",
+    r"(?>(?=(\w+))a)+b",
+    r"(?>(?!(a)c)\w)+c",
+    r"(?=(?>(a)|(b))\w)\w+c",
+    r"(?!(?>(a)|b)+c)\w",
+    r"(?!(?>a+)b)\w",
+    r"(?<=(?>a|(b)))\w",
+    r"(?<!(?>(a)|b))\w",
+    r"(?|(?>(a))a|(?>(b))b)+c",
+    r"(a|b)?+\w",
+    r"(?:(a)|b){1,3}+\w",
+    r"\K(?>a)b",
+    r"^(?>a+|b)*$",
+    r"\b(?>\w+)\b",
+];
+
 #[test]
-fn assertions_match_as_in_the_interpreter() {
+fn groups_without_a_way_back_match_as_in_the_interpreter() {
     use pcre2_oxide::raw::{PCRE2_UCP, PCRE2_UTF};
     let long = [
         &b"x".repeat(70)[..],
@@ -1737,7 +1786,7 @@ fn assertions_match_as_in_the_interpreter() {
         &long,
     ];
     let mc = MatchContext::new();
-    for pattern in LOOKS {
+    for pattern in LOOKS.iter().chain(ATOMIC) {
         for options in [0, PCRE2_UTF, PCRE2_UTF | PCRE2_UCP] {
             let code = code(pattern.as_bytes(), options, 2);
             ran(pattern, || {
@@ -1753,8 +1802,8 @@ fn assertions_match_as_in_the_interpreter() {
 }
 
 #[test]
-fn assertions_stop_at_the_limits_of_the_interpreter() {
-    for pattern in LOOKS {
+fn groups_without_a_way_back_stop_at_the_limits_of_the_interpreter() {
+    for pattern in LOOKS.iter().chain(ATOMIC) {
         let code = code(pattern.as_bytes(), 0, 2);
         for limit in 0..30 {
             let mut mc = MatchContext::new();
