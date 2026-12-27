@@ -223,7 +223,7 @@ pub enum Inst {
         /// Whether the group made a frame of a group, which the end pops.
         pops: bool,
     },
-    /// `OP_BRAZERO`, before a group.
+    /// `OP_BRAZERO` or `OP_BRAPOSZERO`, before a group.
     BraZero {
         /// The instruction after the group.
         after: u32,
@@ -388,10 +388,9 @@ impl Program {
             })
         };
         let after_group = |pos: usize| {
-            if !matches!(
-                reader::op(code, pos),
-                OP_BRA | OP_CBRA | OP_SBRA | OP_SCBRA | OP_ONCE
-            ) {
+            let op = reader::op(code, pos);
+            if !matches!(op, OP_BRA | OP_CBRA | OP_SBRA | OP_SCBRA | OP_ONCE) && !is_possessive(op)
+            {
                 return None;
             }
             target(reader::group_end(code, pos)? + 1 + U::LINK_SIZE)
@@ -515,18 +514,19 @@ impl Program {
                     ket: target(reader::group_end(code, p)?)?,
                     next: next_alt(p)?,
                 },
-                OP_KET | OP_KETRMAX | OP_KETRMIN => {
+                OP_KET | OP_KETRMAX | OP_KETRMIN | OP_KETRPOS => {
                     let link = reader::link(code, p + 1);
                     let bra = p.checked_sub(link).filter(|_| link != 0)?;
                     let bra_op = reader::op(code, bra);
-                    if !matches!(bra_op, OP_BRA | OP_CBRA | OP_SBRA | OP_SCBRA | OP_ONCE)
-                        || reader::group_end(code, bra)? != p
-                        || (bra == 0 && op != OP_KET)
-                    {
+                    let fits = match op {
+                        OP_KETRPOS => is_possessive(bra_op),
+                        _ => matches!(bra_op, OP_BRA | OP_CBRA | OP_SBRA | OP_SCBRA | OP_ONCE),
+                    };
+                    if !fits || reader::group_end(code, bra)? != p || (bra == 0 && op != OP_KET) {
                         return None;
                     }
                     let mut cap = 0;
-                    if matches!(bra_op, OP_CBRA | OP_SCBRA) {
+                    if matches!(bra_op, OP_CBRA | OP_SCBRA | OP_CBRAPOS | OP_SCBRAPOS) {
                         let number = reader::imm2(code, bra + 1 + U::LINK_SIZE);
                         if number == 0 || number > u32::from(re.top_bracket) {
                             return None;
@@ -542,9 +542,15 @@ impl Program {
                 }
                 OP_BRA if p == 0 => Inst::OuterBra { next: next_alt(p)? },
                 OP_BRA => Inst::Bra { next: next_alt(p)? },
-                OP_CBRA | OP_SBRA | OP_SCBRA => Inst::Group { next: next_alt(p)? },
+                OP_CBRA | OP_SBRA | OP_SCBRA | OP_BRAPOS | OP_CBRAPOS | OP_SBRAPOS
+                | OP_SCBRAPOS => Inst::Group { next: next_alt(p)? },
                 OP_ONCE => Inst::Once { next: next_alt(p)? },
-                OP_BRAZERO => Inst::BraZero {
+                OP_BRAZERO | OP_BRAPOSZERO | OP_BRAMINZERO
+                    if (op == OP_BRAPOSZERO) != is_possessive(reader::op(code, p + 1)) =>
+                {
+                    return None
+                }
+                OP_BRAZERO | OP_BRAPOSZERO => Inst::BraZero {
                     after: after_group(p + 1)?,
                 },
                 OP_BRAMINZERO => Inst::BraMinZero {
@@ -709,7 +715,7 @@ fn length(code: &[u8], p: usize, utf: bool) -> Option<usize> {
     Some(match op {
         OP_END | OP_SOD | OP_SOM | OP_NOT_WORD_BOUNDARY | OP_WORD_BOUNDARY | OP_EODN | OP_EOD
         | OP_DOLL | OP_DOLLM | OP_CIRC | OP_CIRCM | OP_BRAZERO | OP_BRAMINZERO | OP_SKIPZERO
-        | OP_SET_SOM => 1,
+        | OP_BRAPOSZERO | OP_SET_SOM => 1,
         OP_NOT_DIGIT..=OP_ANYBYTE | OP_ANYNL => 1,
         OP_CHAR..=OP_NOTI => 2,
         OP_STAR..=OP_NOTPOSUPTOI => {
@@ -729,14 +735,20 @@ fn length(code: &[u8], p: usize, utf: bool) -> Option<usize> {
                     _ => 0,
                 }
         }
-        OP_ALT | OP_KET | OP_KETRMAX | OP_KETRMIN | OP_BRA | OP_SBRA | OP_ONCE => 3,
-        OP_CBRA | OP_SCBRA => 5,
+        OP_ALT | OP_KET | OP_KETRMAX | OP_KETRMIN | OP_KETRPOS | OP_BRA | OP_SBRA | OP_ONCE
+        | OP_BRAPOS | OP_SBRAPOS => 3,
+        OP_CBRA | OP_SCBRA | OP_CBRAPOS | OP_SCBRAPOS => 5,
         OP_REF => 3,
         // The cases of characters in UTF have other lengths.
         OP_REFI if !utf => 4,
         OP_ASSERT | OP_ASSERT_NOT | OP_ASSERTBACK | OP_ASSERTBACK_NOT | OP_REVERSE => 3,
         _ => return None,
     })
+}
+
+/// Whether an opcode starts a possessive group without an upper limit.
+fn is_possessive(op: u8) -> bool {
+    matches!(op, OP_BRAPOS | OP_CBRAPOS | OP_SBRAPOS | OP_SCBRAPOS)
 }
 
 /// Whether an opcode starts an assertion that a program can have.
@@ -977,6 +989,8 @@ mod tests {
             "(?<=a|b\\b)b",
             "(?<=a{1,2})b",
             "(?>a\\Kb)",
+            "(?:a\\Kb)*+",
+            "(?:a\\Kb)++",
             "(?>(?=a(?=b)))",
             "(?:x|(?=d)){0}[abc]",
             "((?=c)|(?=d)){0}",

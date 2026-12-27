@@ -865,6 +865,11 @@ fn long_subjects_grow_the_buffer_as_in_the_interpreter() {
         "(a|b)*y",
         "(?:a.?b)*x",
         "(?:a.{0,3}b)*x",
+        "(?>(a)|(b))+x",
+        "(?>(?:(a)|b)+)x",
+        "(?:(a)|(b))*+x",
+        "(?:(?:(a)|b){3}+)*+x",
+        "((a)(b))++y",
     ] {
         let code = code(pattern.as_bytes(), 0, 2);
         for heap in [0, 1, 2, 5, 20, 100, 1000, u32::MAX] {
@@ -1291,7 +1296,7 @@ fn random_patterns_match_as_in_the_interpreter() {
             same(&code, &subject, offset, moptions, &mc, &what);
         }
     }
-    // Possessive and lazy groups stay on the interpreter.
+    // Lazy groups stay on the interpreter.
     assert!(jitted > 1200, "only {jitted} patterns have native code");
 }
 
@@ -1716,7 +1721,7 @@ const LOOKS: &[&str] = &[
     r"((?=(a|b))\w)?((?!(c))\w)*2",
 ];
 
-/// Atomic groups, alone, repeated and next to other parts.
+/// Atomic and possessive groups, alone, repeated and next to other parts.
 const ATOMIC: &[&str] = &[
     r"(?>a+)b",
     r"(?>a+)ab",
@@ -1763,6 +1768,37 @@ const ATOMIC: &[&str] = &[
     r"\K(?>a)b",
     r"^(?>a+|b)*$",
     r"\b(?>\w+)\b",
+    r"(?:ab|a)*+b",
+    r"(?:ab|a)++b",
+    r"(?:a|b|ab)*+c",
+    r"(a|b)*+c",
+    r"(a|b)++\w",
+    r"(?:a|(b))++\d",
+    r"(?:(a)|(b))*+c?",
+    r"(a*)*+b",
+    r"(a*)++b",
+    r"(?:a*|(b))++\d",
+    r"(a|b|)++c",
+    r"((a)|(b)\w)*+\w",
+    r"\w*?(?:(a)|(b))*+c",
+    r"(?:(?:(a)|(b))++\w?)+\d",
+    r"(?:(?:(a)|(b))*+\w)+c",
+    r"(?:(?:(a)|b)*+(c)?)*+\d",
+    r"(?:(?:(a)|(b))++\d?)++\s",
+    r"(?:(?:(a)|(b))+\d?)*+\s",
+    r"(?:(\w)(\w)?+\b\W)*+\w",
+    r"(?>(?:(a)|b)*+(\d)?)\s",
+    r"(?:(?>(a)|(b))\w?)*+c",
+    r"(?:(?=(\w))\w)*+\s",
+    r"(?:(?!(a)c)\w)++c?",
+    r"(?=(?:(a)|b)*+c)\w",
+    r"(?!(?:(a)|b)++c)\w",
+    r"(?<=(?:a|(b)))(?:a|b)*+",
+    r"(?|(a)|(b))*+\w",
+    r"(a)?(?:(a)|b)*+\2",
+    r"x(?:(?:a|b)*+){0}b|a",
+    r"\K(?:ab)*+c",
+    r"^(?:\w+\W)*+$",
 ];
 
 #[test]
@@ -1909,6 +1945,10 @@ fn native_code_stays_inside_a_stack_that_ends_near_its_need() {
         "(?:(?!(a)x|(b)y)[a-c])+x",
         "(?:(a)|(?=(b+))b|c)+x",
         r"(?:(a)|b|c\1)+x",
+        "(?:(?>(a)|(b)|(c)))+x",
+        "(?:(?>(?>(?>(a)|b)(b)?)(c)?))+x",
+        "(?:(?:(a)|(b))*+(?:(c)|(x)y)*+[abc]?)+x",
+        "(?:(?:(?:(a)|b)++(c)?)*+|(?:(a)|(b)|c)++)+x",
     ] {
         let code = code(pattern.as_bytes(), PCRE2_NO_AUTO_POSSESS, 2);
         let before = SHORT.get();

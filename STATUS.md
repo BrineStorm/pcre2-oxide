@@ -135,7 +135,7 @@ waits for a day of fuzzing without a new finding.
 
 The branch `next` has drafts for the version after it. There native code also matches
 all characters in UTF, back references, multiline anchors, `\R` without repeat, atomic
-groups, and lookarounds with groups and alternatives. Possessive groups come after that.
+and possessive groups, and lookarounds with groups and alternatives.
 
 Each change that the first run of `mutants.yml` lists as missed has a test or changes no
 result.
@@ -152,7 +152,7 @@ Native code for the common patterns of 8 bits, in the crate `pcre2-oxide-jit` on
 4. Done. Code for repeats of a character, a type or a class, lazy, greedy and possessive,
    with their backtracking points.
 5. Done. Code for groups, their branches and captures, repeated groups and `?` before a
-   group. Possessive and lazy groups stay on the interpreter.
+   group. Lazy groups stay on the interpreter.
 6. Done. The oracle test runs the 8-bit test files once more with native code for the
    patterns that have it, more than 2000 of them, and the outputs stay the same.
    `tests/PASSING.txt` records these runs under the names with `-jit`.

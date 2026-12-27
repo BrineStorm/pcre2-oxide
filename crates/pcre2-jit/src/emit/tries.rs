@@ -17,7 +17,7 @@ use cranelift_codegen::isa::{CallConv, OwnedTargetIsa};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use pcre2_oxide::raw::internal::{
     FirstUnits, Inst, Item, Program, RepMode, Wide, CTYPES_OFFSET, CTYPE_WORD, FCC_OFFSET,
-    LCC_OFFSET, NATIVE_MATCH, NATIVE_NOMATCH, NONE, OP_KET, OP_KETRMAX, UNLIMITED,
+    LCC_OFFSET, NATIVE_MATCH, NATIVE_NOMATCH, NONE, OP_KET, OP_KETRMAX, OP_KETRPOS, UNLIMITED,
 };
 
 use super::{Emitter, Entry, Newline};
@@ -163,11 +163,22 @@ pub(crate) fn function(
         }
     }
     let mut reserve = 6 * insts.len() + 8;
-    // Each atomic group saves the captures in it, also those of the atomic
-    // groups inside, and its place on the stack.
+    // Each atomic or possessive group saves the captures in it, also those
+    // of the ones inside, and its place on the stack.
     for (at, inst) in insts.iter().enumerate() {
-        if matches!(inst, Inst::Once { .. }) {
-            let inside = insts.get(at..*kets.get(at)?)?;
+        let ket = match inst {
+            Inst::Once { .. } | Inst::Group { .. } => *kets.get(at)?,
+            _ => continue,
+        };
+        let possessive = matches!(
+            insts.get(ket),
+            Some(Inst::Ket {
+                kind: OP_KETRPOS,
+                ..
+            })
+        );
+        if possessive || matches!(inst, Inst::Once { .. }) {
+            let inside = insts.get(at..=ket)?;
             let caps = inside.iter().filter(|inst| match **inst {
                 Inst::Ket { cap, .. } => cap != 0,
                 _ => false,
@@ -1045,32 +1056,7 @@ impl<'p> Tries<'p, '_> {
             true => Vec::new(),
             false => self.captures(at + 1, end),
         };
-        let olds: Vec<u16> = caps.iter().copied().filter(|&c| self.has_old(c)).collect();
-        for &cap in &olds {
-            let at = 16 * (i32::from(cap) - 1);
-            let old = [self.load(self.buf, at), self.load(self.buf, at + 8)];
-            self.push(&old);
-        }
-        let undo = if caps.is_empty() {
-            fail
-        } else {
-            let undo = self.block();
-            self.aside(undo, |tries| {
-                for &cap in caps.iter().rev() {
-                    let [s, e] = if olds.contains(&cap) {
-                        tries.pop::<2>()
-                    } else {
-                        let none = tries.em.int(-1);
-                        [none, none]
-                    };
-                    let at = 16 * (i32::from(cap) - 1);
-                    tries.store(s, tries.buf, at);
-                    tries.store(e, tries.buf, at + 8);
-                }
-                tries.jump(fail);
-            });
-            undo
-        };
+        let (olds, undo) = self.keep_captures(&caps, fail);
         let bad = match (negative, olds.is_empty()) {
             (true, _) => self.block(),
             (false, true) => fail,
@@ -1087,9 +1073,15 @@ impl<'p> Tries<'p, '_> {
         self.nested = nested;
         self.sure = sure;
         let keeps = !negative
-            && self.insts()[at + 1..end]
-                .iter()
-                .any(|inst| matches!(*inst, Inst::Ket { kind, .. } if kind != OP_KET));
+            && self.insts()[at + 1..end].iter().any(|inst| {
+                matches!(
+                    inst,
+                    Inst::Ket {
+                        kind: OP_KETRMAX,
+                        ..
+                    }
+                )
+            });
         if back != bad && !keeps {
             self.set(self.sp, sp);
         }
@@ -1131,6 +1123,36 @@ impl<'p> Tries<'p, '_> {
             tries.jump(undo);
         });
         Some(back)
+    }
+
+    /// Saves the captures `caps` that can have a value. Returns these and
+    /// the block that takes all of `caps` back and goes on at `fail`.
+    fn keep_captures(&mut self, caps: &[u16], fail: Block) -> (Vec<u16>, Block) {
+        let olds: Vec<u16> = caps.iter().copied().filter(|&c| self.has_old(c)).collect();
+        for &cap in &olds {
+            let at = 16 * (i32::from(cap) - 1);
+            let old = [self.load(self.buf, at), self.load(self.buf, at + 8)];
+            self.push(&old);
+        }
+        if caps.is_empty() {
+            return (olds, fail);
+        }
+        let undo = self.block();
+        self.aside(undo, |tries| {
+            for &cap in caps.iter().rev() {
+                let [s, e] = if olds.contains(&cap) {
+                    tries.pop::<2>()
+                } else {
+                    let none = tries.em.int(-1);
+                    [none, none]
+                };
+                let at = 16 * (i32::from(cap) - 1);
+                tries.store(s, tries.buf, at);
+                tries.store(e, tries.buf, at + 8);
+            }
+            tries.jump(fail);
+        });
+        (olds, undo)
     }
 
     /// Counts the text from `p` as looked at.
@@ -2199,7 +2221,8 @@ impl<'p> Tries<'p, '_> {
         };
         let branches = self.branches(bra, ket)?;
         let choice = self.has_choice(bra + 1, ket);
-        if zero {
+        // A possessive group with no iteration takes no frame.
+        if zero && kind != OP_KETRPOS {
             self.count();
         }
         let back = if kind == OP_KET && !zero {
@@ -2209,6 +2232,9 @@ impl<'p> Tries<'p, '_> {
         } else if kind == OP_KETRMAX {
             let captures = self.has_capture(bra + 1, ket + 1);
             self.repeated(&branches, runs, cap, pops, choice, captures, zero, fail)?
+        } else if kind == OP_KETRPOS {
+            let caps = self.captures(bra + 1, ket + 1);
+            self.possessive(&branches, cap, &caps, zero, fail)?
         } else {
             // Lazy groups stay on the interpreter.
             return None;
@@ -2529,6 +2555,66 @@ impl<'p> Tries<'p, '_> {
             self.live = live;
         }
         Some(back)
+    }
+
+    /// A bracket with a possessive repeat without an upper limit. Nothing
+    /// goes back into an iteration after its end, and its frames are gone.
+    fn possessive(
+        &mut self,
+        branches: &[(usize, usize)],
+        cap: u16,
+        caps: &[u16],
+        zero: bool,
+        fail: Block,
+    ) -> Option<Block> {
+        let (gstart, any) = (self.var(), self.var());
+        let (_, undo) = self.keep_captures(caps, fail);
+        let (live, low) = (self.live, self.low);
+        let sp = self.get(self.sp);
+        if !zero {
+            let none = self.em.int(0);
+            self.set(any, none);
+        }
+        let (iter, iter_fail, after) = (self.block(), self.block(), self.block());
+        self.jump(iter);
+
+        self.at(iter);
+        let nested = std::mem::replace(&mut self.nested, false);
+        let again = std::mem::replace(&mut self.again, true);
+        let sure = std::mem::replace(&mut self.sure, false);
+        let s = self.get(self.eptr);
+        self.set(gstart, s);
+        let into = self.body(branches, Runs::Frames, gstart, iter_fail)?;
+        self.capture(cap, gstart, into);
+        self.nested = nested;
+        self.again = again;
+        self.sure = sure;
+        self.set(self.sp, sp);
+        if !zero {
+            let one = self.em.int(1);
+            self.set(any, one);
+        }
+        // An empty iteration is the last one.
+        let (s, e) = (self.get(gstart), self.get(self.eptr));
+        let is = self.cmp(IntCC::Equal, e, s);
+        self.br(is, after, iter);
+
+        self.at(iter_fail);
+        // A negative assertion looked at this text.
+        if self.apart {
+            self.note_last(false);
+        }
+        let s = self.get(gstart);
+        self.set(self.eptr, s);
+        if zero {
+            self.jump(after);
+        } else {
+            let any = self.get(any);
+            self.br(any, after, undo);
+        }
+        self.at(after);
+        (self.live, self.low) = (live, low);
+        Some(undo)
     }
 
     /// The repeats that branches begin with, when a failed try rules out
