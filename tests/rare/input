@@ -115,11 +115,6 @@
     aa\=ovector=2
     aa\=ovector=0,null_context
 
-/\X\X/utf
-    \x{1f1e6}\x{1f1e7}\x{1f1e8}\x{1f1e9}\x{1f1ea}\=offset=8
-    \x{1f1e6}\x{1f1e7}\x{1f1e8}\x{1f1e9}\x{1f1ea}\=offset=4
-    \x{1f1e6}\x{1f1e7}\x{1f1e8}\x{1f1e9}\x{1f1ea}\=offset=2
-
 /[^a]+\R{2}\X{2,3}+\N{2,}?$/B
     xyz\r\n\nabcdef
     xyz\r\=ph

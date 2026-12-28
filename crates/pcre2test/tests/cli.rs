@@ -177,6 +177,25 @@ fn rare_paths_give_the_answers_of_the_original() {
     }
 }
 
+/// Flags are pairs of regional indicators, counted from the start of the
+/// subject in each width.
+#[test]
+fn flags_keep_their_pairs_at_a_start_offset() {
+    let subject = r"    \x{1f1e6}\x{1f1e7}\x{1f1e8}\x{1f1e9}\x{1f1ea}\=offset=";
+    let from_second = r" 0: \x{1f1e7}\x{1f1e8}\x{1f1e9}";
+    let from_third = r" 0: \x{1f1e8}\x{1f1e9}\x{1f1ea}";
+    for (width, offsets) in [("-8", [4, 8, 16]), ("-16", [2, 4, 8]), ("-32", [1, 2, 4])] {
+        let lines = offsets.map(|offset| format!("{subject}{offset}\n"));
+        let input = format!("/\\X\\X/utf\n{}", lines.concat());
+        let got = output_of(&["-q", width], input.as_bytes());
+        let got = String::from_utf8_lossy(&got).replace("\r\n", "\n");
+        let [second, third, last] = &lines;
+        let wanted =
+            format!("/\\X\\X/utf\n{second}{from_second}\n{third}{from_third}\n{last}No match\n");
+        assert_eq!(got, wanted, "{width}");
+    }
+}
+
 #[test]
 fn echo_writes_the_arguments_after_it() {
     assert_eq!(
