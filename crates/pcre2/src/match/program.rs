@@ -274,6 +274,20 @@ pub enum Inst {
         /// Whether the case does not matter, by the character tables.
         caseless: bool,
     },
+    /// A repeated reference. One to an empty capture goes on at once, and
+    /// so does one to a capture without a value when the least count is 0.
+    RefRep {
+        /// The number of the capture.
+        cap: u16,
+        /// Whether the case does not matter, by the character tables.
+        caseless: bool,
+        /// How the repeat backtracks.
+        mode: RepMode,
+        /// The least count.
+        min: u32,
+        /// The most count, `UNLIMITED` for no maximum.
+        max: u32,
+    },
 }
 
 /// The code units that can start a match, as the optimizations of the
@@ -446,18 +460,23 @@ impl Program {
                 }
                 OP_REF | OP_REFI => {
                     let number = reader::imm2(code, p + 1);
-                    let after = p + if op == OP_REF { 3 } else { 4 };
-                    let repeated = (OP_CRSTAR..=OP_CRPOSRANGE).contains(&reader::op(code, after));
-                    if repeated
-                        || number == 0
+                    if number == 0
                         || number > u32::from(re.top_bracket)
                         || re.overall_options & PCRE2_MATCH_UNSET_BACKREF != 0
                     {
                         return None;
                     }
-                    Inst::Ref {
-                        cap: u16::try_from(number).ok()?,
-                        caseless: op == OP_REFI,
+                    let (cap, caseless) = (u16::try_from(number).ok()?, op == OP_REFI);
+                    match class_repeat(code, p + if caseless { 4 } else { 3 }) {
+                        Some((_, min, max)) if min > max => return None,
+                        Some((typ, min, max)) => Inst::RefRep {
+                            cap,
+                            caseless,
+                            mode: rep_mode(typ, RepMode::Max),
+                            min,
+                            max,
+                        },
+                        None => Inst::Ref { cap, caseless },
                     }
                 }
                 OP_REVERSE => Inst::Behind(reader::imm2(code, p + 1)),
@@ -513,22 +532,9 @@ impl Program {
                             (vec![map], Wide::None, None)
                         }
                     })?;
-                    let cr = reader::op(code, at);
-                    match cr {
-                        OP_CRSTAR..=OP_CRPOSRANGE => {
-                            let i = usize::from(cr - OP_CRSTAR);
-                            let (mut min, mut max) = (REP_MIN[i], REP_MAX[i]);
-                            if matches!(cr, OP_CRRANGE | OP_CRMINRANGE | OP_CRPOSRANGE) {
-                                min = reader::imm2(code, at + 1);
-                                max = reader::imm2(code, at + 3);
-                                // A maximum of 0 is no maximum, pcre2_match.c, OP_CRRANGE.
-                                if max == 0 {
-                                    max = UNLIMITED;
-                                }
-                            }
-                            repeat(item, REP_TYP[i], min, max, RepMode::MaxClass)?
-                        }
-                        _ => Inst::One(item),
+                    match class_repeat(code, at) {
+                        Some((typ, min, max)) => repeat(item, typ, min, max, RepMode::MaxClass)?,
+                        None => Inst::One(item),
                     }
                 }
                 OP_ALT => Inst::Alt {
@@ -598,9 +604,8 @@ impl Program {
         for inst in &prog.insts {
             match (look, inst) {
                 (Some(_), Inst::Look { .. } | Inst::SetStart) => return None,
-                (Some(1..), Inst::WordBoundary(_) | Inst::Ref { .. }) | (None, Inst::Behind(_)) => {
-                    return None
-                }
+                (Some(1..), Inst::WordBoundary(_) | Inst::Ref { .. } | Inst::RefRep { .. })
+                | (None, Inst::Behind(_)) => return None,
                 _ => {}
             }
             match inst {
@@ -749,19 +754,14 @@ fn length(code: &[u8], p: usize, utf: bool) -> Option<usize> {
         OP_XCLASS | OP_ECLASS if !utf => return None,
         OP_CLASS | OP_NCLASS | OP_XCLASS | OP_ECLASS => {
             let length = class_length(code, p);
-            length
-                + match reader::op(code, p + length) {
-                    OP_CRRANGE | OP_CRMINRANGE | OP_CRPOSRANGE => 5,
-                    OP_CRSTAR..=OP_CRPOSRANGE => 1,
-                    _ => 0,
-                }
+            length + class_repeat_length(code, p + length)
         }
         OP_ALT | OP_KET | OP_KETRMAX | OP_KETRMIN | OP_KETRPOS | OP_BRA | OP_SBRA | OP_ONCE
         | OP_BRAPOS | OP_SBRAPOS => 3,
         OP_CBRA | OP_SCBRA | OP_CBRAPOS | OP_SCBRAPOS => 5,
-        OP_REF => 3,
+        OP_REF => 3 + class_repeat_length(code, p + 3),
         // The cases of characters in UTF have other lengths.
-        OP_REFI if !utf => 4,
+        OP_REFI if !utf => 4 + class_repeat_length(code, p + 4),
         OP_ASSERT | OP_ASSERT_NOT | OP_ASSERTBACK | OP_ASSERTBACK_NOT | OP_REVERSE => 3,
         _ => return None,
     })
@@ -792,6 +792,35 @@ fn class_length(code: &[u8], p: usize) -> usize {
         OP_CLASS | OP_NCLASS => 33,
         _ => reader::link(code, p + 1),
     }
+}
+
+/// The length of the repeat that may follow a class or a reference.
+fn class_repeat_length(code: &[u8], p: usize) -> usize {
+    match reader::op(code, p) {
+        OP_CRRANGE | OP_CRMINRANGE | OP_CRPOSRANGE => 5,
+        OP_CRSTAR..=OP_CRPOSRANGE => 1,
+        _ => 0,
+    }
+}
+
+/// The type and the counts of the repeat that may follow a class or a
+/// reference.
+fn class_repeat(code: &[u8], p: usize) -> Option<(u8, u32, u32)> {
+    let op = reader::op(code, p);
+    let i = match op {
+        OP_CRSTAR..=OP_CRPOSRANGE => usize::from(op - OP_CRSTAR),
+        _ => return None,
+    };
+    let (mut min, mut max) = (REP_MIN[i], REP_MAX[i]);
+    if matches!(op, OP_CRRANGE | OP_CRMINRANGE | OP_CRPOSRANGE) {
+        min = reader::imm2(code, p + 1);
+        max = reader::imm2(code, p + 3);
+        // A maximum of 0 is no maximum, pcre2_match.c, OP_CRRANGE.
+        if max == 0 {
+            max = UNLIMITED;
+        }
+    }
+    Some((REP_TYP[i], min, max))
 }
 
 /// Whether an opcode is a type that the tables do not define, which a
@@ -1027,9 +1056,36 @@ mod tests {
     }
 
     #[test]
+    fn repeats_of_references_keep_their_counts_and_modes() {
+        for (repeat, mode, min, max) in [
+            ("*", RepMode::Max, 0, UNLIMITED),
+            ("+?", RepMode::Min, 1, UNLIMITED),
+            ("?+", RepMode::Possessive, 0, 1),
+            ("{3}", RepMode::Max, 3, 3),
+            ("{2,}", RepMode::Max, 2, UNLIMITED),
+            ("{2,5}?", RepMode::Min, 2, 5),
+            ("{2,5}+", RepMode::Possessive, 2, 5),
+        ] {
+            let pattern = format!("(a)\\1{repeat}b");
+            for (options, caseless) in [(0, false), (PCRE2_CASELESS, true), (PCRE2_UTF, false)] {
+                let built = program(&pattern, options).unwrap();
+                let rep = Inst::RefRep {
+                    cap: 1,
+                    caseless,
+                    mode,
+                    min,
+                    max,
+                };
+                assert_eq!(built.insts()[4], rep, "{pattern}");
+                assert!(matches!(built.insts()[5], Inst::One(_)), "{pattern}");
+            }
+        }
+    }
+
+    #[test]
     fn other_opcodes_and_options_leave_no_program() {
         for pattern in [
-            "(a)\\1+",
+            "(?<=(a)\\1{2})b",
             "(?<=(a)\\1)b",
             "(a\\Kb)",
             "(?:a|\\Kb)c",
@@ -1058,11 +1114,13 @@ mod tests {
             "\\X",
             "(*ANY)a",
             "(?i)(a)\\1",
+            "(?i)(a)\\1+",
         ] {
             assert!(program(pattern, PCRE2_UTF).is_none(), "{pattern}");
         }
         assert!(program("a", PCRE2_UCP).is_none());
         assert!(program("(a)\\1", PCRE2_MATCH_UNSET_BACKREF).is_none());
+        assert!(program("(a)\\1+", PCRE2_MATCH_UNSET_BACKREF).is_none());
         assert!(program("^a$", PCRE2_MULTILINE).is_some());
         for (pattern, unicode) in [("\\R", true), ("(*BSR_ANYCRLF)\\R", false)] {
             let built = program(pattern, 0).unwrap();

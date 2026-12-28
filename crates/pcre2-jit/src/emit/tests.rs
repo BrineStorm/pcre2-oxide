@@ -1234,7 +1234,7 @@ fn random_patterns_match_as_in_the_interpreter() {
     use pcre2_oxide::raw::{PCRE2_ALT_CIRCUMFLEX, PCRE2_MULTILINE};
     const ATOMS: &[&str] = &[
         "a", "b", "(?i)a", "[ab]", "[^a]", ".", r"\d", r"\w", r"\s", r"\W", r"\b", r"\B", "^", "$",
-        r"\A", r"\z", r"\Z", r"\G", "\n", "\r", r"\R",
+        r"\A", r"\z", r"\Z", r"\G", "\n", "\r", r"\R", r"\1",
     ];
     const LOOKS: &[&str] = &[
         "(?=a)",
@@ -1303,7 +1303,11 @@ fn random_patterns_match_as_in_the_interpreter() {
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     let mut jitted = 0;
     for _ in 0..3000 {
-        let pattern = sequence(&mut rng, 2);
+        let mut pattern = sequence(&mut rng, 2);
+        // The reference needs a group.
+        if pattern.contains(r"\1") && compile(pattern.as_bytes(), 0, None).is_err() {
+            pattern = format!("([ab]+){pattern}");
+        }
         // Only a pattern with a CR or an LF has native code with a newline
         // that may be a CRLF.
         let newline = if pattern.contains(['\r', '\n']) {
@@ -2202,6 +2206,50 @@ const REFERENCES: &[&str] = &[
     r"(?:(?:(a)|b)*?\1)+c",
     r"(?:(\w)|\1b)*+-",
     r"(?>(a|ab)(?:\1|))+?c",
+    r"(\w)\1*",
+    r"(\w)\1+b",
+    r"(\w)\1?b",
+    r"(\w)\1{2}",
+    r"(\w)\1{3,}",
+    r"(a|b)\1{1,2}\w",
+    r"(\w)\1*?b",
+    r"(\w)\1+?-",
+    r"(\w)\1??\w\b",
+    r"(\w)\1{1,2}?b",
+    r"(\w)\1*+\w",
+    r"(\w)\1{0,2}+\w",
+    r"(\w+)\1+",
+    r"(\w+?)\1{2,}?\b",
+    r"(a*)\1*b",
+    r"(a*)\1+?b",
+    r"(a*)\1{2}b",
+    r"(a*)\1{1,2}?b",
+    r"(a)?\1*b",
+    r"(a)?\1+b",
+    r"(a)?\1*?b",
+    r"(a)?\1{0,2}?b",
+    r"(a)?\1?+b",
+    r"\1*(a)",
+    r"(?:(\w)\1*)+-",
+    r"(?:(\w)\1+)+b",
+    r"(?:(\w)\1*?)+-",
+    r"(?:(a*)\1{0,2}?b)+c",
+    r"(?:(a)?\1*b)+c",
+    r"(?:\1*(a|b))+c",
+    r"(?:\1{0,2}?(a|b))+?c",
+    r"(?:(\w)\1*)*?-",
+    r"(?:(\w)\1?)*+-",
+    r"(?>(\w)\1*)+c",
+    r"(?>(\w+)\1*)\w",
+    r"(?=(\w)\1*)\w+:",
+    r"(?!(\w)\1+)\w+",
+    r"(?!(\w)\1*?c)\w+",
+    r"(\w)(?!\1{2})\w",
+    r"(\w)(?=\1*b)\w+",
+    r"(.{9})\1+",
+    r"(?|(a)|(b))\1+c",
+    r"(\w)(\w)(?:\2|\1)*\1+",
+    r"(?:(a)|b|\1+)+c",
 ];
 
 #[test]

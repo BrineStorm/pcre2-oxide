@@ -264,6 +264,9 @@ def random_native_pattern(rng, depth=0, atoms=NATIVE_ATOMS):
                          + rng.choice(NATIVE_QUANTIFIERS))
         elif rng.random() < 0.12:
             parts.append(rng.choice(NATIVE_LONE_ATOMS))
+        elif rng.random() < 0.06:
+            parts.append(rng.choice(["(\\w)", "([ab]+)", "(a*)", "(a)?"]) + "\\1"
+                         + rng.choice(NATIVE_QUANTIFIERS))
         else:
             parts.append(rng.choice(atoms) + rng.choice(NATIVE_QUANTIFIERS))
     return "".join(parts)

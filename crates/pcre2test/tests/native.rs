@@ -60,7 +60,9 @@ fn check_links(prog: &Program) -> Result<(), String> {
                 item: Item::Class(c),
                 ..
             } => usize::from(c) < prog.classes().len(),
-            Inst::Rep { min, max, .. } | Inst::NewlineRep { min, max, .. } => min <= max,
+            Inst::Rep { min, max, .. }
+            | Inst::NewlineRep { min, max, .. }
+            | Inst::RefRep { min, max, .. } => min <= max,
             _ => true,
         };
         if !ok {

@@ -4,6 +4,7 @@
 
 - A search that starts inside a UTF-8 text finds a multiline `^` after every kind of newline
   and keeps pairs of flags together in `\X`
+- Native code matches patterns with repeated back references such as `(\w)\1+`
 
 ## 0.1.6
 
