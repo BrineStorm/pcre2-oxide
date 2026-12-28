@@ -228,10 +228,10 @@ impl JitCode {
     ///
     /// `mem` has the code of a function `extern "C" fn(*mut Ctx) -> i32`
     /// that the emitter made from a program with `classes` and `asks`, whose
-    /// addresses are the only ones that it passes to `has_long()`. It reads
-    /// and writes only through the pointers of its `Ctx`, inside the
-    /// lengths that the `Ctx` gives. The code writes its
-    /// stack only between `stack` and `stack_end`.
+    /// addresses are the only ones that it passes to `has_long()`. It passes
+    /// parts of the subject to `same_char()`. It reads and writes only
+    /// through the pointers of its `Ctx`, inside the lengths that the `Ctx`
+    /// gives. The code writes its stack only between `stack` and `stack_end`.
     pub(crate) unsafe fn new(
         mem: ExecMemory,
         classes: Box<[[u8; 32]]>,

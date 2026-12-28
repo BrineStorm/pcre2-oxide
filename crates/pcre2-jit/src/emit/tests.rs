@@ -9,6 +9,7 @@ use pcre2_oxide::raw::{
     PCRE2_ERROR_BADOPTION, PCRE2_ERROR_INTERNAL, PCRE2_ERROR_TIMEOUT, PCRE2_FIRSTLINE,
     PCRE2_NOTBOL, PCRE2_NOTEMPTY, PCRE2_NOTEMPTY_ATSTART, PCRE2_NOTEOL, PCRE2_NO_AUTO_POSSESS,
     PCRE2_NO_JIT, PCRE2_NO_START_OPTIMIZE, PCRE2_SUBSTITUTE_GLOBAL, PCRE2_USE_OFFSET_LIMIT,
+    PCRE2_UTF,
 };
 
 use crate::guard::Guard;
@@ -1505,6 +1506,12 @@ const UTF_PATTERNS: &[&str] = &[
     "[éa]+x|[éb]+,",
     r"(?<=\p{L})\P{L}",
     r"(?<!\p{L}{2})\p{L}",
+    r"(\w)\1+",
+    r"(?i)(\w)\1+",
+    r"(?i)(\D+)\1*?b",
+    r"(?i)([^ab])\1*[^b]",
+    r"\R+",
+    r"\R*\w",
 ];
 
 #[test]
@@ -1525,6 +1532,7 @@ fn utf_matches_as_in_the_interpreter() {
         "KKss kks",
         "Γειάσο, λέω ñé x",
         "éaéb, ééé,x ΑΒγδ 7",
+        "a\u{85}\u{2028}\r\n\u{23a}\u{2c65}\u{23a}b",
     ];
     let mc = MatchContext::new();
     let mut native = 0;
@@ -1555,6 +1563,7 @@ fn characters_of_several_bytes_stay_in_native_code() {
         "𝒜𝒷𝒸 😀😀 𞤀𞤢 7 漢x",
         "\u{2028}é漢 \u{3000}1\u{10ffff}",
         "漢",
+        "ΑαΑ K\u{212a}k \u{23a}\u{2c65} ",
         "",
     ];
     let bails = || crate::call::probe::BAILS.with(|n| n.get());
@@ -1578,6 +1587,8 @@ fn characters_of_several_bytes_stay_in_native_code() {
         r"(?<=\p{L})\d",
         r"(\w)+ (\W)*",
         r"\w*(\p{Han})\w*",
+        r"(?i)(\w)\1",
+        r"(?i)(\w+)\1*\s",
     ];
     for pattern in patterns {
         let code = code(pattern.as_bytes(), PCRE2_UTF | PCRE2_UCP, 2);
@@ -2090,6 +2101,8 @@ fn native_code_stays_inside_a_stack_that_ends_near_its_need() {
         r"(?:(?!(?:(a)|(b))*+x)\w)+x",
         r"(?:(?=(?:(a)|(b)|c)+?c?)\w)+x",
         r"(?:(?=(a)?(b)?(c)?)(?=(\w)(\w)?)\w)+x",
+        r"(?:(\w)\1*\1*?)+x",
+        r"(?:\R*\w)+x",
     ] {
         let code = code(pattern.as_bytes(), PCRE2_NO_AUTO_POSSESS, 2);
         let before = SHORT.get();
@@ -2250,6 +2263,8 @@ const REFERENCES: &[&str] = &[
     r"(?|(a)|(b))\1+c",
     r"(\w)(\w)(?:\2|\1)*\1+",
     r"(?:(a)|b|\1+)+c",
+    r"\1*+(a)b",
+    r"((a)\2*)+aab",
     r"(?J)(?:(?<n>a)|(?<n>b))\k<n>",
     r"(?J)(?:(?<n>a)|(?<n>b)|-)\k<n>+c?",
     r"(?J)(?:(?<n>a)|(?<n>b)|-)\k<n>*?\b",
@@ -2303,7 +2318,35 @@ fn characters_without_case_have_their_lengths_or_no_answer() {
 
 #[test]
 fn references_match_as_in_the_interpreter() {
-    use pcre2_oxide::raw::{PCRE2_CASELESS, PCRE2_UTF};
+    check_references(0);
+}
+
+#[test]
+fn caseless_references_match_as_in_the_interpreter() {
+    check_references(PCRE2_CASELESS);
+}
+
+#[test]
+fn references_in_utf_match_as_in_the_interpreter() {
+    check_references(PCRE2_UTF);
+}
+
+#[test]
+fn caseless_references_in_utf_match_as_in_the_interpreter() {
+    check_references(PCRE2_CASELESS | PCRE2_UTF);
+}
+
+/// Each text that such a repeat gives back takes the same time, also far from
+/// the start of the run.
+#[test]
+fn a_long_run_of_caseless_references_goes_back_in_place() {
+    let code = code(br"(?i)x(a)\1*[bc]", PCRE2_UTF, 2);
+    let subject = [&b"x"[..], &b"a".repeat(1_000_000)].concat();
+    let (rc, ..) = run(&code, &subject, 0, 0, &MatchContext::new());
+    assert_eq!(rc, -1);
+}
+
+fn check_references(options: u32) {
     let long = [
         &b"abcdefghi".repeat(4)[..],
         b"xabcdefghij",
@@ -2330,22 +2373,24 @@ fn references_match_as_in_the_interpreter() {
         &long,
     ];
     for pattern in REFERENCES {
-        for options in [0, PCRE2_CASELESS, PCRE2_UTF, PCRE2_CASELESS | PCRE2_UTF] {
-            let code = code(pattern.as_bytes(), options, 2);
-            ran(pattern, || {
-                for subject in subjects {
-                    let inside = |at: usize| subject.get(at).is_some_and(|b| b & 0xc0 == 0x80);
-                    let starts = 0..=subject.len();
-                    for offset in starts.filter(|&at| options & PCRE2_UTF == 0 || !inside(at)) {
-                        same(&code, subject, offset, 0, &MatchContext::new(), pattern);
-                    }
-                    for limit in 0..25 {
-                        let mut mc = MatchContext::new();
-                        mc.set_match_limit(limit);
-                        same(&code, subject, 0, 0, &mc, pattern);
+        let code = code(pattern.as_bytes(), options, 2);
+        ran(pattern, || {
+            for subject in subjects {
+                let inside = |at: usize| subject.get(at).is_some_and(|b| b & 0xc0 == 0x80);
+                let starts = 0..=subject.len();
+                for offset in starts.filter(|&at| options & PCRE2_UTF == 0 || !inside(at)) {
+                    same(&code, subject, offset, 0, &MatchContext::new(), pattern);
+                }
+                for limit in 0..25 {
+                    let mut limits = [(); 3].map(|()| MatchContext::new());
+                    limits[0].set_match_limit(limit);
+                    limits[1].set_depth_limit(limit);
+                    limits[2].set_heap_limit(limit);
+                    for mc in &limits {
+                        same(&code, subject, 0, 0, mc, pattern);
                     }
                 }
-            });
-        }
+            }
+        });
     }
 }

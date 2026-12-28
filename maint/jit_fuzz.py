@@ -89,15 +89,22 @@ def with_looks(rng, make, atoms):
 def with_references(rng, atoms):
     """Captures with references to them, some of which stand before their group."""
     count = rng.choice([1, 2, 2, 3])
+    # Some of the groups have one name, and a reference to it takes the first one that is set.
+    named = rng.random() < 0.25
     parts = []
     for _ in range(count):
         items = [rng.choice(atoms) + rng.choice(["", "", "+", "*", "?", "+?", "{2}"]) for _ in range(rng.choice([1, 1, 2]))]
-        parts.append(f"({rng.choice(['', '|']).join(items)})" + rng.choice(["", "", "", "?", "+"]))
+        parts.append(f"({'?<n>' if named else ''}{rng.choice(['', '|']).join(items)})"
+                     + rng.choice(["", "", "", "?", "+", "|"] if named else ["", "", "", "?", "+"]))
     for _ in range(rng.choice([1, 1, 2, 3])):
-        part = f"\\g{{{rng.randint(1, count)}}}"
+        part = "\\k<n>" if named and rng.random() < 0.8 else f"\\g{{{rng.randint(1, count)}}}"
+        if rng.random() < 0.5:
+            part += rng.choice(fuzz.NATIVE_QUANTIFIERS)
         part = rng.choice([part, part, f"(?:{part}|{rng.choice(atoms)})", f"(?={part})", f"(?!{part})", rng.choice(atoms) + part])
         parts.insert(rng.choice([len(parts), len(parts), rng.randint(0, len(parts))]), part)
     pattern = "".join(parts)
+    if named:
+        pattern = f"(?J)(?:{pattern})"
     if rng.random() < 0.5:
         return pattern
     opening, end = rng.choice([("(?:", ")+"), ("(?:", ")+?"), ("(?:", ")*+"), ("(?>", ")+")])
@@ -114,6 +121,9 @@ def short_subject(rng, utf):
     letters = "aabbccxx1 \n\r_" + ("\x0b\x0c\x85\u2028\u2029" if rng.random() < 0.3 else "")
     if rng.random() < 0.6:
         letters += "\u00e9\u00e9\u20ac\u03bbK\u212a\u00a0\U0001f600"
+    if rng.random() < 0.3:
+        # Characters whose cases have other lengths or are more than two.
+        letters += "AsS\u017f\u023a\u2c65\u2c65\u00c9"
     subject = "".join(rng.choice(letters) for _ in range(length)).encode()
     if rng.random() < 0.06:
         at = rng.randint(0, len(subject))

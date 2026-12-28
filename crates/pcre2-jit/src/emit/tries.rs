@@ -1637,18 +1637,26 @@ impl<'p> Tries<'p, '_> {
             Step::Text { caps, caseless } => {
                 let (from, to) = self.captured(caps);
                 if caseless && self.em.prog.utf() {
-                    // The texts can have other lengths, so the run is taken
-                    // again up to the last one, as in `RM22`.
-                    let (again, done) = (self.with_param(), self.with_param());
-                    self.jump_with(again, low);
-                    self.at(again);
-                    let p = self.param(again);
-                    let next = self.same_chars(from, to, p, self.bail);
-                    let more = self.cmp(IntCC::UnsignedLessThan, next, now);
-                    let (p, next) = (BlockArg::Value(p), BlockArg::Value(next));
-                    (self.em.b.ins()).brif(more, again, &[next], done, &[p]);
+                    // The last text can have another length than the capture,
+                    // but it has as many characters.
+                    let (back, more, done) = (self.with_param(), self.block(), self.block());
+                    let q = self.em.b.append_block_param(back, I64);
+                    let go = |tries: &mut Self, p: Value, q: Value| {
+                        let args = [BlockArg::Value(p), BlockArg::Value(q)];
+                        tries.em.b.ins().jump(back, &args);
+                    };
+                    go(self, to, now);
+                    self.at(back);
+                    let p = self.param(back);
+                    let left = self.cmp(IntCC::UnsignedGreaterThan, p, from);
+                    self.br(left, more, done);
+                    self.at(more);
+                    let last = [p, q].map(|at| self.add(at, -1));
+                    let before = self.char_start(last[0], from);
+                    let start = self.char_start(last[1], low);
+                    go(self, before, start);
                     self.at(done);
-                    return self.param(done);
+                    return q;
                 }
                 let length = self.em.b.ins().isub(to, from);
                 return self.em.b.ins().isub(now, length);

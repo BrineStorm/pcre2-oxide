@@ -142,12 +142,8 @@ const MODE: u32 = PCRE2_UTF | PCRE2_UCP | PCRE2_MATCH_INVALID_UTF;
 pub enum RepMode {
     /// A lazy repeat takes one more character at a time.
     Min,
-    /// A greedy repeat of a character or a type gives back one character
-    /// at a time and goes on in place at the start of its run.
+    /// A greedy repeat gives back what it took last, one at a time.
     Max,
-    /// A greedy repeat of a class gives back one character at a time and
-    /// makes a frame at the start of its run as well, which fails.
-    MaxClass,
     /// A possessive repeat gives nothing back.
     Possessive,
 }
@@ -493,7 +489,7 @@ impl Program {
                         Some((typ, min, max)) => Inst::RefRep {
                             caps,
                             caseless,
-                            mode: rep_mode(typ, RepMode::Max),
+                            mode: rep_mode(typ),
                             min,
                             max,
                         },
@@ -523,7 +519,7 @@ impl Program {
                     let item_op = OP_CHAR + (op - OP_STAR) / 13;
                     let (min, max, at) = counts(code, p, r);
                     let item = char_item(item_op, reader::op(code, at));
-                    repeat(item, ONE_TYP[r], min, max, RepMode::Max)?
+                    repeat(item, ONE_TYP[r], min, max)?
                 }
                 OP_TYPESTAR..=OP_TYPEPOSUPTO => {
                     let r = usize::from(op - OP_TYPESTAR);
@@ -534,11 +530,11 @@ impl Program {
                         op => Some(type_item(op)?),
                     };
                     match item {
-                        Some(item) => repeat(item, ONE_TYP[r], min, max, RepMode::Max)?,
+                        Some(item) => repeat(item, ONE_TYP[r], min, max)?,
                         None if min > max => return None,
                         None => Inst::NewlineRep {
                             unicode,
-                            mode: rep_mode(ONE_TYP[r], RepMode::Max),
+                            mode: rep_mode(ONE_TYP[r]),
                             min,
                             max,
                         },
@@ -554,7 +550,7 @@ impl Program {
                         }
                     })?;
                     match class_repeat(code, at) {
-                        Some((typ, min, max)) => repeat(item, typ, min, max, RepMode::MaxClass)?,
+                        Some((typ, min, max)) => repeat(item, typ, min, max)?,
                         None => Inst::One(item),
                     }
                 }
@@ -955,20 +951,20 @@ fn counts(code: &[u8], p: usize, r: usize) -> (u32, u32, usize) {
 }
 
 /// A repeat, or `None` for counts out of order, which only damaged code
-/// has. A greedy repeat takes `max_mode`.
-fn repeat(item: Item, typ: u8, min: u32, max: u32, max_mode: RepMode) -> Option<Inst> {
+/// has.
+fn repeat(item: Item, typ: u8, min: u32, max: u32) -> Option<Inst> {
     (min <= max).then_some(Inst::Rep {
         item,
-        mode: rep_mode(typ, max_mode),
+        mode: rep_mode(typ),
         min,
         max,
     })
 }
 
-fn rep_mode(typ: u8, max_mode: RepMode) -> RepMode {
+fn rep_mode(typ: u8) -> RepMode {
     match typ {
         REPTYPE_MIN => RepMode::Min,
-        REPTYPE_MAX => max_mode,
+        REPTYPE_MAX => RepMode::Max,
         _ => RepMode::Possessive,
     }
 }
@@ -1081,7 +1077,7 @@ mod tests {
         );
         assert_eq!(
             rep("[ab]{2,}", 1),
-            rep_of(Item::Class(0), RepMode::MaxClass, 2, UNLIMITED)
+            rep_of(Item::Class(0), RepMode::Max, 2, UNLIMITED)
         );
         assert_eq!(
             rep("(?i)[^x]*+", 1),

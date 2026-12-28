@@ -348,7 +348,7 @@ mod tests {
             assert_eq!(run(r"\d+ms", r"\d+ms", 1), Ok(Some((0, 0))));
             assert!(run(r"\d+ms", r"\dms", LIMIT).is_err());
         }
-        assert_eq!(run(r"(a)\1+", r"(a)\1+", LIMIT), Ok(None));
+        assert_eq!(run("a(?R)?b", "a(?R)?b", LIMIT), Ok(None));
     }
 
     #[test]
@@ -379,7 +379,7 @@ mod tests {
         for (pattern, native) in [
             (r"(a|b)+c\b", crate::NATIVE),
             (r"(a|b)+?c\b", crate::NATIVE),
-            (r"(a)\1+", false),
+            ("a(?R)?b", false),
             ("(*NO_JIT)a", false),
         ] {
             let code = compile(pattern.as_bytes(), 0, None).unwrap();

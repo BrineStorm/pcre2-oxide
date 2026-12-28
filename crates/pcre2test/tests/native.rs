@@ -48,12 +48,13 @@ fn check_links(prog: &Program) -> Result<(), String> {
             Inst::Look { next, end, .. } => {
                 is_alt(next) && (end as usize) > i && at(end) == Some(Inst::LookEnd)
             }
-            Inst::Ref { caps, .. } => {
+            Inst::Ref { caps, .. } | Inst::RefRep { caps, .. } => {
+                let counts = !matches!(*inst, Inst::RefRep { min, max, .. } if min > max);
                 let group = |&cap: &u16| {
                     (insts.iter()).any(|inst| matches!(*inst, Inst::Ket { cap: c, .. } if c == cap))
                 };
                 let captures = prog.captures(caps);
-                !captures.is_empty() && captures.iter().all(group)
+                counts && !captures.is_empty() && captures.iter().all(group)
             }
             Inst::Behind(_) => matches!(insts[i - 1], Inst::Look { .. } | Inst::Alt { .. }),
             Inst::BraZero { after } | Inst::BraMinZero { after } | Inst::SkipZero { after } => {
@@ -64,9 +65,7 @@ fn check_links(prog: &Program) -> Result<(), String> {
                 item: Item::Class(c),
                 ..
             } => usize::from(c) < prog.classes().len(),
-            Inst::Rep { min, max, .. }
-            | Inst::NewlineRep { min, max, .. }
-            | Inst::RefRep { min, max, .. } => min <= max,
+            Inst::Rep { min, max, .. } | Inst::NewlineRep { min, max, .. } => min <= max,
             _ => true,
         };
         if !ok {
