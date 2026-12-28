@@ -14,7 +14,7 @@ use cranelift_codegen::Context;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use pcre2_oxide::raw::internal::{FirstUnits, NativeCode, Program, RealCode};
 
-use crate::call::{has_long, JitCode};
+use crate::call::{has_long, same_char, JitCode};
 use crate::emit::{self, Emitted, Newline};
 use crate::exec::ExecMemory;
 use crate::JitError;
@@ -64,12 +64,24 @@ pub(crate) fn assemble(isa: &OwnedTargetIsa, func: Function) -> Result<ExecMemor
     ExecMemory::new(&bytes).ok_or(JitError::Memory)
 }
 
-/// The address of a function that calls `has_long()` and writes its answer
-/// to its fourth argument. It keeps every register, so a loop that rarely
-/// comes to a long character pays nothing for the call in it.
+/// The address of a `caller()` of `has_long()`.
 pub(crate) fn asker() -> Option<i64> {
     static ASKER: OnceLock<Option<ExecMemory>> = OnceLock::new();
-    let code = ASKER.get_or_init(|| {
+    caller(&ASKER, has_long as *const () as usize)
+}
+
+/// The address of a `caller()` of `same_char()`.
+pub(crate) fn comparer() -> Option<i64> {
+    static COMPARER: OnceLock<Option<ExecMemory>> = OnceLock::new();
+    caller(&COMPARER, same_char as *const () as usize)
+}
+
+/// The address of a function that calls `callee` with its first three
+/// arguments and writes the answer to the fourth one. It keeps every
+/// register, so a loop that rarely comes to a long character pays nothing
+/// for the call in it.
+fn caller(place: &'static OnceLock<Option<ExecMemory>>, callee: usize) -> Option<i64> {
+    let code = place.get_or_init(|| {
         let isa = isa()?;
         let mut sig = Signature::new(CallConv::PreserveAll);
         sig.params.extend([AbiParam::new(I64); 4]);
@@ -83,8 +95,7 @@ pub(crate) fn asker() -> Option<i64> {
         sig.params.extend([AbiParam::new(I64); 3]);
         sig.returns.push(AbiParam::new(I64));
         let sig = b.import_signature(sig);
-        let callee = has_long as *const () as usize as i64;
-        let callee = b.ins().iconst(I64, callee);
+        let callee = b.ins().iconst(I64, callee as i64);
         let args = b.block_params(entry).to_vec();
         let call = b.ins().call_indirect(sig, callee, &args[..3]);
         let len = b.inst_results(call)[0];

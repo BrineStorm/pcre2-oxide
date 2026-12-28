@@ -2,13 +2,14 @@
 //!
 //! A call passes the native code one `Ctx`, which has what the code reads
 //! and the places it writes back. The code calls back into Rust only for
-//! `has_long()`.
+//! `has_long()` and `same_char()`.
 
 use std::mem::offset_of;
 use std::sync::Arc;
 
 use pcre2_oxide::raw::internal::{
-    Ask, Attempt, Call, Native, StackNeeds, CALL_FIELDS, NATIVE_BAIL, NATIVE_MATCH, NATIVE_ROOM,
+    same_without_case, Ask, Attempt, Call, Native, StackNeeds, CALL_FIELDS, NATIVE_BAIL,
+    NATIVE_MATCH, NATIVE_ROOM,
 };
 use pcre2_oxide::raw::{
     PCRE2_ALT_CIRCUMFLEX, PCRE2_DOLLAR_ENDONLY, PCRE2_ENDANCHORED, PCRE2_ERROR_INTERNAL,
@@ -150,19 +151,50 @@ pub(crate) const LONG_BROKEN: i64 = 1;
 pub(crate) unsafe extern "C" fn has_long(ask: *const Ask, p: *const u8, left: usize) -> i64 {
     // SAFETY: the caller gives such pointers.
     let (ask, bytes) = unsafe { (&*ask, std::slice::from_raw_parts(p, left.min(4))) };
-    let len = match bytes.first() {
-        Some(0xe0..=0xef) => 3,
-        Some(0xf0..=0xf4) => 4,
-        _ => return LONG_BROKEN,
+    let Some(c) = first_char(bytes).filter(|c| c.len_utf8() > 2) else {
+        return LONG_BROKEN;
     };
-    let text = bytes.get(..len).and_then(|c| std::str::from_utf8(c).ok());
-    let has = text
-        .and_then(|text| text.chars().next())
-        .and_then(|c| ask.has(u32::from(c)));
-    match has {
-        Some(true) => len as i64,
+    match ask.has(u32::from(c)) {
+        Some(true) => c.len_utf8() as i64,
         Some(false) => LONG_NO,
         None => LONG_BROKEN,
+    }
+}
+
+/// The first character of a text, or `None` when it is broken.
+fn first_char(bytes: &[u8]) -> Option<char> {
+    let len = match bytes.first()? {
+        0..=0x7f => 1,
+        0xc2..=0xdf => 2,
+        0xe0..=0xef => 3,
+        0xf0..=0xf4 => 4,
+        _ => return None,
+    };
+    std::str::from_utf8(bytes.get(..len)?).ok()?.chars().next()
+}
+
+/// The length of the character at `p`, and in the next byte that of the one
+/// at `q`, when they are the same without case. Otherwise `LONG_NO`, or
+/// `LONG_BROKEN` when one of them is broken. `p` is in the reference.
+///
+/// # Safety
+///
+/// The bytes from `p` and from `q` up to `end` are readable parts of one
+/// subject.
+#[allow(unsafe_code)]
+pub(crate) unsafe extern "C" fn same_char(p: *const u8, q: *const u8, end: *const u8) -> i64 {
+    let first = |at: *const u8| {
+        let left = end.addr().saturating_sub(at.addr());
+        // SAFETY: the caller gives such pointers.
+        first_char(unsafe { std::slice::from_raw_parts(at, left.min(4)) })
+    };
+    let (Some(d), Some(c)) = (first(p), first(q)) else {
+        return LONG_BROKEN;
+    };
+    if same_without_case(c.into(), d.into(), 0) {
+        (d.len_utf8() | c.len_utf8() << 8) as i64
+    } else {
+        LONG_NO
     }
 }
 

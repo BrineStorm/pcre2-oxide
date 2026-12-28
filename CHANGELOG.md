@@ -4,8 +4,8 @@
 
 - A search that starts inside a UTF-8 text finds a multiline `^` after every kind of newline
   and keeps pairs of flags together in `\X`
-- Native code matches patterns with repeated back references such as `(\w)\1+`, and with
-  references to a name that several groups have
+- Native code matches all common back references, such as repeated ones in `(\w)\1+` and
+  caseless ones in UTF-8
 
 ## 0.1.6
 

@@ -28,7 +28,6 @@ A search in native code returns the same matches as the interpreter. A pattern t
 generator does not cover keeps matching through the interpreter, and both functions return
 `JitError::Unsupported` for it. The most common ones have one of the following.
 
-- Caseless back references in UTF.
 - Recursion.
 - Lookbehinds of varying length, and lookarounds inside others.
 - Patterns of more than about 80 items.

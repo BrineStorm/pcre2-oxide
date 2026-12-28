@@ -12,6 +12,7 @@ pub use crate::r#match::native::{
 pub use crate::r#match::program::{
     Ask, Caps, FirstUnits, Inst, Item, Program, RepMode, Wide, MAX_INSTS, NONE, UNLIMITED,
 };
+pub use crate::r#match::reference::same_without_case;
 pub use crate::serialize::{decoded_header_fits, serialized_data_count, serialized_data_header};
 pub use crate::tables::DEFAULT_TABLES;
 

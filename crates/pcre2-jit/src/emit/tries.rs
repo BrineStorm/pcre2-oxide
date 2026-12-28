@@ -23,7 +23,7 @@ use pcre2_oxide::raw::internal::{
 
 use super::{Emitter, Entry, Newline};
 use crate::call::{off, Needs, BAIL, F_EMPTY_FAILS, F_END_ANCHORED, LONG_BROKEN, LONG_NO, ROOM};
-use crate::codegen::asker;
+use crate::codegen::{asker, comparer};
 
 /// The variables of the state of constructs that stay in registers. The
 /// state of the others lives in slots of the frame, which keeps the work
@@ -85,8 +85,8 @@ struct Tries<'p, 'f> {
     /// Characters of more than two bytes go to the interpreter, since the
     /// starts that `leads` passes could match one in another branch.
     long_bails: bool,
-    /// The signature of `asker()` and the place of its answer, when the
-    /// code calls it.
+    /// The signature of `asker()` and `comparer()` and the place of their
+    /// answer, when the code calls one.
     long_sig: Option<(SigRef, StackSlot)>,
     /// The first and the last unit that a word boundary or an assertion
     /// looked at, when the pattern has one, as the text that a match used.
@@ -1367,6 +1367,9 @@ impl<'p> Tries<'p, '_> {
         caseless: bool,
         fail: Block,
     ) -> Value {
+        if caseless && self.em.prog.utf() {
+            return self.same_chars(from, to, e, fail);
+        }
         let len = self.em.e.len;
         let length = self.em.b.ins().isub(to, from);
         let room = self.em.b.ins().isub(len, e);
@@ -1421,6 +1424,51 @@ impl<'p> Tries<'p, '_> {
         self.jump_with(units, next);
         self.at(done);
         self.em.b.ins().iadd(e, length)
+    }
+
+    /// `same_text()` without case in UTF, where the two texts can have other
+    /// lengths.
+    fn same_chars(&mut self, from: Value, to: Value, e: Value, fail: Block) -> Value {
+        let (next, done) = (self.with_param(), self.with_param());
+        let q = self.em.b.append_block_param(next, I64);
+        let (more, ascii, wide) = (self.block(), self.block(), self.block());
+        let go = |tries: &mut Self, p: Value, q: Value| {
+            let args = [BlockArg::Value(p), BlockArg::Value(q)];
+            tries.em.b.ins().jump(next, &args);
+        };
+        go(self, from, e);
+        self.at(next);
+        let p = self.param(next);
+        let left = self.cmp(IntCC::UnsignedLessThan, p, to);
+        (self.em.b.ins()).brif(left, more, &[], done, &[BlockArg::Value(q)]);
+        self.at(more);
+        let inside = self.cmp(IntCC::UnsignedLessThan, q, self.em.e.len);
+        self.need(inside, fail);
+        let units = [p, q].map(|at| self.em.unit(at));
+        let both = self.em.b.ins().bor(units[0], units[1]);
+        self.br_wide(both, wide, ascii);
+        self.at(ascii);
+        let [a, b] = units.map(|unit| self.em.table(LCC_OFFSET, unit));
+        let ok = self.cmp(IntCC::Equal, a, b);
+        self.need(ok, fail);
+        let after = [p, q].map(|at| self.add(at, 1));
+        go(self, after[0], after[1]);
+        self.at(wide);
+        if let Some(comparer) = comparer() {
+            let args = [p, q, self.em.e.len].map(|at| self.em.b.ins().iadd(self.em.e.subject, at));
+            let lengths = self.call(comparer, args);
+            let ok = (self.em.b.ins()).icmp_imm_s(IntCC::NotEqual, lengths, LONG_NO);
+            self.need(ok, fail);
+            let first = self.em.b.ins().band_imm_u(lengths, 0xff);
+            let second = self.em.b.ins().ushr_imm_u(lengths, 8);
+            let p = self.em.b.ins().iadd(p, first);
+            let q = self.em.b.ins().iadd(q, second);
+            go(self, p, q);
+        } else {
+            self.jump(self.bail);
+        }
+        self.at(done);
+        self.param(done)
     }
 
     /// Goes to the block that it returns when a repeat of a capture takes
@@ -1586,8 +1634,22 @@ impl<'p> Tries<'p, '_> {
             Step::Item(item) if self.wide(item) == Wide::None => return last,
             Step::Item(_) => return self.char_start(last, low),
             Step::Newline { unicode } => unicode,
-            Step::Text { caps, .. } => {
+            Step::Text { caps, caseless } => {
                 let (from, to) = self.captured(caps);
+                if caseless && self.em.prog.utf() {
+                    // The texts can have other lengths, so the run is taken
+                    // again up to the last one, as in `RM22`.
+                    let (again, done) = (self.with_param(), self.with_param());
+                    self.jump_with(again, low);
+                    self.at(again);
+                    let p = self.param(again);
+                    let next = self.same_chars(from, to, p, self.bail);
+                    let more = self.cmp(IntCC::UnsignedLessThan, next, now);
+                    let (p, next) = (BlockArg::Value(p), BlockArg::Value(next));
+                    (self.em.b.ins()).brif(more, again, &[next], done, &[p]);
+                    self.at(done);
+                    return self.param(done);
+                }
                 let length = self.em.b.ins().isub(to, from);
                 return self.em.b.ins().isub(now, length);
             }
@@ -1746,6 +1808,15 @@ impl<'p> Tries<'p, '_> {
         };
         let is = (self.em.b.ins()).icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, unit, LONG as i64);
         self.need(is, self.bail);
+        let ask = self.em.int(ask as i64);
+        let addr = self.em.b.ins().iadd(self.em.e.subject, p);
+        let left = self.em.b.ins().isub(self.em.e.len, p);
+        self.call(asker, [ask, addr, left])
+    }
+
+    /// The answer of `asker()` or `comparer()`. A broken character is left to
+    /// the interpreter.
+    fn call(&mut self, callee: i64, [a, b, c]: [Value; 3]) -> Value {
         let (sig, slot) = *self.long_sig.get_or_insert_with(|| {
             let mut sig = Signature::new(CallConv::PreserveAll);
             sig.params.extend([AbiParam::new(I64); 4]);
@@ -1753,16 +1824,13 @@ impl<'p> Tries<'p, '_> {
             let slot = self.em.b.create_sized_stack_slot(slot);
             (self.em.b.import_signature(sig), slot)
         });
-        let ask = self.em.int(ask as i64);
-        let callee = self.em.int(asker);
-        let addr = self.em.b.ins().iadd(self.em.e.subject, p);
-        let left = self.em.b.ins().isub(self.em.e.len, p);
+        let callee = self.em.int(callee);
         let out = self.em.b.ins().stack_addr(I64, slot, 0);
-        (self.em.b.ins()).call_indirect(sig, callee, &[ask, addr, left, out]);
-        let len = self.load(out, 0);
-        let ok = (self.em.b.ins()).icmp_imm_s(IntCC::NotEqual, len, LONG_BROKEN);
+        (self.em.b.ins()).call_indirect(sig, callee, &[a, b, c, out]);
+        let answer = self.load(out, 0);
+        let ok = (self.em.b.ins()).icmp_imm_s(IntCC::NotEqual, answer, LONG_BROKEN);
         self.need(ok, self.bail);
-        len
+        answer
     }
 
     /// The place after the character that starts with `unit` at `e`.

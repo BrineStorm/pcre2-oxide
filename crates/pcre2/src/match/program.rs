@@ -271,7 +271,8 @@ pub enum Inst {
     Ref {
         /// The capture.
         caps: Caps,
-        /// Whether the case does not matter, by the character tables.
+        /// Whether the case does not matter, by the character tables, or by
+        /// `same_without_case()` in UTF.
         caseless: bool,
     },
     /// A repeated reference. One to an empty capture goes on at once, and
@@ -279,7 +280,8 @@ pub enum Inst {
     RefRep {
         /// The capture.
         caps: Caps,
-        /// Whether the case does not matter, by the character tables.
+        /// Whether the case does not matter, by the character tables, or by
+        /// `same_without_case()` in UTF.
         caseless: bool,
         /// How the repeat backtracks.
         mode: RepMode,
@@ -481,7 +483,12 @@ impl Program {
                         prog.add_captures(numbers, re.top_bracket)?
                     };
                     let caseless = matches!(op, OP_REFI | OP_DNREFI);
-                    match class_repeat(code, p + reference_length(op)) {
+                    let after = p + reference_length(op);
+                    // The other rules for case in UTF, restricted and Turkish.
+                    if utf && caseless && code.get(after - 1) != Some(&0) {
+                        return None;
+                    }
+                    match class_repeat(code, after) {
                         Some((_, min, max)) if min > max => return None,
                         Some((typ, min, max)) => Inst::RefRep {
                             caps,
@@ -800,8 +807,6 @@ fn length(code: &[u8], p: usize, utf: bool) -> Option<usize> {
         OP_ALT | OP_KET | OP_KETRMAX | OP_KETRMIN | OP_KETRPOS | OP_BRA | OP_SBRA | OP_ONCE
         | OP_BRAPOS | OP_SBRAPOS => 3,
         OP_CBRA | OP_SCBRA | OP_CBRAPOS | OP_SCBRAPOS => 5,
-        // The cases of characters in UTF have other lengths.
-        OP_REFI | OP_DNREFI if utf => return None,
         OP_REF | OP_REFI | OP_DNREF | OP_DNREFI => {
             let length = reference_length(op);
             length + class_repeat_length(code, p + length)
@@ -1121,7 +1126,12 @@ mod tests {
             ("{2,5}+", RepMode::Possessive, 2, 5),
         ] {
             let pattern = format!("(a)\\1{repeat}b");
-            for (options, caseless) in [(0, false), (PCRE2_CASELESS, true), (PCRE2_UTF, false)] {
+            for (options, caseless) in [
+                (0, false),
+                (PCRE2_CASELESS, true),
+                (PCRE2_UTF, false),
+                (PCRE2_CASELESS | PCRE2_UTF, true),
+            ] {
                 let built = program(&pattern, options).unwrap();
                 let rep = Inst::RefRep {
                     caps: Caps { from: 0, to: 1 },
@@ -1151,7 +1161,7 @@ mod tests {
         let expected = [(&[1, 3][..], false), (&[4], false), (&[1, 3], true)];
         assert_eq!(references, expected);
         let pattern = r"(?J)(?i)(?:(?<n>a)|(?<n>b))\k<n>";
-        assert!(program(pattern, PCRE2_UTF).is_none());
+        assert!(program(pattern, PCRE2_UTF).is_some());
         assert!(program(pattern, PCRE2_MATCH_UNSET_BACKREF).is_none());
     }
 
@@ -1186,8 +1196,9 @@ mod tests {
             "\\C*",
             "\\X",
             "(*ANY)a",
-            "(?i)(a)\\1",
-            "(?i)(a)\\1+",
+            "(?i)(?r)(a)\\1",
+            "(?i)(?r)(a)\\1+",
+            "(*TURKISH_CASING)(?i)(a)\\1",
         ] {
             assert!(program(pattern, PCRE2_UTF).is_none(), "{pattern}");
         }

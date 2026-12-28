@@ -17,7 +17,7 @@ use self::native::NativeCode;
 pub(crate) mod program;
 pub(crate) mod property;
 mod recurse;
-mod reference;
+pub mod reference;
 mod repeat_char;
 mod repeat_class;
 mod repeat_prop;

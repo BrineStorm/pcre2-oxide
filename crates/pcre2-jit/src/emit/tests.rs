@@ -2262,7 +2262,44 @@ const REFERENCES: &[&str] = &[
     r"(?J)(?:\k<n>|(?<n>a)|(?<n>b)-?)+c",
     r"(?J)(?<n>\w)(?=(?<n>\w)\k<n>?)\w+",
     r"(?J)(?>(?<n>a)|(?<n>b)|(?<n>c))\k<n>*+\w",
+    r"([^ -~])\1",
+    r"([^ -~])\1+",
+    r"([^ -~])\1+[^a]",
+    r"([^ -~])\1{1,2}?b",
+    r"([^ -~]+)\1*[^ ]",
+    r"(?:([^ -~])\1*)+b",
+    r"(?=([^a])\1+)[^b]+",
 ];
+
+#[test]
+fn characters_without_case_have_their_lengths_or_no_answer() {
+    use crate::call::{same_char, LONG_BROKEN, LONG_NO};
+    let same = |p: &[u8], q: &[u8]| {
+        let text = [p, q].concat();
+        let ends = text.as_ptr_range();
+        // SAFETY: the pointers are to parts of one text and to its end.
+        #[allow(unsafe_code)]
+        unsafe {
+            same_char(ends.start, ends.start.add(p.len()), ends.end)
+        }
+    };
+    for (p, q) in [
+        ("\u{23a}", "\u{2c65}"),
+        ("\u{212a}", "k"),
+        ("\u{10400}", "\u{10428}"),
+    ] {
+        let lengths = (p.len() | q.len() << 8) as i64;
+        assert_eq!(same(p.as_bytes(), q.as_bytes()), lengths, "{p} {q}");
+    }
+    assert_eq!(same("\u{e9}".as_bytes(), b"e"), LONG_NO);
+    for (p, q) in [
+        (&b"\xc3\xa9"[..], &b"\xc3"[..]),
+        (b"\xc3\xa9", b""),
+        (b"\xff", b"a"),
+    ] {
+        assert_eq!(same(p, q), LONG_BROKEN, "{p:?} {q:?}");
+    }
+}
 
 #[test]
 fn references_match_as_in_the_interpreter() {
@@ -2273,10 +2310,14 @@ fn references_match_as_in_the_interpreter() {
         &b"y".repeat(33),
     ]
     .concat();
-    let subjects: [&[u8]; 13] = [
+    let subjects: [&[u8]; 16] = [
         b"",
         b"a",
         b"aa",
+        // Cases of other lengths and sets of more than two cases.
+        "aA\u{23a}\u{2c65}\u{2c65}\u{23a}b".as_bytes(),
+        "kK\u{212a}k-s\u{17f}Sb \u{3c3}\u{3c2}\u{3a3}".as_bytes(),
+        "\u{e9}\u{c9}\u{e9} \u{10428}\u{10400}\u{e9}a".as_bytes(),
         b"abbcbd bbc",
         b"aabbA abBA",
         b"ab-b abc-abC",
@@ -2289,13 +2330,13 @@ fn references_match_as_in_the_interpreter() {
         &long,
     ];
     for pattern in REFERENCES {
-        for options in [0, PCRE2_CASELESS, PCRE2_UTF] {
+        for options in [0, PCRE2_CASELESS, PCRE2_UTF, PCRE2_CASELESS | PCRE2_UTF] {
             let code = code(pattern.as_bytes(), options, 2);
             ran(pattern, || {
                 for subject in subjects {
                     let inside = |at: usize| subject.get(at).is_some_and(|b| b & 0xc0 == 0x80);
                     let starts = 0..=subject.len();
-                    for offset in starts.filter(|&at| options != PCRE2_UTF || !inside(at)) {
+                    for offset in starts.filter(|&at| options & PCRE2_UTF == 0 || !inside(at)) {
                         same(&code, subject, offset, 0, &MatchContext::new(), pattern);
                     }
                     for limit in 0..25 {

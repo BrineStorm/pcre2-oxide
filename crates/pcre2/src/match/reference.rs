@@ -22,33 +22,33 @@ enum Reference {
     Partial,
 }
 
-impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
-    /// Tells whether two characters are the same without case in UTF or
-    /// UCP mode, with the sets of characters that have more than two cases.
-    fn same_without_case(c: u32, d: u32, caseopts: u8) -> bool {
-        let restrict = caseopts & REFI_FLAG_CASELESS_RESTRICT != 0;
-        if !restrict && caseopts & REFI_FLAG_TURKISH_CASING != 0 && ucd_any_i(d) {
-            return ucd_fold_i_turkish(c) == ucd_fold_i_turkish(d);
-        }
-        if c == d || c == ucd_othercase(d) {
-            return true;
-        }
-        let set = &UCD_CASELESS_SETS[usize::from(ucd_caseset(d))..];
-        // A restricted match ignores the sets that start with ASCII.
-        if restrict && set[0] < 128 {
+/// Tells whether two characters are the same without case in UTF or
+/// UCP mode, with the sets of characters that have more than two cases.
+pub fn same_without_case(c: u32, d: u32, caseopts: u8) -> bool {
+    let restrict = caseopts & REFI_FLAG_CASELESS_RESTRICT != 0;
+    if !restrict && caseopts & REFI_FLAG_TURKISH_CASING != 0 && ucd_any_i(d) {
+        return ucd_fold_i_turkish(c) == ucd_fold_i_turkish(d);
+    }
+    if c == d || c == ucd_othercase(d) {
+        return true;
+    }
+    let set = &UCD_CASELESS_SETS[usize::from(ucd_caseset(d))..];
+    // A restricted match ignores the sets that start with ASCII.
+    if restrict && set[0] < 128 {
+        return false;
+    }
+    for &member in set {
+        if c < member {
             return false;
         }
-        for &member in set {
-            if c < member {
-                return false;
-            }
-            if c == member {
-                return true;
-            }
+        if c == member {
+            return true;
         }
-        false
     }
+    false
+}
 
+impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     /// Matches the string of a capture group at the subject position,
     /// `match_ref()`. `offset` is the index of the group in the vector of
     /// offsets. An unset group matches nothing, or an empty string with
@@ -95,7 +95,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
                         }
                         let c = get_char_inc(self.subject, &mut eptr, self.utf);
                         let d = get_char_inc(self.subject, &mut p, self.utf);
-                        if !Self::same_without_case(c, d, caseopts) {
+                        if !same_without_case(c, d, caseopts) {
                             break 'compare Some(Reference::NoMatch);
                         }
                     }
