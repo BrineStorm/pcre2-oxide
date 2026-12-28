@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.6
+
+- The new crate `pcre2-oxide-jit` compiles common 8-bit patterns into native code on x86-64
+  and ARM64
+- Repeated searches are faster on subjects without the fixed text of the pattern
+- Searches for a pattern that starts with a lookbehind are up to four times faster
+- `pcre2-oxide-compat` and the C interface need Rust 1.88 or newer, down from 1.97
+- Patterns that match line feeds find every match in text with CRLF line endings
+- Refactoring, optimizations and security improvements
+
 ## 0.1.5
 
 - `Regex` can now split text, build replacements with a function and accept patterns that are
