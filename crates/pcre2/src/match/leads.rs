@@ -572,6 +572,10 @@ mod tests {
         // A character of two code units ends the known part of a run.
         assert_eq!(next(br"[^xy]+!", 0, b"ab\xc3\xa9x", 0), 5);
         assert_eq!(next(br"[^xy]+!", PCRE2_UTF, b"ab\xc3\xa9x", 0), 3);
+        // The other case of É is é when the properties of Unicode count,
+        // and the tables of the C locale know none.
+        assert_eq!(next(b"(?i)[^\xc9]+!", PCRE2_UCP, b"ab\xe9cd", 0), 3);
+        assert_eq!(next(b"(?i)[^\xc9]+!", 0, b"ab\xe9cd", 0), 6);
 
         let wide = compile(&b"[a-c]+!".map(u32::from), 0, None).unwrap();
         let leads = Leads::of(wide.real_code(), false).unwrap();

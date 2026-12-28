@@ -6,6 +6,7 @@
   and keeps pairs of flags together in `\X`
 - Native code matches all common back references, such as repeated ones in `(\w)\1+` and
   caseless ones in UTF-8
+- Searches are faster in subjects where a fixed text of the pattern is frequent
 
 ## 0.1.6
 

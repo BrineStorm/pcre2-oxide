@@ -1454,6 +1454,10 @@ impl<'p> Tries<'p, '_> {
         let after = [p, q].map(|at| self.add(at, 1));
         go(self, after[0], after[1]);
         self.at(wide);
+        let other = self.block();
+        let next_units = self.same_two_bytes([p, q], units, other);
+        go(self, next_units[0], next_units[1]);
+        self.at(other);
         if let Some(comparer) = comparer() {
             let args = [p, q, self.em.e.len].map(|at| self.em.b.ins().iadd(self.em.e.subject, at));
             let lengths = self.call(comparer, args);
@@ -1469,6 +1473,29 @@ impl<'p> Tries<'p, '_> {
         }
         self.at(done);
         self.param(done)
+    }
+
+    /// The places after one character of two bytes that stands at both
+    /// places, where `units` are. Anything else goes to `other`.
+    fn same_two_bytes(&mut self, at: [Value; 2], units: [Value; 2], other: Block) -> [Value; 2] {
+        let same = self.cmp(IntCC::Equal, units[0], units[1]);
+        self.need(same, other);
+        let above = self.add(units[0], -0xc2);
+        let two = (self.em.b.ins()).icmp_imm_u(IntCC::UnsignedLessThan, above, LONG as i64 - 0xc2);
+        self.need(two, other);
+        let seconds = at.map(|at| {
+            let second = self.add(at, 1);
+            let inside = self.cmp(IntCC::UnsignedLessThan, second, self.em.e.len);
+            self.need(inside, other);
+            second
+        });
+        let units = seconds.map(|second| self.em.unit(second));
+        let same = self.cmp(IntCC::Equal, units[0], units[1]);
+        self.need(same, other);
+        let bits = self.em.b.ins().band_imm_u(units[0], 0xc0);
+        let goes_on = self.is_unit(bits, 0x80);
+        self.need(goes_on, other);
+        seconds.map(|second| self.add(second, 1))
     }
 
     /// Goes to the block that it returns when a repeat of a capture takes
@@ -1580,38 +1607,84 @@ impl<'p> Tries<'p, '_> {
                 ok = self.em.b.ins().bor(ok, nel);
             }
         }
-        let long = if unicode && utf { self.block() } else { fail };
+        let long = if utf { self.block() } else { fail };
         (self.em.b.ins()).brif(ok, done, &[BlockArg::Value(one)], long, &[]);
-        if long != fail {
+        if utf {
             self.at(long);
-            let (nel, not_nel) = (self.block(), self.block());
-            let is = self.is_unit(unit, 0xc2);
-            self.br(is, nel, not_nel);
-
-            self.at(nel);
-            let end = self.units_after(e, 1);
-            let second = self.em.unit(one);
-            let is = self.is_unit(second, 0x85);
-            self.need(is, fail);
-            self.jump_with(done, end);
-
-            // U+2028 and U+2029 are E2 80 A8 and E2 80 A9.
-            self.at(not_nel);
-            let is = self.is_unit(unit, 0xe2);
-            self.need(is, fail);
-            let end = self.units_after(e, 2);
-            let second = self.em.unit(one);
-            let is = self.is_unit(second, 0x80);
-            self.need(is, fail);
-            let third = self.add(e, 2);
-            let third = self.em.unit(third);
-            let third = self.em.b.ins().bor_imm_u(third, 1);
-            let is = self.is_unit(third, 0xa9);
-            self.need(is, fail);
+            let end = self.wide_newline(e, unit, unicode, fail);
             self.jump_with(done, end);
         }
         self.at(done);
         self.param(done)
+    }
+
+    /// The end of the newline of more than one unit that starts with `unit`
+    /// at `e` in UTF. The interpreter also takes a broken character for a
+    /// newline when its bits have the value of one, so these are left to it.
+    fn wide_newline(&mut self, e: Value, unit: Value, unicode: bool, fail: Block) -> Value {
+        let (wide, rest, two) = (self.block(), self.block(), self.block());
+        let (three, over, ends) = (self.block(), self.block(), self.with_param());
+        self.br_wide(unit, wide, fail);
+        self.at(wide);
+        // A unit that starts no character, or one that needs one unit less.
+        let ok = (self.em.b.ins()).icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, unit, 0xc2);
+        self.need(ok, self.bail);
+        let is = self.is_unit(unit, 0xc2);
+        self.br(is, if unicode { two } else { fail }, rest);
+
+        // NEL is C2 85.
+        self.at(two);
+        let end = self.units_after(e, 1);
+        let second = self.add(e, 1);
+        let second = self.em.unit(second);
+        let bits = self.em.b.ins().band_imm_u(second, 0x3f);
+        let is = self.is_unit(bits, 0x05);
+        self.need(is, fail);
+        let is = self.is_unit(second, 0x85);
+        self.need(is, self.bail);
+        self.jump_with(ends, end);
+
+        self.at(rest);
+        let is = self.is_unit(unit, 0xe2);
+        self.br(is, if unicode { three } else { fail }, over);
+
+        // U+2028 and U+2029 are E2 80 A8 and E2 80 A9.
+        self.at(three);
+        let end = self.units_after(e, 2);
+        let [second, third] = [1, 2].map(|k| {
+            let at = self.add(e, k);
+            self.em.unit(at)
+        });
+        let bits = self.em.b.ins().band_imm_u(second, 0x3f);
+        let is = self.is_unit(bits, 0);
+        self.need(is, fail);
+        let third = self.em.b.ins().bor_imm_u(third, 1);
+        let bits = self.em.b.ins().band_imm_u(third, 0x3f);
+        let is = self.is_unit(bits, 0x29);
+        self.need(is, fail);
+        let is = self.is_unit(second, 0x80);
+        self.need(is, self.bail);
+        let is = self.is_unit(third, 0xa9);
+        self.need(is, self.bail);
+        self.jump_with(ends, end);
+
+        // The other characters have the value of a newline only when they are
+        // longer than they need to be, after E0, F0 or a unit from F8 on.
+        self.at(over);
+        let e0 = self.is_unit(unit, 0xe0);
+        let f0 = self.is_unit(unit, 0xf0);
+        let f8 = (self.em.b.ins()).icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, unit, 0xf8);
+        let four = self.em.b.ins().bor(f0, f8);
+        let any = self.em.b.ins().bor(e0, four);
+        self.need(any, fail);
+        self.units_after(e, 1);
+        let second = self.add(e, 1);
+        let second = self.em.unit(second);
+        let bits = self.em.b.ins().band_imm_u(second, 0x30);
+        let is = self.is_unit(bits, 0);
+        self.br(is, self.bail, fail);
+        self.at(ends);
+        self.param(ends)
     }
 
     /// The end of what a repeat takes at `p`.

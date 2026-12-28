@@ -47,6 +47,14 @@ const UNITS_ALONE: usize = 1024;
 /// that keeps no text looks for it.
 const UNITS_FOR_CODE: usize = 4;
 
+/// A hunt that passes fewer starts than `FEW_PASSED`, and lasts for fewer
+/// than `FEW_STARTS`, costs as much as the tries that it saves. The search
+/// then tries some starts without the text, twice as many each time up to
+/// `MOST_TRIES`, which is small as each try can be long.
+const FEW_PASSED: usize = 3;
+const FEW_STARTS: usize = 16;
+const MOST_TRIES: usize = 64;
+
 /// The longest rest of a subject that an anchored search looks through. Its
 /// tries do not depend on the length, and many of them can start in one
 /// subject.
@@ -473,6 +481,8 @@ impl Before {
 pub(super) struct Seek {
     /// The start from which on the text has to be found, or found again.
     pub until: usize,
+    /// The starts that are tried without the text after the last hunt.
+    tries: usize,
     hunt: Option<Hunt>,
 }
 
@@ -494,6 +504,7 @@ impl Seek {
         };
         Seek {
             until: start.saturating_add(wait),
+            tries: 0,
             hunt: None,
         }
     }
@@ -544,7 +555,13 @@ impl Seek {
             }
         };
         let lead = hunt.next_start(subject, start)?;
-        self.until = lead.until;
+        let short = lead.start - start < FEW_PASSED && lead.until - start < FEW_STARTS;
+        self.tries = if short {
+            (2 * self.tries).clamp(1, MOST_TRIES)
+        } else {
+            0
+        };
+        self.until = lead.until.saturating_add(self.tries);
         matcher.passed(lead.passed);
         // The step after a failed try goes past the LF of a CRLF, so the CR
         // before it is the next start here.
@@ -1266,6 +1283,53 @@ mod tests {
         let mut data = MatchData::from_pattern(&code);
         let rc = match_pattern(&code, &subject, 0, 0, &mut data, Some(&context));
         assert_eq!(rc, PCRE2_ERROR_NOMATCH);
+    }
+
+    /// The least budget of work with which a search comes to its end.
+    fn least_work(pattern: &[u8], subject: &[u8]) -> u64 {
+        let code = compile(pattern, 0, None).unwrap();
+        let mut data = MatchData::from_pattern(&code);
+        let mut search = |limit| {
+            let mut context = MatchContext::new();
+            context.set_work_limit(limit);
+            match_pattern(&code, subject, 0, 0, &mut data, Some(&context))
+        };
+        let (mut below, mut enough) = (0, 1 << 40);
+        while enough - below > 1 {
+            let limit = (below + enough) / 2;
+            match search(limit) {
+                PCRE2_ERROR_WORKLIMIT => below = limit,
+                rc => {
+                    assert_eq!(rc, PCRE2_ERROR_NOMATCH);
+                    enough = limit;
+                }
+            }
+        }
+        enough
+    }
+
+    #[test]
+    fn a_jump_to_the_text_counts_as_work() {
+        let work = |length| {
+            // The try at the last start looks at the work.
+            let subject = [&b"1-".repeat(length / 2)[..], b"1ms--"].concat();
+            least_work(br"\d+ms\d", &subject)
+        };
+        let more = 1 << 20;
+        let units = work(more + 100) - work(100);
+        // Both the units that the hunt looked at and the way to the start
+        // that it found count.
+        let once = (more / super::super::work::UNITS_PER_WORK) as u64;
+        assert!(units > once * 3 / 2, "{units} {once}");
+    }
+
+    /// A text near each start stops the hunt for some tries. It has to come
+    /// back before a long run, where each try takes the rest of the run.
+    #[test]
+    fn a_hunt_comes_back_after_texts_that_are_near() {
+        let subject = [&b"1foo".repeat(1000)[..], &[b'1'; 20_000]].concat();
+        let work = least_work(br"\d+foo\D", &subject);
+        assert!(work < 100_000, "{work}");
     }
 
     /// The start of each match is behind items that are easy to miss.

@@ -398,6 +398,72 @@ fn newline_sequences_match_as_in_the_interpreter() {
     }
 }
 
+#[test]
+fn newline_sequences_in_broken_text_match_as_in_the_interpreter() {
+    use pcre2_oxide::raw::{PCRE2_NO_UTF_CHECK, PCRE2_UTF};
+    let mc = MatchContext::new();
+    let bytes = [
+        0x05, 0x0a, 0x28, 0x40, 0x80, 0x82, 0x85, 0x8a, 0x8d, 0xa8, 0xa9, 0xc0, 0xc2, 0xc5, 0xdf,
+        0xe0, 0xe2, 0xe9, 0xf0, 0xf1, 0xf8, 0xff, b'b',
+    ];
+    let count = bytes.len();
+    for pattern in [r"a\Rb", r"a\R", r"(*BSR_ANYCRLF)a\R", r"a\R{2}", r"a\R*+b"] {
+        let code = code(pattern.as_bytes(), PCRE2_UTF, 2);
+        ran(pattern, || {
+            // Every text of three of the units and their shorter starts.
+            for number in 0..count.pow(3) {
+                let rest = [
+                    number / count / count,
+                    number / count % count,
+                    number % count,
+                ];
+                let subject = [b'a', bytes[rest[0]], bytes[rest[1]], bytes[rest[2]], b'b'];
+                same(&code, &subject, 0, PCRE2_NO_UTF_CHECK, &mc, pattern);
+                for (length, others) in [(2, &rest[1..]), (3, &rest[2..])] {
+                    if others.iter().all(|&other| other == 0) {
+                        same(
+                            &code,
+                            &subject[..length],
+                            0,
+                            PCRE2_NO_UTF_CHECK,
+                            &mc,
+                            pattern,
+                        );
+                    }
+                }
+            }
+        });
+    }
+}
+
+#[test]
+fn caseless_references_in_broken_text_match_as_in_the_interpreter() {
+    use pcre2_oxide::raw::{PCRE2_NO_UTF_CHECK, PCRE2_UTF};
+    let mc = MatchContext::new();
+    let bytes = [
+        b'k', 0x80, 0x90, 0xb0, 0xc0, 0xc2, 0xc3, 0xd0, 0xdf, 0xe1, 0xe2, 0xf0, 0xff,
+    ];
+    let count = bytes.len();
+    for pattern in [
+        r"(?i)^([^,]+),\1",
+        r"(?i)^([^,]+),\1+;",
+        r"(?i)^([^,]),\1*+",
+    ] {
+        let code = code(pattern.as_bytes(), PCRE2_UTF, 2);
+        ran(pattern, || {
+            for number in 0..count.pow(4) {
+                let unit = |power| bytes[number / count.pow(power) % count];
+                let subject = [unit(0), unit(1), b',', unit(2), unit(3), b';'];
+                // The end of the subject can cut the last character.
+                for length in [5, 6] {
+                    let subject = &subject[..length];
+                    same(&code, subject, 0, PCRE2_NO_UTF_CHECK, &mc, pattern);
+                }
+            }
+        });
+    }
+}
+
 /// Patterns with `^` and `$` for multiline mode.
 const LINES: &[&str] = &[
     "^",

@@ -36,6 +36,10 @@
 //! `X C <error> <offset>` for a failed `regcomp()`, otherwise `X <rc>`
 //! followed by the ten pairs of offsets after a match.
 //!
+//! A pattern can keep a text that every match has from one search to the
+//! next. Each search runs again with a pattern that keeps it, and another
+//! result is `K <first result> ; <result with the text>`.
+//!
 //! `NativeCases` also gives the patterns of 8 bits native code and compares
 //! it with the interpreter. A difference is `J <what differs>`.
 //!
@@ -56,7 +60,7 @@ use pcre2_oxide::raw::{
     compile, dfa_match, match_pattern, pattern_convert, CalloutBlock, Code, CodeUnit,
     CompileContext, ConvertContext, MatchContext, MatchData, PCRE2_ERROR_CALLOUT,
     PCRE2_ERROR_NOMATCH, PCRE2_ERROR_PARTIAL, PCRE2_ERROR_UTF32_ERR2, PCRE2_ERROR_UTF8_ERR1,
-    PCRE2_UNSET,
+    PCRE2_ERROR_WORKLIMIT, PCRE2_UNSET,
 };
 use std::sync::{Arc, Mutex};
 
@@ -73,6 +77,15 @@ const RICH_LIMIT: u32 = 10_000;
 /// The limit on the compiled size of a rich pattern, in bytes, which keeps
 /// a case small.
 const RICH_COMPILED: usize = 1 << 22;
+/// The length of a subject that makes a pattern look for its text, and the
+/// match limit of that search.
+const MISS: usize = 64;
+const MISS_LIMIT: u32 = 1_000;
+/// The budget of work of a search in a series that a pattern repeats with
+/// its text.
+const KEPT_WORK: u64 = 20_000;
+/// The limit of the heap of a series, in KiB.
+const SERIES_HEAP: u32 = 65_536;
 /// The size of the workspace of a DFA match, in ints.
 const DFA_WORKSPACE: usize = 1000;
 
@@ -230,6 +243,9 @@ impl NativeCases {
             Ok(code) => code,
             Err(error) => return Some(format!("C {} {}", error.code, error.offset)),
         };
+        if let Err(difference) = compare_kept(&code, &pattern, &searches, limits) {
+            return Some(difference);
+        }
         let plain = compile(&pattern, copts, None).ok()?;
         let subjects = &mut self.subjects;
         let found = compare_series(&code, &plain, &searches, limits, work, subjects);
@@ -344,7 +360,7 @@ fn run_rich<U: CodeUnit>(fields: &[&str]) -> String {
             seen.lock().expect("no callout panics").callout(block)
         })));
     }
-    let answer = |rc: i32, data: &MatchData<U>| {
+    let answer = |code: &Code<U>, rc: i32, data: &MatchData<U>| {
         let mut text = result(rc, data);
         let bad_utf = (PCRE2_ERROR_UTF32_ERR2..=PCRE2_ERROR_UTF8_ERR1).contains(&rc);
         if rc >= 0 || rc == PCRE2_ERROR_PARTIAL || bad_utf {
@@ -352,7 +368,7 @@ fn run_rich<U: CodeUnit>(fields: &[&str]) -> String {
         }
         if rc >= PCRE2_ERROR_PARTIAL {
             text.push_str(" m");
-            text.push_str(&hex(data.mark(&code).unwrap_or_default()));
+            text.push_str(&hex(data.mark(code).unwrap_or_default()));
         }
         let Callouts { calls, hash } =
             std::mem::take(&mut *seen.lock().expect("no callout panics"));
@@ -361,7 +377,14 @@ fn run_rich<U: CodeUnit>(fields: &[&str]) -> String {
 
     let mut data = MatchData::from_pattern(&code);
     let rc = match_pattern(&code, &subject, start, mopts, &mut data, Some(&context));
-    let matched = answer(rc, &data);
+    let matched = answer(&code, rc, &data);
+    let repeated = again(&code, &pattern, &matched, |kept| {
+        let rc = match_pattern(kept, &subject, start, mopts, &mut data, Some(&context));
+        answer(kept, rc, &data)
+    });
+    if let Err(difference) = repeated {
+        return difference;
+    }
 
     let mut data = MatchData::from_pattern(&code);
     let mut workspace = vec![0; DFA_WORKSPACE];
@@ -374,7 +397,7 @@ fn run_rich<U: CodeUnit>(fields: &[&str]) -> String {
         Some(&context),
         &mut workspace,
     );
-    format!("M {matched} ; D {}", answer(rc, &data))
+    format!("M {matched} ; D {}", answer(&code, rc, &data))
 }
 
 /// The context of both matches with their limits.
@@ -383,6 +406,75 @@ fn limits<U: CodeUnit>(limit: u32) -> MatchContext<U> {
     context.set_match_limit(limit);
     context.set_depth_limit(limit);
     context
+}
+
+/// A copy of a pattern that has looked for the text that every match has.
+/// It does so after two searches without a match.
+fn with_kept_text<U: CodeUnit>(code: &Code<U>, pattern: &[U]) -> Code<U> {
+    let kept = code.clone();
+    let other = (1..128).find(|&c| pattern.iter().all(|unit| unit.to_u32() != c));
+    let subject = vec![U::from_u32(other.unwrap_or(1)); MISS];
+    let context = limits::<U>(MISS_LIMIT);
+    let mut data = MatchData::from_pattern(&kept);
+    for _ in 0..2 {
+        match_pattern(&kept, &subject, 0, 0, &mut data, Some(&context));
+    }
+    kept
+}
+
+/// Compares the result of a search with the ones of two more searches by a
+/// pattern that keeps its text. The first of them follows a search without
+/// a match, and the second one follows the first.
+fn again<U: CodeUnit>(
+    code: &Code<U>,
+    pattern: &[U],
+    first: &str,
+    mut search: impl FnMut(&Code<U>) -> String,
+) -> Result<(), String> {
+    let kept = with_kept_text(code, pattern);
+    for _ in 0..2 {
+        let result = search(&kept);
+        if result != first {
+            return Err(format!("K {first} ; {result}"));
+        }
+    }
+    Ok(())
+}
+
+/// Runs the searches of a series with one pattern that keeps its text, and
+/// each of them with a pattern that no search has used. That one has a
+/// budget of work, and a search that needs more is left out.
+fn compare_kept(
+    code: &Code,
+    pattern: &[u8],
+    searches: &[Search],
+    [match_limit, depth_limit]: [u32; 2],
+) -> Result<(), String> {
+    let kept = with_kept_text(code, pattern);
+    let mut context = MatchContext::default();
+    context.set_match_limit(match_limit);
+    context.set_depth_limit(depth_limit);
+    context.set_heap_limit(SERIES_HEAP);
+    let mut budget = context.clone();
+    budget.set_work_limit(KEPT_WORK);
+    let mut data = MatchData::from_pattern(code);
+    let mut run = |code: &Code, search: &Search, context: &MatchContext| {
+        let (start, options) = (search.start, search.options);
+        let context = Some(context);
+        let rc = match_pattern(code, &search.subject, start, options, &mut data, context);
+        (rc, result(rc, &data))
+    };
+    for (number, search) in searches.iter().enumerate() {
+        let (rc, first) = run(&code.clone(), search, &budget);
+        if rc == PCRE2_ERROR_WORKLIMIT {
+            continue;
+        }
+        let (_, later) = run(&kept, search, &context);
+        if later != first {
+            return Err(format!("K {first} ; {later} in search {number}"));
+        }
+    }
+    Ok(())
 }
 
 /// Compiles and matches in a width, for a line of four fields.
@@ -419,6 +511,13 @@ fn run_match<U: CodeUnit>(fields: &[&str], native: Option<&mut NativeCases>) -> 
     let mut data = MatchData::from_pattern(&code);
     let rc = match_pattern(&code, &subject, 0, mopts, &mut data, Some(&context));
     let matched = result(rc, &data);
+    let repeated = again(&code, &pattern, &matched, |kept| {
+        let rc = match_pattern(kept, &subject, 0, mopts, &mut data, Some(&context));
+        result(rc, &data)
+    });
+    if let Err(difference) = repeated {
+        return difference;
+    }
 
     let mut data = MatchData::from_pattern(&code);
     let mut workspace = vec![0; DFA_WORKSPACE];
