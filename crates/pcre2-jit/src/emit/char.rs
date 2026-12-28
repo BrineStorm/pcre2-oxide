@@ -69,7 +69,9 @@ impl Emitter<'_, '_> {
             .uload8(I64, MemFlagsData::trusted(), self.e.tables, at as i32)
     }
 
-    /// Whether `unit` at `eptr` passes the test of an item alone.
+    /// Whether `unit` at `eptr` passes the test of an item, for the sets of
+    /// code units that `Tries::test()` has no shorter test for. A caseless
+    /// character comes here only outside of repeats.
     pub(super) fn test_one(&mut self, item: Item, unit: Value, eptr: Value) -> Option<Value> {
         Some(match item {
             Item::Char(c) => self.b.ins().icmp_imm_u(IntCC::Equal, unit, i64::from(c)),
@@ -132,23 +134,6 @@ impl Emitter<'_, '_> {
                 self.in_map(usize::from(n), unit)
             }
         })
-    }
-
-    /// Whether `unit` at `eptr` passes the test of an item in a repeat.
-    /// A repeat of a caseless character takes the character and its other
-    /// case, where a single one compares lower cases, pcre2_match.c,
-    /// `OP_STARI`.
-    pub(super) fn test_rep(&mut self, item: Item, unit: Value, eptr: Value) -> Option<Value> {
-        let ok = match item {
-            Item::CharI(c) => {
-                let other = self.table_at(FCC_OFFSET + usize::from(c));
-                let same = self.b.ins().icmp_imm_u(IntCC::Equal, unit, i64::from(c));
-                let is_other = self.b.ins().icmp(IntCC::Equal, unit, other);
-                self.b.ins().bor(same, is_other)
-            }
-            _ => self.test_one(item, unit, eptr)?,
-        };
-        Some(ok)
     }
 
     /// Whether a code unit is in a bitmap of the `Ctx`.

@@ -2134,6 +2134,69 @@ fn the_buffer_grows_as_in_the_interpreter_near_the_heap_limit() {
     }
 }
 
+/// An anchored match and one that is not empty at its start take each start
+/// by a call of its own.
+#[test]
+fn a_call_for_each_start_grows_the_buffer_as_in_the_interpreter() {
+    for pattern in [
+        "(?:(a)|b)*x",
+        "((a)(b))*x",
+        "(a|b)*y",
+        "(?:a.?b)*x",
+        "(?:(a|)(b)??)+?y",
+        "(a)?(?:b|a)*",
+        "(?:(a)|b)*?(x)?",
+        "()(?:a|b)*(y)?",
+    ] {
+        let code = code(pattern.as_bytes(), 0, 2);
+        for count in [0, 1, 20, 40, 70, 100, 150, 400] {
+            let subject = [&b"ab".repeat(count)[..], b"x"].concat();
+            for options in [PCRE2_ANCHORED, PCRE2_NOTEMPTY_ATSTART] {
+                for heap in (0..40).chain([60, 100, 200, u32::MAX]) {
+                    let mut mc = MatchContext::new();
+                    mc.set_match_limit(3000);
+                    mc.set_heap_limit(heap);
+                    same(&code, &subject, 0, options, &mc, pattern);
+                }
+            }
+        }
+        // The buffer grows at the same length of the subject.
+        for count in 0..130 {
+            let subject = [&b"ab".repeat(count)[..], b"x"].concat();
+            let mc = MatchContext::new();
+            same(&code, &subject, 0, PCRE2_ANCHORED, &mc, pattern);
+        }
+        // Most of these stay in native code.
+        let bails = || crate::call::probe::BAILS.with(|n| n.get());
+        let before = bails();
+        let mc = MatchContext::new();
+        same(&code, b"ababx", 0, PCRE2_ANCHORED, &mc, pattern);
+        assert_eq!(bails(), before, "{pattern}");
+    }
+}
+
+/// Each atomic group saves the captures in it, also those of the ones
+/// inside.
+#[test]
+fn nested_atomic_groups_have_room_for_all_their_captures() {
+    use crate::call::probe::STACK;
+    // Many captures and levels in the instructions of one program.
+    let captures = "()".repeat(18);
+    let mc = MatchContext::new();
+    for (open, close) in [("(?>", ")"), ("(?:", ")++")] {
+        let nest = [&open.repeat(15), &*captures, &close.repeat(15)].concat();
+        let pattern = format!("(?:{nest}[abc])+x");
+        let code = code(pattern.as_bytes(), PCRE2_NO_AUTO_POSSESS, 2);
+        for subject in ["x", "abcx", "abcabcabcabcabcx", "abcabcab"] {
+            for more in 0..4 {
+                STACK.set(Some(more));
+                same(&code, subject.as_bytes(), 0, 0, &mc, &pattern);
+                STACK.set(None);
+            }
+        }
+    }
+}
+
 #[test]
 fn native_code_stays_inside_a_stack_that_ends_near_its_need() {
     use crate::call::probe::{SHORT, STACK};

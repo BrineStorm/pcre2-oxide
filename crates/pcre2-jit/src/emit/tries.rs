@@ -2178,11 +2178,7 @@ impl<'p> Tries<'p, '_> {
                 }
             }
         }
-        if repeated {
-            self.em.test_rep(item, unit, eptr)
-        } else {
-            self.em.test_one(item, unit, eptr)
-        }
+        self.em.test_one(item, unit, eptr)
     }
 
     /// The least count of a repeat.
