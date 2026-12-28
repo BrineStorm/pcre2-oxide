@@ -432,9 +432,7 @@ impl<U: CodeUnit, D: Frames + Results<U>> Matcher<'_, U, D> {
     pub fn was_newline(&mut self, ptr: usize) -> bool {
         let nl = self.mb.newline;
         if nl.nltype != NLTYPE_FIXED {
-            let check_subject = self.mb.check_subject;
-            let found =
-                crate::newline::was_newline(self.subject, ptr, nl.nltype, check_subject, self.utf);
+            let found = crate::newline::was_newline(self.subject, ptr, nl.nltype, self.utf);
             return match found {
                 Some(length) => {
                     self.mb.newline.nllen = length;

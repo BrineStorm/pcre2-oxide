@@ -433,7 +433,6 @@ impl<'s, U: CodeUnit> Search<'s, '_, U> {
                 re: re.header,
                 subject: self.subject,
                 end_subject: self.bytes.len(),
-                check_subject: 0,
                 utf: plan.utf,
                 partial: 0,
                 newline: plan.newline,

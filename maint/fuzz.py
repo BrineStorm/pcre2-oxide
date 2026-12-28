@@ -163,6 +163,7 @@ RICH_OPTIONS = [
     0x08000000,  # alt_extended_class
 ]
 MATCH_INVALID_UTF = 0x04000000
+NO_UTF_CHECK = 0x40000000
 RICH_STARTS = [
     "(*CRLF)", "(*CR)", "(*ANYCRLF)", "(*ANY)", "(*NUL)", "(*BSR_ANYCRLF)", "(*NOTEMPTY)",
     "(*LIMIT_MATCH=50)", "(*LIMIT_DEPTH=9)",
@@ -398,6 +399,19 @@ def rich_pattern(rng, utf, depth=0):
     return "".join(parts)
 
 
+def starts_character(subject, start, width):
+    """Whether the subject is valid UTF and a character or its end is at the start."""
+    if width == 8:
+        try:
+            bytes(subject).decode("utf-8")
+        except UnicodeDecodeError:
+            return False
+    if start >= len(subject):
+        return True
+    unit = subject[start]
+    return not (unit & 0xc0 == 0x80 if width == 8 else width == 16 and 0xdc00 <= unit <= 0xdfff)
+
+
 def random_rich(rng, width):
     """A case with a start offset and callouts. Its pattern often starts
     with two groups, so that the calls and the scans have some to name."""
@@ -444,6 +458,13 @@ def random_rich(rng, width):
     if rng.random() < 0.5:
         # An offset past the end is an error.
         start = rng.randint(0, len(subject) + (rng.random() < 0.05))
+    if utf and start and ("(*ANY" in text or "\\X" in text):
+        # `^` and \X look back to the start of the subject, so such a case
+        # skips the check of UTF.
+        if broken or not starts_character(subject, start, width):
+            start = 0
+        else:
+            mopts |= NO_UTF_CHECK
     return ("E", width, copts, pattern, mopts, subject, start, int(rng.random() < 0.7))
 
 

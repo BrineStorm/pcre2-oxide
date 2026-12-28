@@ -982,3 +982,22 @@ mod callouts {
         assert!(DEPTH.load(Ordering::Relaxed) > 40);
     }
 }
+
+#[test]
+fn every_line_of_a_run_is_found_in_utf() {
+    let text = "# one\r\n# two\n# three\rkeep\n# four\n";
+    let lines = [(0, 5), (7, 12), (13, 20), (26, 32)];
+    for options in [PCRE2_UTF, PCRE2_UTF | PCRE2_MATCH_INVALID_UTF] {
+        for newline in [PCRE2_NEWLINE_ANYCRLF, PCRE2_NEWLINE_ANY] {
+            let re = build("^#.*", |b| {
+                b.options(options | PCRE2_MULTILINE).newline(newline)
+            });
+            assert_eq!(all(&re, text.as_bytes()), lines);
+            // One search for each line, from the start of the line.
+            for (start, end) in lines {
+                let found = re.find_at(text.as_bytes(), start).unwrap().unwrap();
+                assert_eq!((found.start(), found.end()), (start, end));
+            }
+        }
+    }
+}

@@ -89,19 +89,10 @@ impl Newline {
     }
 
     /// Tests for a newline that ends before a position. Returns its length
-    /// in code units. `WAS_NEWLINE` of the original. A newline that is not
-    /// fixed may be a character of several code units, so nothing before
-    /// `check_subject`, the start of the part that is valid UTF, counts
-    /// for it.
-    pub(crate) fn before<U: CodeUnit>(
-        &self,
-        text: &[U],
-        ptr: usize,
-        check_subject: usize,
-        utf: bool,
-    ) -> Option<usize> {
+    /// in code units. `WAS_NEWLINE` of the original.
+    pub(crate) fn before<U: CodeUnit>(&self, text: &[U], ptr: usize, utf: bool) -> Option<usize> {
         if self.nltype != NLTYPE_FIXED {
-            return was_newline(text, ptr, self.nltype, check_subject, utf);
+            return was_newline(text, ptr, self.nltype, utf);
         }
         let is = |at: usize, unit: u8| text[at].to_u32() == u32::from(unit);
         let found = ptr >= self.nllen
@@ -160,44 +151,31 @@ pub(crate) fn is_newline<U: CodeUnit>(
 }
 
 /// Tests for a newline of the types `NLTYPE_ANY` and `NLTYPE_ANYCRLF` that
-/// ends before a position. Returns its length in code units. Nothing before
-/// `check_subject` is read. `PRIV(was_newline)`.
+/// ends before a position. Returns its length in code units.
+/// `PRIV(was_newline)`. It compares code units and decodes no character. The
+/// units of a newline are part of no other character, so the units before
+/// the position can be of any kind, and those before the part of the subject
+/// that is checked for valid UTF count too.
 pub(crate) fn was_newline<U: CodeUnit>(
     text: &[U],
     ptr: usize,
     nltype: u32,
-    check_subject: usize,
     utf: bool,
 ) -> Option<usize> {
-    if ptr <= check_subject {
-        return None;
+    let unit = |back: usize| Some(text.get(ptr.checked_sub(back)?)?.to_u32());
+    let last = unit(1)?;
+    match last {
+        0x0a if unit(2) == Some(0x0d) => return Some(2),
+        0x0a | 0x0d => return Some(1),
+        _ if nltype == NLTYPE_ANYCRLF => return None,
+        _ => {}
     }
-    let mut start = ptr - 1;
-    if utf {
-        start = U::back_char(text, start);
-    }
-    let mut after = start;
-    let c = U::get_char_inc(text, &mut after, utf);
-    let crlf = if start > check_subject && text[start - 1].to_u32() == 0x0d {
-        2
-    } else {
-        1
-    };
-    let (nel, lsps) = unicode_newline_lengths::<U>(utf);
-
-    if nltype == NLTYPE_ANYCRLF {
-        return match c {
-            0x0a => Some(crlf),
-            0x0d => Some(1),
-            _ => None,
-        };
-    }
-
-    match c {
-        0x0a => Some(crlf),
-        0x0b..=0x0d => Some(1),
-        0x85 => Some(nel),
-        0x2028 | 0x2029 => Some(lsps),
+    let bytes = utf && U::WIDTH == 8;
+    match last {
+        0x0b | 0x0c => Some(1),
+        0x85 if bytes => (unit(2) == Some(0xc2)).then_some(2),
+        0xa8 | 0xa9 if bytes => (unit(2) == Some(0x80) && unit(3) == Some(0xe2)).then_some(3),
+        0x85 | 0x2028 | 0x2029 => Some(1),
         _ => None,
     }
 }
@@ -208,28 +186,96 @@ mod tests {
 
     #[test]
     fn newline_before_a_position_has_its_length() {
-        assert_eq!(was_newline(b"a\r\nb", 3, NLTYPE_ANYCRLF, 0, false), Some(2));
-        assert_eq!(was_newline(b"a\r\nb", 2, NLTYPE_ANYCRLF, 0, false), Some(1));
-        assert_eq!(was_newline(b"\nb", 1, NLTYPE_ANY, 0, false), Some(1));
-        assert_eq!(was_newline(b"a\x0cb", 2, NLTYPE_ANYCRLF, 0, false), None);
-        assert_eq!(was_newline(b"a\x0cb", 2, NLTYPE_ANY, 0, false), Some(1));
-        assert_eq!(
-            was_newline(b"a\xe2\x80\xa8", 4, NLTYPE_ANY, 0, true),
-            Some(3)
-        );
-        assert_eq!(was_newline(b"a\xc2\x85", 3, NLTYPE_ANY, 0, true), Some(2));
-        assert_eq!(was_newline(b"a\x85", 2, NLTYPE_ANY, 0, false), Some(1));
-        assert_eq!(was_newline(b"ab", 0, NLTYPE_ANY, 0, false), None);
+        assert_eq!(was_newline(b"a\r\nb", 3, NLTYPE_ANYCRLF, false), Some(2));
+        assert_eq!(was_newline(b"a\r\nb", 2, NLTYPE_ANYCRLF, false), Some(1));
+        assert_eq!(was_newline(b"\nb", 1, NLTYPE_ANY, false), Some(1));
+        assert_eq!(was_newline(b"a\x0cb", 2, NLTYPE_ANYCRLF, false), None);
+        assert_eq!(was_newline(b"a\x0cb", 2, NLTYPE_ANY, false), Some(1));
+        assert_eq!(was_newline(b"a\xe2\x80\xa8", 4, NLTYPE_ANY, true), Some(3));
+        assert_eq!(was_newline(b"a\xc2\x85", 3, NLTYPE_ANY, true), Some(2));
+        assert_eq!(was_newline(b"a\x85", 2, NLTYPE_ANY, false), Some(1));
+        assert_eq!(was_newline(b"ab", 0, NLTYPE_ANY, false), None);
     }
 
     #[test]
-    fn newline_before_the_checked_part_does_not_count() {
-        assert_eq!(was_newline(b"a\r\nb", 3, NLTYPE_ANY, 3, true), None);
-        assert_eq!(was_newline(b"a\r\nb", 3, NLTYPE_ANY, 2, true), Some(1));
-        assert_eq!(was_newline(b"\x80\nb", 1, NLTYPE_ANY, 1, true), None);
-        // A fixed newline is looked for from the start.
-        let newline = Newline::from_convention(PCRE2_NEWLINE_CRLF).unwrap();
-        assert_eq!(newline.before(b"a\r\nb", 3, 3, true), Some(2));
+    fn newline_before_a_position_needs_all_of_its_units() {
+        let any = |text: &[u8], utf| was_newline(text, text.len(), NLTYPE_ANY, utf);
+        // Parts of the units of NEL, LS and PS, and units after which the
+        // text is no valid UTF-8.
+        for text in [
+            &b""[..],
+            b"\x85",
+            b"a\x85",
+            b"\x80\x85",
+            b"\xa8",
+            b"\x80\xa8",
+            b"a\x80\xa9",
+            b"\xe2\xa8",
+            b"\xe2\x80\xaa",
+            b"\x80",
+            b"\xf0",
+            b"\xff",
+        ] {
+            assert_eq!(any(text, true), None, "{text:x?}");
+        }
+        assert_eq!(any(b"\x80\n", true), Some(1));
+        assert_eq!(any(b"\xf0\r\n", true), Some(2));
+        assert_eq!(any(b"\xff\xc2\x85", true), Some(2));
+        assert_eq!(any(b"\x80\xe2\x80\xa9", true), Some(3));
+        // Without UTF the bytes of LS are characters of their own.
+        assert_eq!(any(b"\xe2\x80\xa8", false), None);
+        assert_eq!(any(b"\xc2\x85", false), Some(1));
+        assert_eq!(was_newline(b"\n", 2, NLTYPE_ANY, true), None);
+
+        let wide = |text: &[u16]| was_newline(text, text.len(), NLTYPE_ANY, true);
+        assert_eq!(wide(&[0xdc00, 0x2028]), Some(1));
+        assert_eq!(wide(&[0xdc00, 0x85]), Some(1));
+        assert_eq!(wide(&[0xd800, 0x0d, 0x0a]), Some(2));
+        assert_eq!(wide(&[0x0a, 0xdc00]), None);
+        assert_eq!(wide(&[0xa8]), None);
+    }
+
+    #[test]
+    fn newline_before_a_position_is_the_one_that_starts_there() {
+        // Every character of the newlines and some others, alone and in
+        // pairs, read in both directions.
+        let characters = [
+            "\n",
+            "\u{b}",
+            "\u{c}",
+            "\r",
+            "\u{85}",
+            "\u{2028}",
+            "\u{2029}",
+            "a",
+            "\u{a8}",
+            "\u{2030}",
+            "\u{1f600}",
+        ];
+        for nltype in [NLTYPE_ANY, NLTYPE_ANYCRLF] {
+            for first in characters {
+                for second in characters {
+                    let text = [first, second].concat();
+                    let start = if text == "\r\n" { 0 } else { first.len() };
+                    assert_eq!(
+                        was_newline(text.as_bytes(), text.len(), nltype, true),
+                        is_newline(text.as_bytes(), start, nltype, true),
+                        "{text:?}"
+                    );
+                    let wide: Vec<u16> = text.encode_utf16().collect();
+                    let start = if text == "\r\n" {
+                        0
+                    } else {
+                        first.encode_utf16().count()
+                    };
+                    assert_eq!(
+                        was_newline(&wide, wide.len(), nltype, true),
+                        is_newline(&wide, start, nltype, true),
+                        "{text:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

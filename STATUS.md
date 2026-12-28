@@ -211,6 +211,11 @@ In these places the port has behavior of its own on purpose, and tests check it.
 - `\C` in UTF-8 or UTF-16 together with a back reference can give another result than in the
   original, whose documentation leaves `\C` in UTF undefined. See
   [PCRE2 #1102](https://github.com/PCRE2Project/pcre2/issues/1102).
+- In UTF mode with the newlines ANY or ANYCRLF, a multiline `^` at the start offset of a
+  search sees a newline before that offset, and so a loop over the lines of a text finds
+  each of them. See [PCRE2 #1209](https://github.com/PCRE2Project/pcre2/issues/1209).
+- `\X` at a start offset counts the regional indicators before it back to the start of the
+  subject.
 - The bytes of padding between the names and the lists of characters are zero.
 - With `PCRE2_NO_UTF_CHECK` on a subject that is not valid UTF, a character that runs past
   the end of the subject stops there.

@@ -1,7 +1,7 @@
 //! Matching of an extended grapheme sequence, after pcre2_extuni.c. Both
 //! matchers use it for `\X`.
 
-use crate::code_unit::{back_char, get_char_len, CodeUnit};
+use crate::code_unit::{get_char_len, CodeUnit};
 use crate::ucd::{
     ucd_graphbreak, UCP_GBTABLE, UCP_GB_EXTEND, UCP_GB_EXTENDED_PICTOGRAPHIC,
     UCP_GB_REGIONAL_INDICATOR, UCP_GB_ZWJ,
@@ -19,17 +19,36 @@ pub struct Cluster {
     pub looked_back: usize,
 }
 
+/// The start of the regional indicator that ends before a position. It
+/// compares code units and decodes no character. The units of an indicator
+/// are part of no other character, so the units before the position can be
+/// of any kind, and those before the part of the subject that is checked for
+/// valid UTF count too.
+fn indicator_before<U: CodeUnit>(subject: &[U], ptr: usize, utf: bool) -> Option<usize> {
+    let units = match U::WIDTH {
+        8 => 4,
+        16 => 2,
+        _ => 1,
+    };
+    let start = ptr.checked_sub(units)?;
+    let unit = |at: usize| subject.get(start + at).map(|unit| unit.to_u32());
+    let found = match U::WIDTH {
+        8 => {
+            utf && unit(0) == Some(0xf0)
+                && unit(1) == Some(0x9f)
+                && unit(2) == Some(0x87)
+                && matches!(unit(3), Some(0xa6..=0xbf))
+        }
+        16 => utf && unit(0) == Some(0xd83c) && matches!(unit(1), Some(0xdde6..=0xddff)),
+        _ => matches!(unit(0), Some(0x1f1e6..=0x1f1ff)),
+    };
+    found.then_some(start)
+}
+
 /// Finds the end of the extended grapheme sequence that starts with the
-/// character `c`. The position `eptr` is the one after `c`, the subject
-/// ends where its slice ends, and `check_subject` is the start of the part
-/// of the subject that is valid.
-pub fn extuni<U: CodeUnit>(
-    c: u32,
-    subject: &[U],
-    mut eptr: usize,
-    check_subject: usize,
-    utf: bool,
-) -> Cluster {
+/// character `c`. The position `eptr` is the one after `c`, and the subject
+/// ends where its slice ends.
+pub fn extuni<U: CodeUnit>(c: u32, subject: &[U], mut eptr: usize, utf: bool) -> Cluster {
     let mut was_ep_zwj = false;
     let mut lgb = ucd_graphbreak(c);
     let mut xcount = 0;
@@ -52,20 +71,10 @@ pub fn extuni<U: CodeUnit>(
         // are an even number of preceding RIs.
         if lgb == UCP_GB_REGIONAL_INDICATOR && rgb == UCP_GB_REGIONAL_INDICATOR {
             let mut ricount = 0;
-            let mut bptr = eptr.saturating_sub(1);
-            if utf {
-                bptr = back_char(subject, bptr);
-            }
-            // bptr is at the left-hand character.
-            while bptr > check_subject {
-                bptr -= 1;
-                if utf {
-                    bptr = back_char(subject, bptr);
-                }
-                let (previous, _) = get_char_len(subject, bptr, utf);
-                if ucd_graphbreak(previous) != UCP_GB_REGIONAL_INDICATOR {
-                    break;
-                }
+            // The left-hand character is an RI too, so it is passed first.
+            let mut bptr = indicator_before(subject, eptr, utf).unwrap_or(eptr);
+            while let Some(previous) = indicator_before(subject, bptr, utf) {
+                bptr = previous;
                 ricount += 1;
             }
             looked_back += eptr - bptr;
@@ -112,7 +121,7 @@ mod tests {
         let subject = text.as_bytes();
         let mut eptr = start;
         let c = get_char_inc(subject, &mut eptr, true);
-        let cluster = extuni(c, subject, eptr, 0, true);
+        let cluster = extuni(c, subject, eptr, true);
         (cluster.end - start, cluster.count + 1)
     }
 
@@ -206,24 +215,60 @@ mod tests {
     }
 
     #[test]
-    fn indicators_before_the_checked_part_are_not_counted() {
-        let flags = "\u{1f1e6}\u{1f1e7}\u{1f1e8}".as_bytes();
-        let sequence = |start: usize, check_subject: usize| {
+    fn indicators_are_counted_back_to_other_units() {
+        let sequence = |subject: &[u8], start: usize| {
             let mut eptr = start;
-            let c = get_char_inc(flags, &mut eptr, true);
-            extuni(c, flags, eptr, check_subject, true).end - start
+            let c = get_char_inc(subject, &mut eptr, true);
+            extuni(c, subject, eptr, true).end - start
         };
-        assert_eq!(sequence(4, 0), 4);
-        // The first indicator is outside of the valid part, so the second
-        // one starts a pair.
-        assert_eq!(sequence(4, 4), 8);
-        assert_eq!(sequence(4, 5), 8);
+        let flags = "\u{1f1e6}\u{1f1ff}\u{1f1e8}".as_bytes();
+        assert_eq!(sequence(flags, 4), 4);
+        // Units that are no indicator end the count, also when the text is no
+        // valid UTF-8.
+        for before in [
+            &b"\x80"[..],
+            b"\xf0\x9f\x87",
+            b"a",
+            b"\xff",
+            b"\xf0\x9f\x87\xa5",
+        ] {
+            let text = [before, flags].concat();
+            assert_eq!(sequence(&text, before.len()), 8, "{before:x?}");
+            assert_eq!(sequence(&text, before.len() + 4), 4, "{before:x?}");
+        }
+
+        let wide =
+            |subject: &[u16], start: usize| extuni(0x1f1e6, subject, start + 2, true).end - start;
+        let (high, low) = (0xd83c, 0xdde6);
+        assert_eq!(wide(&[high, low, high, low, high, low], 2), 2);
+        assert_eq!(wide(&[0xdc00, high, low, high, low], 1), 4);
+        assert_eq!(wide(&[low, high, low, high, low], 1), 4);
+        assert_eq!(wide(&[high, high, low, high, low], 1), 4);
+    }
+
+    #[test]
+    fn indicators_have_the_property_of_the_table() {
+        let mut buffer = [0; 4];
+        for c in ('\u{1f000}'..='\u{1f3ff}').chain(['a', '\u{e9}', '\u{2028}', '\u{f1e6}']) {
+            let is = ucd_graphbreak(u32::from(c)) == UCP_GB_REGIONAL_INDICATOR;
+            let bytes = c.encode_utf8(&mut buffer).as_bytes();
+            assert_eq!(indicator_before(bytes, bytes.len(), true), is.then_some(0));
+            assert_eq!(indicator_before(bytes, bytes.len(), false), None);
+            let mut pair = [0; 2];
+            let wide = &*c.encode_utf16(&mut pair);
+            assert_eq!(indicator_before(wide, wide.len(), true), is.then_some(0));
+            assert_eq!(indicator_before(&[u32::from(c)], 1, true), is.then_some(0));
+        }
+        let outside = (0..=0x10ffff).filter(|c| !(0x1f000..=0x1f3ff).contains(c));
+        for c in outside {
+            assert_ne!(ucd_graphbreak(c), UCP_GB_REGIONAL_INDICATOR, "{c:x}");
+        }
     }
 
     #[test]
     fn bytes_are_characters_without_utf_mode() {
         let sequence = |subject: &[u8]| {
-            let cluster = extuni(u32::from(subject[0]), subject, 1, 0, false);
+            let cluster = extuni(u32::from(subject[0]), subject, 1, false);
             (cluster.end, cluster.count)
         };
         assert_eq!(sequence(b"\r\na"), (2, 1));
@@ -250,14 +295,12 @@ mod tests {
             for start in 0..subject.len() {
                 let mut eptr = start;
                 let c = get_char_inc(subject, &mut eptr, true);
-                for check_subject in 0..=start {
-                    let end = extuni(c, subject, eptr, check_subject, true).end;
-                    assert!(end >= eptr && end <= subject.len());
-                }
+                let end = extuni(c, subject, eptr, true).end;
+                assert!(end >= eptr && end <= subject.len());
             }
         }
         let cluster = |c, subject| {
-            let cluster = extuni::<u8>(c, subject, 0, 0, true);
+            let cluster = extuni::<u8>(c, subject, 0, true);
             (cluster.end, cluster.count)
         };
         assert_eq!(cluster(0x61, b""), (0, 0));

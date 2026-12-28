@@ -697,3 +697,45 @@ fn a_work_limit_counts_over_all_start_positions() {
         assert!(least > 60, "{least}");
     }
 }
+
+#[test]
+fn lines_and_clusters_at_an_offset_look_back_to_the_start() {
+    /// A pattern, a subject, the start offset and the match.
+    type Case = (&'static str, &'static str, usize, Option<(usize, usize)>);
+
+    // In UTF mode the part before the start offset is not checked, and the
+    // newline there still counts, see
+    // https://github.com/PCRE2Project/pcre2/issues/1209.
+    let cases: [Case; 7] = [
+        ("(*ANYCRLF)(?m)^b", "a\nb", 2, Some((2, 3))),
+        ("(*ANYCRLF)(?m)^", "a\r\nb", 2, Some((2, 2))),
+        ("(*ANY)(?m)^b", "a\u{85}b", 3, Some((3, 4))),
+        ("(*ANY)(?m)^b", "a\u{2028}b", 4, Some((4, 5))),
+        ("(*ANY)(?m)^b", "a\u{a8}b", 3, None),
+        (
+            r"\X",
+            "\u{1f1e6}\u{1f1e7}\u{1f1e8}\u{1f1e9}",
+            4,
+            Some((4, 8)),
+        ),
+        (
+            r"\X{1}",
+            "\u{1f1e6}\u{1f1e7}\u{1f1e8}\u{1f1e9}",
+            4,
+            Some((4, 8)),
+        ),
+    ];
+    for (pattern, subject, offset, expected) in cases {
+        for options in [0, PCRE2_NO_UTF_CHECK] {
+            let run = Run {
+                compile_options: PCRE2_UTF,
+                options,
+                offset,
+                ..Run::default()
+            };
+            let (rc, offsets) = run.found(pattern.as_bytes(), subject.as_bytes());
+            let found = (rc > 0).then(|| (offsets[0], offsets[1]));
+            assert_eq!(found, expected, "{pattern} {options:x}");
+        }
+    }
+}

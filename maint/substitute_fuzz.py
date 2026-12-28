@@ -85,6 +85,15 @@ def case(rng):
     if rng.random() < 0.3:
         limits[rng.choice(["match", "depth", "heap"])] = rng.choice([0, 1, 2, 3, 5, 10, 30])
     start = rng.randint(0, len(subject) + 1) if rng.random() < 0.15 else 0
+    if start and coptions & UTF and (b"(*ANY" in pattern or b"\\X" in pattern):
+        # `^` and \X look back to the start of the subject, so such a case
+        # skips the check of UTF.
+        try:
+            subject[:start].decode("utf-8")
+            subject[start:].decode("utf-8")
+            options |= NO_UTF_CHECK
+        except UnicodeDecodeError:
+            start = 0
     size = rng.choice([200, 200, 200, 8, 3, 0])
     return pattern, coptions, subject, start, options, limits, rng.choice(REPLACEMENTS), size
 

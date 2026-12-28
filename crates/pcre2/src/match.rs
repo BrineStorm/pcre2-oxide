@@ -700,7 +700,6 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
             re: re.header,
             subject,
             end_subject,
-            check_subject: matcher.mb.check_subject,
             utf,
             partial,
             newline,
@@ -1022,8 +1021,6 @@ pub(crate) struct StartSubject<'a, U: CodeUnit = u8> {
     pub re: &'a Header,
     pub subject: &'a [U],
     pub end_subject: usize,
-    /// The start of the part of the subject that is valid UTF.
-    pub check_subject: usize,
     pub utf: bool,
     /// The kind of partial match, as in `MatchBlock`.
     pub partial: u16,
@@ -1090,9 +1087,7 @@ impl<U: CodeUnit> StartSubject<'_, U> {
     /// Tests for a newline before a position, `WAS_NEWLINE`.
     #[inline(always)]
     fn was_newline(&self, ptr: usize) -> bool {
-        self.newline()
-            .before(self.subject, ptr, self.check_subject, self.utf)
-            .is_some()
+        self.newline().before(self.subject, ptr, self.utf).is_some()
     }
 }
 
@@ -1415,6 +1410,64 @@ mod tests {
                 "{:?} {copts:x} {options:x}",
                 String::from_utf8_lossy(pattern)
             );
+        }
+    }
+
+    #[test]
+    fn lines_and_clusters_at_an_offset_look_back_to_the_start() {
+        /// A pattern, a subject, the start offset and the match.
+        type Case = (&'static str, &'static str, usize, Option<(usize, usize)>);
+
+        // In UTF mode the part before the start offset is not checked, and the
+        // newline there still counts, see
+        // https://github.com/PCRE2Project/pcre2/issues/1209.
+        let cases: [Case; 12] = [
+            ("(*ANYCRLF)(?m)^b", "a\nb", 2, Some((2, 3))),
+            ("(*ANYCRLF)(?m)^b", "a\r\nb", 3, Some((3, 4))),
+            ("(*ANYCRLF)(?m)^b", "a\u{85}b", 3, None),
+            ("(*ANYCRLF)(?m)^", "a\r\nb", 2, Some((2, 2))),
+            ("(*ANY)(?m)^b", "a\u{85}b", 3, Some((3, 4))),
+            ("(*ANY)(?m)^b", "a\u{2028}b", 4, Some((4, 5))),
+            ("(*ANY)(?m)^b", "a\u{a8}b", 3, None),
+            ("(*ANY)(?m).*b", "a\nb", 2, Some((2, 3))),
+            ("(*LF)(?m)^b", "a\nb", 2, Some((2, 3))),
+            (
+                r"\X",
+                "\u{1f1e6}\u{1f1e7}\u{1f1e8}\u{1f1e9}",
+                4,
+                Some((4, 8)),
+            ),
+            (
+                r"\X",
+                "\u{1f1e6}\u{1f1e7}\u{1f1e8}\u{1f1e9}",
+                8,
+                Some((8, 16)),
+            ),
+            (r"\X+?x", "\u{1f1e6}\u{1f1e7}\u{1f1e8}x", 4, Some((4, 13))),
+        ];
+        for (pattern, subject, offset, expected) in cases {
+            for invalid in [0, PCRE2_MATCH_INVALID_UTF] {
+                for options in [0, PCRE2_NO_UTF_CHECK] {
+                    let code = compile(pattern.as_bytes(), PCRE2_UTF | invalid, None).unwrap();
+                    let mut data = MatchData::from_pattern(&code);
+                    let subject = subject.as_bytes();
+                    let rc = match_pattern(&code, subject, offset, options, &mut data, None);
+                    let found = (rc > 0).then(|| (data.ovector()[0], data.ovector()[1]));
+                    assert_eq!(found, expected, "{pattern} {invalid:x} {options:x}");
+                }
+            }
+        }
+        // Units before the offset that are no valid UTF end no line.
+        let code = compile(b"(*ANY)(?m)^", PCRE2_UTF, None).unwrap();
+        let mut data = MatchData::from_pattern(&code);
+        for (subject, offset) in [
+            (&b"\x80a"[..], 1),
+            (b"\x85a", 1),
+            (b"\x80\xa8a", 2),
+            (b"\xf0", 1),
+        ] {
+            let rc = match_pattern(&code, subject, offset, 0, &mut data, None);
+            assert_eq!(rc, PCRE2_ERROR_NOMATCH, "{subject:x?}");
         }
     }
 

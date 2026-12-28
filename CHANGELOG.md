@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.7
+
+- A search that starts inside a UTF-8 text finds a multiline `^` after every kind of newline
+  and keeps pairs of flags together in `\X`
+
 ## 0.1.6
 
 - The new crate `pcre2-oxide-jit` compiles common 8-bit patterns into native code on x86-64
