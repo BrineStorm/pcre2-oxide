@@ -16,7 +16,7 @@ use cranelift_codegen::ir::{
 use cranelift_codegen::isa::{CallConv, OwnedTargetIsa};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use pcre2_oxide::raw::internal::{
-    FirstUnits, Inst, Item, Program, RepMode, Wide, CTYPES_OFFSET, CTYPE_WORD, FCC_OFFSET,
+    Caps, FirstUnits, Inst, Item, Program, RepMode, Wide, CTYPES_OFFSET, CTYPE_WORD, FCC_OFFSET,
     LCC_OFFSET, NATIVE_MATCH, NATIVE_NOMATCH, NONE, OP_KET, OP_KETRMAX, OP_KETRMIN, OP_KETRPOS,
     UNLIMITED,
 };
@@ -130,7 +130,7 @@ enum Step {
     },
     /// The text of a capture that has one, which is not empty.
     Text {
-        cap: u16,
+        caps: Caps,
         caseless: bool,
     },
 }
@@ -1054,8 +1054,8 @@ impl<'p> Tries<'p, '_> {
                     fail = self.look(i, end as usize, negative, fail)?;
                     i = end as usize + 1;
                 }
-                Inst::Ref { cap, caseless } => {
-                    let (from, to) = self.captured(cap);
+                Inst::Ref { caps, caseless } => {
+                    let (from, to) = self.captured(caps);
                     let none = self.em.int(-1);
                     let ok = self.cmp(IntCC::NotEqual, from, none);
                     self.need(ok, fail);
@@ -1065,13 +1065,13 @@ impl<'p> Tries<'p, '_> {
                     i += 1;
                 }
                 Inst::RefRep {
-                    cap,
+                    caps,
                     caseless,
                     mode,
                     min,
                     max,
                 } => {
-                    let step = Step::Text { cap, caseless };
+                    let step = Step::Text { caps, caseless };
                     fail = self.rep(i, step, mode, min, max, fail)?;
                     i += 1;
                 }
@@ -1327,17 +1327,35 @@ impl<'p> Tries<'p, '_> {
     fn refers_ahead(&self) -> bool {
         let insts = self.insts();
         insts.iter().enumerate().any(|(i, inst)| match *inst {
-            Inst::Ref { cap, .. } | Inst::RefRep { cap, .. } => insts[i..]
-                .iter()
-                .any(|inst| matches!(*inst, Inst::Ket { cap: c, .. } if c == cap)),
+            Inst::Ref { caps, .. } | Inst::RefRep { caps, .. } => {
+                let captures = self.em.prog.captures(caps);
+                (insts[i..].iter())
+                    .any(|inst| matches!(inst, Inst::Ket { cap, .. } if captures.contains(cap)))
+            }
             _ => false,
         })
     }
 
-    /// The start and the end of a capture, -1 without a value.
-    fn captured(&mut self, cap: u16) -> (Value, Value) {
-        let at = 16 * (i32::from(cap) - 1);
-        (self.load(self.buf, at), self.load(self.buf, at + 8))
+    /// The start and the end of the capture of a reference, -1 without a
+    /// value.
+    fn captured(&mut self, caps: Caps) -> (Value, Value) {
+        let prog = self.em.prog;
+        let none = self.em.int(-1);
+        let mut found = (none, none);
+        // The first capture with a value goes over the later ones.
+        for (i, &cap) in prog.captures(caps).iter().rev().enumerate() {
+            let at = 16 * (i32::from(cap) - 1);
+            let (from, to) = (self.load(self.buf, at), self.load(self.buf, at + 8));
+            found = if i == 0 {
+                (from, to)
+            } else {
+                let set = self.cmp(IntCC::NotEqual, from, none);
+                let ins = self.em.b.ins();
+                let first = ins.select(set, from, found.0);
+                (first, self.em.b.ins().select(set, to, found.1))
+            };
+        }
+        found
     }
 
     /// The end of the text from `from` to `to` once more at `e`.
@@ -1407,9 +1425,9 @@ impl<'p> Tries<'p, '_> {
 
     /// Goes to the block that it returns when a repeat of a capture takes
     /// nothing and leaves no way back, before the repeat looks at the text.
-    fn passes_over(&mut self, cap: u16, min: u32, fail: Block) -> Block {
+    fn passes_over(&mut self, caps: Caps, min: u32, fail: Block) -> Block {
         let (over, set, some) = (self.block(), self.block(), self.block());
-        let (from, to) = self.captured(cap);
+        let (from, to) = self.captured(caps);
         let none = self.em.int(-1);
         let unset = self.cmp(IntCC::Equal, from, none);
         self.br(unset, if min == 0 { over } else { fail }, set);
@@ -1553,8 +1571,8 @@ impl<'p> Tries<'p, '_> {
         match step {
             Step::Item(item) => self.pass(item, p, true, fail),
             Step::Newline { unicode } => Some(self.newline(p, unicode, fail)),
-            Step::Text { cap, caseless } => {
-                let (from, to) = self.captured(cap);
+            Step::Text { caps, caseless } => {
+                let (from, to) = self.captured(caps);
                 Some(self.same_text(from, to, p, caseless, fail))
             }
         }
@@ -1568,8 +1586,8 @@ impl<'p> Tries<'p, '_> {
             Step::Item(item) if self.wide(item) == Wide::None => return last,
             Step::Item(_) => return self.char_start(last, low),
             Step::Newline { unicode } => unicode,
-            Step::Text { cap, .. } => {
-                let (from, to) = self.captured(cap);
+            Step::Text { caps, .. } => {
+                let (from, to) = self.captured(caps);
                 let length = self.em.b.ins().isub(to, from);
                 return self.em.b.ins().isub(now, length);
             }
@@ -2162,7 +2180,7 @@ impl<'p> Tries<'p, '_> {
         fail: Block,
     ) -> Option<Block> {
         let over = match step {
-            Step::Text { cap, .. } => Some(self.passes_over(cap, min, fail)),
+            Step::Text { caps, .. } => Some(self.passes_over(caps, min, fail)),
             _ => None,
         };
         self.least(step, min, fail)?;

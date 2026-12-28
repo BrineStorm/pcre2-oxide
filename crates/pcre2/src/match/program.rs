@@ -266,19 +266,19 @@ pub enum Inst {
     Behind(u32),
     /// The end of an assertion.
     LookEnd,
-    /// The text of a capture once more, `OP_REF` and `OP_REFI`. A capture
+    /// The text of a capture once more, `OP_REF` to `OP_DNREFI`. A capture
     /// without a value never matches.
     Ref {
-        /// The number of the capture.
-        cap: u16,
+        /// The capture.
+        caps: Caps,
         /// Whether the case does not matter, by the character tables.
         caseless: bool,
     },
     /// A repeated reference. One to an empty capture goes on at once, and
     /// so does one to a capture without a value when the least count is 0.
     RefRep {
-        /// The number of the capture.
-        cap: u16,
+        /// The capture.
+        caps: Caps,
         /// Whether the case does not matter, by the character tables.
         caseless: bool,
         /// How the repeat backtracks.
@@ -288,6 +288,13 @@ pub enum Inst {
         /// The most count, `UNLIMITED` for no maximum.
         max: u32,
     },
+}
+
+/// The captures of a reference, for `Program::captures()`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Caps {
+    from: u16,
+    to: u16,
 }
 
 /// The code units that can start a match, as the optimizations of the
@@ -316,6 +323,8 @@ pub struct Program {
     /// The tests of the classes that are `Wide::Ask`, with the index of the
     /// class.
     asks: Vec<(u16, Arc<Ask>)>,
+    /// The numbers of the captures of all references.
+    captures: Vec<u16>,
     utf: bool,
     /// The characters of words, when the edges of words depend on
     /// properties.
@@ -437,6 +446,7 @@ impl Program {
             classes: Vec::new(),
             wides: Vec::new(),
             asks: Vec::new(),
+            captures: Vec::new(),
             utf,
             edges: None,
             fit,
@@ -458,25 +468,29 @@ impl Program {
                         end: target(end)?,
                     }
                 }
-                OP_REF | OP_REFI => {
-                    let number = reader::imm2(code, p + 1);
-                    if number == 0
-                        || number > u32::from(re.top_bracket)
-                        || re.overall_options & PCRE2_MATCH_UNSET_BACKREF != 0
-                    {
+                OP_REF | OP_REFI | OP_DNREF | OP_DNREFI => {
+                    if re.overall_options & PCRE2_MATCH_UNSET_BACKREF != 0 {
                         return None;
                     }
-                    let (cap, caseless) = (u16::try_from(number).ok()?, op == OP_REFI);
-                    match class_repeat(code, p + if caseless { 4 } else { 3 }) {
+                    let first = reader::imm2(code, p + 1);
+                    let caps = if matches!(op, OP_REF | OP_REFI) {
+                        prog.add_captures([first], re.top_bracket)?
+                    } else {
+                        let count = reader::imm2(code, p + 3) as usize;
+                        let numbers = NameTable::of(*re).numbers(first as usize, count);
+                        prog.add_captures(numbers, re.top_bracket)?
+                    };
+                    let caseless = matches!(op, OP_REFI | OP_DNREFI);
+                    match class_repeat(code, p + reference_length(op)) {
                         Some((_, min, max)) if min > max => return None,
                         Some((typ, min, max)) => Inst::RefRep {
-                            cap,
+                            caps,
                             caseless,
                             mode: rep_mode(typ, RepMode::Max),
                             min,
                             max,
                         },
-                        None => Inst::Ref { cap, caseless },
+                        None => Inst::Ref { caps, caseless },
                     }
                 }
                 OP_REVERSE => Inst::Behind(reader::imm2(code, p + 1)),
@@ -634,6 +648,33 @@ impl Program {
         Some(item)
     }
 
+    /// Adds the captures of a reference.
+    fn add_captures(
+        &mut self,
+        numbers: impl IntoIterator<Item = u32>,
+        top_bracket: u16,
+    ) -> Option<Caps> {
+        let from = self.captures.len();
+        for number in numbers {
+            let known = (1..=u32::from(top_bracket)).contains(&number);
+            self.captures
+                .push(number.try_into().ok().filter(|_| known)?);
+        }
+        let to = self.captures.len();
+        (from < to).then_some(Caps {
+            from: from.try_into().ok()?,
+            to: to.try_into().ok()?,
+        })
+    }
+
+    /// The numbers of the captures of a reference, one or more. The first
+    /// one with a value counts, as in `OP_DNREF`.
+    pub fn captures(&self, caps: Caps) -> &[u16] {
+        self.captures
+            .get(usize::from(caps.from)..usize::from(caps.to))
+            .unwrap_or_default()
+    }
+
     /// Whether the subjects are UTF-8.
     pub fn utf(&self) -> bool {
         self.utf
@@ -759,9 +800,12 @@ fn length(code: &[u8], p: usize, utf: bool) -> Option<usize> {
         OP_ALT | OP_KET | OP_KETRMAX | OP_KETRMIN | OP_KETRPOS | OP_BRA | OP_SBRA | OP_ONCE
         | OP_BRAPOS | OP_SBRAPOS => 3,
         OP_CBRA | OP_SCBRA | OP_CBRAPOS | OP_SCBRAPOS => 5,
-        OP_REF => 3 + class_repeat_length(code, p + 3),
         // The cases of characters in UTF have other lengths.
-        OP_REFI if !utf => 4 + class_repeat_length(code, p + 4),
+        OP_REFI | OP_DNREFI if utf => return None,
+        OP_REF | OP_REFI | OP_DNREF | OP_DNREFI => {
+            let length = reference_length(op);
+            length + class_repeat_length(code, p + length)
+        }
         OP_ASSERT | OP_ASSERT_NOT | OP_ASSERTBACK | OP_ASSERTBACK_NOT | OP_REVERSE => 3,
         _ => return None,
     })
@@ -791,6 +835,16 @@ fn class_length(code: &[u8], p: usize) -> usize {
     match reader::op(code, p) {
         OP_CLASS | OP_NCLASS => 33,
         _ => reader::link(code, p + 1),
+    }
+}
+
+/// The length of a reference, without the repeat that may follow.
+fn reference_length(op: u8) -> usize {
+    match op {
+        OP_REF => 3,
+        OP_REFI => 4,
+        OP_DNREF => 5,
+        _ => 6,
     }
 }
 
@@ -1070,7 +1124,7 @@ mod tests {
             for (options, caseless) in [(0, false), (PCRE2_CASELESS, true), (PCRE2_UTF, false)] {
                 let built = program(&pattern, options).unwrap();
                 let rep = Inst::RefRep {
-                    cap: 1,
+                    caps: Caps { from: 0, to: 1 },
                     caseless,
                     mode,
                     min,
@@ -1080,6 +1134,25 @@ mod tests {
                 assert!(matches!(built.insts()[5], Inst::One(_)), "{pattern}");
             }
         }
+    }
+
+    #[test]
+    fn references_have_the_captures_of_their_name() {
+        let pattern = r"(?J)(?<n>a)|(b)(?<n>c)|(?<m>d)\k<n>\k<m>*(?i)\k<n>+";
+        let built = program(pattern, 0).unwrap();
+        let references: Vec<_> = (built.insts().iter())
+            .filter_map(|inst| match *inst {
+                Inst::Ref { caps, caseless } | Inst::RefRep { caps, caseless, .. } => {
+                    Some((built.captures(caps), caseless))
+                }
+                _ => None,
+            })
+            .collect();
+        let expected = [(&[1, 3][..], false), (&[4], false), (&[1, 3], true)];
+        assert_eq!(references, expected);
+        let pattern = r"(?J)(?i)(?:(?<n>a)|(?<n>b))\k<n>";
+        assert!(program(pattern, PCRE2_UTF).is_none());
+        assert!(program(pattern, PCRE2_MATCH_UNSET_BACKREF).is_none());
     }
 
     #[test]

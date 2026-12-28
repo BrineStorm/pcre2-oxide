@@ -179,7 +179,7 @@ Native code for the common patterns of 8 bits, in the crate `pcre2-oxide-jit` on
 12. Done. Native code for back references, lookaheads and lookbehinds, and so for the whole
    words of `grep -w`.
    Lookbehinds of varying length and an assertion inside another stay on the interpreter. So do back references
-   by a name that several groups have, or without case in UTF.
+   without case in UTF.
 13. Done. The crate is on crates.io. It has a package with a README and licences, and
    Cranelift 0.135 with long-term support, which needs Rust 1.95.
 
