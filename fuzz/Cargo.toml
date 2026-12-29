@@ -3,7 +3,7 @@ name = "pcre2-oxide-fuzz"
 version = "0.0.0"
 edition = "2021"
 publish = false
-license = "BSD-3-Clause WITH PCRE2-exception"
+license = "BSD-3-Clause OR BSD-3-Clause WITH PCRE2-exception"
 
 [package.metadata]
 cargo-fuzz = true

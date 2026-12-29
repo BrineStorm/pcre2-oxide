@@ -144,7 +144,8 @@ wrote them.
 BSD-3-Clause WITH PCRE2-exception, the same as the original. See [LICENCE.md](LICENCE.md)
 and [AUTHORS.md](AUTHORS.md). A program that ships as a binary includes the notice of
 `LICENCE.md` in its documentation. The exemption at the end of `LICENCE.md` covers software
-that merely includes such a binary package. The Unicode tables are under the Unicode licence
+that merely includes such a binary package. The exception only adds a permission, so the plain
+BSD-3-Clause terms are enough too. The Unicode tables are under the Unicode licence
 in `crates/pcre2/LICENCE-UNICODE.md`. `pcre2grep` also has the licences of zlib and
 bzip2 for its decoders.
 

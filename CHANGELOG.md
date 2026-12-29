@@ -11,6 +11,8 @@
 - Short searches that take turns between about ten patterns with native code are up to twice as
   fast, also adapted from FerricPHP
 - Searches are faster in subjects where a fixed text of the pattern is frequent
+- The crates also name plain BSD-3-Clause as a choice of licence, which more licence checks
+  accept
 - Patterns of plain text compile 20 to 30% faster, by Remo Laubacher in
   [#1](https://github.com/BrineStorm/pcre2-oxide/pull/1)
 
