@@ -1049,6 +1049,10 @@ impl<'p> Tries<'p, '_> {
                     fail = self.rep(i, Step::Newline { unicode }, mode, min, max, fail)?;
                     i += 1;
                 }
+                // The condition of `(?(DEFINE)...)` is false.
+                Inst::Cond { next: NONE } if matches!(self.insts().get(i + 1)?, Inst::Fail) => {
+                    i = *self.kets.get(i)? + 1;
+                }
                 Inst::Bra { .. } | Inst::Group { .. } | Inst::Once { .. } | Inst::Cond { .. } => {
                     (fail, i) = self.group(i, Zero::No, fail)?;
                 }
@@ -1062,6 +1066,10 @@ impl<'p> Tries<'p, '_> {
                 Inst::Call { group } => {
                     self.call_group(group as usize, fail)?;
                     i += 1;
+                    // The captures that the call gives back.
+                    while let Some(Inst::IsSet(_)) = self.insts().get(i) {
+                        i += 1;
+                    }
                 }
                 Inst::BraZero { .. } => (fail, i) = self.group(i + 1, Zero::Last, fail)?,
                 Inst::BraMinZero { .. } => (fail, i) = self.group(i + 1, Zero::First, fail)?,
@@ -1124,7 +1132,7 @@ impl<'p> Tries<'p, '_> {
     fn call_group(&mut self, group: usize, fail: Block) -> Option<()> {
         let live = self.live;
         if let (
-            Inst::OuterBra { next: NONE } | Inst::Bra { next: NONE } | Inst::Group { next: NONE },
+            Inst::OuterBra { next: NONE } | Inst::Group { next: NONE },
             Some(&Inst::One(item)),
         ) = (*self.insts().get(group)?, self.insts().get(group + 1))
         {
@@ -1209,9 +1217,7 @@ impl<'p> Tries<'p, '_> {
                 self.set(self.sp, sp);
                 self.low -= 2 * olds.len();
             }
-            // The interpreter goes past a character before it compares it.
-            let reads = |inst: &Inst| matches!(inst, Inst::One(Item::Char(_)));
-            let one_more = !self.em.prog.utf() && self.insts().get(at + 1..end)?.iter().all(reads);
+            let one_more = self.reads_one_more(at, end)?;
             self.note_last(one_more);
         } else if kind == Once::Is {
             // A match goes on after its end.
@@ -1238,6 +1244,13 @@ impl<'p> Tries<'p, '_> {
             tries.jump(undo);
         });
         Some(back)
+    }
+
+    /// Whether the assertion at `at` looks at one more unit when it fails.
+    /// The interpreter goes past a character before it compares it.
+    fn reads_one_more(&self, at: usize, end: usize) -> Option<bool> {
+        let reads = |inst: &Inst| matches!(inst, Inst::One(Item::Char(_)));
+        Some(!self.em.prog.utf() && self.insts().get(at + 1..end)?.iter().all(reads))
     }
 
     /// Saves the captures `caps` that can have a value. Returns these and
@@ -2797,8 +2810,7 @@ impl<'p> Tries<'p, '_> {
     }
 
     /// Goes to `hit` when the text at `start` matches the assertion at `at`,
-    /// a condition without captures, and to `miss` when it does not. The
-    /// interpreter does not count this text as looked at.
+    /// a condition without captures, and to `miss` when it does not.
     fn holds(
         &mut self,
         at: usize,
@@ -2811,12 +2823,20 @@ impl<'p> Tries<'p, '_> {
         // Nothing goes back into it, so its state needs no stack.
         let nested = std::mem::replace(&mut self.nested, false);
         let branches = self.branches(at, end)?;
-        let back = self.body(&branches, Runs::Frames, start, miss)?;
-        self.nested = nested;
-        if back != miss {
+        let bad = self.block();
+        // A match can go on after a false condition too.
+        let apart = std::mem::replace(&mut self.apart, true);
+        let back = self.body(&branches, Runs::Frames, start, bad)?;
+        (self.nested, self.apart) = (nested, apart);
+        if back != bad {
             self.set(self.sp, sp);
         }
+        self.note_last(false);
         self.jump(hit);
+        self.at(bad);
+        let one_more = self.reads_one_more(at, end)?;
+        self.note_last(one_more);
+        self.jump(miss);
         (self.live, self.low) = (live, low);
         Some(())
     }

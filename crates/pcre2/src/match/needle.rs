@@ -50,10 +50,11 @@ const UNITS_FOR_CODE: usize = 4;
 /// A hunt that passes fewer starts than `FEW_PASSED`, and lasts for fewer
 /// than `FEW_STARTS`, costs as much as the tries that it saves. The search
 /// then tries some starts without the text, twice as many each time up to
-/// `MOST_TRIES`, which is small as each try can be long.
+/// `MOST_TRIES`, or up to a try of more than `LONG_TRY` frames.
 const FEW_PASSED: usize = 3;
 const FEW_STARTS: usize = 16;
 const MOST_TRIES: usize = 64;
+const LONG_TRY: u32 = 64;
 
 /// The longest rest of a subject that an anchored search looks through. Its
 /// tries do not depend on the length, and many of them can start in one
@@ -506,6 +507,16 @@ impl Seek {
             until: start.saturating_add(wait),
             tries: 0,
             hunt: None,
+        }
+    }
+
+    /// Notes the frames of a failed try. After a long one the search goes
+    /// back to the text at once, without the tries that it left for later.
+    #[inline(always)]
+    pub fn note_try(&mut self, frames: u32) {
+        if frames > LONG_TRY && self.tries > 0 {
+            self.until = self.until.saturating_sub(self.tries);
+            self.tries = 0;
         }
     }
 
@@ -1330,6 +1341,20 @@ mod tests {
         let subject = [&b"1foo".repeat(1000)[..], &[b'1'; 20_000]].concat();
         let work = least_work(br"\d+foo\D", &subject);
         assert!(work < 100_000, "{work}");
+    }
+
+    /// The tries without the text stop at the first long one, as each of
+    /// them would take the square of the run or more.
+    #[test]
+    fn a_long_try_brings_the_hunt_back() {
+        for (pattern, length, most) in [
+            (&br"1\d*\d*foo\D"[..], 1000, 50_000),
+            (br"1\d*\d*\d*foo\D", 100, 50_000),
+        ] {
+            let subject = [&b"1foo".repeat(30)[..], &vec![b'1'; length], b"o"].concat();
+            let work = least_work(pattern, &subject);
+            assert!(work < most, "{work} for {}", pattern.escape_ascii());
+        }
     }
 
     /// The start of each match is behind items that are easy to miss.

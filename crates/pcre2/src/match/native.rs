@@ -105,7 +105,8 @@ pub trait Native: Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSa
     /// with the end of the match in `at.end` and the captures at the start
     /// of the buffer, `NATIVE_NOMATCH`, `NATIVE_BAIL` for a search that the
     /// interpreter takes over, or a negative error code. The captures are
-    /// unset at the start of a try, and a try that fails leaves them unset.
+    /// unset at the start of the first try. A try that fails unsets them
+    /// again, but for those that every match sets.
     fn attempt(&self, at: &mut Attempt<'_>) -> i32;
 
     /// The most backtracking points that a try of the code has at once,

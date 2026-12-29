@@ -49,7 +49,9 @@ fn check_links(prog: &Program) -> Result<(), String> {
             | Inst::Once { next } => is_alt(next),
             Inst::Cond { next } => {
                 let test = at(i as u32 + 1);
-                is_alt(next) && matches!(test, Some(Inst::IsSet(_) | Inst::Look { .. }))
+                let defines = next == NONE && test == Some(Inst::Fail);
+                let asks = matches!(test, Some(Inst::IsSet(_) | Inst::Look { .. }));
+                is_alt(next) && (defines || asks)
             }
             Inst::Alt { ket, next } => {
                 is_alt(next) && matches!(at(ket), Some(Inst::Ket { .. } | Inst::LookEnd))

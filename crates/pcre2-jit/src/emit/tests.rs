@@ -1973,6 +1973,7 @@ const CONDITIONS: &[&str] = &[
     r"(a(?(?=b)b(?(1)a|b)|a))+",
     r"\w+(?(?<=b)c|\d)",
     r"\w(?(?=\b)\s|b)",
+    r"(?:(a)|(?(1)b|x))*y",
     r"\K(?(?=a)a|b)b",
     r"(?:a|b(*FAIL)|c)+",
     r"\w*(?!)|a+b",
@@ -1999,9 +2000,14 @@ const CALLS: &[&str] = &[
     r"(?i)(a)(?:(?1)b|c)",
     r"(?!a(?R))\w",
     r"(\w)(?:b(?1)|c)*",
+    r"(?:a|b)*(?:y|(a)(?1))",
+    r"(a)(?:(?1(1))|b)",
+    r"(a)(b)?(?:(?1(2,1))+|c)",
+    r"(?(DEFINE)(?<d>\d))a(?:b|(?&d))",
+    r"(?:a(?(DEFINE)(b))|b)+c?",
+    r"(?(DEFINE)(a|b(?1)))\w+?b",
 ];
 
-/// Groups that take as few turns as they can.
 #[test]
 fn newlines_stop_at_the_limits_of_the_interpreter() {
     use pcre2_oxide::raw::PCRE2_MULTILINE;
@@ -2026,6 +2032,7 @@ fn newlines_stop_at_the_limits_of_the_interpreter() {
     }
 }
 
+/// Groups that take as few turns as they can.
 const LAZY: &[&str] = &[
     r"(?:a|b)*?c",
     r"(?:a|b)+?c",
@@ -2173,6 +2180,19 @@ fn groups_without_a_way_back_match_as_in_the_interpreter() {
                     }
                 }
             });
+        }
+    }
+}
+
+/// The interpreter tells the same end of the text that it looked at.
+#[test]
+fn the_text_of_a_condition_counts_as_looked_at() {
+    let mc = MatchContext::new();
+    for pattern in ["(?(?=abc)a|b)", "(?(?!abd)a|x)", "(?(?=abd)x|a)"] {
+        let code = code(pattern.as_bytes(), 0, 2);
+        for options in [0, PCRE2_NO_JIT] {
+            let (rc, _, used) = run(&code, b"abc", 0, options, &mc);
+            assert_eq!((rc, used), (1, (0, 3)), "{pattern} {options:#x}");
         }
     }
 }

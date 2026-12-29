@@ -224,7 +224,8 @@ pub enum Inst {
         next: u32,
     },
     /// `OP_CREF` or `OP_DNCREF`, a condition that is true when one of the
-    /// captures has a value.
+    /// captures has a value. After a `Call` it names a capture that the
+    /// call gives back.
     IsSet(Caps),
     /// `OP_FAIL`, which never matches.
     Fail,
@@ -614,7 +615,9 @@ impl Program {
                 OP_ONCE => Inst::Once { next: next_alt(p)? },
                 OP_COND | OP_SCOND => {
                     let test = reader::op(code, p + 1 + U::LINK_SIZE);
-                    if !matches!(test, OP_CREF | OP_DNCREF) && !is_look(test) {
+                    // `(?(DEFINE)...)` is a group that no match goes into.
+                    let defines = test == OP_FALSE && next_alt(p)? == NONE;
+                    if !defines && !matches!(test, OP_CREF | OP_DNCREF) && !is_look(test) {
                         return None;
                     }
                     Inst::Cond { next: next_alt(p)? }
@@ -629,7 +632,7 @@ impl Program {
                     let numbers = NameTable::of(*re).numbers(first, count);
                     Inst::IsSet(prog.add_captures(numbers, re.top_bracket)?)
                 }
-                OP_FAIL => Inst::Fail,
+                OP_FAIL | OP_FALSE => Inst::Fail,
                 OP_RECURSE => Inst::Call {
                     group: target(reader::link(code, p + 1))?,
                 },
@@ -906,7 +909,7 @@ fn length(code: &[u8], p: usize, utf: bool) -> Option<usize> {
     Some(match op {
         OP_END | OP_SOD | OP_SOM | OP_NOT_WORD_BOUNDARY | OP_WORD_BOUNDARY | OP_EODN | OP_EOD
         | OP_DOLL | OP_DOLLM | OP_CIRC | OP_CIRCM | OP_BRAZERO | OP_BRAMINZERO | OP_SKIPZERO
-        | OP_BRAPOSZERO | OP_SET_SOM | OP_FAIL => 1,
+        | OP_BRAPOSZERO | OP_SET_SOM | OP_FAIL | OP_FALSE => 1,
         OP_NOT_DIGIT..=OP_ANYBYTE | OP_ANYNL => 1,
         OP_CHAR..=OP_NOTI => 2,
         OP_STAR..=OP_NOTPOSUPTOI => {
@@ -1327,6 +1330,15 @@ mod tests {
             ]
         );
         assert_eq!(prog.captures(caps), [1]);
+        let prog = program("(?(DEFINE)a)b", 0).unwrap();
+        assert_eq!(
+            prog.insts()[1..4],
+            [
+                Inst::Cond { next: NONE },
+                Inst::Fail,
+                Inst::One(Item::Char(b'a'))
+            ]
+        );
         // A repeated group that may match empty makes frames.
         let prog = program("(a)?(?(1)b)*", 0).unwrap();
         let pops = |inst: &Inst| {
@@ -1407,7 +1419,6 @@ mod tests {
             "(?(?=a(?=b))a|b)",
             "(?=(?(?=a)a|b))",
             "(a)?(?(1)\\Kb|c)",
-            "(?(DEFINE)a)b",
             "(?(R)a|b)",
             "(?(VERSION>=10)a|b)",
             "(?(?!)a|b)",

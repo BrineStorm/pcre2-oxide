@@ -41,6 +41,12 @@ unsafe impl Send for ExecMemory {}
 // SAFETY: as for `Send`.
 unsafe impl Sync for ExecMemory {}
 
+/// Where a code of `len` bytes starts in its first page. The count wraps
+/// at a multiple of `PAGE`.
+fn place(next: &AtomicUsize, len: usize) -> usize {
+    next.fetch_add(len.next_multiple_of(LINE), Ordering::Relaxed) % PAGE
+}
+
 impl ExecMemory {
     /// Executable pages with a copy of `code`. `None` when the system
     /// gives no pages or refuses to make them executable.
@@ -49,8 +55,7 @@ impl ExecMemory {
             return None;
         }
         let len = code.len();
-        let lines = len.next_multiple_of(LINE);
-        let skip = NEXT.fetch_add(lines, Ordering::Relaxed) % PAGE;
+        let skip = place(&NEXT, len);
         let pages = sys::alloc(skip + len)?;
         // From here on the drop frees the pages.
         let mem = ExecMemory { pages, skip, len };
@@ -286,21 +291,20 @@ mod tests {
 
     #[test]
     fn codes_start_at_different_lines_of_their_pages() {
-        let codes: Vec<_> = (0..PAGE / LINE)
-            .map(|n| ExecMemory::new(&[n as u8; 10]).unwrap())
-            .collect();
-        let mut places: Vec<_> = (codes.iter())
-            .map(|mem| mem.addr() as usize % PAGE)
-            .collect();
-        assert!(places.iter().all(|at| at % LINE == 0));
-        places.sort_unstable();
-        places.dedup();
-        // The other tests make code at the same time and take places too.
-        assert!(places.len() > codes.len() / 2, "{} places", places.len());
-        for (n, mem) in codes.iter().enumerate() {
+        for first in [0, 3 * LINE, usize::MAX - LINE + 1] {
+            let next = AtomicUsize::new(first);
+            let mut places: Vec<_> = (0..PAGE / LINE).map(|_| place(&next, 10)).collect();
+            assert_eq!(places[0], first % PAGE);
+            places.sort_unstable();
+            let lines: Vec<_> = (0..PAGE).step_by(LINE).collect();
+            assert_eq!(places, lines);
+        }
+        for n in 0..100 {
+            let mem = ExecMemory::new(&[n; 10]).unwrap();
+            assert_eq!(mem.addr() as usize % LINE, 0);
             // SAFETY: the pages are readable and have the ten bytes there.
             let copy = unsafe { std::slice::from_raw_parts(mem.addr(), 10) };
-            assert_eq!(copy, [n as u8; 10]);
+            assert_eq!(copy, [n; 10]);
         }
     }
 

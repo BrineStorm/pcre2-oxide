@@ -796,6 +796,7 @@ fn run_match<'a, U: CodeUnit, P: Compiled<U> + ?Sized, D: Frames + Results<U>>(
                 MATCH_SKIP if mb.verb_skip_ptr > start_match => mb.verb_skip_ptr,
                 MATCH_SKIP | MATCH_NOMATCH | MATCH_PRUNE | MATCH_THEN => {
                     mb.ignore_skip_arg = 0;
+                    seek.note_try(mb.match_call_count);
                     let next = advance.next_start(&matcher, start_match);
                     if utf {
                         skip_continuation(subject, next, end_subject)
