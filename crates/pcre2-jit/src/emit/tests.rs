@@ -1317,6 +1317,18 @@ fn random_patterns_match_as_in_the_interpreter() {
         "(?<!ab|b)",
         "(?=(?:a|b)+1)",
     ];
+    const TESTS: &[&str] = &[
+        "?=a",
+        "?!b",
+        "?<=a",
+        r"?<!\w",
+        r"?=\w*1",
+        "?![ab]+-",
+        "?=(?:a|b)+1",
+        "?=(a)",
+        "1",
+        "1",
+    ];
     const QUANTIFIERS: &[&str] = &[
         "*", "+", "?", "*?", "+?", "??", "*+", "++", "{2}", "{1,3}", "{2,}?", "{0,2}+", "{0}",
     ];
@@ -1335,7 +1347,16 @@ fn random_patterns_match_as_in_the_interpreter() {
             if depth == 2 && rng.next().is_multiple_of(20) {
                 pattern.push_str(r"\K");
             }
-            let atom = if depth > 0 && rng.next().is_multiple_of(3) {
+            let atom = if depth > 0 && rng.next().is_multiple_of(12) {
+                let test = *rng.pick(TESTS);
+                // A branch of it has no `|` outside a group.
+                let yes = sequence(rng, depth - 1);
+                let no = sequence(rng, depth - 1);
+                match rng.next() % 3 {
+                    0 => format!("(?({test})(?:{yes}))"),
+                    _ => format!("(?({test})(?:{yes})|(?:{no}))"),
+                }
+            } else if depth > 0 && rng.next().is_multiple_of(3) {
                 let open = *rng.pick(&["(", "(?:", "(?>", "(?|"]);
                 let mut group = format!("{open}{}", sequence(rng, depth - 1));
                 if rng.next().is_multiple_of(3) {
@@ -1371,8 +1392,9 @@ fn random_patterns_match_as_in_the_interpreter() {
     let mut jitted = 0;
     for _ in 0..3000 {
         let mut pattern = sequence(&mut rng, 2);
-        // The reference needs a group.
-        if pattern.contains(r"\1") && compile(pattern.as_bytes(), 0, None).is_err() {
+        // The reference and the condition need a group.
+        let refers = pattern.contains(r"\1") || pattern.contains("(?(1)");
+        if refers && compile(pattern.as_bytes(), 0, None).is_err() {
             pattern = format!("([ab]+){pattern}");
         }
         // Only a pattern with a CR or an LF has native code with a newline
@@ -1423,7 +1445,7 @@ fn random_patterns_match_as_in_the_interpreter() {
             same(&code, &subject, offset, moptions, &mc, &what);
         }
     }
-    assert!(jitted > 2300, "only {jitted} patterns have native code");
+    assert!(jitted > 2100, "only {jitted} patterns have native code");
 }
 
 /// The bytes of a hex string of the corpus, where `-` is the empty
@@ -1874,6 +1896,49 @@ const LOOKS: &[&str] = &[
     r"((?=(a|b))\w)?((?!(c))\w)*2",
 ];
 
+/// Conditional groups, by a capture and by an assertion.
+const CONDITIONS: &[&str] = &[
+    r"(?(?=a)ab|b)",
+    r"(?(?!a)b|ab?)c",
+    r"(?:(?(?<=a)b|a))+",
+    r"(?(?<!a|b)[ab])c?",
+    r"(a)?(?(1)b|c)",
+    r"(?:(a)|b)*(?(1)c|b)",
+    r"(?:(a)?(?(1)b|c))+",
+    r"(?:(a)?(?(1)b|c))+$",
+    r"(?(1)a|b)(b)?",
+    r"(?(1)a|b)(b)\w",
+    r"(?(1)a|(b))++c?",
+    r"(?(?=(?:a|b)*c)a|b(?=a))(?:a|b)*",
+    r"a(?(?=b)b|(?(?=c)c+|a))$",
+    r"(a)?(?(1)b)??c",
+    r"(?(?=a)a|c)[bd]",
+    r"(?:(a)|\w)(?(1)b)",
+    r"(?:(a)|\w)(?(1)b)*c",
+    r"(?:(a)|(b))+(?(2)\w+|a*)c",
+    r"(?:(a)|b)+?(?(1)b|a)??c",
+    r"(?:(a)|b)(?(1)b|a)+c",
+    r"(?:(a)|b)(?(1)b|a){2}",
+    r"(?:(?(?=a)a|b))+?c",
+    r"(?:(?(?=a)a+|b*)\w)+c",
+    r"(?:(?(?=\w+\d)\w|\s))+",
+    r"(?:(?(?!\w*?\d)(\w)|(\s)))*b",
+    r"(?:(?(?=(?:a|b)+c)(a|b)|(c)))+",
+    r"(?>(?(?=a)a+|b))b",
+    r"(?=(a)?(?(1)b|c))\w+",
+    r"(?!(a)?(?(1)b|c))\w+",
+    r"(?<=(?:(a)|b)(?(1)b|a))\w",
+    r"(?J)(?:(?<n>a)|b|(?<n>c))+(?(<n>)b|a)",
+    r"(?:(a)|b)*+(?(1)\w)",
+    r"(a(?(?=b)b(?(1)a|b)|a))+",
+    r"\w+(?(?<=b)c|\d)",
+    r"\w(?(?=\b)\s|b)",
+    r"\K(?(?=a)a|b)b",
+    r"(?:a|b(*FAIL)|c)+",
+    r"\w*(?!)|a+b",
+    r"(?:(a)(*FAIL)|a)b(?(1)a|\w)",
+];
+
 /// Groups that take as few turns as they can.
 #[test]
 fn newlines_stop_at_the_limits_of_the_interpreter() {
@@ -2012,6 +2077,8 @@ const ATOMIC: &[&str] = &[
     r"^(?:\w+\W)*+$",
 ];
 
+const GROUPS: &[&[&str]] = &[LOOKS, ATOMIC, LAZY, CONDITIONS];
+
 #[test]
 fn groups_without_a_way_back_match_as_in_the_interpreter() {
     use pcre2_oxide::raw::{PCRE2_UCP, PCRE2_UTF};
@@ -2033,7 +2100,7 @@ fn groups_without_a_way_back_match_as_in_the_interpreter() {
         &long,
     ];
     let mc = MatchContext::new();
-    for pattern in LOOKS.iter().chain(ATOMIC).chain(LAZY) {
+    for pattern in GROUPS.iter().copied().flatten() {
         for options in [0, PCRE2_UTF, PCRE2_UTF | PCRE2_UCP] {
             let code = code(pattern.as_bytes(), options, 2);
             ran(pattern, || {
@@ -2050,7 +2117,7 @@ fn groups_without_a_way_back_match_as_in_the_interpreter() {
 
 #[test]
 fn groups_without_a_way_back_stop_at_the_limits_of_the_interpreter() {
-    for pattern in LOOKS.iter().chain(ATOMIC).chain(LAZY) {
+    for pattern in GROUPS.iter().copied().flatten() {
         let code = code(pattern.as_bytes(), 0, 2);
         for limit in 0..30 {
             let mut mc = MatchContext::new();

@@ -118,6 +118,11 @@ enum Runs {
     Frames,
     /// Each branch takes a frame, and nothing goes back into them.
     Once,
+    /// A condition picks the branch.
+    Cond {
+        /// Whether the branch takes a frame.
+        frames: bool,
+    },
 }
 
 /// What a repeat takes at each step.
@@ -501,6 +506,7 @@ impl<'p> Tries<'p, '_> {
         | Inst::Bra { next }
         | Inst::Group { next }
         | Inst::Once { next }
+        | Inst::Cond { next }
         | Inst::Look { next, .. }) = *insts.get(bra)?
         else {
             return None;
@@ -533,7 +539,10 @@ impl<'p> Tries<'p, '_> {
     /// Whether a match can go past some of the instructions or repeat them.
     fn has_turns(&self, from: usize, to: usize) -> bool {
         self.insts()[from..to].iter().any(|inst| match *inst {
-            Inst::Alt { .. } | Inst::BraZero { .. } | Inst::BraMinZero { .. } => true,
+            Inst::Alt { .. }
+            | Inst::BraZero { .. }
+            | Inst::BraMinZero { .. }
+            | Inst::Cond { .. } => true,
             Inst::Ket { kind, .. } => kind != OP_KET,
             _ => false,
         })
@@ -1039,8 +1048,15 @@ impl<'p> Tries<'p, '_> {
                     fail = self.rep(i, Step::Newline { unicode }, mode, min, max, fail)?;
                     i += 1;
                 }
-                Inst::Bra { .. } | Inst::Group { .. } | Inst::Once { .. } => {
+                Inst::Bra { .. } | Inst::Group { .. } | Inst::Once { .. } | Inst::Cond { .. } => {
                     (fail, i) = self.group(i, Zero::No, fail)?;
+                }
+                Inst::Fail => {
+                    self.jump(fail);
+                    // Nothing comes to what follows.
+                    let rest = self.block();
+                    self.at(rest);
+                    i += 1;
                 }
                 Inst::BraZero { .. } => (fail, i) = self.group(i + 1, Zero::Last, fail)?,
                 Inst::BraMinZero { .. } => (fail, i) = self.group(i + 1, Zero::First, fail)?,
@@ -1322,12 +1338,12 @@ impl<'p> Tries<'p, '_> {
         Some(ranges(&set)).filter(|list| (1..=4).contains(&list.len()))
     }
 
-    /// Whether a reference stands before the end of its group, where a value
-    /// that an earlier try left would show.
+    /// Whether a reference or a condition stands before the end of its
+    /// group, where a value that an earlier try left would show.
     fn refers_ahead(&self) -> bool {
         let insts = self.insts();
         insts.iter().enumerate().any(|(i, inst)| match *inst {
-            Inst::Ref { caps, .. } | Inst::RefRep { caps, .. } => {
+            Inst::Ref { caps, .. } | Inst::RefRep { caps, .. } | Inst::IsSet(caps) => {
                 let captures = self.em.prog.captures(caps);
                 (insts[i..].iter())
                     .any(|inst| matches!(inst, Inst::Ket { cap, .. } if captures.contains(cap)))
@@ -2576,10 +2592,12 @@ impl<'p> Tries<'p, '_> {
         let runs = match self.insts().get(bra)? {
             Inst::Once { .. } => Runs::Once,
             Inst::Group { .. } => Runs::Frames,
+            Inst::Cond { .. } => Runs::Cond { frames: pops },
             _ => Runs::InPlace,
         };
         let branches = self.branches(bra, ket)?;
-        let choice = self.has_choice(bra + 1, ket);
+        // A conditional group notes its branch.
+        let choice = matches!(runs, Runs::Cond { .. }) || self.has_choice(bra + 1, ket);
         // A possessive group with no iteration takes no frame.
         if zero != Zero::No && kind != OP_KETRPOS {
             self.count();
@@ -2617,6 +2635,9 @@ impl<'p> Tries<'p, '_> {
         if runs == Runs::Once {
             let (at, end) = (branches.first()?.0 - 1, branches.last()?.1);
             return self.once(at, end, Once::Group, gstart, fail);
+        }
+        if let Runs::Cond { frames } = runs {
+            return self.cond(branches, frames, fail);
         }
         let counts_all = runs == Runs::Frames;
         if let [(from, to)] = *branches {
@@ -2674,6 +2695,101 @@ impl<'p> Tries<'p, '_> {
         self.at(joined);
         self.sure = sure;
         Some(back)
+    }
+
+    /// The branches of a conditional group, the first one with its condition
+    /// before it. Without a second one a false condition goes on after the
+    /// group.
+    ///
+    /// Adapted from FerricPHP, by Remo Laubacher.
+    fn cond(&mut self, branches: &[(usize, usize)], frames: bool, fail: Block) -> Option<Block> {
+        let ((at, to), second) = match *branches {
+            [first] => (first, (first.1, first.1)),
+            [first, second] => (first, second),
+            _ => return None,
+        };
+        let (yes, no) = (self.block(), self.block());
+        let mut start = None;
+        let from = match *self.insts().get(at)? {
+            Inst::IsSet(caps) => {
+                let (s, _) = self.captured(caps);
+                let none = self.em.int(-1);
+                let set = self.cmp(IntCC::NotEqual, s, none);
+                self.br(set, yes, no);
+                at + 1
+            }
+            Inst::Look { negative, end, .. } => {
+                let end = end as usize;
+                let (keep, e) = (self.var(), self.get(self.eptr));
+                self.set(keep, e);
+                start = Some(keep);
+                let (hit, miss) = if negative { (no, yes) } else { (yes, no) };
+                self.holds(at, end, keep, hit, miss)?;
+                end + 1
+            }
+            _ => return None,
+        };
+        let sure = std::mem::replace(&mut self.sure, false);
+        let (joined, which) = (self.block(), self.var());
+        let (live, low) = (self.live, self.low);
+        let (mut most, mut least) = (live, usize::MAX);
+        let mut fails = [fail; 2];
+        for (k, (block, (from, to))) in [(yes, (from, to)), (no, second)].into_iter().enumerate() {
+            self.at(block);
+            (self.live, self.low) = (live, low);
+            if let Some(start) = start {
+                let e = self.get(start);
+                self.set(self.eptr, e);
+            }
+            if frames {
+                self.count();
+            }
+            fails[k] = self.seq(from, to, fail)?;
+            self.mark(which, k as i64);
+            (most, least) = (most.max(self.live), least.min(self.low));
+            self.jump(joined);
+        }
+        self.sure = sure;
+        (self.live, self.low) = (most, least);
+        if !self.nested && fails == [fail; 2] {
+            self.at(joined);
+            return Some(fail);
+        }
+        let back = self.block();
+        self.at(back);
+        let n = if self.nested {
+            self.pop::<1>()[0]
+        } else {
+            self.get(which)
+        };
+        self.br(n, fails[1], fails[0]);
+        self.at(joined);
+        Some(back)
+    }
+
+    /// Goes to `hit` when the text at `start` matches the assertion at `at`,
+    /// a condition without captures, and to `miss` when it does not. The
+    /// interpreter does not count this text as looked at.
+    fn holds(
+        &mut self,
+        at: usize,
+        end: usize,
+        start: Variable,
+        hit: Block,
+        miss: Block,
+    ) -> Option<()> {
+        let (live, low, sp) = (self.live, self.low, self.get(self.sp));
+        // Nothing goes back into it, so its state needs no stack.
+        let nested = std::mem::replace(&mut self.nested, false);
+        let branches = self.branches(at, end)?;
+        let back = self.body(&branches, Runs::Frames, start, miss)?;
+        self.nested = nested;
+        if back != miss {
+            self.set(self.sp, sp);
+        }
+        self.jump(hit);
+        (self.live, self.low) = (live, low);
+        Some(())
     }
 
     /// Sets a capture at the end of its bracket.
@@ -3176,7 +3292,13 @@ impl<'p> Tries<'p, '_> {
         let branches = self.branches(0, ket)?;
         let insts = self.insts();
         // A later start in the run gives the capture another text.
-        if (insts.iter()).any(|inst| matches!(inst, Inst::Ref { .. } | Inst::RefRep { .. })) {
+        let refers = |inst: &Inst| {
+            matches!(
+                inst,
+                Inst::Ref { .. } | Inst::RefRep { .. } | Inst::IsSet(_)
+            )
+        };
+        if insts.iter().any(refers) {
             return None;
         }
         // The first code units of each branch, and those among them that the

@@ -212,6 +212,22 @@ pub enum Inst {
         /// The `Alt` of the next branch, or `NONE`.
         next: u32,
     },
+    /// `OP_COND` or `OP_SCOND`, a conditional group. The instruction after
+    /// it is the condition, an `IsSet` or a `Look` without captures. The
+    /// first branch starts after the condition. Without a second one a
+    /// false condition goes on at the `Ket`. The frames of the assertion
+    /// are gone after it.
+    ///
+    /// Conditions are adapted from FerricPHP, by Remo Laubacher.
+    Cond {
+        /// The `Alt` of the second branch, or `NONE`.
+        next: u32,
+    },
+    /// `OP_CREF` or `OP_DNCREF`, a condition that is true when one of the
+    /// captures has a value.
+    IsSet(Caps),
+    /// `OP_FAIL`, which never matches.
+    Fail,
     /// The start of a branch after the first, where the branch before it
     /// goes on to the end of the group.
     Alt {
@@ -423,8 +439,7 @@ impl Program {
         };
         let after_group = |pos: usize| {
             let op = reader::op(code, pos);
-            if !matches!(op, OP_BRA | OP_CBRA | OP_SBRA | OP_SCBRA | OP_ONCE) && !is_possessive(op)
-            {
+            if !is_bracket(op) && !is_possessive(op) {
                 return None;
             }
             target(reader::group_end(code, pos)? + 1 + U::LINK_SIZE)
@@ -564,7 +579,7 @@ impl Program {
                     let bra_op = reader::op(code, bra);
                     let fits = match op {
                         OP_KETRPOS => is_possessive(bra_op),
-                        _ => matches!(bra_op, OP_BRA | OP_CBRA | OP_SBRA | OP_SCBRA | OP_ONCE),
+                        _ => is_bracket(bra_op),
                     };
                     if !fits || reader::group_end(code, bra)? != p || (bra == 0 && op != OP_KET) {
                         return None;
@@ -581,7 +596,7 @@ impl Program {
                         kind: op,
                         bra: target(bra)?,
                         cap,
-                        pops: bra_op != OP_BRA,
+                        pops: !matches!(bra_op, OP_BRA | OP_COND),
                     }
                 }
                 OP_BRA if p == 0 => Inst::OuterBra { next: next_alt(p)? },
@@ -589,6 +604,24 @@ impl Program {
                 OP_CBRA | OP_SBRA | OP_SCBRA | OP_BRAPOS | OP_CBRAPOS | OP_SBRAPOS
                 | OP_SCBRAPOS => Inst::Group { next: next_alt(p)? },
                 OP_ONCE => Inst::Once { next: next_alt(p)? },
+                OP_COND | OP_SCOND => {
+                    let test = reader::op(code, p + 1 + U::LINK_SIZE);
+                    if !matches!(test, OP_CREF | OP_DNCREF) && !is_look(test) {
+                        return None;
+                    }
+                    Inst::Cond { next: next_alt(p)? }
+                }
+                OP_CREF => {
+                    let number = reader::imm2(code, p + 1);
+                    Inst::IsSet(prog.add_captures([number], re.top_bracket)?)
+                }
+                OP_DNCREF => {
+                    let first = reader::imm2(code, p + 1) as usize;
+                    let count = reader::imm2(code, p + 1 + U::IMM2_SIZE) as usize;
+                    let numbers = NameTable::of(*re).numbers(first, count);
+                    Inst::IsSet(prog.add_captures(numbers, re.top_bracket)?)
+                }
+                OP_FAIL => Inst::Fail,
                 OP_BRAZERO | OP_BRAPOSZERO | OP_BRAMINZERO
                     if (op == OP_BRAPOSZERO) != is_possessive(reader::op(code, p + 1)) =>
                 {
@@ -618,7 +651,17 @@ impl Program {
         // fails, and one in an assertion too.
         let mut depth = 0;
         let mut look = None;
+        // The interpreter keeps the captures of a negative condition too,
+        // so one with captures is left to it.
+        let (mut before, mut condition) = (None, false);
         for inst in &prog.insts {
+            match inst {
+                Inst::Look { .. } => condition = matches!(before, Some(Inst::Cond { .. })),
+                Inst::LookEnd => condition = false,
+                Inst::Ket { cap: 1.., .. } if condition => return None,
+                _ => {}
+            }
+            before = Some(*inst);
             match (look, inst) {
                 (Some(_), Inst::Look { .. } | Inst::SetStart) => return None,
                 (Some(1..), Inst::WordBoundary(_) | Inst::Ref { .. } | Inst::RefRep { .. })
@@ -632,7 +675,8 @@ impl Program {
                 Inst::OuterBra { .. }
                 | Inst::Bra { .. }
                 | Inst::Group { .. }
-                | Inst::Once { .. } => depth += 1,
+                | Inst::Once { .. }
+                | Inst::Cond { .. } => depth += 1,
                 Inst::Ket { .. } => depth -= 1,
                 Inst::SetStart if depth != 1 => return None,
                 _ => {}
@@ -785,7 +829,7 @@ fn length(code: &[u8], p: usize, utf: bool) -> Option<usize> {
     Some(match op {
         OP_END | OP_SOD | OP_SOM | OP_NOT_WORD_BOUNDARY | OP_WORD_BOUNDARY | OP_EODN | OP_EOD
         | OP_DOLL | OP_DOLLM | OP_CIRC | OP_CIRCM | OP_BRAZERO | OP_BRAMINZERO | OP_SKIPZERO
-        | OP_BRAPOSZERO | OP_SET_SOM => 1,
+        | OP_BRAPOSZERO | OP_SET_SOM | OP_FAIL => 1,
         OP_NOT_DIGIT..=OP_ANYBYTE | OP_ANYNL => 1,
         OP_CHAR..=OP_NOTI => 2,
         OP_STAR..=OP_NOTPOSUPTOI => {
@@ -801,8 +845,8 @@ fn length(code: &[u8], p: usize, utf: bool) -> Option<usize> {
             length + class_repeat_length(code, p + length)
         }
         OP_ALT | OP_KET | OP_KETRMAX | OP_KETRMIN | OP_KETRPOS | OP_BRA | OP_SBRA | OP_ONCE
-        | OP_BRAPOS | OP_SBRAPOS => 3,
-        OP_CBRA | OP_SCBRA | OP_CBRAPOS | OP_SCBRAPOS => 5,
+        | OP_BRAPOS | OP_SBRAPOS | OP_COND | OP_SCOND | OP_CREF => 3,
+        OP_CBRA | OP_SCBRA | OP_CBRAPOS | OP_SCBRAPOS | OP_DNCREF => 5,
         OP_REF | OP_REFI | OP_DNREF | OP_DNREFI => {
             let length = reference_length(op);
             length + class_repeat_length(code, p + length)
@@ -810,6 +854,15 @@ fn length(code: &[u8], p: usize, utf: bool) -> Option<usize> {
         OP_ASSERT | OP_ASSERT_NOT | OP_ASSERTBACK | OP_ASSERTBACK_NOT | OP_REVERSE => 3,
         _ => return None,
     })
+}
+
+/// Whether an opcode starts a group that a program can have, other than a
+/// possessive one.
+fn is_bracket(op: u8) -> bool {
+    matches!(
+        op,
+        OP_BRA | OP_CBRA | OP_SBRA | OP_SCBRA | OP_ONCE | OP_COND | OP_SCOND
+    )
 }
 
 /// Whether an opcode starts a possessive group without an upper limit.
@@ -1162,6 +1215,59 @@ mod tests {
     }
 
     #[test]
+    fn a_conditional_group_starts_with_its_condition() {
+        let prog = program("(a)?(?(1)b|c)(?(?!d).)(*FAIL)", 0).unwrap();
+        let caps = Caps { from: 0, to: 1 };
+        let ket = |bra| Inst::Ket {
+            kind: OP_KET,
+            bra,
+            cap: 0,
+            pops: false,
+        };
+        assert_eq!(
+            prog.insts()[5..18],
+            [
+                Inst::Cond { next: 8 },
+                Inst::IsSet(caps),
+                Inst::One(Item::Char(b'b')),
+                Inst::Alt {
+                    ket: 10,
+                    next: NONE
+                },
+                Inst::One(Item::Char(b'c')),
+                ket(5),
+                Inst::Cond { next: NONE },
+                Inst::Look {
+                    negative: true,
+                    next: NONE,
+                    end: 14
+                },
+                Inst::One(Item::Char(b'd')),
+                Inst::LookEnd,
+                Inst::One(Item::Any),
+                ket(11),
+                Inst::Fail,
+            ]
+        );
+        assert_eq!(prog.captures(caps), [1]);
+        // A repeated group that may match empty makes frames.
+        let prog = program("(a)?(?(1)b)*", 0).unwrap();
+        let pops = |inst: &Inst| {
+            let Inst::Ket { kind, pops, .. } = *inst else {
+                return false;
+            };
+            kind == OP_KETRMAX && pops
+        };
+        assert!(prog.insts().iter().any(pops));
+        let prog = program("(?J)(?:(?<n>a)|(?<n>b))(?(<n>)c)", 0).unwrap();
+        let found = prog.insts().iter().find_map(|inst| match *inst {
+            Inst::IsSet(caps) => Some(prog.captures(caps)),
+            _ => None,
+        });
+        assert_eq!(found, Some(&[1, 2][..]));
+    }
+
+    #[test]
     fn other_opcodes_and_options_leave_no_program() {
         for pattern in [
             "(?<=(a)\\1{2})b",
@@ -1180,6 +1286,15 @@ mod tests {
             "((?=c)|(?=d)){0}",
             "a(*THEN)b",
             "a(*ACCEPT)",
+            "(?(?=(a))a|b)",
+            "(?(?!(a))b|a)",
+            "(?(?=a(?=b))a|b)",
+            "(?=(?(?=a)a|b))",
+            "(a)?(?(1)\\Kb|c)",
+            "(?(DEFINE)a)b",
+            "(?(R)a|b)",
+            "(?(VERSION>=10)a|b)",
+            "(?(?!)a|b)",
             "(?C1)a",
         ] {
             assert!(program(pattern, 0).is_none(), "{pattern}");

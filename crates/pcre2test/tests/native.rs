@@ -29,7 +29,13 @@ fn check_links(prog: &Program) -> Result<(), String> {
     let is_bra = |i: u32| {
         matches!(
             at(i),
-            Some(Inst::OuterBra { .. } | Inst::Bra { .. } | Inst::Group { .. } | Inst::Once { .. })
+            Some(
+                Inst::OuterBra { .. }
+                    | Inst::Bra { .. }
+                    | Inst::Group { .. }
+                    | Inst::Once { .. }
+                    | Inst::Cond { .. }
+            )
         )
     };
     if insts.last() != Some(&Inst::End) || !matches!(insts.first(), Some(Inst::OuterBra { .. })) {
@@ -41,6 +47,10 @@ fn check_links(prog: &Program) -> Result<(), String> {
             | Inst::Bra { next }
             | Inst::Group { next }
             | Inst::Once { next } => is_alt(next),
+            Inst::Cond { next } => {
+                let test = at(i as u32 + 1);
+                is_alt(next) && matches!(test, Some(Inst::IsSet(_) | Inst::Look { .. }))
+            }
             Inst::Alt { ket, next } => {
                 is_alt(next) && matches!(at(ket), Some(Inst::Ket { .. } | Inst::LookEnd))
             }
@@ -48,7 +58,7 @@ fn check_links(prog: &Program) -> Result<(), String> {
             Inst::Look { next, end, .. } => {
                 is_alt(next) && (end as usize) > i && at(end) == Some(Inst::LookEnd)
             }
-            Inst::Ref { caps, .. } | Inst::RefRep { caps, .. } => {
+            Inst::Ref { caps, .. } | Inst::RefRep { caps, .. } | Inst::IsSet(caps) => {
                 let counts = !matches!(*inst, Inst::RefRep { min, max, .. } if min > max);
                 let group = |&cap: &u16| {
                     (insts.iter()).any(|inst| matches!(*inst, Inst::Ket { cap: c, .. } if c == cap))
