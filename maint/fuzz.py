@@ -275,7 +275,7 @@ def random_native_pattern(rng, depth=0, atoms=NATIVE_ATOMS):
 def without_c_walk(pattern, utf, width=8):
     r"""The pattern with . for \C when \C and a back reference meet in UTF-8 or UTF-16.
 
-    The port and the original can differ there, as STATUS.md lists among the
+    The port and the original can differ there, as docs/STATUS.md lists among the
     deliberate differences. In UTF-32 \C matches a whole character.
     """
     if utf and width != 32 and re.search(r"\\[1-9]", pattern):
@@ -440,7 +440,7 @@ def random_rich(rng, width):
         if mopts & 0x20 and "(*scs:" in text:
             # After a hard partial match in a scanned substring the original
             # keeps the end of the substring for the later fragments, which
-            # STATUS.md lists among the deliberate differences. See
+            # docs/STATUS.md lists among the deliberate differences. See
             # https://github.com/PCRE2Project/pcre2/issues/1079
             mopts = mopts & ~0x20 | 0x10
     if width == 8:

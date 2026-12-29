@@ -56,7 +56,7 @@ those of a build for Windows, and the sizes of match contexts there are those of
   of `Regex`, and the doctests of both crates run. `examples/basic.rs` shows a search with
   named groups and a replacement.
 - The README of the release shows the example of `examples/basic.rs`, which a test checks, and
-  `CHANGELOG.md`, `SECURITY.md` and `CONTRIBUTING.md` are in the root.
+  `CHANGELOG.md` is in the root. The other documents are in `docs` and `.github`.
 - The README names the author of the port, and `AUTHORS.md` ends with a section on the port.
 - The core and the compat crate contain copies of `LICENCE.md` and `AUTHORS.md`. The core names
   the licence of Unicode for its tables, and `pcre2grep` the licences of zlib and bzip2 for

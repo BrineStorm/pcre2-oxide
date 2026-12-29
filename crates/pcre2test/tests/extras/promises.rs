@@ -1,4 +1,4 @@
-//! The other points of `IMPROVEMENTS.md` that the rest of the tests leaves
+//! The other points of `docs/IMPROVEMENTS.md` that the rest of the tests leaves
 //! out.
 
 use std::path::Path;

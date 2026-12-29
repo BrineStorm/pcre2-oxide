@@ -15,9 +15,9 @@ The test suite of PCRE2 10.50 passes in 8, 16 and 32 bits · Same bytecode and s
 
 [Documentation](https://docs.rs/pcre2-oxide) ·
 [Releases](https://github.com/BrineStorm/pcre2-oxide/releases) ·
-[Architecture](ARCHITECTURE.md) ·
-[Performance](PERFORMANCE.md) ·
-[Improvements](IMPROVEMENTS.md) ·
+[Architecture](docs/ARCHITECTURE.md) ·
+[Performance](docs/PERFORMANCE.md) ·
+[Improvements](docs/IMPROVEMENTS.md) ·
 [AI disclosure](AI-disclosure.md)
 
 </div>
@@ -95,7 +95,7 @@ crate and the C interface have `unsafe` code.
 
 ## Differences from the original
 
-The port differs from PCRE2 in nine places, and [STATUS.md](STATUS.md) lists each of them.
+The port differs from PCRE2 in nine places, and [STATUS.md](docs/STATUS.md) lists each of them.
 Six are checks and limits of its own, such as the check of a serialized pattern
 before its first use. Two concern `\C` in UTF, which the documentation of PCRE2 leaves undefined.
 One is a fault of PCRE2 in a hard partial match of invalid UTF with a scanned substring.
@@ -104,7 +104,7 @@ lists a few gaps of the platforms, such as the heap limit on 32-bit targets, whi
 in the 64-bit original.
 
 The C interface answers a request for JIT as a build of the original
-without JIT does. [IMPROVEMENTS.md](IMPROVEMENTS.md) has what the port adds to the
+without JIT does. [IMPROVEMENTS.md](docs/IMPROVEMENTS.md) has what the port adds to the
 original.
 
 ## Platforms
@@ -125,7 +125,7 @@ target above except WebAssembly.
 ## Speed
 
 Through the C interface the port takes 0.74 of the time of the original with its JIT off,
-as a geometric mean over the cases of [PERFORMANCE.md](PERFORMANCE.md). With its JIT on, the
+as a geometric mean over the cases of [PERFORMANCE.md](docs/PERFORMANCE.md). With its JIT on, the
 original matches much faster than the interpreter of the port. On the patterns of its
 benchmark `pcre2-oxide-jit` takes 0.73 to 0.79 of the time of that JIT. The engine relies on
 inlining across crates, so a program that needs the speed sets `lto = true` and
@@ -145,5 +145,5 @@ that merely includes such a binary package. The Unicode tables are under the Uni
 in `crates/pcre2/LICENCE-UNICODE.md`. `pcre2grep` also has the licences of zlib and
 bzip2 for its decoders.
 
-[CONTRIBUTING.md](CONTRIBUTING.md) explains how to build the port and run its tests, and
-[ARCHITECTURE.md](ARCHITECTURE.md) shows how its modules map onto the files of the original.
+[CONTRIBUTING.md](.github/CONTRIBUTING.md) explains how to build the port and run its tests, and
+[ARCHITECTURE.md](docs/ARCHITECTURE.md) shows how its modules map onto the files of the original.
