@@ -28,7 +28,8 @@ A search in native code returns the same matches as the interpreter. A pattern t
 generator does not cover keeps matching through the interpreter, and both functions return
 `JitError::Unsupported` for it. The most common ones have one of the following.
 
-- Recursion.
+- A call of a group, such as `(?1)` or `(?R)`, that every match comes to. In other patterns
+  native code leaves a search to the interpreter when it comes to the call.
 - Lookbehinds of varying length, and lookarounds inside others.
 - Conditions that ask about recursion or have a capture group in their lookaround.
 - Patterns of more than about 80 items.
@@ -42,7 +43,7 @@ offset limit, a work limit, a timeout, a `Stop` or a memory of failures.
 Native code runs on x86-64 with Windows, Linux and macOS, and on ARM64 with Linux and macOS.
 Every other target uses the interpreter. The crate needs Rust 1.95.
 
-Native code for conditions is adapted from [FerricPHP](https://github.com/FerricPHP/FerricPHP),
-where Remo Laubacher wrote it.
+Native code for conditions and calls of groups is adapted from
+[FerricPHP](https://github.com/FerricPHP/FerricPHP), where Remo Laubacher wrote it.
 
 Licensed under the BSD licence of PCRE2 with its exception for binaries, see `LICENCE.md`.

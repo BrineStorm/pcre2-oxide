@@ -800,6 +800,7 @@ impl<'p> Tries<'p, '_> {
                                 Inst::Rep { .. }
                                     | Inst::NewlineRep { .. }
                                     | Inst::RefRep { .. }
+                                    | Inst::Call { .. }
                                     | Inst::Ket { .. }
                             )
                         }) {
@@ -1058,6 +1059,10 @@ impl<'p> Tries<'p, '_> {
                     self.at(rest);
                     i += 1;
                 }
+                Inst::Call { group } => {
+                    self.call_group(group as usize, fail)?;
+                    i += 1;
+                }
                 Inst::BraZero { .. } => (fail, i) = self.group(i + 1, Zero::Last, fail)?,
                 Inst::BraMinZero { .. } => (fail, i) = self.group(i + 1, Zero::First, fail)?,
                 Inst::SkipZero { after } => i = after as usize,
@@ -1109,6 +1114,30 @@ impl<'p> Tries<'p, '_> {
             self.note_first(p);
         }
         Some(fail)
+    }
+
+    /// The call of a group, which leaves the match to the interpreter. It
+    /// fails here without the first character of a group of one branch, as
+    /// `(\((?:[^()]|(?1))*\))` calls its group at each closing bracket.
+    ///
+    /// Adapted from FerricPHP, by Remo Laubacher.
+    fn call_group(&mut self, group: usize, fail: Block) -> Option<()> {
+        let live = self.live;
+        if let (
+            Inst::OuterBra { next: NONE } | Inst::Bra { next: NONE } | Inst::Group { next: NONE },
+            Some(&Inst::One(item)),
+        ) = (*self.insts().get(group)?, self.insts().get(group + 1))
+        {
+            // The interpreter has a frame for the branch.
+            self.count();
+            self.one(item, fail)?;
+        }
+        self.jump(self.bail);
+        // Nothing comes to what follows.
+        let rest = self.block();
+        self.at(rest);
+        self.live = live;
+        Some(())
     }
 
     /// The assertion at `at`. When it is true, the code goes on where it
@@ -3291,11 +3320,12 @@ impl<'p> Tries<'p, '_> {
         let ket = *self.kets.first()?;
         let branches = self.branches(0, ket)?;
         let insts = self.insts();
-        // A later start in the run gives the capture another text.
+        // A later start in the run gives the capture another text. The
+        // interpreter passes no starts with a call either.
         let refers = |inst: &Inst| {
             matches!(
                 inst,
-                Inst::Ref { .. } | Inst::RefRep { .. } | Inst::IsSet(_)
+                Inst::Ref { .. } | Inst::RefRep { .. } | Inst::IsSet(_) | Inst::Call { .. }
             )
         };
         if insts.iter().any(refers) {

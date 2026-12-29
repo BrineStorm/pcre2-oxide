@@ -135,7 +135,7 @@ inlining across crates, so a program that needs the speed sets `lto = true` and
 
 The port is written by [BrineStorm](https://github.com/BrineStorm). PCRE2 itself is the work
 of Philip Hazel, its maintainers and its contributors, whom [AUTHORS.md](AUTHORS.md) lists.
-The native code for conditions is adapted from
+The native code for conditions and calls of groups is adapted from
 [FerricPHP](https://github.com/FerricPHP/FerricPHP), where Remo Laubacher wrote it.
 
 ## Licence

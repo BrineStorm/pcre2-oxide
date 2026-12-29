@@ -132,7 +132,8 @@ Windows, Linux and macOS on GitHub. It follows PCRE2 10.50.
 
 The branch `next` has drafts for the version after it. There native code also matches
 all characters in UTF, back references, multiline anchors, `\R`, lazy, atomic and
-possessive groups, conditions, and lookarounds with groups and alternatives.
+possessive groups, conditions, and lookarounds with groups and alternatives. It searches
+patterns with calls of groups up to the first call.
 
 Each change that the first run of `mutants.yml` lists as missed has a test or changes no
 result.
@@ -180,8 +181,9 @@ Native code for the common patterns of 8 bits, in the crate `pcre2-oxide-jit` on
    words of `grep -w`.
    Lookbehinds of varying length and an assertion inside another stay on the interpreter. So do back references
    without case in UTF under the restricted or the Turkish rules.
-   Conditions ask about a capture or a lookaround without capture groups. Their code is
-   adapted from FerricPHP.
+   Conditions ask about a capture or a lookaround without capture groups. The call of a
+   group leaves the search to the interpreter, and a pattern that calls a group in every
+   match has no native code. The code of both is adapted from FerricPHP.
 13. Done. The crate is on crates.io. It has a package with a README and licences, and
    Cranelift 0.135 with long-term support, which needs Rust 1.95.
 

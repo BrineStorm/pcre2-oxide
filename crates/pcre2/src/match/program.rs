@@ -228,6 +228,14 @@ pub enum Inst {
     IsSet(Caps),
     /// `OP_FAIL`, which never matches.
     Fail,
+    /// `OP_RECURSE`, the call of a group or of the whole pattern. Native
+    /// code leaves the match to the interpreter there.
+    ///
+    /// Adapted from FerricPHP, by Remo Laubacher.
+    Call {
+        /// The bracket of the group.
+        group: u32,
+    },
     /// The start of a branch after the first, where the branch before it
     /// goes on to the end of the group.
     Alt {
@@ -622,6 +630,9 @@ impl Program {
                     Inst::IsSet(prog.add_captures(numbers, re.top_bracket)?)
                 }
                 OP_FAIL => Inst::Fail,
+                OP_RECURSE => Inst::Call {
+                    group: target(reader::link(code, p + 1))?,
+                },
                 OP_BRAZERO | OP_BRAPOSZERO | OP_BRAMINZERO
                     if (op == OP_BRAPOSZERO) != is_possessive(reader::op(code, p + 1)) =>
                 {
@@ -664,7 +675,13 @@ impl Program {
             before = Some(*inst);
             match (look, inst) {
                 (Some(_), Inst::Look { .. } | Inst::SetStart) => return None,
-                (Some(1..), Inst::WordBoundary(_) | Inst::Ref { .. } | Inst::RefRep { .. })
+                (
+                    Some(1..),
+                    Inst::WordBoundary(_)
+                    | Inst::Ref { .. }
+                    | Inst::RefRep { .. }
+                    | Inst::Call { .. },
+                )
                 | (None, Inst::Behind(_)) => return None,
                 _ => {}
             }
@@ -682,7 +699,67 @@ impl Program {
                 _ => {}
             }
         }
-        Some(prog)
+        // The interpreter would run every match once more.
+        (!prog.always_calls()).then_some(prog)
+    }
+
+    /// Whether every way through the pattern comes to the call of a group.
+    fn always_calls(&self) -> bool {
+        /// An open bracket.
+        struct Open {
+            /// Whether all branches before this one have a call.
+            before: bool,
+            /// Whether this branch has one.
+            this: bool,
+            /// Whether a match can go past the bracket.
+            passes: bool,
+        }
+        let mut open: Vec<Open> = Vec::new();
+        let mut skips = false;
+        for inst in &self.insts {
+            let passes = match *inst {
+                Inst::OuterBra { .. }
+                | Inst::Bra { .. }
+                | Inst::Group { .. }
+                | Inst::Once { .. } => Some(skips),
+                Inst::Cond { next } => Some(skips || next == NONE),
+                Inst::Look { negative, .. } => Some(negative),
+                _ => None,
+            };
+            open.extend(passes.map(|passes| Open {
+                before: true,
+                this: false,
+                passes,
+            }));
+            skips = matches!(
+                inst,
+                Inst::BraZero { .. } | Inst::BraMinZero { .. } | Inst::SkipZero { .. }
+            );
+            match inst {
+                Inst::Call { .. } => {
+                    if let Some(group) = open.last_mut() {
+                        group.this = true;
+                    }
+                }
+                Inst::Alt { .. } => {
+                    if let Some(group) = open.last_mut() {
+                        group.before &= group.this;
+                        group.this = false;
+                    }
+                }
+                Inst::Ket { .. } | Inst::LookEnd => {
+                    let Some(group) = open.pop() else { continue };
+                    if group.before && group.this && !group.passes {
+                        match open.last_mut() {
+                            Some(outer) => outer.this = true,
+                            None => return true,
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     /// Adds a class.
@@ -845,7 +922,7 @@ fn length(code: &[u8], p: usize, utf: bool) -> Option<usize> {
             length + class_repeat_length(code, p + length)
         }
         OP_ALT | OP_KET | OP_KETRMAX | OP_KETRMIN | OP_KETRPOS | OP_BRA | OP_SBRA | OP_ONCE
-        | OP_BRAPOS | OP_SBRAPOS | OP_COND | OP_SCOND | OP_CREF => 3,
+        | OP_BRAPOS | OP_SBRAPOS | OP_COND | OP_SCOND | OP_CREF | OP_RECURSE => 3,
         OP_CBRA | OP_SCBRA | OP_CBRAPOS | OP_SCBRAPOS | OP_DNCREF => 5,
         OP_REF | OP_REFI | OP_DNREF | OP_DNREFI => {
             let length = reference_length(op);
@@ -1265,6 +1342,45 @@ mod tests {
             _ => None,
         });
         assert_eq!(found, Some(&[1, 2][..]));
+    }
+
+    #[test]
+    fn a_pattern_with_a_way_past_its_calls_has_a_program() {
+        let prog = program("(a(?1)?b)|(?R)c", 0).unwrap();
+        let calls: Vec<_> = (prog.insts().iter())
+            .filter(|inst| matches!(inst, Inst::Call { .. }))
+            .collect();
+        let group = prog
+            .insts()
+            .iter()
+            .position(|inst| matches!(inst, Inst::Group { .. }));
+        assert_eq!(group, Some(1));
+        assert_eq!(calls, [&Inst::Call { group: 1 }, &Inst::Call { group: 0 }]);
+        for pattern in [
+            "(a){0}(?:b|(?1))",
+            "(a)(?:(?1)|b(?1)|c)",
+            "(a)(?(?=b)(?1))",
+            "(a)(?(1)b|(?1))",
+            "(a)(?!b(?1))",
+            "(a)(?:(?1))*",
+            "(a)(?:(?1))??",
+            "(a)(?:b(?1)){0}",
+            "(a)(?1)|b",
+        ] {
+            assert!(program(pattern, 0).is_some(), "{pattern}");
+        }
+        for pattern in [
+            "(a)(?1)",
+            "(a){0}b(?1)",
+            "(a)(?:(?1)|b(?1))",
+            "(a)(?1)|b(?1)",
+            "(a)((?>(?1)))+",
+            "(a)(?=b(?1))",
+            "(a)(?(1)(?1)|b(?1))",
+            "(a)(?<!(?1))",
+        ] {
+            assert!(program(pattern, 0).is_none(), "{pattern}");
+        }
     }
 
     #[test]

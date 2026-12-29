@@ -23,7 +23,7 @@
 //! use pcre2_oxide_jit::{JitError, JitExt};
 //!
 //! let re = Regex::new(r"(\w+) (?1)").unwrap();
-//! // Recursion is left to the interpreter.
+//! // Every match of this pattern calls a group, which the interpreter does.
 //! assert!(matches!(re.jit(), Err(JitError::Unsupported)));
 //! assert!(!re.is_jit());
 //! assert!(re.is_match(b"hey hey").unwrap());
@@ -161,10 +161,11 @@ pub mod fuzzing;
 #[non_exhaustive]
 pub enum JitError {
     /// The target has no native code, or the code generator does not cover
-    /// the pattern, such as a recursion, a lookaround inside another, a
-    /// pattern of more than about 80 items, and the options `FIRSTLINE`,
-    /// `NO_START_OPTIMIZE` and `MATCH_UNSET_BACKREF`. The same applies under
-    /// a newline convention with CRLF, unless the pattern has a CR or an LF.
+    /// the pattern, such as a call of a group in every match, a lookaround
+    /// inside another, a pattern of more than about 80 items, and the options
+    /// `FIRSTLINE`, `NO_START_OPTIMIZE` and `MATCH_UNSET_BACKREF`. The same
+    /// applies under a newline convention with CRLF, unless the pattern has a
+    /// CR or an LF.
     Unsupported,
     /// The system gave no executable memory.
     Memory,
@@ -531,7 +532,7 @@ mod tests {
         for pattern in [
             r"(*UTF)(?ri)(a)\1+",
             r"(?=a(?!b))\w",
-            r"a(?R)?b",
+            r"(a)b(?1)",
             r"(*CRLF)a+b",
             r"(*NO_START_OPT)a+b",
             &words.join("|"),

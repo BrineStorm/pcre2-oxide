@@ -1100,7 +1100,22 @@ fn a_long_run_at_the_start_is_skipped_as_in_the_interpreter() {
 }
 
 #[test]
-fn a_long_run_is_skipped_in_a_pattern_of_two_branches() {
+fn a_long_run_is_skipped_in_a_pattern_of_two_branches_1() {
+    skip_a_long_run(0);
+}
+
+#[test]
+fn a_long_run_is_skipped_in_a_pattern_of_two_branches_2() {
+    skip_a_long_run(1);
+}
+
+#[test]
+fn a_long_run_is_skipped_in_a_pattern_of_two_branches_3() {
+    skip_a_long_run(2);
+}
+
+/// Every third pattern from `part` on, since the interpreter is slow here.
+fn skip_a_long_run(part: usize) {
     use pcre2_oxide::raw::PCRE2_UTF;
     let subject = [b"a1", &b"a".repeat(100_000)[..], b"-:;"].concat();
     let mut guard = Guard::new(subject.len()).unwrap();
@@ -1113,10 +1128,16 @@ fn a_long_run_is_skipped_in_a_pattern_of_two_branches() {
         (r"[a-c]*!|\d*=", 0),
         (r"[a-c]*x|\d*y", 0),
     ];
-    for (pattern, options) in cases {
+    for (pattern, options) in cases.into_iter().skip(part).step_by(3) {
         let code = code(pattern.as_bytes(), options, 2);
         same_in(&mut guard, &code, &subject, 0, 0, &mc, pattern);
     }
+}
+
+#[test]
+fn a_branch_matches_in_the_run_of_another() {
+    use pcre2_oxide::raw::PCRE2_UTF;
+    let mc = MatchContext::new();
     // The branches share a character, and the second one matches in a run
     // of the first.
     for (pattern, options) in [
@@ -1301,7 +1322,7 @@ fn random_patterns_match_as_in_the_interpreter() {
     use pcre2_oxide::raw::{PCRE2_ALT_CIRCUMFLEX, PCRE2_MULTILINE};
     const ATOMS: &[&str] = &[
         "a", "b", "(?i)a", "[ab]", "[^a]", ".", r"\d", r"\w", r"\s", r"\W", r"\b", r"\B", "^", "$",
-        r"\A", r"\z", r"\Z", r"\G", "\n", "\r", r"\R", r"\1",
+        r"\A", r"\z", r"\Z", r"\G", "\n", "\r", r"\R", r"\1", "(?1)", "(?R)",
     ];
     const LOOKS: &[&str] = &[
         "(?=a)",
@@ -1392,8 +1413,11 @@ fn random_patterns_match_as_in_the_interpreter() {
     let mut jitted = 0;
     for _ in 0..3000 {
         let mut pattern = sequence(&mut rng, 2);
-        // The reference and the condition need a group.
-        let refers = pattern.contains(r"\1") || pattern.contains("(?(1)");
+        // The reference, the condition and the call need a group.
+        let refers = [r"\1", "(?(1)", "(?1)"]
+            .iter()
+            .any(|one| pattern.contains(one));
+        let calls = pattern.contains("(?1)") || pattern.contains("(?R)");
         if refers && compile(pattern.as_bytes(), 0, None).is_err() {
             pattern = format!("([ab]+){pattern}");
         }
@@ -1427,8 +1451,9 @@ fn random_patterns_match_as_in_the_interpreter() {
             let offset = (rng.next() % (subject.len() as u64 + 1)) as usize;
             let moptions = *rng.pick(&[0, PCRE2_NOTBOL, PCRE2_NOTEOL, PCRE2_NOTEMPTY]);
             let mut mc = MatchContext::new();
-            // Nested repeats would take too long on the longer subjects.
-            if most > 10 {
+            // Nested repeats would take too long on the longer subjects, and
+            // calls on all of them.
+            if most > 10 || calls {
                 mc.set_match_limit(5000);
             }
             let (which, low) = (rng.next() % 6, (rng.next() % 40) as u32);
@@ -1445,7 +1470,7 @@ fn random_patterns_match_as_in_the_interpreter() {
             same(&code, &subject, offset, moptions, &mc, &what);
         }
     }
-    assert!(jitted > 2100, "only {jitted} patterns have native code");
+    assert!(jitted > 1900, "only {jitted} patterns have native code");
 }
 
 /// The bytes of a hex string of the corpus, where `-` is the empty
@@ -1459,7 +1484,22 @@ fn unhex(text: &str) -> Vec<u8> {
 }
 
 #[test]
-fn patterns_of_the_original_tests_compile_and_match_as_in_the_interpreter() {
+fn patterns_of_the_original_tests_compile_and_match_as_in_the_interpreter_1() {
+    corpus(0);
+}
+
+#[test]
+fn patterns_of_the_original_tests_compile_and_match_as_in_the_interpreter_2() {
+    corpus(1);
+}
+
+#[test]
+fn patterns_of_the_original_tests_compile_and_match_as_in_the_interpreter_3() {
+    corpus(2);
+}
+
+/// Every third pattern of the original tests from `part` on.
+fn corpus(part: usize) {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     // An unpacked package has no corpus. Inside the workspace a missing one
     // is an error.
@@ -1469,7 +1509,7 @@ fn patterns_of_the_original_tests_compile_and_match_as_in_the_interpreter() {
     let text = std::fs::read_to_string(root.join("tests/original_code.txt")).expect("the corpus");
     let mc = MatchContext::new();
     let mut jitted = 0;
-    for line in text.lines() {
+    for line in text.lines().skip(part).step_by(3) {
         let mut fields = line.split(' ');
         let options = u32::from_str_radix(fields.next().unwrap(), 16).unwrap();
         let pattern = unhex(fields.next().unwrap());
@@ -1488,7 +1528,7 @@ fn patterns_of_the_original_tests_compile_and_match_as_in_the_interpreter() {
         }
     }
     // A change that leaves more patterns without native code shows here.
-    assert!(jitted > 2350, "only {jitted} patterns have native code");
+    assert!(jitted > 850, "only {jitted} patterns have native code");
 }
 
 #[test]
@@ -1939,6 +1979,28 @@ const CONDITIONS: &[&str] = &[
     r"(?:(a)(*FAIL)|a)b(?(1)a|\w)",
 ];
 
+/// Calls of groups, which leave the match to the interpreter.
+const CALLS: &[&str] = &[
+    r"(a(?1)?b)",
+    r"(a(?1)*+b)c?",
+    r"a(?R)?b",
+    r"(?:a|b(?R))+c?",
+    r"(?:a|(?R)b)+",
+    r"(a|b(?1)c)",
+    r"(a\w*?(?1)??b)+",
+    r"\b(?:a|b)+(c(?:[^bc]+|(?1))*b)",
+    r"(a){0}(?:b|(?1)c)",
+    r"(a+)(?:b|(?1))+$",
+    r"([ab])(?(?=c)(?1)|\w)",
+    r"([ab])(?=(?1)c|b)\w",
+    r"([ab]c)(?!\w(?1))\w",
+    r"([ab])(?>c|(?1))+",
+    r"(?|(a)|(b))(?1)?c",
+    r"(?i)(a)(?:(?1)b|c)",
+    r"(?!a(?R))\w",
+    r"(\w)(?:b(?1)|c)*",
+];
+
 /// Groups that take as few turns as they can.
 #[test]
 fn newlines_stop_at_the_limits_of_the_interpreter() {
@@ -2077,7 +2139,7 @@ const ATOMIC: &[&str] = &[
     r"^(?:\w+\W)*+$",
 ];
 
-const GROUPS: &[&[&str]] = &[LOOKS, ATOMIC, LAZY, CONDITIONS];
+const GROUPS: &[&[&str]] = &[LOOKS, ATOMIC, LAZY, CONDITIONS, CALLS];
 
 #[test]
 fn groups_without_a_way_back_match_as_in_the_interpreter() {

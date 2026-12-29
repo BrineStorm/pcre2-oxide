@@ -66,6 +66,7 @@ fn check_links(prog: &Program) -> Result<(), String> {
                 let captures = prog.captures(caps);
                 counts && !captures.is_empty() && captures.iter().all(group)
             }
+            Inst::Call { group } => is_bra(group),
             Inst::Behind(_) => matches!(insts[i - 1], Inst::Look { .. } | Inst::Alt { .. }),
             Inst::BraZero { after } | Inst::BraMinZero { after } | Inst::SkipZero { after } => {
                 is_bra(i as u32 + 1) && (after as usize) > i && at(after).is_some()
