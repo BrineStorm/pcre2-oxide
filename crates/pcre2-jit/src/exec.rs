@@ -10,10 +10,27 @@
 //! This module and the call of the code are the unsafe parts of the crate.
 
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// The bytes of the smallest page and of a line of the cache.
+const PAGE: usize = 4096;
+const LINE: usize = 64;
+
+/// Where the next code starts in its first page, once taken by `PAGE`.
+static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 /// A copy of machine code in executable pages, freed on drop.
+///
+/// Each code starts in its page where the code before it ended. The cache
+/// of instructions has few places for the lines at one offset of all pages,
+/// so codes at the start of their pages would push each other out.
+///
+/// The placement is adapted from FerricPHP, by Remo Laubacher.
 pub(crate) struct ExecMemory {
-    ptr: NonNull<u8>,
+    pages: NonNull<u8>,
+    /// The bytes of the pages before the code.
+    skip: usize,
+    /// The bytes of the code.
     len: usize,
 }
 
@@ -32,15 +49,19 @@ impl ExecMemory {
             return None;
         }
         let len = code.len();
-        let ptr = sys::alloc(len)?;
+        let lines = len.next_multiple_of(LINE);
+        let skip = NEXT.fetch_add(lines, Ordering::Relaxed) % PAGE;
+        let pages = sys::alloc(skip + len)?;
         // From here on the drop frees the pages.
-        let mem = ExecMemory { ptr, len };
-        // SAFETY: the pages are `len` bytes, fresh and read-write, and do
-        // not overlap the slice.
-        unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), ptr.as_ptr(), len) };
-        // SAFETY: the pages are `len` bytes from `sys::alloc`, and no
+        let mem = ExecMemory { pages, skip, len };
+        // SAFETY: the pages are `skip + len` bytes, fresh and read-write, and
+        // do not overlap the slice.
+        unsafe {
+            std::ptr::copy_nonoverlapping(code.as_ptr(), pages.as_ptr().add(skip), len);
+        }
+        // SAFETY: the pages are `skip + len` bytes from `sys::alloc`, and no
         // reference to them is alive.
-        if !unsafe { sys::make_executable(ptr, len) } {
+        if !unsafe { sys::make_executable(pages, skip + len) } {
             return None;
         }
         Some(mem)
@@ -48,7 +69,8 @@ impl ExecMemory {
 
     /// The address of the first byte of the code.
     pub(crate) fn addr(&self) -> *const u8 {
-        self.ptr.as_ptr()
+        // SAFETY: the code starts `skip` bytes into the pages.
+        unsafe { self.pages.as_ptr().add(self.skip) }
     }
 }
 
@@ -56,7 +78,7 @@ impl Drop for ExecMemory {
     fn drop(&mut self) {
         // SAFETY: the pages come from `sys::alloc` with this length, and
         // `&mut self` means no call of the code is running.
-        unsafe { sys::free(self.ptr, self.len) };
+        unsafe { sys::free(self.pages, self.skip + self.len) };
     }
 }
 
@@ -260,6 +282,26 @@ mod tests {
         // SAFETY: the pages are readable and at least as long as the code.
         let copy = unsafe { std::slice::from_raw_parts(mem.addr(), code.len()) };
         assert_eq!(copy, &code[..]);
+    }
+
+    #[test]
+    fn codes_start_at_different_lines_of_their_pages() {
+        let codes: Vec<_> = (0..PAGE / LINE)
+            .map(|n| ExecMemory::new(&[n as u8; 10]).unwrap())
+            .collect();
+        let mut places: Vec<_> = (codes.iter())
+            .map(|mem| mem.addr() as usize % PAGE)
+            .collect();
+        assert!(places.iter().all(|at| at % LINE == 0));
+        places.sort_unstable();
+        places.dedup();
+        // The other tests make code at the same time and take places too.
+        assert!(places.len() > codes.len() / 2, "{} places", places.len());
+        for (n, mem) in codes.iter().enumerate() {
+            // SAFETY: the pages are readable and have the ten bytes there.
+            let copy = unsafe { std::slice::from_raw_parts(mem.addr(), 10) };
+            assert_eq!(copy, [n as u8; 10]);
+        }
     }
 
     #[test]

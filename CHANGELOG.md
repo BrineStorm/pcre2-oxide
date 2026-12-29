@@ -8,6 +8,8 @@
   caseless ones in UTF-8
 - Native code matches conditions such as `(?(1)a|b)` and searches patterns with calls such as
   `(?1)`, adapted from [FerricPHP](https://github.com/FerricPHP/FerricPHP) by Remo Laubacher
+- Short searches that take turns between about ten patterns with native code are up to twice as
+  fast, also adapted from FerricPHP
 - Searches are faster in subjects where a fixed text of the pattern is frequent
 - Patterns of plain text compile 20 to 30% faster, by Remo Laubacher in
   [#1](https://github.com/BrineStorm/pcre2-oxide/pull/1)

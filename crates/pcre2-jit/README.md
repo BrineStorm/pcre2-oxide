@@ -43,7 +43,7 @@ offset limit, a work limit, a timeout, a `Stop` or a memory of failures.
 Native code runs on x86-64 with Windows, Linux and macOS, and on ARM64 with Linux and macOS.
 Every other target uses the interpreter. The crate needs Rust 1.95.
 
-Native code for conditions and calls of groups is adapted from
-[FerricPHP](https://github.com/FerricPHP/FerricPHP), where Remo Laubacher wrote it.
+Native code for conditions and calls of groups and its placement in memory are adapted from
+[FerricPHP](https://github.com/FerricPHP/FerricPHP), where Remo Laubacher wrote them.
 
 Licensed under the BSD licence of PCRE2 with its exception for binaries, see `LICENCE.md`.
