@@ -223,6 +223,45 @@ pub(super) struct Branch {
     pub had_accept: bool,
 }
 
+impl Branch {
+    /// Notes the first and the last code unit of a literal character in
+    /// the code units of the branch. The end of `CLASS_CASELESS_CHAR` of
+    /// the original.
+    #[inline]
+    fn note_char(&mut self, first: u32, last: u32, one_unit: bool, req_varyopt: u32) {
+        if self.cu.firstcuflags == REQ_UNSET {
+            // This character gives the first code unit. A repeat of zero
+            // takes it away again.
+            self.zero.firstcuflags = REQ_NONE;
+            self.zero.reqcu = self.cu.reqcu;
+            self.zero.reqcuflags = self.cu.reqcuflags;
+
+            // A character of more than one code unit gives a first code
+            // unit only when it is matched casefully.
+            if one_unit || self.req_caseopt == 0 {
+                self.cu.firstcu = first;
+                self.cu.firstcuflags = self.req_caseopt;
+                if !one_unit {
+                    self.cu.reqcu = last;
+                    self.cu.reqcuflags = req_varyopt;
+                }
+            } else {
+                self.cu.firstcuflags = REQ_NONE;
+                self.cu.reqcuflags = REQ_NONE;
+            }
+        } else {
+            // There is a first code unit already. This character gives the
+            // required one when it has one code unit or is matched
+            // casefully.
+            self.zero = self.cu;
+            if one_unit || self.req_caseopt == 0 {
+                self.cu.reqcu = last;
+                self.cu.reqcuflags = self.req_caseopt | req_varyopt;
+            }
+        }
+    }
+}
+
 pub(super) struct Generator<'a, 'b, U: CodeUnit = u8, M: Memory = Heap> {
     pub cb: &'b mut CompileBlock<'a, U>,
     /// The blocks that the first run asks the caller for, one for each
@@ -1201,8 +1240,11 @@ impl<'a, 'b, U: CodeUnit, M: Memory> Generator<'a, 'b, U, M> {
                 // The parser writes no other meta code.
                 _ if meta >= META_END => return Err(ERR89),
 
-                // A literal character.
-                _ => self.normal_char(b, item, utf, ucp),
+                // A literal character, or a run of them.
+                _ => match self.literal_run(b, utf, ucp, lengthptr) {
+                    0 => self.normal_char(b, item, utf, ucp),
+                    count => b.pptr += count - 1,
+                },
             }
 
             b.pptr += 1;
@@ -2026,6 +2068,66 @@ impl<'a, 'b, U: CodeUnit, M: Memory> Generator<'a, 'b, U, M> {
         Ok(())
     }
 
+    /// Adds the literal characters from the current item on that have one
+    /// code unit and no quantifier after them, and gives their count. What
+    /// they leave in the branch is what `normal_char()` leaves when the
+    /// loop of `compile_branch()` calls it for each of them. Zero stands
+    /// for an item that has to go that way.
+    #[inline]
+    fn literal_run(
+        &mut self,
+        b: &mut Branch,
+        utf: bool,
+        ucp: bool,
+        lengthptr: &mut usize,
+    ) -> usize {
+        // A character may have a set of other cases then.
+        let caseless = b.options & PCRE2_CASELESS != 0;
+        if caseless && (utf || ucp) {
+            return 0;
+        }
+        let end = if utf { 0x80 } else { META_END };
+        let items = &*self.cb.parsed_pattern;
+        let items = items.get(b.pptr..).unwrap_or_default();
+        let mut count = items.iter().take_while(|&&item| item < end).count();
+        if is_quantifier(meta_code(parsed_at(items, count))) {
+            count = count.saturating_sub(1);
+        }
+        let Some((&first, rest)) = items[..count].split_first() else {
+            return 0;
+        };
+
+        let length = 2 * count;
+        if self.lengthrun {
+            // The loop counts the last one at the next item.
+            *lengthptr += length - 2;
+            b.code += 2;
+        } else {
+            let Some(room) = self.code.get_mut(b.code..b.code + length) else {
+                return 0;
+            };
+            let op = if caseless { OP_CHARI } else { OP_CHAR };
+            for (pair, &c) in room.as_chunks_mut::<2>().0.iter_mut().zip(&items[..count]) {
+                pair[0] = U::from_u32(u32::from(op));
+                pair[1] = U::from_u32(c);
+            }
+            b.code += length;
+        }
+        if items[..count].iter().any(|&c| c == 0x0d || c == 0x0a) {
+            self.cb.external_flags |= PCRE2_HASCRORLF;
+        }
+
+        // Of the characters between the first one and the last two nothing
+        // stays.
+        let req_varyopt = self.cb.req_varyopt;
+        b.matched_char = true;
+        b.note_char(first, first, true, req_varyopt);
+        for &c in &rest[rest.len().saturating_sub(2)..] {
+            b.note_char(c, c, true, req_varyopt);
+        }
+        count
+    }
+
     /// Handles a literal character, `NORMAL_CHAR_SET` of the original.
     fn normal_char(&mut self, b: &mut Branch, c: u32, utf: bool, ucp: bool) {
         b.matched_char = true;
@@ -2079,36 +2181,8 @@ impl<'a, 'b, U: CodeUnit, M: Memory> Generator<'a, 'b, U, M> {
             self.cb.external_flags |= PCRE2_HASCRORLF;
         }
 
-        if b.cu.firstcuflags == REQ_UNSET {
-            // This character gives the first code unit. A repeat of zero
-            // takes it away again.
-            b.zero.firstcuflags = REQ_NONE;
-            b.zero.reqcu = b.cu.reqcu;
-            b.zero.reqcuflags = b.cu.reqcuflags;
-
-            // A character of more than one code unit gives a first code
-            // unit only when it is matched casefully.
-            if mclength == 1 || b.req_caseopt == 0 {
-                b.cu.firstcu = mcbuffer[0].to_u32();
-                b.cu.firstcuflags = b.req_caseopt;
-                if mclength != 1 {
-                    b.cu.reqcu = last;
-                    b.cu.reqcuflags = self.cb.req_varyopt;
-                }
-            } else {
-                b.cu.firstcuflags = REQ_NONE;
-                b.cu.reqcuflags = REQ_NONE;
-            }
-        } else {
-            // There is a first code unit already. This character gives the
-            // required one when it has one code unit or is matched
-            // casefully.
-            b.zero = b.cu;
-            if mclength == 1 || b.req_caseopt == 0 {
-                b.cu.reqcu = last;
-                b.cu.reqcuflags = b.req_caseopt | self.cb.req_varyopt;
-            }
-        }
+        let first = mcbuffer[0].to_u32();
+        b.note_char(first, last, mclength == 1, self.cb.req_varyopt);
 
         // Caseless matching that was on for this character only.
         if b.reset_caseful {

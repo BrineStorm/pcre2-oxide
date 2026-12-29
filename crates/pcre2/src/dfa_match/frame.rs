@@ -231,10 +231,11 @@ impl Frame {
     /// The state of the active list at an index.
     pub(super) fn active(&self, ws: &[i32], index: usize) -> State {
         let at = self.active_states + index * INTS_PER_STATEBLOCK;
+        let state = &ws[at..at + INTS_PER_STATEBLOCK];
         State {
-            offset: ws[at],
-            count: ws[at + 1],
-            data: ws[at + 2],
+            offset: state[0],
+            count: state[1],
+            data: state[2],
         }
     }
 
