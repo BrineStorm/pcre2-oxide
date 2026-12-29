@@ -29,6 +29,7 @@ mod test_support;
 use self::byte_view::ByteView;
 use self::errors::*;
 use self::generate::{compile_work_size, max_pattern_size, Generator};
+use self::meta::{META_ALT, META_END};
 use self::parse_memory::{
     parsed_size_needed, NameList, ParseMemory, Parsed, GROUPINFO_DEFAULT_SIZE,
     NAMED_GROUP_LIST_SIZE, PARSED_PATTERN_DEFAULT_SIZE, SHORT_PARSED_PATTERN_SIZE,
@@ -1459,6 +1460,8 @@ fn measure_code<U: CodeUnit, M: Memory>(
     // The first run of the code generator finds the length of the code.
     // An error that sets no offset of its own is at the end of the pattern.
     cb.erroroffset = cb.upattern.len();
+    let literal = |&item: &u32| item <= META_END || item == META_ALT;
+    let literal = cb.parsed_pattern.iter().all(literal);
     let first_run = |workspace: &mut [U]| {
         let mut generator = Generator::new(&mut *cb, workspace, true, data, memory);
         generator.put(0, OP_BRA);
@@ -1478,7 +1481,14 @@ fn measure_code<U: CodeUnit, M: Memory>(
     // width of the code units gives. pcre2_compile.c, COMPILE_WORK_SIZE.
     const LONG: usize = compile_work_size(2);
     const SHORT: usize = compile_work_size(1);
-    let length = if U::LINK_SIZE == 2 {
+    // An array is set to zeros before its use, which the original does
+    // without. The run keeps one item at a time in the workspace, and a
+    // pattern of literal characters and alternatives has only short ones
+    // after the start of the outermost group.
+    const LITERAL: usize = 64;
+    let length = if literal {
+        with_workspace::<U, _, LITERAL>(first_run)?
+    } else if U::LINK_SIZE == 2 {
         with_workspace::<U, _, LONG>(first_run)?
     } else {
         with_workspace::<U, _, SHORT>(first_run)?
@@ -2809,5 +2819,89 @@ mod tests {
         assert_eq!(run(100, false), (None, false));
         assert_eq!(run(4, true), (Some(ERR52), true));
         assert_eq!(run(4, false), (Some(ERR23), true));
+    }
+
+    /// The generator adds a run of literal characters at once. A change of
+    /// an option that adds no code splits the run, and the code and the
+    /// code units of the pattern must stay the same.
+    #[test]
+    fn a_run_of_literals_gives_the_code_of_its_characters() {
+        fn check<U: CodeUnit>() {
+            let split = |text: &str| {
+                let mut parts = text.split('~');
+                let mut pattern = parts.next().unwrap_or_default().to_string();
+                for (at, part) in parts.enumerate() {
+                    pattern.push_str(if at % 2 == 0 { "(?m)" } else { "(?-m)" });
+                    pattern.push_str(part);
+                }
+                pattern
+            };
+            let compiled = |pattern: &str, options: u32| {
+                let units: Vec<U> = pattern.chars().map(|c| U::from_u32(c.into())).collect();
+                let code = compile(&units, options, None).expect("a pattern");
+                let re = code.real_code();
+                let units = (re.first_codeunit, re.last_codeunit, re.minlength);
+                (re.code.to_vec(), units, re.flags)
+            };
+            for text in [
+                "a~b",
+                "a~b~c",
+                "a~b~c~d",
+                "a~b~c~d~e",
+                "a~b~c~d+",
+                "a~b~c~d*",
+                "a~b~c~d?~e",
+                "a~b~c{0}",
+                "a~b{2,3}~c~d~e",
+                "(a~b~c)~d~e~f",
+                "a|b~c~d|e~f~g~h*",
+                "x*~a~b~c",
+                "x*~a~b~c*",
+                "(a~b|c~d)+~e~f~g",
+                "a~\r~b",
+                "a~b~\n~c~d",
+                "a~b~\n*",
+                "(?=a~b~c)~d",
+                "(*ACCEPT)~a~b~c",
+                "(?i)a~b~c",
+                "(?i:a~b)~c~d~e",
+                "a~b[c]d~e~f",
+                "a~b[cC]d~e~f",
+            ] {
+                for options in [0, PCRE2_CASELESS] {
+                    let run = compiled(&text.replace('~', ""), options);
+                    assert_eq!(
+                        run,
+                        compiled(&split(text), options),
+                        "{text:?} {options:#x}"
+                    );
+                }
+            }
+        }
+        check::<u8>();
+        check::<u16>();
+        check::<u32>();
+    }
+
+    /// A pattern of literal characters and alternatives has a small
+    /// workspace, which holds the longest item of any of them.
+    #[test]
+    fn literal_patterns_need_little_workspace() {
+        let long = "a\u{10ffff}".repeat(1000);
+        for text in [
+            "",
+            "|",
+            "a|\u{10ffff}|\u{3a3}|k",
+            &long,
+            &long.replace('a', "|"),
+        ] {
+            for options in [PCRE2_UTF, PCRE2_UTF | PCRE2_CASELESS] {
+                assert!(compile(text.as_bytes(), options, None).is_ok());
+                let units: Vec<u16> = text.encode_utf16().collect();
+                assert!(compile(&units, options, None).is_ok());
+                let units: Vec<u32> = text.chars().map(u32::from).collect();
+                assert!(compile(&units, options, None).is_ok());
+            }
+        }
     }
 }

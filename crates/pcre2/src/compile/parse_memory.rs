@@ -118,6 +118,20 @@ impl<'a> Parsed<'a> {
         }
     }
 
+    /// Adds literal characters of one code unit each, as far as the test
+    /// for the end of the room lets them. Gives their count.
+    #[inline]
+    pub(crate) fn extend_units<U: CodeUnit>(&mut self, units: &[U]) -> usize {
+        let end = self.limit.min(self.room.len());
+        let room = self.room.get_mut(self.len..end).unwrap_or_default();
+        let count = units.len().min(room.len());
+        for (element, unit) in room.iter_mut().zip(units) {
+            *element = unit.to_u32();
+        }
+        self.len += count;
+        count
+    }
+
     /// The element at an index below the length.
     pub(crate) fn get(&self, index: usize) -> Option<&u32> {
         if index < self.len {

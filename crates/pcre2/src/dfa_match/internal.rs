@@ -22,13 +22,13 @@ use crate::reader;
 
 /// The offset of the character that an opcode has after it, to compare
 /// with the one of the subject, or 0. `coptable` of the original.
-fn coptable<U: CodeUnit>(op: u8) -> usize {
+const fn coptable(op: u8, imm2_size: usize) -> usize {
     match op {
         OP_CHAR..=OP_NOTI => 1,
         OP_STAR..=OP_TYPEPOSUPTO => {
             let kind = (op - OP_STAR) % (OP_STARI - OP_STAR);
             if matches!(kind + OP_STAR, OP_UPTO | OP_MINUPTO | OP_EXACT | OP_POSUPTO) {
-                1 + U::IMM2_SIZE
+                1 + imm2_size
             } else {
                 1
             }
@@ -40,7 +40,7 @@ fn coptable<U: CodeUnit>(op: u8) -> usize {
 /// Tells whether an opcode looks at a character of the subject, so that
 /// the end of the subject may have cut a match short. `poptable` of the
 /// original.
-fn poptable(op: u8) -> bool {
+const fn poptable(op: u8) -> bool {
     matches!(
         op,
         OP_NOT_WORD_BOUNDARY..=OP_EXTUNI
@@ -50,7 +50,27 @@ fn poptable(op: u8) -> bool {
     )
 }
 
+/// The mark of `poptable()` in the table of the opcodes.
+const LOOKS_AT_CHARACTER: u8 = 0x80;
+
+/// The values of `coptable()` for every opcode, with the mark of
+/// `poptable()`. The scan needs both for each state.
+const fn opcode_table(imm2_size: usize) -> [u8; 256] {
+    let mut table = [0; 256];
+    let mut op = 0;
+    while op < 256 {
+        table[op] = coptable(op as u8, imm2_size) as u8;
+        if poptable(op as u8) {
+            table[op] |= LOOKS_AT_CHARACTER;
+        }
+        op += 1;
+    }
+    table
+}
+
 impl<U: CodeUnit> MatchBlock<'_, U> {
+    const OPCODES: &'static [u8; 256] = &opcode_table(U::IMM2_SIZE);
+
     /// A code unit of the pattern. A place after its end, which only a
     /// damaged workspace of a restart can lead to, reads as `OP_END`.
     pub(super) fn op(&self, pos: usize) -> u8 {
@@ -451,12 +471,13 @@ impl<U: CodeUnit> MatchBlock<'_, U> {
         let (clen, ptr) = (f.clen, f.ptr);
         let end_subject = self.end_subject;
 
-        if clen == 0 && poptable(op) {
+        let about_op = Self::OPCODES[usize::from(op)];
+        if clen == 0 && about_op & LOOKS_AT_CHARACTER != 0 {
             f.could_continue = true;
         }
 
         // The character or the type after the opcode, when it has one.
-        let cop = coptable::<U>(op);
+        let cop = usize::from(about_op & !LOOKS_AT_CHARACTER);
         let (d, dlen) = if cop == 0 {
             (NOTACHAR, 0)
         } else if self.utf && code + cop < self.code.len() {

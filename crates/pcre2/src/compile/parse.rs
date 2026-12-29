@@ -663,6 +663,44 @@ impl<U: CodeUnit, M: Memory> Parser<'_, '_, '_, U, M> {
         Ok(())
     }
 
+    /// Adds the ASCII letters and digits that follow a literal character.
+    /// A turn of the loop of `parse()` for each of them would find nothing
+    /// to do but this. The state after them is the one that the turns
+    /// leave.
+    #[inline]
+    fn literal_run(&mut self) {
+        let plain =
+            |unit: &&U| u8::try_from(unit.to_u32()).is_ok_and(|c| c.is_ascii_alphanumeric());
+        let rest = self.upattern.get(self.ptr..).unwrap_or_default();
+        if !rest.first().is_some_and(|unit| plain(&unit)) {
+            return;
+        }
+        // White space of the tables may be any character. A callout wants
+        // the place of the next item.
+        if self.options & PCRE2_EXTENDED != 0
+            || self.auto_callout
+            || self.previous_callout.is_some()
+            || self.after_manual_callout > 0
+            || self.inverbname
+        {
+            return;
+        }
+        let count = rest.iter().take_while(plain).count();
+        let count = self.parsed.extend_units(&rest[..count]);
+        if count == 0 {
+            return;
+        }
+        self.ptr += count;
+        let len = self.parsed.len();
+        self.prev_parsed_item = if count == 1 {
+            self.this_parsed_item
+        } else {
+            Some(len - 2)
+        };
+        self.this_parsed_item = Some(len - 1);
+        self.prev_expect_cond_assert = 0;
+    }
+
     /// The pass over a pattern that may contain meta-characters. An error
     /// refers to the position at which the pass stops.
     fn parse(&mut self) -> Result<(), i32> {
@@ -867,7 +905,10 @@ impl<U: CodeUnit, M: Memory> Parser<'_, '_, '_, U, M> {
                 b')' => self.close_parenthesis()?,
 
                 // A character that is not special.
-                _ => self.literal(c),
+                _ => {
+                    self.literal(c);
+                    self.literal_run();
+                }
             }
 
             // A quantifier needs an item before it that can be repeated. The
@@ -1054,6 +1095,33 @@ mod tests {
             parse_with("é€".as_bytes(), PCRE2_UTF, 0),
             Ok(vec![0xe9, 0x20ac])
         );
+    }
+
+    /// The pass takes the letters and digits after a literal at once. The
+    /// comments split such a run and add nothing.
+    #[test]
+    fn a_run_of_literals_is_the_same_as_its_characters() {
+        for pattern in ["ab", "abc", "abc1*", "abc+?|cab", "(ab)c", "ab{,2}ca"] {
+            let mut split = String::new();
+            for c in pattern.chars() {
+                split.push(c);
+                if c.is_ascii_lowercase() {
+                    split.push_str("(?#)");
+                }
+            }
+            let quantified = parse(split.as_bytes()).expect("a parsed pattern");
+            assert_eq!(parse(pattern.as_bytes()), Ok(quantified), "{pattern}");
+        }
+        // A callout has the length of the first character only.
+        assert_eq!(
+            parse(b"(?C1)abc"),
+            Ok(vec![META_CALLOUT_NUMBER, 5, 1, 1, A, B, C])
+        );
+        // The place of an error after a run.
+        assert_eq!(parse(b"abc)"), Err((ERR22, 4)));
+        assert_eq!(parse(b"abc++*"), Err((ERR9, 6)));
+        // White space of extended mode still ends the run.
+        assert_eq!(parse_with(b"ab c", PCRE2_EXTENDED, 0), Ok(vec![A, B, C]));
     }
 
     #[test]
