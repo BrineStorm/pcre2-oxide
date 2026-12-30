@@ -103,6 +103,7 @@ def main():
     write(directory, "replace", replaced)
     write(directory, "limits", replaced[::4])
     write(directory, "stream", searches)
+    write(directory, "jit", searches)
     write(directory, "serialize", damaged)
     write(directory, "convert", globs)
 

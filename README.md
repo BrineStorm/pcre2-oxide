@@ -15,10 +15,10 @@ The test suite of PCRE2 10.50 passes in 8, 16 and 32 bits · Same bytecode and s
 
 [Documentation](https://docs.rs/pcre2-oxide) ·
 [Releases](https://github.com/BrineStorm/pcre2-oxide/releases) ·
-[Architecture](docs/ARCHITECTURE.md) ·
-[Performance](docs/PERFORMANCE.md) ·
-[Improvements](docs/IMPROVEMENTS.md) ·
-[AI disclosure](AI-disclosure.md)
+[Architecture](https://github.com/BrineStorm/pcre2-oxide/blob/main/docs/ARCHITECTURE.md) ·
+[Performance](https://github.com/BrineStorm/pcre2-oxide/blob/main/docs/PERFORMANCE.md) ·
+[Improvements](https://github.com/BrineStorm/pcre2-oxide/blob/main/docs/IMPROVEMENTS.md) ·
+[AI disclosure](https://github.com/BrineStorm/pcre2-oxide/blob/main/AI-disclosure.md)
 
 </div>
 
@@ -71,7 +71,7 @@ fn main() -> Result<(), pcre2_oxide::Error> {
 
 The crate [`pcre2-oxide-jit`](https://crates.io/crates/pcre2-oxide-jit) turns common 8-bit
 patterns into native code on x86-64 and ARM64. It uses Cranelift and needs Rust 1.95. Its
-[README](crates/pcre2-jit/README.md) shows how to use it. Without it the port has
+[README](https://github.com/BrineStorm/pcre2-oxide/blob/main/crates/pcre2-jit/README.md) shows how to use it. Without it the port has
 no JIT. The other crates have no dependencies outside the standard library, and only this
 crate and the C interface have `unsafe` code.
 
@@ -95,16 +95,18 @@ crate and the C interface have `unsafe` code.
 
 ## Differences from the original
 
-The port differs from PCRE2 in nine places, and [STATUS.md](docs/STATUS.md) lists each of them.
+The port differs from PCRE2 in ten places, and [STATUS.md](https://github.com/BrineStorm/pcre2-oxide/blob/main/docs/STATUS.md) lists each of them.
 Six are checks and limits of its own, such as the check of a serialized pattern
 before its first use. Two concern `\C` in UTF, which the documentation of PCRE2 leaves undefined.
 One is a fault of PCRE2 in a hard partial match of invalid UTF with a scanned substring.
+One is a multiline `^` at the start offset of a search in UTF, see
+[PCRE2 #1209](https://github.com/PCRE2Project/pcre2/issues/1209).
 Elsewhere the port gives the results, errors and offsets of the original. STATUS.md also
 lists a few gaps of the platforms, such as the heap limit on 32-bit targets, which counts as
 in the 64-bit original.
 
 The C interface answers a request for JIT as a build of the original
-without JIT does. [IMPROVEMENTS.md](docs/IMPROVEMENTS.md) has what the port adds to the
+without JIT does. [IMPROVEMENTS.md](https://github.com/BrineStorm/pcre2-oxide/blob/main/docs/IMPROVEMENTS.md) has what the port adds to the
 original.
 
 ## Platforms
@@ -125,7 +127,7 @@ target above except WebAssembly.
 ## Speed
 
 Through the C interface the port takes 0.74 of the time of the original with its JIT off,
-as a geometric mean over the cases of [PERFORMANCE.md](docs/PERFORMANCE.md). With its JIT on, the
+as a geometric mean over the cases of [PERFORMANCE.md](https://github.com/BrineStorm/pcre2-oxide/blob/main/docs/PERFORMANCE.md). With its JIT on, the
 original matches much faster than the interpreter of the port. On the patterns of its
 benchmark `pcre2-oxide-jit` takes 0.73 to 0.79 of the time of that JIT. The engine relies on
 inlining across crates, so a program that needs the speed sets `lto = true` and
@@ -149,5 +151,5 @@ BSD-3-Clause terms are enough too. The Unicode tables are under the Unicode lice
 in `crates/pcre2/LICENCE-UNICODE.md`. `pcre2grep` also has the licences of zlib and
 bzip2 for its decoders.
 
-[CONTRIBUTING.md](.github/CONTRIBUTING.md) explains how to build the port and run its tests, and
-[ARCHITECTURE.md](docs/ARCHITECTURE.md) shows how its modules map onto the files of the original.
+[CONTRIBUTING.md](https://github.com/BrineStorm/pcre2-oxide/blob/main/.github/CONTRIBUTING.md) explains how to build the port and run its tests, and
+[ARCHITECTURE.md](https://github.com/BrineStorm/pcre2-oxide/blob/main/docs/ARCHITECTURE.md) shows how its modules map onto the files of the original.

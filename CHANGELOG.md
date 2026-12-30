@@ -4,6 +4,9 @@
 
 - A search that starts inside a UTF-8 text finds a multiline `^` after every kind of newline
   and keeps pairs of flags together in `\X`
+- Native code matches lazy, possessive and atomic groups, lookarounds with alternatives and
+  captures, `\R`, and `^` and `$` in multiline mode
+- Native code matches letters of all languages and emoji in UTF-8
 - Native code matches all common back references, such as repeated ones in `(\w)\1+` and
   caseless ones in UTF-8
 - Native code matches conditions such as `(?(1)a|b)` and searches patterns with calls such as

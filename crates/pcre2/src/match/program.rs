@@ -213,8 +213,8 @@ pub enum Inst {
         next: u32,
     },
     /// `OP_COND` or `OP_SCOND`, a conditional group. The instruction after
-    /// it is the condition, an `IsSet` or a `Look` without captures. The
-    /// first branch starts after the condition. Without a second one a
+    /// it is the condition, an `IsSet`, a `Look` without captures or the
+    /// `Fail` of `(?(DEFINE)...)`. The first branch starts after the condition. Without a second one a
     /// false condition goes on at the `Ket`. The frames of the assertion
     /// are gone after it.
     ///

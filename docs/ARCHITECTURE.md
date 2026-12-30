@@ -83,7 +83,7 @@ function from it. A match runs each try in that function and keeps the start pos
 limits and the vector of offsets of the interpreter, so it returns the same results. A pattern
 or a match that the code does not cover runs in the interpreter, such as a call of a
 group that every match comes to, a lookbehind of varying length or a partial match. So does a
-search in UTF that comes to a character whose properties the code does not know.
+search in a subject with invalid UTF.
 
 | Part | File |
 |---|---|

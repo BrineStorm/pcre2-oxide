@@ -33,7 +33,8 @@ generator does not cover keeps matching through the interpreter, and both functi
 - Lookbehinds of varying length, and lookarounds inside others.
 - Conditions that ask about recursion or have a capture group in their lookaround.
 - Patterns of more than about 80 items.
-- The options `FIRSTLINE`, `NO_START_OPTIMIZE` and `MATCH_UNSET_BACKREF`.
+- The options `FIRSTLINE` and `NO_START_OPTIMIZE`, and `MATCH_UNSET_BACKREF` in a pattern with
+  back references.
 - Newline conventions with CRLF, unless the pattern has a CR or an LF.
 
 `is_jit()` tells whether a pattern has native code. Some searches run in the interpreter with

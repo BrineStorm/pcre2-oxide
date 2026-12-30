@@ -75,15 +75,26 @@ def look_branch(rng, behind, atoms):
 
 
 def with_looks(rng, make, atoms):
-    """Parts with assertions between them."""
+    """Parts with assertions between them, some of which are the condition of a group."""
     pattern = ""
     for _ in range(rng.choice([1, 1, 2])):
         kind = rng.choice(["=", "!", "<=", "<!"])
         branches = [look_branch(rng, "<" in kind, atoms) for _ in range(rng.choice([1, 1, 2, 3]))]
         look = f"(?{kind}{'|'.join(branches)})"
         part = make(rng, atoms=atoms)
-        pattern += rng.choice([look + part, part + look, f"(?:{part}{look})+", f"(?:{look}{part}|{rng.choice(atoms)})"])
+        other = rng.choice(atoms)
+        pattern += rng.choice([look + part, part + look, f"(?:{part}{look})+", f"(?:{look}{part}|{other})",
+                               f"(?{look}{part}|{other})", f"(?:(?{look}{part}|{other}))+"])
     return pattern
+
+
+def condition(rng, part, count, named, atoms):
+    """A group with a condition on a capture, or one that only defines a group."""
+    if rng.random() < 0.2:
+        return f"(?(DEFINE)({rng.choice(atoms)}))" + part
+    capture = "<n>" if named and rng.random() < 0.8 else rng.randint(1, count)
+    group = f"(?({capture}){part}" + rng.choice(["", "|", f"|{rng.choice(atoms)}"]) + ")"
+    return group + rng.choice(["", "", "", "?", "+", "{2}"])
 
 
 def with_references(rng, atoms):
@@ -100,7 +111,8 @@ def with_references(rng, atoms):
         part = "\\k<n>" if named and rng.random() < 0.8 else f"\\g{{{rng.randint(1, count)}}}"
         if rng.random() < 0.5:
             part += rng.choice(fuzz.NATIVE_QUANTIFIERS)
-        part = rng.choice([part, part, f"(?:{part}|{rng.choice(atoms)})", f"(?={part})", f"(?!{part})", rng.choice(atoms) + part])
+        part = rng.choice([part, part, f"(?:{part}|{rng.choice(atoms)})", f"(?={part})", f"(?!{part})", rng.choice(atoms) + part,
+                           condition(rng, part, count, named, atoms)])
         parts.insert(rng.choice([len(parts), len(parts), rng.randint(0, len(parts))]), part)
     pattern = "".join(parts)
     if named:
