@@ -12,8 +12,10 @@ on:
         description: Minutes of fuzzing
         default: "150"
 
+# Scheduled runs wait for each other. Runs that are started by hand can go
+# side by side, since the number of a run gives it cases of its own.
 concurrency:
-  group: fuzz
+  group: fuzz-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'schedule' }}
   cancel-in-progress: false
 
 env:
@@ -70,7 +72,8 @@ jobs:
           grep -q " batch [0-9]*:" target/fuzz/log.txt || { echo "::error::No batch finished"; exit 1; }
           python3 maint/fuzz.py original/libpcre2-8.so.0 --minutes "$((MINUTES / 4))" --busy --always \
             --profile checked --jit
-          python3 maint/jit_fuzz.py target/checked/pcre2fuzz --minutes "$((MINUTES / 12))" > target/fuzz/jit-log.txt
+          python3 maint/jit_fuzz.py target/checked/pcre2fuzz --minutes "$((MINUTES / 12))" \
+            --seed "${GITHUB_RUN_ID}1" > target/fuzz/jit-log.txt
           tail -n 1 target/fuzz/jit-log.txt
       # The checks of overflows and the assertions end a run as a crash does.
       # A finding of the first fuzzer does not stop the others.
@@ -84,7 +87,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           python3 maint/narrow_fuzz.py original/libpcre2-8.so.0 target/release/libpcre2.so --minutes 20 \
-            > target/fuzz/narrow-log.txt
+            --seed "$GITHUB_RUN_ID" > target/fuzz/narrow-log.txt
           tail -n 1 target/fuzz/narrow-log.txt
       # The artifact of a public repository can be downloaded by anyone, so the
       # results go into it encrypted.
@@ -121,7 +124,8 @@ jobs:
           MINUTES: ${{ inputs.minutes || '150' }}
         run: |
           mkdir -p target/fuzz
-          python3 maint/jit_fuzz.py target/checked/pcre2fuzz --minutes "$MINUTES" > target/fuzz/jit-log.txt
+          python3 maint/jit_fuzz.py target/checked/pcre2fuzz --minutes "$MINUTES" \
+            --seed "${GITHUB_RUN_ID}2" > target/fuzz/jit-log.txt
           tail -n 1 target/fuzz/jit-log.txt
       - name: Encrypt the results
         if: always()
