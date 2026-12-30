@@ -662,6 +662,11 @@ impl Needle {
     /// are left out.
     pub(crate) fn of<U: CodeUnit>(re: &RealCode<'_, U>, depth: usize) -> Option<Needle> {
         let utf = re.overall_options & crate::consts::PCRE2_UTF != 0;
+        // A match can go on inside a character after `\C`, so the place of
+        // the text does not tell where it starts.
+        if utf && U::WIDTH != 32 && re.flags & PCRE2_HASBKC != 0 {
+            return None;
+        }
         // Most patterns without a text end here, before the items are read
         // for their characters and the cost.
         let behind = Text::behind(re, utf);
@@ -1055,6 +1060,32 @@ mod tests {
         ] {
             assert_eq!(text_of(pattern), None, "{pattern}");
         }
+    }
+
+    #[test]
+    fn a_pattern_with_single_units_in_utf_keeps_no_text() {
+        for (pattern, options, kept) in [
+            (r"\Cx?ms", 0, true),
+            (r"\Cx?ms", PCRE2_UTF, false),
+            (r"\C{1,3}\X?b*?(\x{1f600})", PCRE2_UTF, false),
+            (r"(?:\Cab|cd)", PCRE2_UTF, false),
+            (r"(?<=ab)\C", PCRE2_UTF, false),
+        ] {
+            assert_eq!(needle(pattern, options).is_some(), kept, "{pattern}");
+        }
+
+        let code = compile(r"\C{1,3}\X?b*?(\x{1f600})".as_bytes(), PCRE2_UTF, None).unwrap();
+        let mut data = MatchData::from_pattern(&code);
+        let mut search = |subject: &str| {
+            let rc = match_pattern(&code, subject.as_bytes(), 0, 0, &mut data, None);
+            (rc, data.ovector()[..2].to_vec())
+        };
+        let first = search("\u{1f600}x11");
+        assert_eq!(first, (2, vec![0, 4]));
+        for _ in 0..3 {
+            assert_eq!(search(&"a".repeat(100)).0, PCRE2_ERROR_NOMATCH);
+        }
+        assert_eq!(search("\u{1f600}x11"), first);
     }
 
     #[test]
