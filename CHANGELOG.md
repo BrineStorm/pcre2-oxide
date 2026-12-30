@@ -11,8 +11,8 @@
   caseless ones in UTF-8
 - Native code matches conditions such as `(?(1)a|b)` and searches patterns with calls such as
   `(?1)`, adapted from [FerricPHP](https://github.com/FerricPHP/FerricPHP) by Remo Laubacher
-- Short searches that take turns between about ten patterns with native code are up to twice as
-  fast, also adapted from FerricPHP
+- Short searches that take turns between ten or more patterns with native code are 15 to 30%
+  faster, also adapted from FerricPHP
 - Searches are faster in subjects where a fixed text of the pattern is frequent
 - The crates also name plain BSD-3-Clause as a choice of licence, which more licence checks
   accept

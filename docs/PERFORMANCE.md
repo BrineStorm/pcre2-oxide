@@ -1,10 +1,10 @@
 # Performance
 
-Through the C interface the port takes 0.74 of the time of the original on a performance
-core, as the geometric mean of the cases below. On an efficiency core it takes 0.78. It is
+Through the C interface the port takes 0.70 of the time of the original on a performance
+core, as the geometric mean of the cases below. On an efficiency core it takes 0.74. It is
 faster on literals, caseless searches, alternations, classes, greedy repeats, UTF matching
-and substitution of a literal. It is slower on compiling, on nested groups and on DFA
-matching.
+and substitution of a literal. It is slower on compiling, on nested groups, on DFA
+matching and on substitution with captures.
 
 The port follows PCRE2 10.50. The original is PCRE2 10.49 as Git for Windows ships it,
 `libpcre2-8-0.dll`. It has JIT, which the benchmarks leave off. With JIT the original
@@ -42,26 +42,26 @@ prose, and the UTF text is 3 KB of Russian, German and Greek.
 
 | Case | Pattern | Original | Port | Port / original | Without the call | Efficiency core |
 |---|---|---|---|---|---|---|
-| literal | `zebra`, absent | 1.82 | 1.32 | 0.73 | 0.61 | 0.81 |
-| literal-found | `labore\. The` | 0.77 | 0.73 | 0.96 | | 0.95 |
-| caseless | `ZEBRA` caseless, absent | 4.86 | 1.39 | 0.29 | 0.19 | 0.33 |
-| alternation | `zebra\|giraffe\|elephant` | 21.9 | 13.9 | 0.63 | 0.62 | 0.68 |
-| class-scan | `[0-9]{4}-[0-9]{2}` | 2.84 | 0.78 | 0.28 | | 0.23 |
-| words | `\b\w+ing\b` | 2.57 | 2.49 | 0.97 | 0.96 | 1.05 |
-| date-or-mail | named groups or a mail address | 20.0 | 3.32 | 0.17 | 0.14 | 0.17 |
-| backtrack | `(a\|b\|ab)*c` on 24 bytes | 0.62 | 0.64 | 1.03 | | 1.02 |
-| nested-groups | `((a+)(b+))+c` | 2.11 | 2.23 | 1.06 | 1.09 | 1.09 |
-| lazy-dot | `<.*?>` after 300 bytes | 0.70 | 0.73 | 1.05 | | 1.07 |
-| greedy-dot | `^.*dog` on 600 bytes | 2.17 | 1.31 | 0.60 | 0.47 | 0.64 |
-| utf-letters | `\p{L}+ые` | 89.0 | 29.6 | 0.33 | 0.33 | 0.41 |
-| utf-caseless | `КАЛИМЕРА\|köln` caseless | 3.55 | 2.76 | 0.78 | 0.74 | 0.84 |
-| dfa-alternation | `fox\|dog\|cat` with `pcre2_dfa_match()` | 0.93 | 1.05 | 1.13 | | 1.07 |
-| compile-literal | `zebra` | 1.22 | 1.45 | 1.19 | 1.36 | 1.32 |
-| compile-alternation | five literals | 1.89 | 2.29 | 1.21 | 1.31 | 1.30 |
-| compile-date-or-mail | as date-or-mail | 2.24 | 3.07 | 1.37 | 1.49 | 1.53 |
-| compile-classes | a mail address with classes | 1.88 | 2.51 | 1.33 | 1.48 | 1.43 |
-| substitute-words | `\b(\w)(\w*)\b` to `$2$1`, global | 100.2 | 104.1 | 1.04 | 1.04 | 1.13 |
-| substitute-literal | `dog` to `cat`, global | 10.2 | 7.33 | 0.72 | 0.70 | 0.80 |
+| literal | `zebra`, absent | 1.91 | 1.22 | 0.64 | 0.48 | 0.71 |
+| literal-found | `labore\. The` | 0.81 | 0.76 | 0.94 | | 1.00 |
+| caseless | `ZEBRA` caseless, absent | 4.94 | 1.52 | 0.31 | 0.22 | 0.35 |
+| alternation | `zebra\|giraffe\|elephant` | 21.9 | 13.8 | 0.63 | 0.62 | 0.71 |
+| class-scan | `[0-9]{4}-[0-9]{2}` | 2.87 | 0.81 | 0.28 | | 0.23 |
+| words | `\b\w+ing\b` | 2.66 | 2.59 | 0.97 | 0.96 | 1.09 |
+| date-or-mail | named groups or a mail address | 20.6 | 3.41 | 0.17 | 0.14 | 0.17 |
+| backtrack | `(a\|b\|ab)*c` on 24 bytes | 0.65 | 0.66 | 1.02 | | 1.03 |
+| nested-groups | `((a+)(b+))+c` | 2.18 | 2.26 | 1.03 | 1.05 | 1.14 |
+| lazy-dot | `<.*?>` after 300 bytes | 0.73 | 0.75 | 1.04 | | 1.12 |
+| greedy-dot | `^.*dog` on 600 bytes | 2.22 | 1.37 | 0.61 | 0.48 | 0.65 |
+| utf-letters | `\p{L}+ые` | 89.7 | 12.5 | 0.14 | 0.13 | 0.17 |
+| utf-caseless | `КАЛИМЕРА\|köln` caseless | 3.58 | 2.66 | 0.74 | 0.69 | 0.86 |
+| dfa-alternation | `fox\|dog\|cat` with `pcre2_dfa_match()` | 0.97 | 1.04 | 1.07 | | 1.11 |
+| compile-literal | `zebra` | 1.25 | 1.45 | 1.16 | 1.30 | 1.20 |
+| compile-alternation | five literals | 1.93 | 2.08 | 1.08 | 1.11 | 1.12 |
+| compile-date-or-mail | as date-or-mail | 2.31 | 3.17 | 1.38 | 1.50 | 1.40 |
+| compile-classes | a mail address with classes | 1.95 | 2.61 | 1.34 | 1.48 | 1.30 |
+| substitute-words | `\b(\w)(\w*)\b` to `$2$1`, global | 100.7 | 114.4 | 1.14 | 1.14 | 1.16 |
+| substitute-literal | `dog` to `cat`, global | 10.3 | 8.02 | 0.78 | 0.76 | 0.86 |
 
 Each compile case includes `pcre2_code_free()`.
 

@@ -11,7 +11,7 @@
 [![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange?logo=rust)](https://blog.rust-lang.org/)
 [![Licence](https://img.shields.io/badge/licence-BSD--3--Clause%20WITH%20PCRE2--exception-blue)](LICENCE.md)
 
-The test suite of PCRE2 10.50 passes in 8, 16 and 32 bits · Same bytecode and serialized data as the C library · 0.74× the time of the C library without its JIT
+The test suite of PCRE2 10.50 passes in 8, 16 and 32 bits · Same bytecode and serialized data as the C library · 0.70× the time of the C library without its JIT
 
 [Documentation](https://docs.rs/pcre2-oxide) ·
 [Releases](https://github.com/BrineStorm/pcre2-oxide/releases) ·
@@ -126,10 +126,10 @@ target above except WebAssembly.
 
 ## Speed
 
-Through the C interface the port takes 0.74 of the time of the original with its JIT off,
+Through the C interface the port takes 0.70 of the time of the original with its JIT off,
 as a geometric mean over the cases of [PERFORMANCE.md](https://github.com/BrineStorm/pcre2-oxide/blob/main/docs/PERFORMANCE.md). With its JIT on, the
 original matches much faster than the interpreter of the port. On the patterns of its
-benchmark `pcre2-oxide-jit` takes 0.73 to 0.79 of the time of that JIT. The engine relies on
+benchmark `pcre2-oxide-jit` takes 0.75 to 0.84 of the time of that JIT. The engine relies on
 inlining across crates, so a program that needs the speed sets `lto = true` and
 `codegen-units = 1` in its release profile.
 
