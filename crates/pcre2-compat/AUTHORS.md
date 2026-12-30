@@ -255,3 +255,7 @@ pcre2-oxide, the port of PCRE2 10.50 to Rust, was written in 2026 by BrineStorm
 PCRE2. Problems with the port go to its own issue tracker at
 https://github.com/BrineStorm/pcre2-oxide/issues, since the maintainers of PCRE2
 listed above have no part in it.
+
+Parts of the native code are adapted from FerricPHP
+(https://github.com/FerricPHP/FerricPHP), Copyright (c) 2025-2026 David Buzz,
+where Remo Laubacher wrote them, under the BSD-3-Clause licence.
