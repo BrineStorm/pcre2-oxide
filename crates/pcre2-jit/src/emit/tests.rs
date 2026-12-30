@@ -2200,9 +2200,29 @@ fn the_text_of_a_condition_counts_as_looked_at() {
     let mc = MatchContext::new();
     for pattern in ["(?(?=abc)a|b)", "(?(?!abd)a|x)", "(?(?=abd)x|a)"] {
         let code = code(pattern.as_bytes(), 0, 2);
-        for options in [0, PCRE2_NO_JIT] {
-            let (rc, _, used) = run(&code, b"abc", 0, options, &mc);
-            assert_eq!((rc, used), (1, (0, 3)), "{pattern} {options:#x}");
+        ran(pattern, || {
+            let (rc, _, used) = run(&code, b"abc", 0, 0, &mc);
+            assert_eq!((rc, used), (1, (0, 3)), "{pattern}");
+        });
+        let (rc, _, used) = run(&code, b"abc", 0, PCRE2_NO_JIT, &mc);
+        assert_eq!((rc, used), (1, (0, 3)), "{pattern}");
+    }
+    // Other conditions may tell less, and never more.
+    for pattern in [
+        r"(?(?=ab\d)x|a)",
+        r"(?(?=ab+\d)x|a)",
+        "(?(?=x|abd|ab)a|b)",
+        "(?(?!x|abd)a|b)",
+        "b(?(?<=ab)c|x)",
+        "b(?(?<!x|cb)c|x)",
+    ] {
+        for options in [0, PCRE2_UTF] {
+            let code = code(pattern.as_bytes(), options, 2);
+            ran(pattern, || {
+                for subject in [&b"abc"[..], b"abbbc", "ab\u{e9}".as_bytes(), b"ab", b"a"] {
+                    same(&code, subject, 0, 0, &mc, pattern);
+                }
+            });
         }
     }
 }

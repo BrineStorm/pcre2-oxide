@@ -50,11 +50,11 @@ const UNITS_FOR_CODE: usize = 4;
 /// A hunt that passes fewer starts than `FEW_PASSED`, and lasts for fewer
 /// than `FEW_STARTS`, costs as much as the tries that it saves. The search
 /// then tries some starts without the text, twice as many each time up to
-/// `MOST_TRIES`, or up to a try of more than `LONG_TRY` frames.
+/// `MOST_TRIES`, or up to a try of more than `LONG_TRY` frames or code units.
 const FEW_PASSED: usize = 3;
 const FEW_STARTS: usize = 16;
 const MOST_TRIES: usize = 64;
-const LONG_TRY: u32 = 64;
+const LONG_TRY: usize = 64;
 
 /// The longest rest of a subject that an anchored search looks through. Its
 /// tries do not depend on the length, and many of them can start in one
@@ -510,11 +510,12 @@ impl Seek {
         }
     }
 
-    /// Notes the frames of a failed try. After a long one the search goes
+    /// Notes the frames of a failed try and the code units that it passed,
+    /// which a repeat may do in one frame. After a long one the search goes
     /// back to the text at once, without the tries that it left for later.
     #[inline(always)]
-    pub fn note_try(&mut self, frames: u32) {
-        if frames > LONG_TRY && self.tries > 0 {
+    pub fn note_try(&mut self, frames: u32, units: usize) {
+        if self.tries > 0 && (frames as usize > LONG_TRY || units > LONG_TRY) {
             self.until = self.until.saturating_sub(self.tries);
             self.tries = 0;
         }
@@ -1350,6 +1351,7 @@ mod tests {
         for (pattern, length, most) in [
             (&br"1\d*\d*foo\D"[..], 1000, 50_000),
             (br"1\d*\d*\d*foo\D", 100, 50_000),
+            (br"1\d*foo\D", 20_000, 1000),
         ] {
             let subject = [&b"1foo".repeat(30)[..], &vec![b'1'; length], b"o"].concat();
             let work = least_work(pattern, &subject);

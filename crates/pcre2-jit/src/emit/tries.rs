@@ -1051,7 +1051,7 @@ impl<'p> Tries<'p, '_> {
                 }
                 // The condition of `(?(DEFINE)...)` is false.
                 Inst::Cond { next: NONE } if matches!(self.insts().get(i + 1)?, Inst::Fail) => {
-                    i = *self.kets.get(i)? + 1;
+                    i = self.kets.get(i)?.checked_add(1)?;
                 }
                 Inst::Bra { .. } | Inst::Group { .. } | Inst::Once { .. } | Inst::Cond { .. } => {
                     (fail, i) = self.group(i, Zero::No, fail)?;

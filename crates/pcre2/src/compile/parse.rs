@@ -676,12 +676,11 @@ impl<U: CodeUnit, M: Memory> Parser<'_, '_, '_, U, M> {
             return;
         }
         // White space of the tables may be any character. A callout wants
-        // the place of the next item.
+        // the place of the next item. The name of a verb comes here only in
+        // extended mode.
         if self.options & PCRE2_EXTENDED != 0
             || self.auto_callout
             || self.previous_callout.is_some()
-            || self.after_manual_callout > 0
-            || self.inverbname
         {
             return;
         }

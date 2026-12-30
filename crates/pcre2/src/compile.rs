@@ -2868,7 +2868,14 @@ mod tests {
                 "a~b[c]d~e~f",
                 "a~b[cC]d~e~f",
             ] {
-                for options in [0, PCRE2_CASELESS] {
+                for options in [
+                    0,
+                    PCRE2_CASELESS,
+                    PCRE2_UTF,
+                    PCRE2_UCP,
+                    PCRE2_UTF | PCRE2_CASELESS,
+                    PCRE2_UCP | PCRE2_CASELESS,
+                ] {
                     let run = compiled(&text.replace('~', ""), options);
                     assert_eq!(
                         run,
@@ -2884,7 +2891,7 @@ mod tests {
     }
 
     /// A pattern of literal characters and alternatives has a small
-    /// workspace, which holds the longest item of any of them.
+    /// workspace, which has room for the longest item of any of them.
     #[test]
     fn literal_patterns_need_little_workspace() {
         let long = "a\u{10ffff}".repeat(1000);
