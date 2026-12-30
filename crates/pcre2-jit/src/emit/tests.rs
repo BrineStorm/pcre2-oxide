@@ -1145,10 +1145,20 @@ fn a_branch_matches_in_the_run_of_another() {
         (r"[ab]+:|x?b!", 0),
         (r"\p{L}+:|\p{Ll}*!", PCRE2_UTF),
         (r"\D+=|\p{L}!", PCRE2_UTF),
+        (r"\D+=|\p{Han}!", PCRE2_UTF),
+        ("[^a]+=|[é-ü]!", PCRE2_UTF),
+        ("[é-ü]+=|[^a]!", PCRE2_UTF),
+        ("x*b|c*xy", 0),
+        (r"[a\xe0]+=|\xe0!", 0),
     ] {
         let code = code(pattern.as_bytes(), options, 2);
-        for subject in ["aabb!", "abxb!", "1ab!", "é!aé!", "!", "ab:"] {
+        for subject in [
+            "aabb!", "abxb!", "1ab!", "é!aé!", "éé!", "!", "ab:", "a漢!", "xxy",
+        ] {
             same(&code, subject.as_bytes(), 0, 0, &mc, pattern);
+        }
+        if options == 0 {
+            same(&code, b"a\xe0\xe0!", 0, 0, &mc, pattern);
         }
     }
 }
@@ -2670,5 +2680,131 @@ fn check_references(options: u32) {
                 }
             }
         });
+    }
+}
+
+#[test]
+fn a_repeat_gives_back_bytes_outside_utf() {
+    // Outside UTF these bytes are characters of their own.
+    let mc = MatchContext::new();
+    for (pattern, subject) in [
+        (&b"(?i)(\x80)\\1*\x80x"[..], &b"\x80\x80\x80\x80x"[..]),
+        (b"(?i)(a\x80)\\1*a\x80x", b"a\x80A\x80a\x80x"),
+        (b"\\R*\\x85x", b"\n\x85\x85x"),
+        (b"(?:\\R*\\x85x)+", b"\n\x85\x85x\x85\x85x"),
+    ] {
+        let code = code(pattern, 0, 2);
+        let what = String::from_utf8_lossy(pattern);
+        ran(&what, || same(&code, subject, 0, 0, &mc, &what));
+        assert_eq!(run(&code, subject, 0, 0, &mc).0.signum(), 1, "{what}");
+    }
+}
+
+#[test]
+fn a_character_with_other_tables_follows_the_table_of_its_place() {
+    // One character looks at the lower case and a repeat at the other case.
+    let mut tables = maketables();
+    tables[FCC + usize::from(b'1')] = b'_';
+    tables[FCC + usize::from(b'_')] = b'1';
+    let tables = Arc::new(tables);
+    let mc = MatchContext::new();
+    for pattern in ["1", "1+y", "1*y", "1{2}", "(?:1|c)y", "1+x|cy"] {
+        let mut cc = CompileContext::new();
+        cc.set_character_tables(Some(Tables::Shared(tables.clone())));
+        let code = try_code_in(cc, pattern.as_bytes(), PCRE2_CASELESS, 2);
+        let code = code.unwrap();
+        for subject in ["_", "1", "x_", "__y", "_y", "1_y", "_1x", "cy_", "1__1"] {
+            same(&code, subject.as_bytes(), 0, 0, &mc, pattern);
+        }
+    }
+}
+
+#[test]
+fn a_class_of_one_bit_matches_as_in_the_interpreter() {
+    // The class has each unit with a bit, or each unit without it.
+    let mc = MatchContext::new();
+    let units: Vec<u8> = (0..=255).collect();
+    for bit in 0..8 {
+        for want in [0, 1] {
+            let with = units.iter().filter(|&c| c >> bit & 1 == want);
+            let class: String = with.map(|c| format!("\\x{c:02x}")).collect();
+            let pattern = format!("[{class}]-");
+            let code = code(pattern.as_bytes(), 0, 2);
+            for &unit in &units {
+                same(&code, &[unit, b'-'], 0, 0, &mc, &pattern);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_lazy_repeat_in_a_group_goes_on_from_its_last_place() {
+    let bails = || crate::call::probe::BAILS.with(|n| n.get());
+    let mc = MatchContext::new();
+    for pattern in [
+        "(?:a.*?b)+c",
+        "(?:x.{0,2}?b)+",
+        "(?:x[é-ü]{0,2}?ü)+",
+        "(?:x[é-ü]{1,3}?ü|y)+c",
+        r"(?:x\R{0,2}?\n)+b",
+    ] {
+        let code = code(pattern.as_bytes(), PCRE2_UTF, 2);
+        for subject in [
+            "azzzbazzbc",
+            "xzzb",
+            "xzzzb",
+            "xzzzzb",
+            "xééü",
+            "xéééü",
+            "xééüxéüc",
+            "xééééüc",
+            "x\n\n\nb",
+            "x\n\n\n\nb",
+        ] {
+            let before = bails();
+            same(&code, subject.as_bytes(), 0, 0, &mc, pattern);
+            assert_eq!(bails(), before, "{pattern} on {subject}");
+        }
+    }
+}
+
+#[test]
+fn a_condition_leaves_nothing_on_the_stack() {
+    let mc = MatchContext::new();
+    for pattern in [
+        "(?:(?(?=(?:a|ab)*c)a|b))+d",
+        "(?:(?(?=(?:a|ab)*c)[ab]|x)(?:b|bc)?)+d",
+        "((?(?=(?:a|ab)+c)[abc]|(x|d)))+y",
+        "(?:(?(?=(?:a|b)+?c)[abc]|d)|ab)+c",
+    ] {
+        let code = code(pattern.as_bytes(), 0, 2);
+        for subject in [
+            "aabcd", "ababcd", "abcabcdd", "ababcxd", "aabcxdy", "abcabc",
+        ] {
+            same(&code, subject.as_bytes(), 0, 0, &mc, pattern);
+        }
+    }
+}
+
+#[test]
+fn frames_of_the_deepest_loop_grow_the_buffer_as_in_the_interpreter() {
+    // The other loop has more words to a frame, and the last pattern has
+    // frames before its loop.
+    let digits = r"(?:(\d)(\d)(\d)(\d)(\d)(\d))*";
+    let five = |one: &str| one.repeat(5);
+    for (pattern, unit) in [
+        (format!("{digits}(?:a|(b)|d)+c"), "a"),
+        (format!("(?:a|(b)|d)+c{digits}"), "a"),
+        (
+            format!("{}(?:{})+?c", "(?:x|e|)".repeat(8), five("(?:a|b)")),
+            "ab",
+        ),
+    ] {
+        let code = code(pattern.as_bytes(), 0, 2);
+        for count in (1..60).chain((60..400).step_by(20)) {
+            let subject = unit.repeat(count) + "c";
+            let mc = MatchContext::new();
+            same(&code, subject.as_bytes(), 0, PCRE2_ANCHORED, &mc, &pattern);
+        }
     }
 }
