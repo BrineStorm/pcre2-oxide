@@ -16,6 +16,8 @@ UCP, MATCH_INVALID_UTF = 0x00020000, 0x04000000
 SEARCHES = 14
 # A match without a limit of its own stops here, which keeps a case small.
 LIMIT = 10000
+# The longest filler in the subjects of a pattern with a script run, which keeps a case small.
+SCRIPT_RUN_FILLER = 100
 
 # A pattern of one item and the characters that it matches.
 ITEMS = [("[+-]", "+-"), ("[A-Z]", "GXM"), ("[a-c]", "abc"), ("\\d", "0179"), ("\\w", "aZ_5m"), ("\\s", " \t\n"),
@@ -125,11 +127,11 @@ def damaged(rng, sample):
     return sample[:at] + rng.choice(["", letter * 2, rng.choice("m1 -aKé"), letter.swapcase()]) + sample[at + 1:]
 
 
-def make_subject(rng, samples):
+def make_subject(rng, samples, longest):
     fill = rng.choice(["m", "s", "1", "a", " ", "ab1 ", "m s", "7", "\n", "é", "msmi", "E"])
     subject = ""
     for _ in range(rng.choice([1, 1, 2, 3])):
-        length = rng.choice([0, 0, 1, 2, 5, 20, 31, 32, 33, 60, 200, 700, 1100, 2500])
+        length = min(longest, rng.choice([0, 0, 1, 2, 5, 20, 31, 32, 33, 60, 200, 700, 1100, 2500]))
         subject += "".join(rng.choice(fill) for _ in range(min(length, 40))) * (1 + length // 40)
         kind = rng.random()
         sample = rng.choice(samples)
@@ -148,10 +150,10 @@ def make_subject(rng, samples):
     return subject
 
 
-def make_searches(rng, samples):
+def make_searches(rng, samples, longest):
     searches = []
     while len(searches) < SEARCHES:
-        subject = make_subject(rng, samples)
+        subject = make_subject(rng, samples, longest)
         options = 0
         for flag, share in ((NOTBOL, 0.03), (NOTEOL, 0.03), (NOTEMPTY, 0.03), (NOTEMPTY_ATSTART, 0.03),
                             (rng.choice([PARTIAL_SOFT, PARTIAL_HARD]), 0.05), (ANCHORED, 0.05)):
@@ -173,7 +175,8 @@ def make_case(rng):
         if rng.random() < share:
             options |= flag
     limits = (rng.choice([LIMIT] * 12 + [1, 3, 10, 40, 200]), rng.choice([None] * 15 + [0, 2, 10]))
-    return pattern.encode(), options, make_searches(rng, samples), limits
+    longest = SCRIPT_RUN_FILLER if "(*sr:" in pattern else sys.maxsize
+    return pattern.encode(), options, make_searches(rng, samples, longest), limits
 
 
 def run(library, pattern, options, searches, limits):
