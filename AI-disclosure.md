@@ -4,10 +4,7 @@ This document describes the use of AI tools in the development of this project.
 
 ## What this project contains
 
-This is a port of the PCRE2 library to Rust. It consists of **source code** for the library,
-its C interface, `pcre2grep` and the test program `pcre2test`, plus **tests**, **maintenance
-scripts** and **documentation**. The library calls no AI model and ships no AI-generated data.
-Its Unicode tables come from the data files of Unicode through a script.
+This is a port of the PCRE2 library to Rust. It consists of **source code** for the library, its C interface, `pcre2grep` and the test program `pcre2test`, plus **tests**, **maintenance scripts** and **documentation**. The library calls no AI model and ships no AI-generated data. Its Unicode tables come from the data files of Unicode through a script.
 
 ## AI tool usage by asset type
 
@@ -25,9 +22,7 @@ AI output is only as good as its checks, so every claim of correctness rests on 
 
 - The test files of PCRE2 10.50 pass byte for byte in all three widths.
 - The compiled code of over 4000 patterns matches the code of the original library.
-- A fuzzer compares random patterns and subjects with the original library several times
-  a day.
+- A fuzzer compares random patterns and subjects with the original library several times a day.
 - The C interface passes its tests under Miri.
 
-Bugs that slip through these checks are welcome in the
-[issues](https://github.com/BrineStorm/pcre2-oxide/issues).
+Bugs that slip through these checks are welcome in the [issues](https://github.com/BrineStorm/pcre2-oxide/issues).

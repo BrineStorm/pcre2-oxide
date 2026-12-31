@@ -1,12 +1,10 @@
 # Architecture
 
-How the port maps onto PCRE2 10.50. The modules follow the files of the original, so a fix
-from a new version of PCRE2 goes into the module with the same name.
+How the port maps onto PCRE2 10.50. The modules follow the files of the original, so a fix from a new version of PCRE2 goes into the module with the same name.
 
 ## Main differences
 
-In the port column green is the same as the original, and yellow gives the same results with
-another design inside.
+In the port column green is the same as the original, and yellow gives the same results with another design inside.
 
 ```mermaid
 flowchart LR
@@ -70,20 +68,11 @@ flowchart LR
 
 ## Matching
 
-pcre2_match.c maps to match.rs and match/. The loop over start positions is the same. The
-engine in match/engine.rs keeps the backtracking frames of the original in a heap vector with
-the same layout, so the three limits trigger where they do in the original. The opcodes are
-split into files by group, such as repeat_char.rs, assert.rs and recurse.rs.
+pcre2_match.c maps to match.rs and match/. The loop over start positions is the same. The engine in match/engine.rs keeps the backtracking frames of the original in a heap vector with the same layout, so the three limits trigger where they do in the original. The opcodes are split into files by group, such as repeat_char.rs, assert.rs and recurse.rs.
 
 ## Native code
 
-The crate pcre2-oxide-jit turns a compiled pattern into machine code with Cranelift, where the
-original uses sljit. The core makes a program of the opcodes, and the code generator emits one
-function from it. A match runs each try in that function and keeps the start positions, the
-limits and the vector of offsets of the interpreter, so it returns the same results. A pattern
-or a match that the code does not cover runs in the interpreter, such as a call of a
-group that every match comes to, a lookbehind of varying length or a partial match. So does a
-search in a subject with invalid UTF.
+The crate pcre2-oxide-jit turns a compiled pattern into machine code with Cranelift, where the original uses sljit. The core makes a program of the opcodes, and the code generator emits one function from it. A match runs each try in that function and keeps the start positions, the limits and the vector of offsets of the interpreter, so it returns the same results. A pattern or a match that the code does not cover runs in the interpreter, such as a call of a group that every match comes to, a lookbehind of varying length or a partial match. So does a search in a subject with invalid UTF.
 
 | Part | File |
 |---|---|
@@ -93,8 +82,7 @@ search in a subject with invalid UTF.
 | Backtracking in the code | crates/pcre2-jit/src/emit/tries.rs |
 | The call into the code, executable memory | crates/pcre2-jit/src/call.rs, exec.rs |
 
-`jit()` compiles at once, as pcre2_jit_compile() does. `jit_when_hot()` waits until the
-searches of the pattern have looked at 64 KiB of text, and more for a large pattern.
+`jit()` compiles at once, as pcre2_jit_compile() does. `jit_when_hot()` waits until the searches of the pattern have looked at 64 KiB of text, and more for a large pattern.
 
 ## Files of the original
 
@@ -122,8 +110,4 @@ searches of the pattern have looked at 64 KiB of text, and more for a large patt
 
 ## Checks
 
-cargo test runs every test file of the original through the driver and compares the output
-with testoutputN byte for byte. tests/PASSING.txt lists the passing tests. The corpora
-tests/original_*.txt contain the answers of the original library for its own patterns, and
-the scripts in maint/ write them and run the fuzzer against the original. See the README for
-the platforms.
+cargo test runs every test file of the original through the driver and compares the output with testoutputN byte for byte. tests/PASSING.txt lists the passing tests. The corpora tests/original_*.txt contain the answers of the original library for its own patterns, and the scripts in maint/ write them and run the fuzzer against the original. See the README for the platforms.

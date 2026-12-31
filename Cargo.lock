@@ -248,18 +248,18 @@ dependencies = [
 
 [[package]]
 name = "pcre2-oxide"
-version = "0.1.6"
+version = "0.1.7"
 
 [[package]]
 name = "pcre2-oxide-compat"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "pcre2-oxide",
 ]
 
 [[package]]
 name = "pcre2-oxide-jit"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -270,14 +270,14 @@ dependencies = [
 
 [[package]]
 name = "pcre2-oxide-sys"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "pcre2-oxide",
 ]
 
 [[package]]
 name = "pcre2-oxide-sys-cdylib"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "pcre2-oxide-sys",
 ]

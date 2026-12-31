@@ -2,27 +2,18 @@
 
 ## 0.1.7
 
-- Native code matches lazy, possessive and atomic groups, lookarounds with alternatives and
-  captures, `\R`, and `^` and `$` in multiline mode
+- Native code matches lazy, possessive and atomic groups, lookarounds with alternatives and captures, `\R`, and `^` and `$` in multiline mode
 - Native code matches letters of all languages and emoji in UTF-8
-- Native code matches all common back references, such as repeated ones in `(\w)\1+` and
-  caseless ones in UTF-8
-- Native code matches conditions such as `(?(1)a|b)` and searches patterns with calls such as
-  `(?1)`
-- Short searches that take turns between ten or more patterns with native code are 15 to 30%
-  faster
+- Native code matches all common back references, such as repeated ones in `(\w)\1+` and caseless ones in UTF-8
+- Native code matches conditions such as `(?(1)a|b)` and searches patterns with calls such as `(?1)`
+- Short searches that take turns between ten or more patterns with native code are 15 to 30% faster
 - Searches are faster in subjects where a fixed text of the pattern is frequent
-- Patterns of plain text compile 20 to 30% faster, see
-  [#1](https://github.com/BrineStorm/pcre2-oxide/pull/1)
-- A search that starts inside a UTF-8 text finds a multiline `^` after every kind of newline
-  and keeps pairs of flags together in `\X`
-- The crates also name plain BSD-3-Clause as a choice of licence, which more licence checks
-  accept
+- Patterns of plain text compile 20 to 30% faster, see [#1](https://github.com/BrineStorm/pcre2-oxide/pull/1)
+- A search that starts inside a UTF-8 text finds a multiline `^` after every kind of newline and keeps pairs of flags together in `\X`
+- The crates also name plain BSD-3-Clause as a choice of licence, which more licence checks accept
 
-Thanks to [@Remo](https://github.com/Remo) for the faster compilation and the
-[FerricPHP](https://github.com/FerricPHP/FerricPHP) code behind conditions, calls of groups and
-short searches, and to [@davidbuzz](https://github.com/davidbuzz) for the notes behind the fix
-for `^` and `\X`.
+Thanks to [@Remo](https://github.com/Remo) for the faster compilation and the [FerricPHP](https://github.com/FerricPHP/FerricPHP) code behind
+conditions, calls of groups and short searches, and to [@davidbuzz](https://github.com/davidbuzz) for the notes behind the fix for `^` and `\X`.
 
 ## 0.1.6
 
