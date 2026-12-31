@@ -1,16 +1,20 @@
 name: Fuzz
 
 # Compares the port with the original on random cases for three hours every
-# six hours. Two Linux runners at half of the day, one of them on ARM, leave
-# the other slots of the account to other projects.
+# night. Two Linux runners, one of them on ARM, leave the other slots of the
+# account to other projects.
 on:
   schedule:
-    - cron: "17 3,9,15,21 * * *"
+    - cron: "17 1 * * *"
   workflow_dispatch:
     inputs:
       minutes:
         description: Minutes of fuzzing
         default: "150"
+      arm:
+        description: Fuzz native code on ARM too, on a second runner
+        type: boolean
+        default: false
 
 # Scheduled runs wait for each other. Runs that are started by hand can go
 # side by side, since the number of a run gives it cases of its own.
@@ -112,6 +116,7 @@ jobs:
 
   # Native code on ARM against the interpreter, which needs no original.
   native-arm64:
+    if: ${{ github.event_name == 'schedule' || inputs.arm }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 220
     steps:

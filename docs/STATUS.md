@@ -83,7 +83,7 @@ those of a build for Windows, and the sizes of match contexts there are those of
   `maint/original_driver.py`, checks the other options against the test program of the
   original.
 - `maint/fuzz.py` compares random cases with the libraries of the original in the three
-  widths, and the workflow `fuzz.yml` does it on Linux for three hours every six hours. The
+  widths, and the workflow `fuzz.yml` does it on Linux for three hours every night. The
   cases also have start offsets, callouts, marks and subjects with broken UTF.
   `tests/regressions.txt`, written by `maint/regressions.py`, collects the cases of reviews
   and fuzzing.
